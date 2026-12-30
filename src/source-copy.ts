@@ -5,12 +5,12 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded } from "./fs-walk.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedPath } from "./scan/evidence-label.js";
 
 export class SourceCopyError extends Error {
   /**
    * Set only on the refusal of a directory-link loop: every staged link that lies on a loop, target-relative, sorted and
-   * already encoded by encodedTargetPath, so a caller that can carry a not-assessed row names them instead of exiting with
+   * already masked and encoded by printedPath, so a caller that can carry a not-assessed row names them instead of exiting with
    * no output (GitLab #2617). Declared, not initialized, so no other SourceCopyError gains a property; set non-enumerable,
    * so no print or inspection of the error lists client-chosen names (GitLab !481 481-S1-1).
    */
@@ -20,7 +20,7 @@ export class SourceCopyError extends Error {
 /** The loop refusal: main's message, plus the encoded links on the loop in a property no default print shows. */
 const loopRefusal = (path: string, loopLinks: readonly string[]): SourceCopyError =>
   Object.defineProperty(new SourceCopyError(`Cannot stage cyclic source directory alias ${path}`), "loopLinks", {
-    value: Object.freeze(loopLinks.map(encodedTargetPath)), enumerable: false,
+    value: Object.freeze(loopLinks.map(printedPath)), enumerable: false,
   });
 
 const inside = (root: string, path: string): boolean => {
@@ -126,6 +126,14 @@ export function copyFilteredSourceTree(
    */
   onWideDirectory?: (path: string, reason: string) => void,
   maxDirectoryEntries: number = DIRECTORY_ENTRY_LIMIT,
+  /**
+   * Called for a link whose own folder is in scope and which the copy leaves out because of what it names: nothing,
+   * itself, or a file or folder that is excluded or not in the copy (GitLab #3892). A link out of the tree still refuses
+   * the copy unless the selector excludes it, and then whoever excluded it names it. A link left out under a copied
+   * directory link is named at that path too, up to `maxDirectoryEntries` such names; past that the directory link
+   * itself is named. Without it these links are still left out, unreported.
+   */
+  onLeftOutLink?: (path: string, reason: string) => void,
 ): void {
   // GitLab #2656: native, as the inventory and the folder walker resolve a path, so a link spelled in another letter case
   // on a case-insensitive disk resolves to the folder it names and the cycle check below sees the loop.
@@ -139,12 +147,18 @@ export function copyFilteredSourceTree(
   const links: Array<{ path: string; target: string; directory: boolean }> = [];
   const files = new Map<string, string>();
   const selected = tracked ? new Set(tracked) : undefined;
-  const canonicalTarget = (src: string, path: string): string | undefined => {
+  const leftOut = new Map<string, string>();
+  const excludedTarget = "symbolic link to a file or folder the scan excludes";
+  const canonicalTarget = (src: string, path: string, onMissing?: (reason: string) => void): string | undefined => {
     let real: string;
     try {
       real = realpathSync.native(src);
     } catch (error) {
-      if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (["ENOENT", "ENOTDIR", "ELOOP"].includes(code)) {
+        onMissing?.(code === "ELOOP" ? "symbolic link that leads back to itself, so it names no file or folder" : "symbolic link to a file or folder that is not there");
+        return undefined;
+      }
       // GitLab #2218: a link whose target sits under a directory the audit may not search is named and skipped, as
       // that target is; before, its EACCES ended the whole copy.
       skipUnreadable(path, () => { throw error; });
@@ -179,16 +193,32 @@ export function copyFilteredSourceTree(
     onWideDirectory(named, wideDirectoryReason(maxDirectoryEntries));
     return undefined;
   };
+  // The source inventory excludes a link together with the excluded target it names, so an excluded path can be a link
+  // left out for its target. Anything else about an excluded path is the selector's own boundary.
+  const noteExcludedLink = (src: string, path: string): void => {
+    if (!onLeftOutLink || !included(path.split("/").slice(0, -1).join("/"))) return;
+    let real: string;
+    try {
+      if (!lstatSync(src).isSymbolicLink()) return;
+      real = realpathSync.native(src);
+    } catch {
+      // The selector already leaves this path out, so failing to resolve it (a missing, looping, refused or over-long
+      // target, or any other system error) must not end the copy or print the system's message, which holds a local path.
+      return;
+    }
+    if (inside(root, real) && !included(posix(relative(root, real)))) leftOut.set(path, excludedTarget);
+  };
   const copyEntry = (src: string, path: string): void => {
-    if (!included(path)) return;
+    if (!included(path)) return noteExcludedLink(src, path);
     const stat = lstatSync(src);
     if (stat.isSymbolicLink()) {
-      const target = canonicalTarget(src, path);
-      if (!target) return; // Unresolvable links follow the existing unread-source disclosure path.
+      const target = canonicalTarget(src, path, (reason) => leftOut.set(path, reason));
+      if (!target) return;
       const targetPath = posix(relative(root, target));
       const targetStat = lstatSync(target);
       if (!targetStat.isFile() && !targetStat.isDirectory()) onSpecialFile?.(path, "symbolic link to something that is not a regular file");
       else if (included(targetPath)) links.push({ path, target: targetPath, directory: targetStat.isDirectory() });
+      else leftOut.set(path, excludedTarget);
     } else if (stat.isDirectory()) {
       // A directory the process may not list (mode 000) or search (mode 444) is reported with a trailing `/` (GitLab #2152).
       let entries: { name: string; path: string }[] | undefined = [];
@@ -256,9 +286,14 @@ export function copyFilteredSourceTree(
       onSpecialFile?.(path, "not a regular file (a FIFO, socket or device)");
     }
   };
+  const directoryLinks = new Map<string, string[]>();
   for (const link of links) {
     const target = join(dest, link.target);
-    if (!existsSync(target)) continue; // A tracked alias does not pull an untracked target into scope.
+    if (!existsSync(target)) { // A tracked alias does not pull an untracked target into scope.
+      leftOut.set(link.path, `symbolic link to a file or folder the scan copy does not hold${selected ? ", for example one git does not track" : ""}`);
+      continue;
+    }
+    if (link.directory) directoryLinks.set(link.target, [...(directoryLinks.get(link.target) ?? []), link.path]);
     const population = [...files.keys(), ...links.map((item) => item.path)].filter((path) => inside(join(root, link.target), join(root, path)));
     if (link.directory && population.some((path) => !included(posix(join(link.path, relative(link.target, path)))))) {
       // Different exclusions at the alias path need their own filtered directory population.
@@ -269,6 +304,28 @@ export function copyFilteredSourceTree(
     mkdirSync(dirname(join(dest, link.path)), { recursive: true });
     symlinkSync(relative(dirname(join(dest, link.path)), target), join(dest, link.path), link.directory ? "dir" : "file");
   }
+  if (!onLeftOutLink) return;
+  // A reader also reaches a left-out link through every copied directory link above it (`.github/workflows` naming a
+  // folder that holds it). Directory links form no cycle here, but their alias paths can multiply, hence the bound.
+  const named = [...leftOut.keys()];
+  let aliased = 0;
+  for (let index = 0; index < named.length; index++) {
+    const parts = named[index]!.split("/");
+    for (let depth = 1; depth < parts.length; depth++) {
+      for (const alias of directoryLinks.get(parts.slice(0, depth).join("/")) ?? []) {
+        const path = `${alias}/${parts.slice(depth).join("/")}`;
+        if (leftOut.has(path)) continue;
+        if (aliased >= maxDirectoryEntries) {
+          if (!leftOut.has(alias)) leftOut.set(alias, "symbolic link to a folder with more left-out links beneath it than are listed one by one");
+          continue;
+        }
+        aliased++;
+        leftOut.set(path, leftOut.get(named[index]!)!);
+        named.push(path);
+      }
+    }
+  }
+  for (const [path, reason] of leftOut) onLeftOutLink(path, reason);
 }
 
 export interface VerifiedSourceCopyLimits {

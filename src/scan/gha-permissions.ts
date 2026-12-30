@@ -28,9 +28,8 @@ import { readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import type { AdmittedFiles, MechanicalScanContext } from "./mechanical-context.js";
-import { redactedPath } from "./evidence-label.js";
+import { distinctPrinted, printedPath, redactedPath } from "./evidence-label.js";
 import { CI_PIPELINE_CATEGORY } from "./semgrep.js";
-import { encodedTargetPath } from "./target-path-identity.js";
 
 const WORKFLOW_FILE = /\.ya?ml$/i;
 // `permissions: write-all` at any indentation — top-level (whole workflow) or under a job.
@@ -74,9 +73,14 @@ function readWorkflow(target: string | AdmittedFiles, rel: string): string {
 
 export function checkWorkflowPermissions(target: string | AdmittedFiles): Finding[] {
   const findings: Finding[] = [];
-  for (const name of workflowFiles(target)) {
-    const rel = `.github/workflows/${name}`;
-    const lines = readWorkflow(target, rel).split("\n");
+  const names = workflowFiles(target);
+  // GitLab #2800: a row's id, title, location and evidence carry the masked name; only the read below uses the file's own.
+  // Two names that mask alike are numbered, so their rows are not collapsed as one finding.
+  const shownNames = distinctPrinted(names, redactedPath);
+  for (const [index, name] of names.entries()) {
+    const shown = shownNames[index]!;
+    const rel = `.github/workflows/${shown}`;
+    const lines = readWorkflow(target, `.github/workflows/${name}`).split("\n");
     const raw = lines.join("\n");
     if (!JOBS_KEY.test(raw)) continue;
 
@@ -85,7 +89,7 @@ export function checkWorkflowPermissions(target: string | AdmittedFiles): Findin
       const scope = WRITE_ALL.exec(lines[writeAll]!)![1] === "" ? "the whole workflow" : "a job";
       findings.push(
         mechanicalFinding({
-          id: `CI-GHA-WRITE-ALL-${name}`,
+          id: `CI-GHA-WRITE-ALL-${shown}`,
           title: `${rel} grants GITHUB_TOKEN write-all`,
           severity: "High",
           category: CI_PIPELINE_CATEGORY,
@@ -104,7 +108,7 @@ export function checkWorkflowPermissions(target: string | AdmittedFiles): Findin
     if (lines.some((l) => ANY_PERMISSIONS.test(l))) continue;
     findings.push(
       mechanicalFinding({
-        id: `CI-GHA-NO-PERMISSIONS-${name}`,
+        id: `CI-GHA-NO-PERMISSIONS-${shown}`,
         title: `${rel} declares no GITHUB_TOKEN permissions`,
         severity: "Medium",
         category: CI_PIPELINE_CATEGORY,
@@ -123,9 +127,6 @@ export function checkWorkflowPermissions(target: string | AdmittedFiles): Findin
 
 type WorkflowInventory = AdmittedFiles & Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "unfollowedLinks" | "wideDirectories">;
 
-// Masked before and after encoding: the encoder turns the separator of `word=value` into an escape the assignment rules
-// do not read, and only the encoded form shows a key that sat next to a character the encoder changed.
-const printed = (path: string): string => redactedPath(encodedTargetPath(redactedPath(path)));
 const listed = (entries: readonly string[]): string =>
   `${entries.slice(0, SHOWN).join("; ")}${entries.length > SHOWN ? `; and ${entries.length - SHOWN} more` : ""}`;
 
@@ -143,7 +144,7 @@ export function checkUnreadWorkflows(context: WorkflowInventory): Finding[] {
   // collection's receiver through `.map`, so a path masked inside one would still read as quoted.
   const unread: string[] = [];
   const name = (paths: readonly string[], why: string): void => {
-    for (const path of paths) if (concerns(path)) unread.push(`${printed(path)} (${why})`);
+    for (const path of paths) if (concerns(path)) unread.push(`${printedPath(path)} (${why})`);
   };
   name(context.unadmittedPaths, "its name is outside the path identity contract");
   name(context.unreadablePaths, "the audit was not permitted to read it");
@@ -154,7 +155,7 @@ export function checkUnreadWorkflows(context: WorkflowInventory): Finding[] {
   name(context.wideDirectories.map((directory) => directory.path), "a directory wider than the per-directory bound");
   unread.sort();
   const nested: string[] = [];
-  for (const path of context.paths) if (NESTED_WORKFLOW_PATH.test(path) && context.admittedFileSize(path) !== undefined) nested.push(printed(path));
+  for (const path of context.paths) if (NESTED_WORKFLOW_PATH.test(path) && context.admittedFileSize(path) !== undefined) nested.push(printedPath(path));
   nested.sort();
   const row = { severity: "Info", category: CI_PIPELINE_CATEGORY, location: ".github/workflows", status: "Open", value: 1, ease: 4, safety: 5, mechanical: true } as const;
   const findings: Finding[] = [];

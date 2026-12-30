@@ -493,7 +493,7 @@ describe("paths the audit did not follow, open or admit", () => {
     const assessed = s.dimensions.filter((row) => row.status !== "not-assessed");
     expect(assessed.length).toBeGreaterThan(0);
     for (const row of assessed) {
-      expect(row.scope, row.module).toContain("Not read by this row: 1 path(s) the audit did not follow or open, a link that leaves the scanned tree or loops, or a file that is not a regular file (src/linked.ts); M1-ALIAS-00 names each");
+      expect(row.scope, row.module).toContain("Not read by this row: 1 path(s) the audit did not follow or open, a link the scan did not follow, or a file that is not a regular file (src/linked.ts); M1-ALIAS-00 names each");
       // 361-R1-2: M4, M5, M7 and M9 do read such a file, so no row claims it skipped one; the note says what the inventory declined.
       expect(row.scope, row.module).toContain("The audit's file inventory declined 1 file(s) whose path is outside the target-relative identity contract (src/a%01.ts); M1-PATH-00 names each");
       expect(row.scope, row.module).not.toContain("Not assessed by this row");
