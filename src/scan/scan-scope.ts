@@ -337,9 +337,8 @@ export function resolveScanScope(
       return false;
     }
   };
-  const handledByStaging = (path: string): boolean => existsSync(join(scratch, path))
-    || specialFiles.some((alias) => alias.path.startsWith(`${path}/`))
-    || (!path.startsWith(".github/") && intoInstalled(path));
+  const handledByStaging = (path: string): boolean => !`${path}/`.startsWith(".github/")
+    && (existsSync(join(scratch, path)) || specialFiles.some((alias) => alias.path.startsWith(`${path}/`)) || intoInstalled(path));
   // For a repository only a tracked link was ever in scope; an untracked or ignored one the copy would have left out anyway.
   const trackedPaths = tracked === undefined ? undefined : new Set(tracked);
   const named = new Set<string>();

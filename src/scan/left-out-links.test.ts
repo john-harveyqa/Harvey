@@ -193,6 +193,26 @@ describe("a link into node_modules belongs to the linked-member step", () => {
   });
 });
 
+// Review finding 481-S4-2: every link that can hide a workflow stays named, the folder itself and a declared member too.
+describe("a workflow location linked into node_modules stays named", () => {
+  const INSTALLED = { "node_modules/pkg/package.json": JSON.stringify({ name: "pkg" }), "node_modules/pkg/workflows/ci.yml": WORKFLOW };
+
+  it.each([true, false])("names a .github folder that is itself the link (git %s)", (git) => {
+    const result = scan(git, { files: { ...INSTALLED, ...(git ? { ".gitignore": "node_modules\n" } : {}) }, links: { ".github": "node_modules/pkg" } });
+    expect(result.named).toEqual([".github"]);
+    expect(result.unread).toContain(".github");
+  });
+
+  it("names a workflows folder link that is also a declared workspace member", () => {
+    const result = scan(false, {
+      files: { ...INSTALLED, "package.json": JSON.stringify({ name: "root", workspaces: [".github/*"] }) },
+      links: { ".github/workflows": "../node_modules/pkg" },
+    });
+    expect(result.named).toContain(".github/workflows");
+    expect(result.unread).toContain(".github/workflows");
+  });
+});
+
 describe("an excluded link that does not resolve leaves the scan running", () => {
   const long = "x".repeat(300);
   it.each([

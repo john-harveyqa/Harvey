@@ -50,7 +50,7 @@ import { isCliEntryPoint } from "../cli-entry-point.js";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
 import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-outside-target.js";
-import { printedPath, redactedPath, redactedReason } from "../scan/evidence-label.js";
+import { printedPath, redactedPath } from "../scan/evidence-label.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
@@ -883,7 +883,7 @@ async function main(): Promise<void> {
     ? size.excludedFiles > 0
       ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
         (configuredExclusions.length ? configuredExclusions : sourceInventory.excludedDirectories)
-          .map((entry) => `${redactedPath(entry.path)} (${redactedReason(entry.path, entry.reason)})`)
+          .map((entry) => `${redactedPath(entry.path)} (${redactedPath(entry.reason)})`)
           .join("; ")
       }. No JS/TS product source was inspected.`
       : "No JS/TS product source was available for this scan. The product-source inventory admitted zero application files in the selected target. Supply authored JS/TS source, or correct the target and configured source boundaries, then rerun."
@@ -907,7 +907,7 @@ async function main(): Promise<void> {
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
     ? duplicationGaps
-      .map((gap) => `${redactedPath(gap.path)}: ${redactedReason(gap.path, gap.reason)}`)
+      .map((gap) => `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`)
       .join("; ")
     : undefined;
 

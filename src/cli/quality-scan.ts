@@ -49,7 +49,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
-import { redactedPath, redactedReason } from "../scan/evidence-label.js";
+import { redactedPath } from "../scan/evidence-label.js";
 import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings, UNCONFIRMED_WORKSPACES_REFUSAL } from "../scan/knip-settings.js";
@@ -1124,10 +1124,7 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
     }
   };
   walk(rel);
-  // The row masks a reason apart from the folder it repeats, so each configured row carries its folder.
-  const folders = new Map<string, string>();
-  for (const { glob, path } of configured) if (!folders.has(glob)) folders.set(glob, path);
-  return tally.rows().map((row) => (folders.has(row.glob) ? { ...row, path: folders.get(row.glob)! } : row));
+  return tally.rows();
 }
 
 const VITE_CONFIG_NAMES = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.cjs", "vite.config.mts", "vite.config.cts"];
@@ -1156,7 +1153,7 @@ const jscpdGaps: ScanGap[] = [];
 const knipReports: KnipReport[] = [];
 const knipGaps: ScanGap[] = knipWorkspaceDiscoveryFailures.map((reason) => ({ scope: "(repo root)", reason }));
 for (const gap of sourceInventory.unresolvedConfigurations) {
-  const reason = `${redactedPath(gap.path)}: ${redactedReason(gap.path, gap.reason)}`;
+  const reason = `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`;
   jscpdGaps.push({ scope: "(whole repo product inventory)", reason });
 }
 const knipUncertainScopes: ScanGap[] = [];
@@ -1279,7 +1276,7 @@ for (const run of knipRuns) {
   const elsewhere = run.stripPrefix ? runInventory.unresolvedConfigurations.filter((gap) => !`${gap.path}/`.startsWith(run.stripPrefix!)) : [];
   for (const gap of runInventory.unresolvedConfigurations) {
     if (elsewhere.includes(gap)) continue;
-    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${redactedPath(gap.path)}: ${redactedReason(gap.path, gap.reason)}` });
+    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}` });
   }
   if (elsewhere.length > 0) {
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${elsewhere.length} source configuration(s) elsewhere in the repository knip runs from could not be resolved, so the dead-code result for this target may be incomplete` });
@@ -1470,7 +1467,7 @@ const zeroSourceDisposition = eligibleFileCount === 0 ? {
   status: "not-assessed" as const,
   reason: [
     "quality-scan read no eligible JavaScript/TypeScript product sources; its source passes were not assessed.",
-    ...sourceInventory.unresolvedConfigurations.map((gap) => `${redactedPath(gap.path)}: ${redactedReason(gap.path, gap.reason)}`),
+    ...sourceInventory.unresolvedConfigurations.map((gap) => `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`),
   ].join(" "),
   provenance: "MEASURED: quality-scan completed its in-process product-source walk with 0 admitted files after applying the target source inventory.",
   falsifier: "Rerun quality-scan --scope-out after adding an admitted product source or repairing the disclosed source boundary; a nonempty observed path digest invalidates this zero-source disposition.",

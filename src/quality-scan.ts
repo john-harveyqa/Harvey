@@ -8,7 +8,7 @@ import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
-import { redactedPath, redactedReason } from "./scan/evidence-label.js";
+import { redactedPath } from "./scan/evidence-label.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -362,8 +362,6 @@ export interface JscpdGlobMatch {
   count: number;
   example?: string;
   reason?: string;
-  /** The folder a configured exclusion names, which its reason repeats. */
-  path?: string;
 }
 
 // #1080: one Info row naming the exclusion globs and the file count each matched, per the
@@ -375,7 +373,7 @@ export function jscpdIgnoreScopeFinding(matches: JscpdGlobMatch[]): Finding | un
   if (withHits.length === 0) return undefined;
   const total = withHits.reduce((sum, m) => sum + m.count, 0);
   // The glob, the example and the reason each repeat a folder or file name the client chose.
-  const summary = withHits.map((m) => `\`${redactedPath(m.glob)}\`: ${m.count} file${m.count === 1 ? "" : "s"}${m.example ? ` (e.g. ${redactedPath(m.example)})` : ""}${m.reason ? ` — ${redactedReason(m.path ?? "", m.reason)}` : ""}`).join("; ");
+  const summary = withHits.map((m) => `\`${redactedPath(m.glob)}\`: ${m.count} file${m.count === 1 ? "" : "s"}${m.example ? ` (e.g. ${redactedPath(m.example)})` : ""}${m.reason ? ` — ${redactedPath(m.reason)}` : ""}`).join("; ");
   return {
     // Same collision-avoidance reasoning as M4-SELF-00 above — outside jscpdToFindings' sequential
     // per-clone id space.

@@ -11,7 +11,7 @@ import type { Finding, FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
 import { jscpdIgnoreScopeFinding } from "./quality-scan.js";
-import { distinctPrinted, printedPath, redactedPath, redactedReason } from "./scan/evidence-label.js";
+import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
 import { supabaseSigns } from "./scan/framework-detect.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
 import { gitHistoryInput } from "./scan/git-probe.js";
@@ -239,37 +239,12 @@ describe("the scan commands mask a name of either shape in their disclosure line
   });
 });
 
-// Review finding 481-R2-1: a name that ends in a credential word is an ordinary name, and the sentence after it is Harvey's own.
-describe("redactedReason masks a path and the words around it apart", () => {
-  it.each(["src/auth/password", "lib/token", "m/secret", "m/bearer", "secrets/api-key"])("leaves the sentence after %s whole", (path) => {
-    const reason = `${path} resolves outside the audited folder`;
-    expect(redactedReason(path, reason)).toBe(reason);
-  });
-  it("still masks a credential-shaped name wherever the reason repeats it", () => {
-    const value = "Zq9hunterTwo7xLm4";
-    const path = `src/password=${value}`;
-    const shown = redactedReason(path, `${path} resolves outside; ${path} was left out`);
-    expect(shown).not.toContain(value);
-    expect(shown).toContain("resolves outside");
-    expect(shown).toContain("was left out");
-  });
-  // Review finding 481-S3-1: the path's text inside a longer name is part of that name.
-  it.each([
-    ["password", "declared by password=Zq9hunterTwo7xLm4/tsconfig.json"],
-    ["out", "declared by cfg/token=Zq9houtTwo7xLm4/tsconfig.json"],
-    ["a", "declared by lib/secret=Zq9hunterTwoa7xLm4.json"],
-  ])("does not cut a longer name at the text of the path %s", (path, reason) => {
-    expect(redactedReason(path, `${path} is an output folder, ${reason}`)).toBe(`${redactedPath(path)} is an output folder, ${redactedPath(reason)}`);
-    expect(redactedReason(path, reason)).not.toMatch(/Zq9h\w*7xLm4/);
-  });
-  it("keeps the sentence of an M4 scope row whose excluded folder ends in a credential word", () => {
-    const path = "src/auth/password";
-    const reason = `Source alias ${path} resolves outside the selected source tree`;
-    const row = jscpdIgnoreScopeFinding([{ glob: `${path}/**`, count: 1, reason, path }]);
-    expect(row?.evidence).toContain(reason);
-  });
-  it("returns a reason with no path in it, or an empty path, unchanged", () => {
-    expect(redactedReason("", "no such file")).toBe("no such file");
-    expect(redactedReason("a/b", "no such file")).toBe("no such file");
+// Review findings 481-S3-1 and 481-S4-1: a reason is masked whole. Cutting it at the folder it repeats parted a credential
+// word from its value. The cost, a marker in place of the word after a folder such as auth/password, is GitLab #4015.
+describe("the reason on an M4 scope row is masked whole", () => {
+  it.each(["password=Zq9hunterTwo7xLm4", "password Zq9hunterTwo7xLm4"])("hides the value in a declaring folder named %s", (folder) => {
+    const row = jscpdIgnoreScopeFinding([{ glob: "password/**", count: 1, reason: `compiler output declared by ${folder}/tsconfig.json` }]);
+    expect(row?.evidence).toContain("compiler output declared by");
+    expect(row?.evidence).not.toContain("Zq9hunterTwo7xLm4");
   });
 });
