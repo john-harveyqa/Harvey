@@ -29,7 +29,10 @@ const FILES: Record<string, string> = {
   "tpl.js": `const pem = \`${PEM}\`;\n`,
   "indent.yml": `key: |\n  ${PEM.split("\n").join("\n  ")}\n`,
   "crlf.pem": `${PEM.split("\n").join("\r\n")}\r\n`,
+  // A test identity-provider marker in a workflow file puts gitleaks' private-key row at review tier.
+  ".github/workflows/ci.yml": `key: |\n  ${PEM.split("\n").join("\n  ")}\n`,
 };
+const WORKFLOW = ".github/workflows/ci.yml";
 
 // The file, the line its key starts on, and the key as the file holds it, which is what gitleaks reports.
 const SHAPES: [string, number, string][] = [
@@ -50,14 +53,15 @@ beforeAll(() => {
   const bin = join(root, "bin");
   mkdirSync(bin);
   mkdirSync(target);
+  mkdirSync(join(target, ".github", "workflows"), { recursive: true });
   for (const [name, text] of Object.entries(FILES)) writeFileSync(join(target, name), text);
   // TruffleHog rewrites a private key: LF line ends, no indentation, a newline after the last line.
-  const hits = [["pay.js", "Stripe", 1, A], ["line.js", "Stripe", 1, A], ["long.js", "Stripe", 1, LONG], ...SHAPES.map(([file, line]) => [file, "PrivateKey", line, `${PEM}\n`])];
+  const hits = [["pay.js", "Stripe", 1, A], ["line.js", "Stripe", 1, A], ["long.js", "Stripe", 1, LONG], ...SHAPES.map(([file, line]) => [file, "PrivateKey", line, `${PEM}\n`]), [WORKFLOW, "PrivateKey", 2, `${PEM}\n`]];
   writeFileSync(join(bin, "trufflehog"), `#!${process.execPath}
 const argv = process.argv.slice(2);
 if (argv.includes("filesystem")) for (const [file, DetectorName, line, Raw] of ${JSON.stringify(hits)}) console.log(JSON.stringify({ DetectorName, Raw, SourceMetadata: { Data: { Filesystem: { file: argv.at(-1) + "/" + file, line } } } }));
 `);
-  const leaks = [["private-key", "key.js", 1, PEM], ["generic-api-key", "gl.js", 1, C], ["generic-api-key", "long.js", 1, LONG], ...SHAPES.map(([file, line, secret]) => ["private-key", file, line, secret])];
+  const leaks = [["private-key", "key.js", 1, PEM], ["generic-api-key", "gl.js", 1, C], ["generic-api-key", "long.js", 1, LONG], ...SHAPES.map(([file, line, secret]) => ["private-key", file, line, secret]), ["harvey-test-idp-marker", WORKFLOW, 1, "marker"], ["private-key", WORKFLOW, 2, PEM.split("\n").join("\n  ")]];
   writeFileSync(join(bin, "gitleaks"), `#!${process.execPath}
 const argv = process.argv.slice(2);
 const after = (flag) => argv[argv.indexOf(flag) + 1];
@@ -106,6 +110,12 @@ describe("a Semgrep row for a listed credential (GitLab#3921)", () => {
     expect(marked([result(file, PEM.split("\n")[0]!)])).toEqual([true]);
   });
 
+  it("is marked for a key whose gitleaks row is review tier and repeats the listed one", () => {
+    const gitleaks = secretRows.find((row) => row.id.startsWith("SEC-GL-") && row.location.startsWith(`[source] ${join(target, WORKFLOW)}:2`));
+    expect([gitleaks?.precisionTier, gitleaks?.repeatsListedRow]).toEqual(["review", true]);
+    expect(marked([result(WORKFLOW, PEM.split("\n")[0]!)])).toEqual([true]);
+  });
+
   it.each<[string, () => SemgrepResult]>([
     ["a different key on the next line", () => result("pay.js", B)],
     ["a different key on the same line", () => result("line.js", B)],
@@ -128,14 +138,14 @@ describe("a Semgrep row for a listed credential (GitLab#3921)", () => {
     const report = buildQuickScanReport(rows);
     const signals = rows.filter((row) => row.precisionTier === "review" && row.confidence !== "N/A" && row.category !== "Coverage");
     // Counted: the two Semgrep rows with no listed counterpart and gitleaks' own review-tier row. Repeats: the other two
-    // Semgrep rows and gitleaks' row for the long key (GitLab#3470).
-    expect([report.reviewTierExcluded, report.reviewTierRepeats, signals.length]).toEqual([3, 3, 6]);
+    // Semgrep rows and gitleaks' rows for the long key and the workflow file's key (GitLab#3470).
+    expect([report.reviewTierExcluded, report.reviewTierRepeats, signals.length]).toEqual([3, 4, 7]);
     // The control: the same rows with the Semgrep marks taken off count all of them again.
     const unmarked = rows.map((row) => (row.id.startsWith("SEM-") ? { ...row, repeatsListedRow: undefined } : row));
     expect(buildQuickScanReport(unmarked).reviewTierExcluded).toBe(5);
     const text = render(report);
     expect(text).toContain("(3 lower-confidence signals were found and deliberately left out of your grade");
-    expect(text).toContain("(3 more lower-confidence rows are a second scanner's reports of a credential listed above. One credential is reported once, so it is not counted again.)");
+    expect(text).toContain("(4 more lower-confidence rows are a second scanner's reports of a credential listed above. One credential is reported once, so it is not counted again.)");
     const one = render(buildQuickScanReport([...secretRows, ...semgrepRows([result("pay.js", B)])].filter((row) => !row.repeatsListedRow || row.location.endsWith("long.js:1"))));
     expect(one).toContain("(1 more lower-confidence row is a second scanner's report of a credential listed above.");
     expect(JSON.stringify([rows, report, text])).not.toMatch(/a{24}|b{24}|c{24}|d{32}|e{32}/);

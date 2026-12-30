@@ -429,8 +429,10 @@ function listedValueKey(file: string, line: number | undefined, value: string): 
 }
 
 /**
- * Each listed value at its file and line: keyed by its one spelling, holding every spelling the scanners reported, since
- * only one of them may be the file's own (TruffleHog rewrites a private key's line ends and indentation). Never stored or printed.
+ * Listed values, keyed by file, line and one respelling, each key holding spellings as a scanner reported them: TruffleHog's
+ * for each filesystem hit it gives a row, and, in the map scanSecrets fills for its caller, also gitleaks' for a source-tree
+ * row that is high precision or repeats one of those hits. Only one spelling may be the file's own (TruffleHog rewrites a
+ * private key's line ends and indentation). Never stored or printed.
  */
 export type ListedCredentials = Map<string, Set<string>>;
 
@@ -1813,10 +1815,12 @@ export function scanSecrets(
     collectSuppressions(glScan.results, sourcePlace);
     const gitleaksRows = parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource), sourcePlace, tier, listedSource);
     findings.push(...gitleaksRows);
-    // GitLab#3921: a high-precision gitleaks row is listed too. One row per reported result, in this order.
+    // GitLab#3921: a high-precision gitleaks row is listed too, and a row repeating a listed value may spell it as the file
+    // does. One row per reported result, in this order.
     reportedGitleaksResults(glScan.results).forEach((r, i) => {
       const value = r.Secret || r.Match;
-      if (value && gitleaksRows[i]?.precisionTier === "high") addListed(options.listedCredentials, listedValueKey(r.File, r.StartLine, value), value);
+      const row = gitleaksRows[i];
+      if (value && (row?.precisionTier === "high" || row?.repeatsListedRow)) addListed(options.listedCredentials, listedValueKey(r.File, r.StartLine, value), value);
     });
   }
   findings.push(...untestedSourceRows);
