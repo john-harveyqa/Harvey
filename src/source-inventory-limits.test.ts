@@ -1,10 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as TS from "typescript";
-import { productSourceInventory, productSourceInventoryForScope } from "./source-inventory.js";
+import { measureCodebaseSize, readPopulation } from "./scan/codebase-size.js";
+import { resolveScanScope } from "./scan/scan-scope.js";
+import { productSourceInventory, productSourceInventoryForScope, productSourceInventoryForTarget } from "./source-inventory.js";
 
 // Text a client controls in tsconfig.json (GitLab #3941). Several of these shapes end the
 // process when they reach TypeScript, so each row stops the work before that point when the limit is missing: the
@@ -381,5 +384,96 @@ describe("a configuration that is there and was not read (GitLab #3941)", () => 
 
     expect(inventory.excludedDirectoryFor("out/tsconfig.json")).toBeDefined();
     expect(inventory.unresolvedConfigurations.map((gap) => gap.reason).filter((reason) => /(TypeScript output out|Configured output built) is /.test(reason))).toEqual([]);
+  });
+});
+
+// A template that holds placeholders is an everyday file, and reading it is what tells the two trees apart.
+const template = (tsconfig: string) => ({ "templates/app/tsconfig.json": tsconfig, "templates/app/t.ts": "export {};\n" });
+const readable = JSON.stringify({ compilerOptions, include: ["t.ts"] });
+const placeholders = '{ "compilerOptions": { "outDir": {{out}} } }';
+const lines = "export const a = 1;\n".repeat(20);
+const quoted = (size: ReturnType<typeof measureCodebaseSize>) => ({ loc: size.loc, files: size.files, excludedFiles: size.excludedFiles, band: size.band });
+
+describe("the size a client is quoted on while a configuration is unread (GitLab #3941)", () => {
+  const declarations: Record<string, Record<string, unknown>> = {
+    "a tsconfig outDir": { "tsconfig.json": { compilerOptions: { types: [], outDir: "built" }, include: ["src"] }, "built/x.js": lines },
+    "a Vite build folder": { "vite.config.ts": vite("built"), "built/x.js": lines },
+    "a coverage script": { "package.json": { scripts: { test: "c8 --coverage npm t" } }, "coverage/x.js": lines },
+    "files emitted beside their source": { "tsconfig.json": { compilerOptions: { types: [] }, include: ["src/*.ts"] }, "src/x.js": lines },
+    "a build folder holding the source": { "vite.config.ts": vite("src") },
+  };
+
+  it.each(Object.entries(declarations))("is the same as with the configuration readable: %s", (_name, files) => {
+    const readableTree = tree({ ...files, ...template(readable) });
+    const unreadTree = tree({ ...files, ...template(placeholders) });
+
+    const size = measureCodebaseSize(unreadTree);
+
+    expect(quoted(size)).toEqual(quoted(measureCodebaseSize(readableTree)));
+    expect(size.notQuoted?.files).toBeGreaterThan(0);
+    expect(readPopulation(size).files).toBe(size.files + size.notQuoted!.files);
+    expect(size.definition).toContain(`Also not counted: ${size.notQuoted!.files} file(s) that a configuration marks as output or as a staged copy.`);
+  });
+
+  it("says nothing more when everything that was kept is counted", () => {
+    const size = measureCodebaseSize(tree(template(placeholders)));
+
+    expect(size.notQuoted).toBeUndefined();
+    expect(size.definition).not.toContain("Also not counted");
+  });
+
+  it("is the same for one workspace member", () => {
+    const workspace = (tsconfig: string) => tree({
+      "package.json": { workspaces: ["pkg"] },
+      "pkg/package.json": {},
+      "pkg/tsconfig.json": { compilerOptions: { types: [], outDir: "built" }, include: ["src"] },
+      "pkg/src/a.ts": "export {};\n",
+      "pkg/built/a.js": lines,
+      ...template(tsconfig),
+    });
+    const measure = (root: string) => measureCodebaseSize(join(root, "pkg"), productSourceInventoryForTarget(join(root, "pkg")));
+    const size = measure(workspace(placeholders));
+
+    expect(quoted(size)).toEqual(quoted(measure(workspace(readable))));
+    expect(size.notQuoted).toEqual({ files: 1, loc: 20 });
+  });
+});
+
+describe("a scan copy that does not hold the unread tsconfig (GitLab #3941)", () => {
+  const files = { "vite.config.ts": vite("src"), "src/run.ts": "export function run(load: () => void) {\n  try {\n    load();\n  } catch {}\n}\n" };
+  const shapes: Array<{ name: string; skip?: boolean; prepare: (root: string) => void }> = [
+    { name: "a link to nothing", prepare: (root) => symlinkSync("absent.json", join(root, "tsconfig.json")) },
+    { name: "a link out of the tree", prepare: (root) => link(root, "tsconfig.json", outside(root, "{}")) },
+    { name: "a base that links out", prepare: (root) => { put(root, "tsconfig.json", '{ "extends": "./base.json", "include": ["lib"] }'); link(root, "base.json", outside(root, "{}")); } },
+    { name: "a file the audit may not read", skip: process.getuid?.() === 0, prepare: (root) => { put(root, "tsconfig.json", "{}"); chmodSync(join(root, "tsconfig.json"), 0o000); } },
+  ];
+
+  for (const { name, skip, prepare } of shapes) {
+    it.skipIf(skip === true)(`keeps the folder in the copy: ${name}`, () => {
+      const root = tree(files);
+      prepare(root);
+      const scope = resolveScanScope(root, { skipUnreadable: true });
+      try {
+        const copy = productSourceInventoryForTarget(scope.scanDir, scope.unreadConfigurations);
+
+        expect(copy.excludedDirectoryFor("src/run.ts")).toBeUndefined();
+        expect(productSourceInventory(scope.scanDir, [], scope.unreadConfigurations).excludedDirectoryFor("src/run.ts")).toBeUndefined();
+      } finally {
+        scope.cleanup();
+      }
+    });
+  }
+
+  it("hands it to static-detect, which then reads the source", () => {
+    const root = tree(files);
+    symlinkSync("absent.json", join(root, "tsconfig.json"));
+    const out = join(tree({}), "findings.json");
+    const repo = join(import.meta.dirname, "..");
+
+    const run = spawnSync(join(repo, "node_modules", ".bin", "tsx"), [join(repo, "src", "cli", "static-detect.ts"), root, "--out", out], { cwd: repo, encoding: "utf8", timeout: 25_000 });
+
+    expect(run.status, run.stderr).toBe(0);
+    const found = JSON.parse(readFileSync(out, "utf8")) as Array<{ location: string; id: string }>;
+    expect(found.map((finding) => finding.location)).toContainEqual(expect.stringContaining("src/run.ts"));
   });
 });

@@ -1176,7 +1176,7 @@ function declaresCoverage(scriptText: string): boolean {
   return false;
 }
 
-function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], inheritedUnread: readonly string[], plans: TypeScriptOutputPlans, reads: TargetReads): ConfiguredSourceBoundaries {
+function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], inheritedUnread: readonly string[], plans: TypeScriptOutputPlans, reads: TargetReads, asDeclared: boolean): ConfiguredSourceBoundaries {
   const exclusions = pathTable<Boundary>();
   const exactFiles = pathTable<string>();
   const gaps: RawGap[] = [];
@@ -1303,7 +1303,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   // GitLab #3941: while any configuration's inputs are not all known, "no compiler input lies inside it" shows nothing,
   // for that configuration's package or any other. Nothing is then left out on that ground.
   // So does a tsconfig that links out of the tree or to nothing, and a directory that could not be listed for one.
-  const unread = [...new Set([
+  const unread = asDeclared ? [] : [...new Set([
     ...inheritedUnread, ...tsPlans.filter((plan) => plan.inputsUnknown).map((plan) => plan.configPath),
     ...unheldConfigs, ...unreadableDirectories.map((directory) => under(root, directory)),
   ])].sort();
@@ -1636,7 +1636,8 @@ export function linkedDirectoryGlobs(inventory: ProductSourceInventory): string[
 // What an inventory was built from, for a scoped inventory derived from it: its gaps before any path was written for
 // a directory, and how far the client's own tree reaches around it. A holder and a function, as the compiler is
 // above: the environment census does not model a module-level `new`.
-type InventoryOrigins = WeakMap<ProductSourceInventory, { gaps: readonly RawGap[]; boundary: string; unread: readonly string[] }>;
+type InventoryOrigin = { gaps: readonly RawGap[]; boundary: string; unread: readonly string[]; asDeclared?: () => ProductSourceInventory };
+type InventoryOrigins = WeakMap<ProductSourceInventory, InventoryOrigin>;
 const inventoryOriginHolder: { byInventory?: InventoryOrigins } = {};
 function inventoryOrigins(): InventoryOrigins {
   return inventoryOriginHolder.byInventory ??= new WeakMap();
@@ -1709,18 +1710,31 @@ function inventoryFrom(
   return inventory;
 }
 
-/** Build the explicit product boundary from package and tool configuration. */
-export function productSourceInventory(root: string, inheritedInputs: readonly string[] = []): ProductSourceInventory {
-  return buildProductSourceInventory(root, inheritedInputs, new Map());
+/** The configurations this inventory did not read in full, as absolute paths. */
+export function unreadConfigurations(inventory: ProductSourceInventory): readonly string[] {
+  return inventoryOrigins().get(inventory)?.unread ?? [];
+}
+
+/**
+ * The boundary with every declaration taken at its word, where an unread configuration made `inventory` keep what one
+ * declares as output. Undefined when nothing was unread. For the size a client is quoted on, not for what is scanned.
+ */
+export function inventoryAsDeclared(inventory: ProductSourceInventory): ProductSourceInventory | undefined {
+  return inventoryOrigins().get(inventory)?.asDeclared?.();
+}
+
+/** Build the explicit product boundary from package and tool configuration. A scan copy passes what its original tree did not read in full, relative to that tree. */
+export function productSourceInventory(root: string, inheritedInputs: readonly string[] = [], unreadInOriginal: readonly string[] = []): ProductSourceInventory {
+  return buildProductSourceInventory(root, inheritedInputs, new Map(), root, unreadInOriginal.map((path) => under(root, path)));
 }
 
 // `boundary` is the outermost directory known to be the client's: this root, or the workspace root that declares it as
 // a member. A gap reason names a file above `root` by a `../` chain only inside it (GitLab #2223, 335-S3-3). Every
 // read of a file inside it is held to it (GitLab #2219).
-function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, boundary = root, inheritedUnread: readonly string[] = []): ProductSourceInventory {
+function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, boundary = root, inheritedUnread: readonly string[] = [], asDeclared = false): ProductSourceInventory {
   const reads = targetReads(boundary);
   const pkg = readJson(join(root, "package.json"), reads.text);
-  const configured = configuredOutputDirectories(root, pkg, inheritedInputs, inheritedUnread, plans, reads);
+  const configured = configuredOutputDirectories(root, pkg, inheritedInputs, inheritedUnread, plans, reads, asDeclared);
   const entries: SourceExclusion[] = [
     ...FIXED_BOUNDARIES,
     ...Object.entries(configured.directories).map(([path, { reason }]): SourceExclusion => ({
@@ -1730,7 +1744,11 @@ function buildProductSourceInventory(root: string, inheritedInputs: readonly str
     })),
     ...Object.entries(configured.files).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
-  return inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps, reads), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unread);
+  const inventory = inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps, reads), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unread);
+  if (configured.unread.length > 0) {
+    inventoryOrigins().get(inventory)!.asDeclared = () => buildProductSourceInventory(root, inheritedInputs, plans, boundary, [], true);
+  }
+  return inventory;
 }
 
 /** Rebase the authoritative root inventory for a workspace-scoped scanner invocation. */
@@ -1748,6 +1766,7 @@ function inventoryForScope(
   scope: string,
   rootInventory: ProductSourceInventory,
   plans: TypeScriptOutputPlans,
+  asDeclared = false,
 ): ProductSourceInventory {
   const absoluteRoot = resolve(root);
   const absoluteScope = resolve(scope);
@@ -1761,7 +1780,7 @@ function inventoryForScope(
   // The root's gaps as causes, not as the text already written for the root's own directory.
   const origin = inventoryOrigins().get(rootInventory);
   if (!origin) throw new Error("Source inventory scope needs a root inventory built by this module");
-  const local = buildProductSourceInventory(absoluteScope, rootInventory.compilerInputs, plans, origin.boundary, origin.unread);
+  const local = buildProductSourceInventory(absoluteScope, rootInventory.compilerInputs, plans, origin.boundary, origin.unread, asDeclared);
   const inherited = rootInventory.excludedDirectories.flatMap((entry): SourceExclusion[] => {
     if (entry.match === "any-depth") return [entry];
     if (entry.path === ".") return entry.match === "anchored" ? [entry] : [];
@@ -1787,8 +1806,13 @@ function inventoryForScope(
     return [{ ...gap, path: posix(gapRelativeToScope) }];
   });
   // The member's own gaps and the root's are merged as causes, then written for the member (GitLab !335 335-R2-1, 335-R3-1).
-  return inventoryFrom(entries, uniqueGaps([...inventoryOrigins().get(local)!.gaps, ...rootGaps]), [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])],
-    reportFrame(absoluteScope, origin.boundary), origin.boundary, inventoryOrigins().get(local)!.unread);
+  const built = inventoryOrigins().get(local)!;
+  const inventory = inventoryFrom(entries, uniqueGaps([...built.gaps, ...rootGaps]), [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])],
+    reportFrame(absoluteScope, origin.boundary), origin.boundary, built.unread);
+  if (origin.asDeclared || built.asDeclared) {
+    inventoryOrigins().get(inventory)!.asDeclared = () => inventoryForScope(root, scope, origin.asDeclared?.() ?? rootInventory, plans, true);
+  }
+  return inventory;
 }
 
 /**
@@ -1796,13 +1820,13 @@ function inventoryForScope(
  * Without a `.git` in the scope this reads package.json in every ancestor up to the filesystem
  * root, so a mechanical scan copy uses productSourceInventory instead (GitLab #2115).
  */
-export function productSourceInventoryForTarget(scope: string): ProductSourceInventory {
-  return inventoryForTarget(scope, new Map());
+export function productSourceInventoryForTarget(scope: string, unreadInOriginal: readonly string[] = []): ProductSourceInventory {
+  return inventoryForTarget(scope, new Map(), unreadInOriginal.map((path) => under(resolve(scope), path)));
 }
 
-function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): ProductSourceInventory {
+function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans, inheritedUnread: readonly string[] = []): ProductSourceInventory {
   const absoluteScope = resolve(scope);
-  if (existsSync(join(absoluteScope, ".git"))) return buildProductSourceInventory(absoluteScope, [], plans);
+  if (existsSync(join(absoluteScope, ".git"))) return buildProductSourceInventory(absoluteScope, [], plans, absoluteScope, inheritedUnread);
   let candidate = dirname(absoluteScope);
   for (;;) {
     // The ancestor package.json probes (GitLab #2219): each sits above the scope, outside what the scope bounds, so each
@@ -1819,7 +1843,7 @@ function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): Produc
       const ownsScope = inventory.packages.some((workspace) => workspace.dir !== "."
         && under(candidate, workspace.dir) === absoluteScope);
       if (ownsScope) {
-        const rootInventory = inventoryForTarget(candidate, plans);
+        const rootInventory = inventoryForTarget(candidate, plans, inheritedUnread);
         return inventoryForScope(candidate, absoluteScope, rootInventory, plans);
       }
     }
@@ -1828,5 +1852,5 @@ function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): Produc
     if (parent === candidate) break;
     candidate = parent;
   }
-  return buildProductSourceInventory(absoluteScope, [], plans);
+  return buildProductSourceInventory(absoluteScope, [], plans, absoluteScope, inheritedUnread);
 }
