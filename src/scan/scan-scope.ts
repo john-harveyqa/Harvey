@@ -52,8 +52,8 @@ interface ScanScope {
   // Set when git refused to answer (e.g. dubious ownership): the scope fell back to the working
   // tree, so untracked files may be in it. Callers that emit findings must disclose it (#1663).
   gitRefusal?: string;
-  // GitLab #1829: links the scratch copy does not hold (one that resolves outside the target, or a
-  // directory link that loops). The copy omits them, so nothing downstream can see them: they travel
+  // GitLab #1829, #3892: links the scratch copy does not hold (one that resolves outside the target, loops, or names
+  // something absent, excluded or not copied). The copy omits them, so nothing downstream can see them: they travel
   // with the scope and the configuration phase names them in M1-ALIAS-00.
   unassessedAliases: readonly UnassessedAlias[];
   // GitLab #1800: target-relative paths the process could not read (EACCES/EPERM). The copy skips each one
@@ -74,8 +74,12 @@ export interface WideDirectory {
 export interface UnassessedAlias {
   path: string;
   reason: string;
-  /** A FIFO, socket or device (or a link to one), which M1-ALIAS-00 must not call a link (GitLab #2129, #2180). */
-  readonly kind?: "special-file";
+  /**
+   * `special-file`: a FIFO, socket or device (or a link to one), which M1-ALIAS-00 must not call a link (GitLab #2129,
+   * #2180). `left-out`: a link the copy leaves out for what it names (GitLab #3892), which a reader must not report as
+   * leading out of the target. Absent: a link the source inventory refused.
+   */
+  readonly kind?: "special-file" | "left-out";
 }
 
 // GitLab #3114: which files git tracks under the folder is asked of whatever repository holds it (a target is often a
@@ -370,6 +374,10 @@ export function resolveScanScope(
   // GitLab #2180: a FIFO, socket or device never reaches the copy, so the copy names it here or nothing would.
   const specialFiles: UnassessedAlias[] = [];
   const wideDirectories: WideDirectory[] = [];
+  const leftOutLinks: UnassessedAlias[] = [];
+  // A link excluded by its own name (node_modules, a worktree folder or a log in a plain folder) is outside the scope.
+  const excludedByName = (path: string): boolean => inventory.excludedDirectoryFor(path)?.match === "any-depth"
+    || (tracked === undefined && (WORKTREE_DIR.test(basename(path)) || NON_GIT_EXCLUDE_FILE.test(path)));
   try {
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
@@ -379,20 +387,34 @@ export function resolveScanScope(
     const rule: CopyRule = { tracked: tracked && new Set(tracked), named, include: (path) => !inventory.excludedDirectoryFor(path) && named(path) };
     copyFilteredSourceTree(dir, scratch, rule.include, tracked, onUnreadable,
       (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }),
-      options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined);
+      options.leaveOutWideDirectories ? (path, reason) => wideDirectories.push({ path, reason }) : undefined,
+      undefined, (path, reason) => { if (!excludedByName(path)) leftOutLinks.push({ path, reason, kind: "left-out" }); });
     stageLinkedMemberManifests(dir, scratch, rule, onUnreadable, specialFiles,
       { work: options.linkedMemberWork ?? LINKED_MEMBER_WORK, now: options.linkedMemberNow ?? (() => performance.now()) });
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
   }
+  // GitLab #3669 reads a linked workspace member's manifest and names what it could not; a link into node_modules is
+  // that step's to name or pass over, so it is not also named here as left out (review finding 481-R3-1). A workflow
+  // link stays named: the workflow check must say which file it did not read.
+  const root = realpathSync.native(dir);
+  const intoInstalled = (path: string): boolean => {
+    try {
+      return relative(root, realpathSync.native(join(dir, path))).split(sep).includes("node_modules");
+    } catch {
+      return false;
+    }
+  };
+  const handledByStaging = (path: string): boolean => !`${path}/`.startsWith(".github/")
+    && (existsSync(join(scratch, path)) || specialFiles.some((alias) => alias.path.startsWith(`${path}/`)) || intoInstalled(path));
   // For a repository only a tracked link was ever in scope; an untracked or ignored one the copy would have left out anyway.
   const trackedPaths = tracked === undefined ? undefined : new Set(tracked);
   const unassessedAliases = inventory.unresolvedConfigurations
     // A member of a non-repository workspace inherits its root's gaps, remapped to `../../name`: not a link in this target.
     .filter((gap) => gap.kind === "source-alias" && isPathInTarget(gap.path) && (trackedPaths === undefined || trackedPaths.has(gap.path)))
     .map(({ path, reason }): UnassessedAlias => ({ path, reason }))
-    .concat(specialFiles)
+    .concat(specialFiles, leftOutLinks.filter((alias) => !handledByStaging(alias.path)))
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
   const unread = unreadConfigurations(inventory).map((path) => relative(resolve(dir), path).split(sep).join("/"));

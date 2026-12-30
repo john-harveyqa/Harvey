@@ -177,6 +177,16 @@ describe("filtered source copies", () => {
         rmSync(probe, { recursive: true, force: true });
       }
     })();
+    it("masks a value a loop link's name assigns (GitLab #2800)", () => {
+      const value = "hunter2Zq9Xw7Lm4Tr6";
+      const error = refusal((root) => {
+        folders(root, "src");
+        writeFileSync(join(root, "src", "a.ts"), "a");
+        symlinkSync("../src", join(root, "src", `password=${value}`));
+      });
+      expect(error.loopLinks).toHaveLength(1);
+      expect(error.loopLinks.join()).not.toContain(value);
+    });
     it.runIf(normalizationInsensitiveDisk)("names a link to its own folder spelled in another Unicode normal form as on a loop (a normalization-insensitive disk only)", () => {
       const error = refusal((root) => {
         folders(root, "café");
