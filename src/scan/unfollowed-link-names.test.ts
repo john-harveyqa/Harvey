@@ -29,7 +29,10 @@ function write(shape: TreeShape, git = false): string {
   const base = mkdtempSync(join(tmpdir(), "harvey-link-names-"));
   dirs.push(base);
   const { root } = writeShape(base, { ...shape, files: { "package.json": "{}", "src/a.ts": "export const a = 1;\n", ...shape.files } });
-  if (git) for (const args of [["init", "-q"], ["add", "-A"]]) execFileSync("git", args, { cwd: root });
+  if (git) {
+    execFileSync("git", ["-C", root, "init", "-q"]);
+    execFileSync("git", ["-C", root, "add", "-A"]);
+  }
   return root;
 }
 
