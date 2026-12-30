@@ -122,7 +122,7 @@ import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, 
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { specialFileRow } from "../special-file-row.js";
-import { encodedTargetPath } from "../scan/target-path-identity.js";
+import { printedPath } from "../scan/evidence-label.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { isSpecialFile, isUnreadablePathError, manifestUnder, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
@@ -690,7 +690,7 @@ const mirrorInstalledPackages = (root: string, destination: string): string[] =>
     ...(clientSandbox().kind !== "none" ? { outside: (folder: string) => { outside.push(relative(targetDir, folder).split(sep).join("/")); } } : {}),
   });
   for (const name of outside) linksNotMirrored.add(name);
-  if (outside.length) console.error(`⚠ M8: ${outside.length} node_modules link(s) lead outside what the client-code sandbox opens, or their real path does not resolve, and were not mirrored into the copy: ${outside.map(encodedTargetPath).join(", ")}`);
+  if (outside.length) console.error(`⚠ M8: ${outside.length} node_modules link(s) lead outside what the client-code sandbox opens, or their real path does not resolve, and were not mirrored into the copy: ${outside.map(printedPath).join(", ")}`);
   return unresolved;
 };
 

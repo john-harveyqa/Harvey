@@ -36,7 +36,7 @@ import { findEntriesNamed, isUnreadablePathError, readEntriesSafe, type SafeDirE
 import { linkedWorkspaceMembers, outOfWork, printedSearchGap, type WorkBudget } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
-import { encodedTargetPath } from "./target-path-identity.js";
+import { printedPath } from "./evidence-label.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap, unreadConfigurations } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
@@ -234,7 +234,7 @@ function stageLinkedMemberManifests(
     budget.work -= STEP_WORK;
     if (gap !== inTarget.stopped && folder !== "." && !((holdsTracked?.(folder) ?? true) && inScope(folder))) continue;
     budget.incomplete = true;
-    unread.push(`the folder ${encodedTargetPath(folder)} was not searched (${why})`);
+    unread.push(`the folder ${printedPath(folder)} was not searched (${why})`);
   }
   const declared = new Set<string>();
   // The names the declared paths hold below each folder of theirs.
@@ -244,7 +244,7 @@ function stageLinkedMemberManifests(
   for (const declarer of declarers) {
     if (outOfWork(budget)) break;
     const found = linkedWorkspaceMembers(root, declarer, budget);
-    for (const { file, why } of found.unread ?? []) unread.push(`${encodedTargetPath(posix.join(declarer, file))} was not read (${why})`);
+    for (const { file, why } of found.unread ?? []) unread.push(`${printedPath(posix.join(declarer, file))} was not read (${why})`);
     for (const member of found.linked) {
       const path = posix.join(declarer, member.path);
       declared.add(path);
