@@ -18,7 +18,7 @@ import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
 import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, redactSecretsWithoutQuotedValues, safeNativeDiagnostic } from "./secret-redact.js";
-import { FORMER_REMOVED, heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripNodeSequences, stripTerminalControls, upToControls, withControls } from "./terminal-controls.js";
+import { FORMER_REMOVED, heldRedactor, NODE_REMOVED, nodeLineParts, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripNodeSequences, stripTerminalControls, upToControls, withControls } from "./terminal-controls.js";
 import { childOutputText, clientPathText, joinedExcerpt } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
@@ -1628,7 +1628,8 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
   // failure mark, which is neither a test nor an error and must not be read back as one.
   // No sequence stripNodeSequences removes holds a line end, so a line of `text` is a line of the output.
   const written = output.split("\n").filter((line) => !/^[✗✖×✘]\s*(?:Stryker's initial dry run failed|M8 mutation tier did not run)/.test(stripNodeSequences(line)));
-  const text = written.map((line) => stripNodeSequences(line)).join("\n");
+  const parts = written.map(nodeLineParts);
+  const text = parts.map((line) => line.join("")).join("\n");
   const asWritten = (match: RegExpMatchArray | null, groups: readonly number[] = [0]): string | undefined => match === null ? undefined : groups.flatMap((group) => {
     const [from, to] = match.indices![group] ?? [0, 0];
     if (to === from) return [];
@@ -1643,13 +1644,30 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
     const piece = withControls(written[line]!, NODE_REMOVED, start + blank, start + end);
     return [stripNodeSequences(piece) === plain ? piece : plain];
   }).join(": ");
+  // A line quoted whole ends with the first of its parts by which the pattern finds it: the former reader's line ended there.
+  // It is searched for by halves, as one line can have any number of parts.
+  const quotedLine = (pattern: RegExp): string | undefined => {
+    const match = text.match(pattern);
+    if (match === null) return undefined;
+    const lines = text.slice(0, match.index).split("\n");
+    let at = -lines.at(-1)!.length;
+    const cuts = parts[lines.length - 1]!.map((part) => (at += part.length)).filter((cut) => cut > 0 && cut < match[0].length);
+    let low = 0;
+    for (let high = cuts.length; low < high;) {
+      const middle = (low + high) >> 1;
+      if (pattern.test(match[0].slice(0, cuts[middle]))) high = middle;
+      else low = middle + 1;
+    }
+    match[0] = match[0].slice(0, cuts[low]);
+    return asWritten(match);
+  };
   // Stryker's own list of failed tests, or of tests that errored, first. GitLab #3312: its command runner names every suite
   // "All tests", so there the first test the suite's own output marks as failed (node:test's spec or TAP line) is named.
-  const failing = (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(text) ? asWritten(text.match(/^.*(?:✖|\bnot ok \d+ - ).*$/dm)) : undefined)
+  const failing = (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(text) ? quotedLine(/^.*(?:✖|\bnot ok \d+ - ).*$/dm) : undefined)
     ?? asWritten(text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/d), [1, 2])
     ?? asWritten(text.match(/tests resulted in an error:[ \t]*\n[ \t]*(\S[^\n]*)/d), [1])
-    ?? asWritten(text.match(FAILING_TEST_LINE));
-  const configError = asWritten(text.match(/^(?!.*\bINFO\b).*initial test run.*$/dim));
+    ?? quotedLine(FAILING_TEST_LINE);
+  const configError = quotedLine(/^(?!.*\bINFO\b).*initial test run.*$/dim);
   const kind: DryRunFailureKind = /failed tests in the initial test run/i.test(text) ? "tests-failed" : /initial test run timed out/i.test(text) ? "timed-out" : "errored";
   return { kind, quoted: failing ?? configError ?? "Stryker reported a failed initial test run" };
 }

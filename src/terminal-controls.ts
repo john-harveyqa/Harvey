@@ -74,10 +74,41 @@ export const REMOVED_BY_LINE: Removal = [/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1
 export const NODE_REMOVED: Removal = [NODE_SEQUENCE];
 /** Node's stripVTControlCharacters, the same on every Node version Harvey runs on. */
 export const stripNodeSequences = (text: string): string => text.replace(NODE_SEQUENCE, "");
+/** A line without those sequences, in the parts that one holding a line end of its own separates: the former removal left
+ *  that character in place, and a reader's line ended at it. */
+export function nodeLineParts(line: string): string[] {
+  const parts: string[] = [];
+  let part = "";
+  let from = 0;
+  for (const { 0: sequence, index } of line.matchAll(NODE_SEQUENCE)) {
+    part += line.slice(from, index);
+    from = index + sequence.length;
+    if (!/[\r\u2028\u2029]/.test(sequence)) continue;
+    parts.push(part);
+    part = "";
+  }
+  return [...parts, part + line.slice(from)];
+}
 
-/** NODE_REMOVED as it was before it covered both Node versions: on the text as written, and on what the older function had
+// A hyperlink's opener and address, with what ends them.
+// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
+const LINK_ADDRESS = /(?:\x1b\]|\x9d)8;[^\x07\x1b\x9c\x9d\n]*(?:\x07|\x1b\x5c|\x9c)/g;
+// Where a link's address has a query or a fragment, joining its end to the first linked word makes that word a query value,
+// which is hidden (GitLab #4034): the text reads after a space there. An address that ends by asking for a value, with a
+// space or with a parameter like a credential's that has none, stays joined: the text can be that value.
+const asksForValue = (address: string): boolean => {
+  const last = address.slice(Math.max(address.lastIndexOf("?"), address.lastIndexOf("#"), address.lastIndexOf("&")) + 1);
+  const [, name, value] = /^([^=:]*)[=:]?([\s\S]*)$/.exec(last)!;
+  return /\s$/.test(last) || (value === "" && /pass|pwd|secret|token|key|auth|cred|sig|session|cookie|code|bearer|basic/i.test(name!));
+};
+const endsAddressWithQuery = (text: string): Set<number> => new Set([...text.matchAll(LINK_ADDRESS)].flatMap(({ 0: link, index }) => {
+  const end = link.length - (link.endsWith("\x1b\\") ? 2 : 1);
+  return /[?#]/.test(link.slice(0, end)) && !asksForValue(link.slice(0, end)) ? [index + end] : [];
+}));
+
+/** NODE_REMOVED as it was before it covered both Node versions: on the text as written, and on what each Node function had
  *  left of it, which a site read where the two disagreed. */
-export const FORMER_REMOVED: readonly Removal[] = [[NARROW_SEQUENCE], [OLDER_SEQUENCE, NARROW_SEQUENCE]];
+export const FORMER_REMOVED: readonly Removal[] = [[NARROW_SEQUENCE], [OLDER_SEQUENCE, NARROW_SEQUENCE], [NEWER_SEQUENCE, NARROW_SEQUENCE]];
 
 /** A site's redaction of a text, and the one its other readings are given. */
 export interface TerminalRedactor {
@@ -122,7 +153,7 @@ interface TerminalSite {
 // One reading of a text: its characters, and for each the place it has in the text (-1 for one the reading put in).
 interface Reading { text: string; at: Int32Array }
 const wholeReading = (text: string): Reading => ({ text, at: Int32Array.from({ length: text.length }, (_, i) => i) });
-function without(source: Reading, sequences: RegExp, instead?: (sequence: string) => { text: string; from?: number }): Reading {
+function without(source: Reading, sequences: RegExp, instead?: (sequence: string, index: number) => { text: string; from?: number }): Reading {
   const parts: string[] = [];
   let at = new Int32Array(source.text.length);
   let length = 0;
@@ -135,7 +166,7 @@ function without(source: Reading, sequences: RegExp, instead?: (sequence: string
   };
   for (const match of source.text.matchAll(sequences)) {
     copy(match.index);
-    const put = instead?.(match[0]);
+    const put = instead?.(match[0], match.index);
     if (put) {
       parts.push(put.text);
       // What is put in can be longer than what it stands for.
@@ -464,6 +495,7 @@ function hiddenInReadings(raw: string, own: Reading, read: (text: string) => str
   if (own.text === raw) readings.push(without(whole, CONTROL));
   readings.push(without(without(whole, SEQUENCE, (sequence) => (LETTERS_AFTER.test(sequence) ? { text: sequence.slice(1), from: 1 } : { text: "" })), CONTROL));
   const space = (): { text: string } => ({ text: " " });
+  const linked = endsAddressWithQuery(raw);
   readings.push(
     removedFrom(whole, [NARROW_SEQUENCE, ...REMOVED]),
     removedFrom(without(whole, NODE_SEQUENCE, space), REMOVED),
@@ -475,7 +507,7 @@ function hiddenInReadings(raw: string, own: Reading, read: (text: string) => str
     removedFrom(whole, [NEWER_SEQUENCE, SEQUENCE]),
     // And each sequence left after the removal as a space: a stray escape left beside it still parts the words it did.
     without(removedFrom(whole, [NODE_SEQUENCE]), SEQUENCE, space),
-    removedFrom(whole, [TITLE_MARKS, ...REMOVED]),
+    removedFrom(without(whole, TITLE_MARKS, (_, index) => ({ text: linked.has(index) ? " " : "" })), REMOVED),
     removedFrom(without(whole, TITLE_MARKS, (mark) => ({ text: TITLE_OPENER.test(mark) ? "" : " " })), REMOVED),
   );
 

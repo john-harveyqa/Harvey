@@ -250,6 +250,46 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
     expect(leaking(lines, BODY)).toEqual([]);
   });
 
+  it("marks what only the newer former removal dropped", () => {
+    // An unfinished opener, a stray escape and question mark, a colon colour code and digits glued to the value.
+    const lines = ["\x1b?", "\x1b[?"].flatMap((stray) => ["\x1b[38:5:1m", "\x1b[1:2m", "\x1b[4:3m"].flatMap((colour) => ["1", "12"].map((glued) => `see \x1b]${stray}${colour}${glued}${PLAIN}`)));
+    expect(leaking(lines, PLAIN.slice(4))).toEqual([]);
+    expect(detailOf(lines[0]!)).toMatch(/^see \[REDACTED\]/);
+  });
+
+  it("ends a line found by its mark where a removed title held a line end of its own", () => {
+    const lines = ["\r", "\u2028", "\u2029"].flatMap((end) => ["\x1b]0;", "\x1b]8;;http://x.test/a ", "\x9d0;"].flatMap((opener) => ["\x07", "\x1b\\", "\x9c"]
+      .flatMap((close) => [`✖ adds tax ${opener}a${end}b${close}${PLAIN}`, `✗ ${opener}a${end}b${close}${PLAIN}`, `initial test run ${opener}a${end}b${close}${PLAIN}`])));
+    // The list form names a line marked ✖ by the mark; any other line under "All tests" is Stryker's own, quoted whole.
+    const outputs = lines.flatMap((line) => [`initial test run failed\n${line}\n`,
+      ...(line.startsWith("✖") ? [`One or more tests failed in the initial test run:\n\tAll tests\n${line}\n${FAILED}\n`] : [])]);
+    expect(outputs.filter((output) => detectDryRunFailure(output).detail!.includes(PLAIN)).map((output) => JSON.stringify(output))).toEqual([]);
+    expect(detectDryRunFailure(`✖ adds \x1b]0;a\rb\x07tax\n${FAILED}\n`).detail).toBe("✖ adds");
+    expect(detectDryRunFailure(`✖ adds \x1b]0;a\x07tax\n${FAILED}\n`).detail).toBe("✖ adds tax");
+  });
+
+  it("finds the same line with a removed line end in it as without one, and quotes no more of it than that", () => {
+    const list = (line: string): string => detectDryRunFailure(`initial test run failed\n${line}\n`).detail!;
+    // FAIL glued to the letter before it is no mark, whatever stands between them.
+    expect(list(`h\x1b]0;\u2028\x07FAIL ${PLAIN}`)).toBe("initial test run failed");
+    expect(detectDryRunFailure(`x\x1b]0;\r\x07 ✖ adds tax\x1b]0;\r\x07 and more\n${FAILED}\n`).detail).toBe("x ✖ adds tax");
+  });
+
+  it("quotes the right line after several removed line ends, on its own line and on earlier ones", () => {
+    for (const count of [1, 2, 5, 40]) {
+      const titles = "\x1b]0;\r\x07".repeat(count);
+      for (const before of [titles, `${titles}\n${titles}`, `ab${titles}cd\n`, `${titles}\nsome output\n`]) {
+        expect(detectDryRunFailure(`${before}✖ adds tax\x1b]0;a\rb\x07${PLAIN}\n${FAILED}\n`).detail, JSON.stringify(before)).toBe("✖ adds tax");
+      }
+    }
+  });
+
+  it.each(readers)("keeps every word of a link whose address has a query or a fragment, in %s", (_reader, read) => {
+    const lines = ["http://x.test/a?d=1", "http://x.test/a?file=a.ts&line=3", "http://x.test/a.ts#L3", "http://x.test/a?d=", "http://x.test/a?token=abc"]
+      .flatMap((address) => ["\x07", "\x1b\\"].map((end) => `see \x1b]8;;${address}${end}cart totals\x1b]8;;${end} failed`));
+    expect(lines.filter((line) => !read(line).startsWith("see cart totals failed")).map((line) => JSON.stringify(line))).toEqual([]);
+  });
+
   it("marks what it leaves out of the line it names", () => {
     const { detail } = detectDryRunFailure(`One or more tests failed in the initial test run:\n\tword\x07${VENDOR}\n${FAILED}\n`);
     expect(detail).toContain("[REDACTED]");
@@ -570,7 +610,7 @@ describe("redactTerminalText", () => {
 // Whole tree: a removal of terminal controls that is not inside a call of the shared reader is reviewed here. That counts
 // the excerpt functions of src/terminal-text.ts, which remove them too, so a new one, or one more in a reviewed file, fails.
 describe("terminal controls are removed inside a call of src/terminal-controls.ts's reader (GitLab #3614)", () => {
-  const REMOVES = new Set(["stripTerminalControls", "stripNodeSequences", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
+  const REMOVES = new Set(["stripTerminalControls", "stripNodeSequences", "nodeLineParts", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
   const READS = new Set(["redactTerminalText", "redactTerminalDocument"]);
   // An inline removal: a pattern that names escapes or the control range, in a file that also calls a redaction.
   const INLINE = /\\x1b|\\u001b|\\x00-|\\u0000-|\\p\{Cc\}|fromCharCode\((?:0x1b|27)\)/gi;
