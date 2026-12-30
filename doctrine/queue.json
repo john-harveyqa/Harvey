@@ -6120,5 +6120,21 @@
     "approvedAt": "2026-12-29",
     "appliedAt": "2026-12-29",
     "appliedHash": "27947576a96889e189bb16cbe8e0e763e6d844335853ee7b25d1141067a4f269"
+  },
+  {
+    "id": "DD-0386",
+    "file": "CLAUDE.md",
+    "anchor": "A cloud session works on the `claude/<name>` branch it is assigned and pushes to no other; its PR body carries the issue (`refs GitLab#N`), which is what the acceptance gate reads.",
+    "recommended": "A cloud session works on the `claude/<name>` branch it is assigned. A cloud session that supervises a sweep may also push one `claude/sweep-<issue>-<slug>` branch for each pull request, named in the `CLAIMED` note of its issue, without asking first (operator ruling 2026-12-29, Jenny); it pushes to no other branch. Each PR body carries the issue (`refs GitLab#N`), which is what the acceptance gate reads.",
+    "claim": "A cloud session pushes to no branch but the one it is assigned",
+    "provenance": "MEASURED 2026-12-29: the operator (Jenny) answered 'Yes and update the documentation to always allow it' when asked whether a cloud sweep session may push one claude/sweep-<issue>-<slug> branch per pull request, and approved this exact wording with 'All approved'",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-29",
+    "status": "applied",
+    "approvedWording": "A cloud session works on the `claude/<name>` branch it is assigned. A cloud session that supervises a sweep may also push one `claude/sweep-<issue>-<slug>` branch for each pull request, named in the `CLAIMED` note of its issue, without asking first (operator ruling 2026-12-29, Jenny); it pushes to no other branch. Each PR body carries the issue (`refs GitLab#N`), which is what the acceptance gate reads.",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-29",
+    "appliedAt": "2026-12-29",
+    "appliedHash": "0b840c69e71e2a15c9214540219b5f4050e0a2e646179582843196e83c7a3968"
   }
 ]
