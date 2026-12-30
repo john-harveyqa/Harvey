@@ -261,7 +261,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     };
 
     // Secrets — source, git history, and built bundle (auto-detected .next/static or dist/, #588).
-    const listedCredentials = opts.markRepeatedCredentials && !opts.phaseCache ? new Map<string, string>() : undefined;
+    const listedCredentials = opts.markRepeatedCredentials && !opts.phaseCache ? new Map<string, Set<string>>() : undefined;
     const secrets = await runPhase("secrets-history", allUnits, () => {
       const result = runRegisteredSecretsEngines({ originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, secretVerificationTier, listedCredentials, unitsExamined: allUnits, context });
       return { findings: result.findings, producers: result.records, scope: { unitsExamined: allUnits, description: secretCandidateIdentity

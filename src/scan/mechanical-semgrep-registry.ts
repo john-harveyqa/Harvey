@@ -54,7 +54,7 @@ interface SemgrepInput {
   semgrepRegistry?: ValidatedSemgrepRegistryInput;
   authGuards?: string[];
   /** GitLab#3921: the values the secrets phase listed; a credential match on one is marked as a repeat. */
-  listedCredentials?: ReadonlyMap<string, string>;
+  listedCredentials?: ReadonlyMap<string, ReadonlySet<string>>;
   unitsExamined: number;
 }
 

@@ -25,7 +25,18 @@ const FILES: Record<string, string> = {
   "long.js": `const k = "${LONG}";\n`,
   "key.js": `const pem = \`${PEM}\n\`;\n`,
   "gl.js": `const g = "${C}";\n`,
+  // One private key in three shapes whose bytes are not TruffleHog's spelling of it.
+  "tpl.js": `const pem = \`${PEM}\`;\n`,
+  "indent.yml": `key: |\n  ${PEM.split("\n").join("\n  ")}\n`,
+  "crlf.pem": `${PEM.split("\n").join("\r\n")}\r\n`,
 };
+
+// The file, the line its key starts on, and the key as the file holds it, which is what gitleaks reports.
+const SHAPES: [string, number, string][] = [
+  ["tpl.js", 1, PEM],
+  ["indent.yml", 2, PEM.split("\n").join("\n  ")],
+  ["crlf.pem", 1, PEM.split("\n").join("\r\n")],
+];
 
 const root = mkdtempSync(join(tmpdir(), "harvey-listed-repeat-"));
 const target = join(root, "target");
@@ -40,16 +51,17 @@ beforeAll(() => {
   mkdirSync(bin);
   mkdirSync(target);
   for (const [name, text] of Object.entries(FILES)) writeFileSync(join(target, name), text);
-  const hits = [["pay.js", A], ["line.js", A], ["long.js", LONG]];
+  // TruffleHog rewrites a private key: LF line ends, no indentation, a newline after the last line.
+  const hits = [["pay.js", "Stripe", 1, A], ["line.js", "Stripe", 1, A], ["long.js", "Stripe", 1, LONG], ...SHAPES.map(([file, line]) => [file, "PrivateKey", line, `${PEM}\n`])];
   writeFileSync(join(bin, "trufflehog"), `#!${process.execPath}
 const argv = process.argv.slice(2);
-if (argv.includes("filesystem")) for (const [file, raw] of ${JSON.stringify(hits)}) console.log(JSON.stringify({ DetectorName: "Stripe", Raw: raw, SourceMetadata: { Data: { Filesystem: { file: argv.at(-1) + "/" + file, line: 1 } } } }));
+if (argv.includes("filesystem")) for (const [file, DetectorName, line, Raw] of ${JSON.stringify(hits)}) console.log(JSON.stringify({ DetectorName, Raw, SourceMetadata: { Data: { Filesystem: { file: argv.at(-1) + "/" + file, line } } } }));
 `);
-  const leaks = [["private-key", "key.js", PEM], ["generic-api-key", "gl.js", C], ["generic-api-key", "long.js", LONG]];
+  const leaks = [["private-key", "key.js", 1, PEM], ["generic-api-key", "gl.js", 1, C], ["generic-api-key", "long.js", 1, LONG], ...SHAPES.map(([file, line, secret]) => ["private-key", file, line, secret])];
   writeFileSync(join(bin, "gitleaks"), `#!${process.execPath}
 const argv = process.argv.slice(2);
 const after = (flag) => argv[argv.indexOf(flag) + 1];
-require("node:fs").writeFileSync(after("--report-path"), JSON.stringify(${JSON.stringify(leaks)}.map(([RuleID, file, Secret]) => ({ RuleID, File: after("-s") + "/" + file, StartLine: 1, Secret }))));
+require("node:fs").writeFileSync(after("--report-path"), JSON.stringify(${JSON.stringify(leaks)}.map(([RuleID, file, StartLine, Secret]) => ({ RuleID, File: after("-s") + "/" + file, StartLine, Secret }))));
 `);
   chmodSync(join(bin, "trufflehog"), 0o755);
   chmodSync(join(bin, "gitleaks"), 0o755);
@@ -89,6 +101,11 @@ describe("a Semgrep row for a listed credential (GitLab#3921)", () => {
     expect(marked([make()])).toEqual([true]);
   });
 
+  it.each(SHAPES)("is marked for a private key both scanners list, in %s", (file, line) => {
+    expect(secretRows.filter((row) => row.location.startsWith(`[source] ${join(target, file)}:${line}`)).map((row) => row.id.split("-source-")[0]).sort()).toEqual(["SEC-GL", "SEC-TH-UNTESTED"]);
+    expect(marked([result(file, PEM.split("\n")[0]!)])).toEqual([true]);
+  });
+
   it.each<[string, () => SemgrepResult]>([
     ["a different key on the next line", () => result("pay.js", B)],
     ["a different key on the same line", () => result("line.js", B)],
@@ -126,7 +143,7 @@ describe("a Semgrep row for a listed credential (GitLab#3921)", () => {
 
   it("compares a match once per value length on its line, however many values the line holds", () => {
     const file = join(target, "pay.js");
-    const many: ListedCredentials = new Map(Array.from({ length: 2000 }, (_, i) => [`${file}:1\0v${i}`, key("z")]));
+    const many: ListedCredentials = new Map(Array.from({ length: 2000 }, (_, i) => [`${file}:1\0v${i}`, new Set([key("z")])]));
     const match = listedCredentialMatcher(many);
     const subarray = vi.spyOn(Buffer.prototype, "subarray");
     try {

@@ -343,7 +343,7 @@ export function parseTruffleHogFindings(results: TruffleHogResult[], scope: stri
       const rotationGuide = r.ExtraData?.rotation_guide;
       // GitLab#3875: a verified row is listed too, so a second tool's row for its value was not left out.
       const at = r.SourceMetadata?.Data?.Filesystem;
-      if (at?.file && r.Raw) listed?.set(listedValueKey(at.file, at.line, r.Raw), r.Raw);
+      if (at?.file && r.Raw) addListed(listed, listedValueKey(at.file, at.line, r.Raw), r.Raw);
       return mechanicalFinding({
         id: `SEC-TH-${scope}-${i + 1}`,
         title: `Verified secret: ${r.DetectorName ?? "unknown detector"}`,
@@ -428,8 +428,18 @@ function listedValueKey(file: string, line: number | undefined, value: string): 
   return `${hitKey(file, line)}\0${sameSpelling(value)}`;
 }
 
-/** Each listed value at its file and line: keyed by its one spelling, holding it as the scanner reported it. Never stored or printed. */
-export type ListedCredentials = Map<string, string>;
+/**
+ * Each listed value at its file and line: keyed by its one spelling, holding every spelling the scanners reported, since
+ * only one of them may be the file's own (TruffleHog rewrites a private key's line ends and indentation). Never stored or printed.
+ */
+export type ListedCredentials = Map<string, Set<string>>;
+
+function addListed(listed: ListedCredentials | undefined, key: string, value: string): void {
+  if (listed === undefined) return;
+  const written = listed.get(key);
+  if (written) written.add(value);
+  else listed.set(key, new Set([value]));
+}
 
 /**
  * GitLab#3921: whether a match at bytes [start, end) on `line` of `file` is a listed value again. It is one only where the
@@ -437,14 +447,16 @@ export type ListedCredentials = Map<string, string>;
  * it, so another value on the line, or the same value in another file or on another line, is not. A scanner that matches
  * less than the whole value (a fixed-length pattern on a longer key) still matches.
  */
-export function listedCredentialMatcher(listed: ReadonlyMap<string, string>): (file: string, line: number, start: number, end: number) => boolean {
+export function listedCredentialMatcher(listed: ReadonlyMap<string, ReadonlySet<string>>): (file: string, line: number, start: number, end: number) => boolean {
   // Indexed once, and compared once per distinct length on the line, so many values on one line stay linear.
   const places = new Map<string, { values: Set<string>; lengths: Set<number> }>();
   for (const [key, written] of listed) {
     const place = key.slice(0, key.indexOf("\0"));
     const at = places.get(place) ?? { values: new Set<string>(), lengths: new Set<number>() };
-    at.values.add(written);
-    at.lengths.add(Buffer.byteLength(written));
+    for (const value of written) {
+      at.values.add(value);
+      at.lengths.add(Buffer.byteLength(value));
+    }
     places.set(place, at);
   }
   const sources = new Map<string, Buffer | undefined>();
@@ -501,7 +513,7 @@ export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], sco
             : "";
       const low = docContext || nonShipping || placeholder;
       const at = r.SourceMetadata?.Data?.Filesystem;
-      if (at?.file && r.Raw) listed?.set(listedValueKey(at.file, at.line, r.Raw), r.Raw);
+      if (at?.file && r.Raw) addListed(listed, listedValueKey(at.file, at.line, r.Raw), r.Raw);
       const unconfirmed = anyDetector && !low && !connectToHost.includes(r.DetectorName ?? "") && !(Object.hasOwn(DISTINCTIVE_CREDENTIAL_SHAPES, r.DetectorName ?? "") && DISTINCTIVE_CREDENTIAL_SHAPES[r.DetectorName!]!.test(r.Raw ?? ""));
       return mechanicalFinding({
         id: `SEC-TH-UNTESTED-${scope}-${i + 1}`,
@@ -1804,11 +1816,11 @@ export function scanSecrets(
     // GitLab#3921: a high-precision gitleaks row is listed too. One row per reported result, in this order.
     reportedGitleaksResults(glScan.results).forEach((r, i) => {
       const value = r.Secret || r.Match;
-      if (value && gitleaksRows[i]?.precisionTier === "high") options.listedCredentials?.set(listedValueKey(r.File, r.StartLine, value), value);
+      if (value && gitleaksRows[i]?.precisionTier === "high") addListed(options.listedCredentials, listedValueKey(r.File, r.StartLine, value), value);
     });
   }
   findings.push(...untestedSourceRows);
-  for (const [key, value] of listedSource) options.listedCredentials?.set(key, value);
+  for (const [key, values] of listedSource) for (const value of values) addListed(options.listedCredentials, key, value);
 
   if (bundleDir) {
     // A supplied folder outside the audited tree is named by its label, and a build inside it by its relative path, in every finding and suppression row; the failure rows
