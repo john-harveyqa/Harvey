@@ -34,6 +34,8 @@ export function writeShape(base: string, shape: TreeShape): { root: string; unlo
 const range = (length: number): number[] => Array.from({ length }, (_, index) => index);
 const vite = JSON.stringify({ devDependencies: { vite: "1" } });
 const source = "export const value = 1;\n";
+// Vite's dist, coverage, and the two pnpm store folders; a composer.json beside it adds vendor.
+const fiveOutputs = JSON.stringify({ devDependencies: { vite: "1" }, scripts: { test: "vitest run --coverage" }, packageManager: "pnpm@9" });
 
 /** `links` links to one folder that holds `outputs` packages, each declaring a build output folder. */
 export function flatProduct(links: number, outputs: number): TreeShape {
@@ -68,15 +70,18 @@ const PRODUCT_API = `export async function pay(input: any): Promise<void> {
 `;
 
 /**
- * 458-S1-1: product code reached through a root link into a test folder, beside `padding` links to one folder of 100
- * small composer.json folders.
+ * 458-S1-1: product code reached through a root link into a test folder, beside `padding` links to one folder of 20
+ * packages that each declare five output or dependency folders.
  */
 export function paddedTestLink(padding: number): TreeShape {
   return {
     files: {
       "package.json": "{}",
       "__tests__/real/api.ts": PRODUCT_API,
-      ...Object.fromEntries(range(100).map((index) => [`pad/c${index}/composer.json`, "{}"])),
+      ...Object.fromEntries(range(20).flatMap((index) => [
+        [`pad/c${index}/composer.json`, "{}"],
+        [`pad/c${index}/package.json`, fiveOutputs],
+      ])),
     },
     links: [["app", "__tests__/real"], ...range(padding).map((index) => [`a/l${index}`, "../pad"] as const)],
   };
@@ -153,6 +158,26 @@ export function sharedLibrary(apps: number, files: number): TreeShape {
   };
 }
 
+const tsconfig = (outDir: string, include: readonly string[]): string =>
+  JSON.stringify({ compilerOptions: { types: [], outDir, allowJs: true }, include, exclude: [] });
+
+/** A folder `lib` reached also as `app/lib`, holding `files`: what it declares as output has files on disk. */
+const linkedLibrary = (files: Record<string, string>): TreeShape => ({
+  files: { "package.json": "{}", ...Object.fromEntries(Object.entries(files).map(([path, text]) => [`lib/${path}`, text])) },
+  links: [["app/lib", "../lib"]],
+});
+
+/** The outputs a linked folder can declare, each with something in it. Only names on disk are compared. */
+const linkedOutputs = {
+  compilerInputsInTsOutput: linkedLibrary({ "tsconfig.json": tsconfig("gen", ["gen", "src"]), "gen/api.ts": source, "src/a.ts": source }),
+  builtTsOutput: linkedLibrary({ "tsconfig.json": tsconfig("dist", ["src"]), "dist/a.js": "1;\n", "src/a.ts": source }),
+  compilerInputsInViteOutput: linkedLibrary({ "package.json": vite, "tsconfig.json": JSON.stringify({ compilerOptions: { types: [] }, include: ["dist"] }), "dist/api.ts": source }),
+  viteComposerCoverage: linkedLibrary({
+    "package.json": fiveOutputs, "composer.json": "{}",
+    "dist/out.js": "1;\n", "vendor/dep.ts": source, "coverage/lcov.info": "", ".pnpm-store/pkg/index.ts": source,
+  }),
+};
+
 /**
  * A small tree of folders, configurations and links drawn from `seed`: links to folders and files, out of the root and
  * to nothing. Five folders and six links bound how many names the walk can give them.
@@ -164,24 +189,25 @@ function randomLinkTree(seed: number): TreeShape {
     return Math.floor((state / 2_147_483_647) * limit);
   };
   const folders = ["a", "b", "c", "a/d", "b/e"];
-  const contents: ReadonlyArray<readonly [string, string]> = [
-    ["index.ts", source],
-    ["package.json", vite],
-    ["package.json", JSON.stringify({ scripts: { test: "vitest run --coverage" } })],
-    ["composer.json", "{}"],
-    ["go.mod", "module x\n"],
-    ["tsconfig.json", JSON.stringify({ compilerOptions: { types: [], outDir: "built" }, include: ["*.ts"] })],
-    ["vite.config.ts", "export default { build: { outDir: process.env.OUT } };\n"],
-    ["vendor/dep.ts", source],
-    ["dist/out.js", "1;\n"],
-    [".npmrc", "store-dir=store\n"],
+  // Each pick is a configuration or a file, with what makes its declared output hold something.
+  const contents: ReadonlyArray<Record<string, string>> = [
+    { "index.ts": source },
+    { "package.json": vite, "dist/out.js": "1;\n" },
+    { "package.json": JSON.stringify({ scripts: { test: "vitest run --coverage" } }), "coverage/lcov.info": "" },
+    { "composer.json": "{}", "vendor/dep.ts": source },
+    { "go.mod": "module x\n" },
+    { "tsconfig.json": JSON.stringify({ compilerOptions: { types: [], outDir: "built" }, include: ["*.ts"] }), "built/out.js": "1;\n" },
+    { "tsconfig.json": tsconfig("gen", ["gen", "*.ts"]), "gen/api.ts": source },
+    { "vite.config.ts": "export default { build: { outDir: process.env.OUT } };\n" },
+    { "vendor/dep.ts": source },
+    { "dist/out.js": "1;\n" },
+    { ".npmrc": "store-dir=store\n", "store/pkg.ts": source },
   ];
   const files: Record<string, string> = { "package.json": "{}", "../outside/lib.ts": source };
   for (const folder of folders) {
     files[`${folder}/note.txt`] = "";
     for (let pick = next(4); pick > 0; pick--) {
-      const [name, content] = contents[next(contents.length)]!;
-      files[`${folder}/${name}`] = content;
+      for (const [name, content] of Object.entries(contents[next(contents.length)]!)) files[`${folder}/${name}`] = content;
     }
   }
   const links: Array<[string, string]> = [];
@@ -215,6 +241,7 @@ export function generatedShapes(seeds: number): ReadonlyArray<readonly [string, 
     ["locked folder under links", lockedUnderLinks(3)],
     ["published asset folder", publicAssets],
     ["3 apps linking one library", sharedLibrary(3, 20)],
+    ...Object.entries(linkedOutputs).map(([name, shape]): [string, TreeShape] => [`linked outputs: ${name}`, shape]),
     ...range(seeds).map((seed): [string, TreeShape] => [`random link tree, seed ${seed + 1}`, randomLinkTree(seed + 1)]),
   ];
 }

@@ -1,13 +1,14 @@
 // GitLab #3908: compares what two versions of the source inventory answer for every name a walk gives a tree, so a
 // change to how links are recorded can show it gives the same answer as before, or reads more.
 //
-// The names come from this file's own walk, never from either inventory, so neither side can shorten the question.
+// The names come from this file's own walk, never from either inventory. The walk uses this checkout's src/fs-walk.ts
+// (readEntriesSafe, WalkedFolders), so a change to that file changes the names both sides are asked.
 
 import { matchesGlob, relative, sep } from "node:path";
 import { isUnreadablePathError, readEntriesSafe, WalkedFolders } from "./fs-walk.js";
 import type * as SourceInventory from "./source-inventory.js";
 
-export type InventoryModule = Pick<typeof SourceInventory, "productSourceInventory" | "productSourceInventoryForTarget" | "productSourceInventoryForScope" | "inventoryAsDeclared" | "linkedDirectoryGlobs" | "literalGlob">;
+export type InventoryModule = Pick<typeof SourceInventory, "productSourceInventory" | "productSourceInventoryForTarget" | "productSourceInventoryForScope" | "inventoryAsDeclared" | "linkedDirectoryGlobs" | "productInventoryKnipIgnore" | "literalGlob">;
 
 // The comparison's own bounds, over fixture and generated trees. Past one it gives no answer rather than a partial one.
 const MAX_NAMES = 200_000;
@@ -60,8 +61,10 @@ export function logicalPaths(root: string): LogicalPaths {
 interface PathAnswer {
   /** The reason of every exclusion covering the path, in the order a lookup gives them. */
   reasons: readonly string[];
-  /** Whether a glob handed to jscpd and knip covers it. */
+  /** Whether a glob handed to jscpd covers it. */
   ignored: boolean;
+  /** Whether a glob handed to knip to ignore covers it. */
+  knipIgnored: boolean;
   /** Whether a glob that keeps knip's walk out of a link covers it. */
   unwalked: boolean;
 }
@@ -86,11 +89,13 @@ function globCover(globs: readonly string[], literalGlob: (path: string) => stri
 
 function view(module: InventoryModule, inventory: SourceInventory.ProductSourceInventory, paths: readonly string[]): InventoryView {
   const ignored = globCover(inventory.jscpdIgnoreGlobs, module.literalGlob);
+  const knipIgnored = globCover(module.productInventoryKnipIgnore(inventory), module.literalGlob);
   const unwalked = globCover(module.linkedDirectoryGlobs(inventory), module.literalGlob);
   return {
     answers: new Map(paths.map((path) => [path, {
       reasons: inventory.exclusionsFor(path).map((exclusion) => exclusion.reason),
       ignored: ignored(path),
+      knipIgnored: knipIgnored(path),
       unwalked: unwalked(path),
     }])),
     gaps: inventory.unresolvedConfigurations.map((gap) => `${gap.kind ?? "gap"} ${gap.path}: ${gap.reason}`),
@@ -149,7 +154,7 @@ function compareViews(base: ReadonlyMap<string, InventoryView>, head: ReadonlyMa
       if (!out(was) && out(is)) found.readsLess.push(`[${name}] ${path}: now left out: ${is.reasons.join("; ")}`);
       else if (out(was) && !out(is)) found.readsMore.push(`[${name}] ${path}: no longer left out: ${was.reasons.join("; ")}`);
       else if (was.reasons.join("\n") !== is.reasons.join("\n")) found.reasonChanged.push(`[${name}] ${path}: ${was.reasons.join("; ")} -> ${is.reasons.join("; ")}`);
-      for (const tool of ["ignored", "unwalked"] as const) {
+      for (const tool of ["ignored", "knipIgnored", "unwalked"] as const) {
         if (was[tool] === is[tool]) continue;
         (is[tool] ? found.readsLess : found.readsMore).push(`[${name}] ${path}: ${tool} by the tools' globs ${was[tool]} -> ${is[tool]}`);
       }

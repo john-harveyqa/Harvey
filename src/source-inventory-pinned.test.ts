@@ -71,7 +71,8 @@ describe("static-detect on linked trees (GitLab #3908)", () => {
   });
 
   // The two answers disagree today: the inventory leaves nothing out at the link's name, and the scan copy static-detect
-  // reads does not hold it, with no row saying so (GitLab #3892). Fixing that changes the second expectation only.
+  // reads does not hold it. No row names the link (GitLab #3892). This holds only what is read, so a change that adds
+  // that row and reads the same leaves it passing.
   it("answers for a link into a nested pnpm store as it does today", async () => {
     const { root } = tree(nestedPnpmStore);
 

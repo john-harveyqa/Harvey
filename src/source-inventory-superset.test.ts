@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import * as real from "./source-inventory.js";
-import { flatProduct, linkMesh, writeShape, type TreeShape } from "./source-inventory-shapes.js";
+import { flatProduct, generatedShapes, linkMesh, writeShape, type TreeShape } from "./source-inventory-shapes.js";
 import { compareInventories, logicalPaths, type InventoryModule } from "./source-inventory-superset.js";
 
 const REPO = join(import.meta.dirname, "..");
@@ -96,6 +96,35 @@ describe("the comparison", () => {
 
     expect(found.readsMore).toEqual(["[plain] near/dist/out.js: no longer left out: Vite build output declared by web/package.json"]);
     expect([found.readsLess, found.reasonChanged]).toEqual([[], []]);
+  });
+
+  it("sees what knip's ignore list newly covers", () => {
+    const head = edited("productSourceInventory", (inventory) => {
+      inventory.excludedDirectories = [...inventory.excludedDirectories, { path: "web/index.ts", match: "exact", reason: "new" }];
+    });
+
+    expect(compareInventories(real, head, root()).readsLess).toContain("[plain] web/index.ts: knipIgnored by the tools' globs false -> true");
+  });
+
+  // A change that leaves out what a linked configuration declares, whatever that folder holds. Only names on disk are
+  // asked, so it is seen only where a generated tree has something in the folder.
+  const losesLinkedOutput = (folder: string): InventoryModule => edited("productSourceInventory", (inventory) => {
+    const lookup = inventory.exclusionsFor;
+    inventory.exclusionsFor = (asked) => new RegExp(`(^|/)l\\w*/(.*/)?${folder}/`).test(asked) ? [{ path: folder, match: "any-depth", reason: "new" }] : lookup(asked);
+  });
+  // Six seeds keep the row inside the test budget.
+  const refusedOver = (head: InventoryModule, wanted: (name: string) => boolean): string[] => generatedShapes(6)
+    .filter(([name]) => wanted(name))
+    .flatMap(([name, shape]) => compareInventories(real, head, tree(shape)).readsLess.map((line) => `${name}: ${line}`));
+
+  it("refuses product code under a linked TypeScript output that is newly left out", () => {
+    expect(refusedOver(losesLinkedOutput("gen"), (name) => name.startsWith("linked outputs"))).toContain(
+      "linked outputs: compilerInputsInTsOutput: [plain] app/lib/gen/api.ts: now left out: new",
+    );
+  });
+
+  it("asks about compiler inputs in a linked output in the random trees too", () => {
+    expect(refusedOver(losesLinkedOutput("gen"), (name) => name.startsWith("random"))).not.toEqual([]);
   });
 
   it("refuses another reason for the same answer", () => {
