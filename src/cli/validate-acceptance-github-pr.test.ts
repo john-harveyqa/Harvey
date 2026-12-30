@@ -219,7 +219,7 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     expect(head.code, head.out).toBe(0);
     expect(calls).toContain(`/gh/repos/acme/widgets/git/trees/${HEAD} Bearer gh-test-token`);
     // A title this checkout's copy of an unchanged file holds and the head's copy does not (GitLab #3963).
-    world = at('"passes rated GitLab#N follow-ups" passes');
+    world = at('"passes rated GitLab#N follow-ups, and fails an unrated one and a bare one" passes');
     const stale = await run(ARGS);
     expect(stale.code, stale.out).toBe(1);
     world = at('"the head copy of an unchanged file" passes');
