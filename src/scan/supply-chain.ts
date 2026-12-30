@@ -1684,8 +1684,8 @@ function installScriptForReport(command: string): string {
   let reading: ScriptReading | undefined;
   const row = hideDottedPasswdAfter(() => (reading = readScript(cut ? cutAtWord(command) : command, 0, true)).printed.join(""));
   // The added hiding is applied only to a row made from the whole command as written and printed whole. Otherwise a shorter
-  // row would reach further into the script than the print limit let it, and the reader would be given a text with lines or a
-  // tail withheld, in which it cannot see what stands there.
+  // row would reach further into the script than the print limit let it, and the reader would be given a text that differs
+  // from the script.
   const hidden = reading!.text === command && row.length <= SCRIPT_PRINT_MAX ? withValuesHidden(reading!, row) : row;
   let masked = hidden.length <= SCRIPT_PRINT_MAX ? hidden : row;
   if (!cut && masked.length <= SCRIPT_PRINT_MAX) return masked;
