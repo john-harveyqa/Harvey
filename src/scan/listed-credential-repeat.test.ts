@@ -145,9 +145,9 @@ describe("a Semgrep row for a listed credential (GitLab#3921)", () => {
     expect(buildQuickScanReport(unmarked).reviewTierExcluded).toBe(5);
     const text = render(report);
     expect(text).toContain("(3 lower-confidence signals were found and deliberately left out of your grade");
-    expect(text).toContain("(4 more lower-confidence rows report a credential listed above. One credential is reported once, so it is not counted again.)");
+    expect(text).toContain("(4 more lower-confidence rows report a credential listed above, so they are not counted again.)");
     const one = render(buildQuickScanReport([...secretRows, ...semgrepRows([result("pay.js", B)])].filter((row) => !row.repeatsListedRow || row.location.endsWith("long.js:1"))));
-    expect(one).toContain("(1 more lower-confidence row reports a credential listed above.");
+    expect(one).toContain("(1 more lower-confidence row reports a credential listed above, so it is not counted again.)");
     expect(JSON.stringify([rows, report, text])).not.toMatch(/a{24}|b{24}|c{24}|d{32}|e{32}/);
   });
 

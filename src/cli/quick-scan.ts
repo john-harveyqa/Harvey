@@ -752,14 +752,14 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     lines.push("");
     lines.push(
       `  (${r.reviewTierRepeatsOfCounted} more lower-confidence row${r.reviewTierRepeatsOfCounted === 1 ? " repeats" : "s each repeat"} a credential already counted in the signals above, ` +
-        `so ${r.reviewTierRepeatsOfCounted === 1 ? "it is" : "they are"} not counted again. One credential at one place is one signal.)`,
+        `so ${r.reviewTierRepeatsOfCounted === 1 ? "it is" : "they are"} not counted again.)`,
     );
   }
   if (r.reviewTierRepeats > 0) {
     lines.push("");
     lines.push(
       `  (${r.reviewTierRepeats} more lower-confidence row${r.reviewTierRepeats === 1 ? " reports" : "s report"} a credential ` +
-        "listed above. One credential is reported once, so it is not counted again.)",
+        `listed above, so ${r.reviewTierRepeats === 1 ? "it is" : "they are"} not counted again.)`,
     );
   }
   lines.push("");

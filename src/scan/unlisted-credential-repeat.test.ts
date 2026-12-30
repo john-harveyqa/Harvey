@@ -193,8 +193,8 @@ describe("the free report's count (GitLab#4003)", () => {
     expect([report.reviewTierExcluded, report.reviewTierRepeatsOfCounted, report.reviewTierRepeats, signals.length]).toEqual([4, 4, 2, 10]);
     const text = render(report);
     expect(text).toContain("(4 lower-confidence signals were found and deliberately left out of your grade");
-    expect(text).toContain("(4 more lower-confidence rows each repeat a credential already counted in the signals above, so they are not counted again. One credential at one place is one signal.)");
-    expect(text).toContain("(2 more lower-confidence rows report a credential listed above.");
+    expect(text).toContain("(4 more lower-confidence rows each repeat a credential already counted in the signals above, so they are not counted again.)");
+    expect(text).toContain("(2 more lower-confidence rows report a credential listed above, so they are not counted again.)");
     expect(JSON.stringify([rows, report, text])).not.toMatch(/a{24}|b{24}|c{24}|d{24}/);
     for (const row of rows) expect(contentIdentity(row)).toBe(contentIdentity({ ...row, repeatsCountedRow: undefined, repeatsListedRow: undefined }));
   });
@@ -204,7 +204,7 @@ describe("the free report's count (GitLab#4003)", () => {
     const report = buildQuickScanReport([...found.rows.filter((row) => place(row) === "one.js:1"), ...semgrepRows([result("one.js", A)], found)]);
     expect([report.reviewTierExcluded, report.reviewTierRepeatsOfCounted, report.reviewTierRepeats]).toEqual([1, 1, 0]);
     const text = render(report);
-    expect(text).toContain("(1 more lower-confidence row repeats a credential already counted in the signals above, so it is not counted again. One credential at one place is one signal.)");
+    expect(text).toContain("(1 more lower-confidence row repeats a credential already counted in the signals above, so it is not counted again.)");
     expect(text).not.toContain("listed above");
   });
 
