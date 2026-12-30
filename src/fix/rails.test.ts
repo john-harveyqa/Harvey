@@ -160,7 +160,7 @@ describe("branch rails", () => {
     }
   });
 
-  // The price of keeping a slash, which git itself collects: a branch cannot also be a folder of branches.
+  // The price of keeping a slash, which git itself collects: a ref name is one branch or a folder of branches.
   it("has git refuse the second of two ids in a prefix relation, leaving the first branch as it was", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-prefix-"));
     try {
