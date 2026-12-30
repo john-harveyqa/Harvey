@@ -85,6 +85,7 @@ export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
   row("reachability", "structured", "DependencyReachability with a REACHABILITY_STATUSES status"),
   row("references", "structured", "string[]"),
   row("repeatsListedRow", "open", "boolean"),
+  row("repeatsCountedRow", "open", "boolean"),
   row("reviewFlagColumns", "structured", "string[], required for a reviewFlagOnly asserted finding"),
   row("reviewFlagOnly", "open", "boolean"),
   row("safety", "closed", "integer 1-5"),

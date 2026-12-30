@@ -766,6 +766,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     };
     const special = target.unassessedAliases?.find((alias) => alias.kind === "special-file" && within(alias.path));
     if (special) return { cause: "inside", reason: "inside the audited project, but it is a FIFO, socket or device the scan did not open (listed in M1-ALIAS-00)" };
+    if (target.unassessedAliases?.some((alias) => alias.kind === "left-out" && within(alias.path))) return { cause: "inside", reason: "inside the audited project, but the scan left out the link on that path for what it names (listed in M1-ALIAS-00)" };
     if (target.unassessedAliases?.some((alias) => within(alias.path))) return { cause: "outside", reason: "a link that leads out of the audited folder (listed in M1-ALIAS-00)" };
     if (target.unreadablePaths?.some(within)) return { cause: "inside", reason: "inside the audited project, but the process could not read it (listed in M1-UNREAD-00)" };
     if (target.paths.some((listed) => listed.startsWith(`${resolved}/`))) return { cause: "inside", reason: "inside the audited project, but it is a directory, not a file" };

@@ -18,7 +18,7 @@ import type { CommandTerminalState } from "./producer-execution-receipt.js";
 import { parse, type SourceInput } from "./detectors/common.js";
 import { isTestFile, resolveModule } from "./detectors/test-intent.js";
 import { encodedNames } from "./mutation-sandbox.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedPath } from "./scan/evidence-label.js";
 import { heldCredentials, hideDottedPasswdThrough, redactSecrets } from "./secret-redact.js";
 
 const PARSEABLE = /\.([cm]?[jt]s|[jt]sx)$/;
@@ -603,7 +603,7 @@ export function stubCheckInterruptedModuleRecord(
 export function stubCheckUnresolvedModuleRecord(runs: StubCheckRun[], testCmd: string): { status: "partial"; note: string } | undefined {
   const unresolved = runs.filter((r) => r.verdict === "unresolved");
   if (unresolved.length === 0) return undefined;
-  const named = unresolved.slice(0, 5).map((r) => `\`${r.exportName}\` (${encodedTargetPath(r.file)}:${r.line})`).join("; ");
+  const named = unresolved.slice(0, 5).map((r) => `\`${r.exportName}\` (${printedPath(r.file)}:${r.line})`).join("; ");
   const more = unresolved.length > 5 ? `; +${unresolved.length - 5} more` : "";
   const links = encodedNames([...new Set(unresolved.flatMap((r) => r.unresolvedLinks ?? []))]);
   return {

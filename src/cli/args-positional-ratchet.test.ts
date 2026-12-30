@@ -28,6 +28,7 @@ const POSITIONAL_OPT_IN: Record<string, string> = {
   "dynamic-validate.ts": "takes the target dir or repo URL as its one positional argument",
   "discover-journeys.ts": "documents `discover-journeys <target>` and refuses a second positional",
   "validate-render-fidelity.ts": "takes the findings.json path as its first argument",
+  "heavy-weigh.ts": "takes a command word (`fetch`, `compare`, `write` or `check`) as its first argument",
   "review-threads.ts": "takes a command word (`plan`, `post`, `resolve` or `count`) as its first argument",
   "review-verdicts.ts": "takes a command word (`post`, `post-gate`, `fetch`, `handoff` or `read-handoff`) as its first argument",
   "review-scope.ts": "takes a mode word (`gate` or `history`) as its first argument; the default mode takes none",
@@ -191,7 +192,7 @@ describe("every src/cli consumer of args.ts refuses a stray positional (#1567)",
     expect({ code, refused: refusal(stderr, "stray-positional-path") }).toEqual({ code: 2, refused: true });
   });
 
-  it.concurrent.each(["corpus-baselines.ts", "corpus-m8.ts", "discover-journeys.ts", "dynamic-validate.ts", "review-threads.ts", "review-verdicts.ts", "validate-render-fidelity.ts"])("%s allows its documented positional and refuses a SECOND one", async (file) => {
+  it.concurrent.each(["corpus-baselines.ts", "corpus-m8.ts", "discover-journeys.ts", "dynamic-validate.ts", "heavy-weigh.ts", "review-threads.ts", "review-verdicts.ts", "validate-render-fidelity.ts"])("%s allows its documented positional and refuses a SECOND one", async (file) => {
     const { code, stderr } = await run(file, ["first-positional", "second-positional"]);
     expect({ code, refused: refusal(stderr, "second-positional") }).toEqual({ code: 2, refused: true });
     expect(stderr).not.toContain("first-positional,");
