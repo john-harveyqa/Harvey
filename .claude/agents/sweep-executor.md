@@ -33,6 +33,7 @@ A cloud session is a Linux container, not the shared Mac (MEASURED 2026-12-24 on
 - **A diff on standard input.** Give `review-scope.ts` its diff from a file (`< file.diff`); a pipe can fail with `EAGAIN`.
 - **Probes.** Make your own directory with `mktemp -d` under the session scratchpad and write only inside it; never write through a glob that can match another agent's directory.
 - **Pre-push hook.** The environment setup installs it. If `git config --get core.hooksPath` prints nothing, run `pnpm prepush:install` and report that the setup did not.
+- **Heavy-job wait.** A cloud session shares no machine with the Mac's heavy jobs, so it may set `HARVEY_LOCAL_YIELD=off`; the switch skips only that wait and no check.
 
 ## Verify the defect before you fix it
 
