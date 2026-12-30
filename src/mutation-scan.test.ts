@@ -2153,6 +2153,26 @@ describe("test settings that choose files (#3612)", () => {
     ["a script naming files", vitest("mocha 'checks/*.js'"), []],
     ["a script naming a configuration", vitest("jest --config ./e2e.json"), []],
     ["node's runner given files", vitest("node --import tsx --test checks/*.ts"), []],
+    ["a jest pattern over uncounted names (#3995)", vitest("jest --testMatch '**/*Test.js'"), []],
+    ["a jest regex over uncounted names", vitest("jest --testRegex '.*Spec\\.js$'"), []],
+    ["a jest pattern over a .e2e-spec ending", vitest("jest --testRegex '.*\\.e2e-spec\\.ts$'"), []],
+    ["a jest alternation with one uncounted branch", vitest("jest --testRegex 'checks/.*\\.js$|\\.test\\.js$'"), []],
+    ["a jest folder group with one uncounted folder", vitest("jest --testMatch '**/(checks|test)/*.js'"), []],
+    ["a second jest pattern over other names", vitest("jest --testMatch '**/*.test.js' --testMatch '**/*Test.js'"), []],
+    ["an inline jest regex with an end anchor", vitest("jest --testRegex=Test\\.js$"), []],
+    ["a configuration after a usual pattern", vitest("jest --testMatch '**/*.test.js' --config other.json"), []],
+    ["npx (#3996)", vitest("npx vitest run --config config/unit.mts"), []],
+    ["npx with a pinned version", vitest("cross-env CI=1 npx -y jest@29 --config cfg/unit.js"), []],
+    ["npx with a named package", vitest("npx -p jest jest --config cfg/unit.js"), []],
+    ["pnpm exec", vitest("pnpm exec vitest run --config config/unit.mts"), []],
+    ["pnpm with a bare program", vitest("pnpm vitest run --dir checks"), []],
+    ["yarn", vitest("yarn jest --testMatch '**/checks/*.js'"), []],
+    ["npm exec", vitest("npm exec -- jest --config cfg/unit.js"), []],
+    ["node on the runner's path", vitest("node node_modules/.bin/jest --config cfg/unit.js"), []],
+    ["npm run", { scripts: { test: "npm run unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["yarn on a script", { scripts: { test: "yarn unit", unit: "mocha 'checks/*.js'" } }, []],
+    ["pnpm run with appended arguments", { scripts: { test: "pnpm run unit --config cfg/unit.js", unit: "jest" } }, []],
+    ["a chain of scripts longer than Harvey follows", { scripts: { test: "npm run test" } }, []],
   ] as const)("cannot say a suite is absent beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toContain("not assessed, not absent");
   });
@@ -2182,8 +2202,29 @@ describe("test settings that choose files (#3612)", () => {
     ["a --spec naming the usual folder", vitest("mocha --spec ./test"), []],
     ["a jest pattern over test files", vitest("jest --testMatch \"**/test/**/*.js\""), []],
     ["the project folder itself", vitest("mocha ./"), []],
+    ["jest's own default patterns", vitest("jest --testMatch '**/__tests__/**/*.[jt]s?(x)' '**/?(*.)+(spec|test).[jt]s?(x)'"), []],
+    ["an extglob over both endings", vitest("jest --testMatch '**/*.(test|spec).js'"), []],
+    ["jest's own default regex", vitest("jest --testRegex '(/__tests__/.*|(\\.|/)(test|spec))\\.[jt]sx?$'"), []],
+    ["a regex over a usual ending", vitest("jest --testRegex='\\.test\\.tsx?$'"), []],
+    ["a pattern over a usual folder, output redirected", vitest("jest --testMatch '<rootDir>/test/**/*.js' > out.txt"), []],
+    ["npx with a bare runner", vitest("npx jest"), []],
+    ["pnpm with a bare runner", vitest("pnpm exec vitest run"), []],
+    ["a script run that chooses nothing", { scripts: { test: "npm run unit && yarn lint", unit: "vitest run", lint: "eslint src/" } }, []],
+    ["a script run that does not exist", vitest("npm run missing"), []],
+    ["npm run without its -- before an option", { scripts: { test: "npm run unit --silent", unit: "jest" } }, []],
+    ["a launcher on a program Harvey does not know", vitest("npx tsc -p tsconfig.json"), []],
+    ["a run over other packages' test scripts", { scripts: { test: "pnpm -r test" } }, []],
+    ["an npm run over the workspaces", { scripts: { test: "npm run test --workspaces" } }, []],
+    ["a filtered run of the same script", { scripts: { test: "pnpm --filter web run test" } }, []],
   ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toBeUndefined();
+  });
+
+  it("follows a bounded number of script runs, each reading one script", () => {
+    let reads = 0;
+    const scripts = new Proxy({ test: "npm run a && npm run a", a: "npm run a && npm run a" } as Record<string, string>, { get: (target, key: string) => (reads++, target[key]) });
+    expect(gap({ scripts })).toContain("not assessed, not absent");
+    expect(reads).toBeLessThanOrEqual(20);
   });
 
   it("keeps the placeholder verdict unless the settings choose files", () => {
