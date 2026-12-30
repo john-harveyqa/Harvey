@@ -14,7 +14,7 @@
 // the platform/CLI's own system migrations, not the app's). Callers must treat exposedTo/grants
 // derived here as an explicit assumption, not a verified fact — see dry-run.ts's usage.
 
-import { routineBodies } from "./sql-routines.js";
+import { routineBodies } from "./secret-redact.js";
 
 // Strip line comments while preserving quoted identifiers, string values and line positions.
 function stripLineComments(sql: string): string {
