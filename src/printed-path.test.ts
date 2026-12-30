@@ -306,7 +306,7 @@ describe("a finding's printed location", () => {
     const [row] = knipToFindings({ files: [`src/${name}/a.ts`], issues: [] });
     const report = buildQuickScanReport([{ ...row!, category: "Security", taxonomy: "M1 — fixture", title: "Fixture row", precisionTier: "high" }]);
     expect(report.findings).toHaveLength(1);
-    for (const text of [renderQuickScan({ ...report, dataSent: "none" } as Parameters<typeof renderQuickScan>[0]), JSON.stringify(report)]) {
+    for (const text of [renderQuickScan({ ...report, dataSent: [] }), JSON.stringify(report)]) {
       expect(text).toContain("REDACTED");
       expect(text).not.toContain(secret);
     }
