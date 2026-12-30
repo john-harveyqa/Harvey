@@ -58,8 +58,9 @@ async function listener(): Promise<{ port: number; hits: () => number }> {
 
 /**
  * A package.json postinstall that tries what an install was not admitted for and writes what happened to
- * `INIT_CWD/<report>`, the folder npm was started in. Port 443 here has no listener, so a connection the profile admits
- * there is refused by the kernel (ECONNREFUSED) and one it does not by the sandbox (EPERM).
+ * `INIT_CWD/<report>`, the folder npm was started in. Port 443 is probed on the IPv6 loopback, which the IPv4 proxy
+ * listener below (`0.0.0.0:443`) does not cover (GitLab#2566): nothing listens there, so a connection the profile admits
+ * is refused by the kernel (ECONNREFUSED) and one it does not by the sandbox (EPERM).
  */
 function probeScript(paths: Record<string, string>, writes: Record<string, string>, port: number, report: string): string {
   return `const fs = require("node:fs"); const net = require("node:net"); const path = require("node:path");
@@ -67,7 +68,7 @@ const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? 
 const out = {};
 for (const [name, file] of Object.entries(${JSON.stringify(paths)})) out[name] = attempt(() => fs.readFileSync(file));
 for (const [name, file] of Object.entries(${JSON.stringify(writes)})) out[name] = attempt(() => fs.writeFileSync(file, "x"));
-const connects = [["port 443 here", "127.0.0.1", 443], ["another local port", "127.0.0.1", ${port}], ["another host and port", "192.0.2.1", 9]];
+const connects = [["port 443 here", "::1", 443], ["another local port", "127.0.0.1", ${port}], ["another host and port", "192.0.2.1", 9]];
 function connect() {
   const next = connects.shift();
   if (!next) return fs.writeFileSync(path.join(process.env.INIT_CWD, ${JSON.stringify(report)}), JSON.stringify(out));
