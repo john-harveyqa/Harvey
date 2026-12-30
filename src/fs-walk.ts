@@ -291,18 +291,94 @@ export function readRegularFileText(path: string): string {
   return readRegularFileBytes(path).toString("utf8");
 }
 
+/** For a hash of whatever the tree holds: no settings bound, so a large settings file is hashed, not refused (GitLab #4000). */
+export const readAnySizeRegularFileBytes = (path: string): Buffer => readOpenedRegularFile(path, 0);
+
 /** readRegularFileText's bytes, for a caller that decodes them itself. */
 export function readRegularFileBytes(path: string): Buffer {
   return readOpenedRegularFile(path, 0, settingsBound(path));
 }
 
+const NOT_REGULAR = "not read: it is not a regular file (a FIFO, socket or device)";
+
+/** A FIFO, socket or device, or a link to one (GitLab #4000): an open by name can wait on it for ever, so a walk sets it aside. */
+export function isSpecialFile(path: string): boolean {
+  let info: Stats | undefined;
+  try {
+    info = statSafe(path);
+  } catch (error) {
+    // A link whose target may not be reached: the read's own refusal names it.
+    if (!isUnreadablePathError(error)) throw error;
+  }
+  return info !== undefined && !info.isFile() && !info.isDirectory();
+}
+
+/**
+ * GitLab #4000: Node's resolver reads package.json files itself and waits for ever on a FIFO. The first one that is not a
+ * regular file among those it may read to resolve the package `name` from `fromDir`: the folder's package scope, as far
+ * as the first package.json that is a regular file, and `node_modules/<name>` in every folder up to the root. Node goes
+ * past a nearer entry that gives it no package (a folder of that name, no entry point), so none ends that half early;
+ * refusing a lookup Node would have settled sooner is the safe direction.
+ */
+export function specialManifestOnLookup(fromDir: string, name: string): string | undefined {
+  let scope = false;
+  for (let dir = resolve(fromDir); ; dir = dirname(dir)) {
+    const own = join(dir, "package.json"), installed = join(dir, "node_modules", name, "package.json");
+    if (!scope && isSpecialFile(own)) return own;
+    // Where `installed` is a folder, a request for that subpath makes Node read the package.json inside it.
+    for (const manifest of [installed, join(installed, "package.json")]) if (isSpecialFile(manifest)) return manifest;
+    scope ||= isRegularFile(own);
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+function isRegularFile(path: string): boolean {
+  try {
+    return statSafe(path)?.isFile() === true;
+  } catch (error) {
+    if (!isUnreadablePathError(error)) throw error;
+    return false;
+  }
+}
+
+/**
+ * A manifest the lookup refused, as a row names it: its path under `root`, held against the real path of `root` too
+ * because Node answers with real paths. Outside it, `above` with the path from the package folder on: the folders over
+ * the target are this machine's and are not named.
+ */
+export function manifestUnder(root: string, manifest: string): { path: string; above: boolean } {
+  const under = (from: string, to: string): string | undefined => {
+    const named = relative(from, to).split(sep).join("/");
+    return named === ".." || named.startsWith("../") || isAbsolute(named) ? undefined : named;
+  };
+  const real = (path: string): string => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return path;
+    }
+  };
+  const inside = under(root, manifest) ?? under(real(root), manifest) ?? under(real(root), join(real(dirname(manifest)), basename(manifest)));
+  if (inside !== undefined) return { path: inside, above: false };
+  const parts = manifest.split(sep);
+  const from = parts.lastIndexOf("node_modules");
+  return { path: from < 0 ? basename(manifest) : parts.slice(from).join("/"), above: true };
+}
+
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
 // refused as well (!431 fix round 2: a file a sandboxed child wrote).
 function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: number): Buffer {
-  const descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
+  let descriptor: number;
+  try {
+    descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
+  } catch (error) {
+    // GitLab #4000: a socket is refused at the open itself (ENXIO on Linux, EOPNOTSUPP on macOS), before fstat can say so.
+    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new RefusedTargetFileError(NOT_REGULAR);
+    throw error;
+  }
   try {
     const stat = fstatSync(descriptor);
-    if (!stat.isFile()) throw new RefusedTargetFileError("not read: it is not a regular file (a FIFO, socket or device)");
+    if (!stat.isFile()) throw new RefusedTargetFileError(NOT_REGULAR);
     if (maxBytes === undefined) return readFileSync(descriptor);
     const tooLarge = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`), { limit: maxBytes });
     if (stat.size > maxBytes) throw tooLarge();

@@ -17,6 +17,7 @@ import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { SOURCE_FILE as ANALYSED_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { proportionateGap } from "./common.js";
+import { redactedPath } from "./evidence-label.js";
 import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
 import { countLeftOut, leftOutCountNote } from "./path-identity-coverage.js";
 
@@ -95,14 +96,14 @@ export function checkUnanalysedLanguages(target: string | (AdmittedFiles & LeftO
   if (byLanguage.size === 0) return [];
 
   const ranked = [...byLanguage.entries()].sort((a, b) => b[1].files - a[1].files);
-  const summary = ranked.map(([lang, hit]) => `${lang} (${hit.files} file${hit.files === 1 ? "" : "s"}, e.g. ${hit.example})`).join("; ");
+  const summary = ranked.map(([lang, hit]) => `${lang} (${hit.files} file${hit.files === 1 ? "" : "s"}, e.g. ${redactedPath(hit.example)})`).join("; ");
   // GitLab#3076 (operator ruling 2026-12-18): proportionate, as for Semgrep. The population is the source files this walk
   // recognises: the JavaScript/TypeScript files M1 reads (the loader's own pattern) plus the files in the languages above.
   const unanalysed = ranked.reduce((sum, [, hit]) => sum + hit.files, 0);
   const gap = proportionateGap(unanalysed, analysedCount + unanalysed, "source files M1 recognises (the JavaScript/TypeScript files it reads and the files in the languages above)", (shown) => `${unanalysed} of the ${analysedCount + unanalysed} source files M1 recognises (the JavaScript/TypeScript files it reads and the files in the languages above) are in a language it has no tenant-isolation rules for (${shown}%)`);
   const method = gap.coverageClass === "method-limit";
   const unread = typeof target === "string" ? 0 : countLeftOut(target, { selects: (name) => UNANALYSED_LANGUAGES[extname(name)] !== undefined || ANALYSED_FILE.test(name), skips: (segment) => EXCLUDED_DIR.test(segment) });
-  const named = method ? ` The files: ${ranked.map(([lang, hit]) => `${lang} (${hit.paths.join(", ")})`).join("; ")}.` : "";
+  const named = method ? ` The files: ${ranked.map(([lang, hit]) => `${lang} (${hit.paths.map(redactedPath).join(", ")})`).join("; ")}.` : "";
   return [
     {
       id: "M1-LANG-00",

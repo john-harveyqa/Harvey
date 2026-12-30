@@ -19,8 +19,8 @@ import { dirname, relative, resolve } from "node:path";
 import { recordedFor } from "./audit-pass-artifact.js";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { printedTreeName } from "./client-path-text.js";
+import { printedPath } from "./scan/evidence-label.js";
+import { redactSecrets } from "./secret-redact.js";
 
 // The brief's M6 section only — the file also carries M5/M8 sections that would dilute the pass.
 // Delimited by the "## " headings in briefs/quality-extras.txt.
@@ -185,9 +185,13 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
     : undefined;
 }
 
-// A file name is the audited repository's to choose, so a row prints it redacted, then encoded.
+// A file name is the audited repository's to choose, so a row masks the values the engagement holds, then prints it as every
+// path row does (printedPath). The round trip through bytes replaces half of a surrogate pair, which the encoder throws on.
+export function shownPath(path: string, held: readonly string[]): string {
+  return printedPath(redactSecrets(Buffer.from(path).toString(), held));
+}
 function shownPaths(paths: readonly string[], held: readonly string[]): string {
-  return [...paths].sort().slice(0, 10).map((path) => printedTreeName(path, held)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  return [...paths].sort().slice(0, 10).map((path) => shownPath(path, held)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
 }
 
 // The M6 row for files that are not regular files. A sibling of the unreadable-path row `M6-UNREAD-00` (which says a
@@ -331,20 +335,20 @@ export function renderPacket(packet: SimplifyPacket): string {
   const unreadableFiles = packet.unreadable.filter((path) => !path.endsWith("/"));
   const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
   const unreadableNote = packet.unreadable.length
-    ? `\n**NOT REVIEWED**: the audit could not ${[folders.length ? `list ${plural(folders.length, "folder")}` : undefined, unreadableFiles.length ? `read ${plural(unreadableFiles.length, "file")}` : undefined].filter(Boolean).join(" or ")} under the target (${packet.unreadable.map(encodedTargetPath).join(", ")}), so ${[folders.length ? `the source files beneath ${folders.length === 1 ? "the folder" : "those folders"}` : undefined, unreadableFiles.length ? `${unreadableFiles.length === 1 ? "the file" : "the files"} named` : undefined].filter(Boolean).join(" and ")} ${folders.length || unreadableFiles.length > 1 ? "are" : "is"} left out of this packet and not reviewed by this pass: not assessed, not clean. Grant read access (for example ${[folders.length ? "`chmod u+rx` on a folder" : undefined, unreadableFiles.length ? "`chmod u+r` on a file" : undefined].filter(Boolean).join(", ")}) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n`
+    ? `\n**NOT REVIEWED**: the audit could not ${[folders.length ? `list ${plural(folders.length, "folder")}` : undefined, unreadableFiles.length ? `read ${plural(unreadableFiles.length, "file")}` : undefined].filter(Boolean).join(" or ")} under the target (${packet.unreadable.map(printedPath).join(", ")}), so ${[folders.length ? `the source files beneath ${folders.length === 1 ? "the folder" : "those folders"}` : undefined, unreadableFiles.length ? `${unreadableFiles.length === 1 ? "the file" : "the files"} named` : undefined].filter(Boolean).join(" and ")} ${folders.length || unreadableFiles.length > 1 ? "are" : "is"} left out of this packet and not reviewed by this pass: not assessed, not clean. Grant read access (for example ${[folders.length ? "`chmod u+rx` on a folder" : undefined, unreadableFiles.length ? "`chmod u+r` on a file" : undefined].filter(Boolean).join(", ")}) and rerun to include ${packet.unreadable.length === 1 ? "it" : "them"}.\n`
     : "";
   const notRegularNote = packet.notRegular.length
-    ? `\n**NOT REVIEWED**: ${plural(packet.notRegular.length, "file")} under the target (${packet.notRegular.map(encodedTargetPath).join(", ")}) ${packet.notRegular.length === 1 ? "is" : "are"} not regular (a named pipe, a device, or a link to one), so the audit did not open ${packet.notRegular.length === 1 ? "it" : "them"} and ${packet.notRegular.length === 1 ? "it is" : "they are"} left out of this packet and not reviewed by this pass: not assessed, not clean. No permission was refused; replace ${packet.notRegular.length === 1 ? "it" : "each"} with a regular file and rerun to include ${packet.notRegular.length === 1 ? "it" : "them"}.\n`
+    ? `\n**NOT REVIEWED**: ${plural(packet.notRegular.length, "file")} under the target (${packet.notRegular.map(printedPath).join(", ")}) ${packet.notRegular.length === 1 ? "is" : "are"} not regular (a named pipe, a device, or a link to one), so the audit did not open ${packet.notRegular.length === 1 ? "it" : "them"} and ${packet.notRegular.length === 1 ? "it is" : "they are"} left out of this packet and not reviewed by this pass: not assessed, not clean. No permission was refused; replace ${packet.notRegular.length === 1 ? "it" : "each"} with a regular file and rerun to include ${packet.notRegular.length === 1 ? "it" : "them"}.\n`
     : "";
   const one = packet.outsideTarget.length === 1;
   const outsideNote = packet.outsideTarget.length
-    ? `\n**NOT REVIEWED**: ${plural(packet.outsideTarget.length, "link")} under the target (${packet.outsideTarget.map(encodedTargetPath).join(", ")}) ${one ? "resolves" : "resolve"} outside the scanned target (a name ending in / links to a folder), so the audit did not follow ${one ? "it" : "them"} and what ${one ? "it points" : "they point"} to is left out of this packet and not reviewed by this pass: not assessed, not clean. No permission was refused; bring the linked content inside the repository, or audit it as a target of its own, and rerun.\n`
+    ? `\n**NOT REVIEWED**: ${plural(packet.outsideTarget.length, "link")} under the target (${packet.outsideTarget.map(printedPath).join(", ")}) ${one ? "resolves" : "resolve"} outside the scanned target (a name ending in / links to a folder), so the audit did not follow ${one ? "it" : "them"} and what ${one ? "it points" : "they point"} to is left out of this packet and not reviewed by this pass: not assessed, not clean. No permission was refused; bring the linked content inside the repository, or audit it as a target of its own, and rerun.\n`
     : "";
   const unresolvedNote = packet.unresolved.length
-    ? `\n**NOT REVIEWED**: ${plural(packet.unresolved.length, "link")} under the target (${packet.unresolved.map(encodedTargetPath).join(", ")}) could not be resolved (${packet.unresolved.length === 1 ? "it points" : "they point"} at nothing, or somewhere the audit may not search), so the audit did not read ${packet.unresolved.length === 1 ? "it" : "them"} and ${packet.unresolved.length === 1 ? "it is" : "they are"} left out of this packet and not reviewed by this pass: not assessed, not clean. Where ${packet.unresolved.length === 1 ? "it leads" : "they lead"} is not known; repair ${packet.unresolved.length === 1 ? "it" : "each"} and rerun.\n`
+    ? `\n**NOT REVIEWED**: ${plural(packet.unresolved.length, "link")} under the target (${packet.unresolved.map(printedPath).join(", ")}) could not be resolved (${packet.unresolved.length === 1 ? "it points" : "they point"} at nothing, or somewhere the audit may not search), so the audit did not read ${packet.unresolved.length === 1 ? "it" : "them"} and ${packet.unresolved.length === 1 ? "it is" : "they are"} left out of this packet and not reviewed by this pass: not assessed, not clean. Where ${packet.unresolved.length === 1 ? "it leads" : "they lead"} is not known; repair ${packet.unresolved.length === 1 ? "it" : "each"} and rerun.\n`
     : "";
   const loopNote = packet.loops.length
-    ? `\n${plural(packet.loops.length, "folder link")} under the target (${packet.loops.map(encodedTargetPath).join(", ")}) ${packet.loops.length === 1 ? "leads" : "lead"} back to a folder the audit was already inside, so ${packet.loops.length === 1 ? "it was" : "they were"} not followed again; the files there are in this packet under their own path.\n`
+    ? `\n${plural(packet.loops.length, "folder link")} under the target (${packet.loops.map(printedPath).join(", ")}) ${packet.loops.length === 1 ? "leads" : "lead"} back to a folder the audit was already inside, so ${packet.loops.length === 1 ? "it was" : "they were"} not followed again; the files there are in this packet under their own path.\n`
     : "";
   return `# M6 — simplification / reuse review pass
 

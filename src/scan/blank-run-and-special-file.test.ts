@@ -491,7 +491,7 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
       expect(context.unassessedAliases.map((alias) => alias.path).sort()).toEqual(["linkdir", "package-lock.json", "pipe-link.json", "pipe.json"]);
       const [row] = checkUnassessedAliases(context.unassessedAliases);
       expect(row!.id).toBe("M1-ALIAS-00");
-      expect(row!.title).toBe("4 entries that leave the scanned tree, loop or are not regular files not assessed");
+      expect(row!.title).toBe("4 entries the scan did not follow or open not assessed");
       expect(row!.evidence).toContain("pipe.json (not a regular file (a FIFO, socket or device))");
       expect(row!.evidence).toContain("package-lock.json (symbolic link resolves outside the scanned tree)");
     } finally {
