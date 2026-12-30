@@ -137,6 +137,26 @@ export function distinctPrinted(names: readonly string[], print: (name: string) 
   });
 }
 
+// A line, range or column after a file name. Only after an extension, so digits that are a credential's value stay in the masked part.
+const LINE_SUFFIX = /(?<=\.[A-Za-z][A-Za-z0-9]{0,7})(?::\d+(?:-\d+)?){1,2}$/;
+
+// GitLab #3970: the rows as the report prints them. A stored row keeps the real location, which excerpts, SARIF and fix
+// execution read. The line is set aside first, because an assignment rule takes it with the value. A URL names no file of
+// the client's tree, so it prints as recorded.
+export function printedLocations<T extends { location: string }>(rows: readonly T[]): T[] {
+  const places = rows.map(({ location }) => {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(location) || redactedPath(location) === location) return undefined;
+    const line = LINE_SUFFIX.exec(location)?.[0] ?? "";
+    return { path: location.slice(0, location.length - line.length), line };
+  });
+  const paths = [...new Set(places.flatMap((place) => (place ? [place.path] : [])))];
+  const shown = new Map(distinctPrinted(paths, redactedPath).map((printed, i) => [paths[i]!, printed]));
+  return rows.map((row, i) => {
+    const place = places[i];
+    return place ? { ...row, location: `${shown.get(place.path)!}${place.line}` } : row;
+  });
+}
+
 // GitLab #3845: the shared step for SQL a finding quotes whole, which has no syntax tree here. Only the shared
 // credential patterns are hidden, so the statements and role names a reviewer has to judge print as written.
 export function redactedSqlText(sql: string): string {

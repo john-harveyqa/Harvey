@@ -50,6 +50,7 @@ import { esc } from "../report-template/sections.mjs";
 import { assertsFinding, coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
 import { findingIdAttribute } from "../report-template/navigation.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
+import { printedLocations } from "./scan/evidence-label.js";
 import { assessmentFor, ledgerWithinBudget, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 
 interface FidelityBreach {
@@ -124,7 +125,7 @@ function regionsById(html: string): Map<string, string> {
  * missed the defect that motivated it.
  */
 export function renderFidelityBreaches(doc: FindingsDocument, html: string): FidelityBreach[] {
-  doc = { ...doc, findings: prepareFindings(doc.findings) };
+  doc = { ...doc, findings: printedLocations(prepareFindings(doc.findings)) };
   const breaches: FidelityBreach[] = [];
   const population = populationSummary(doc.findings);
   const actionable = doc.findings.filter((f) => assertsFinding({ ...f, assessment: assessmentFor(f) }) && !f.reviewFlagOnly);

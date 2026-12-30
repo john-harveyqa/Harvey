@@ -30,6 +30,7 @@ import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservation
 const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
+const { printedLocations } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
 const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -604,8 +605,9 @@ function reportBuiltBundle(data, validationContext) {
 /** Compare the actual normal cards with separately held original candidate observations. */
 export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [] } = {}) {
   const errors = [];
-  const prepared = prepareFindings(withholdReportMachinePaths({ findings }, { treeRoots }).document.findings);
-  const associations = reconcileReadinessBuiltBundleFindingsV1(original, prepared, readiness);
+  const recorded = prepareFindings(withholdReportMachinePaths({ findings }, { treeRoots }).document.findings);
+  const associations = reconcileReadinessBuiltBundleFindingsV1(original, recorded, readiness);
+  const prepared = printedLocations(recorded);
   const cardsByOpening = new Map();
   for (const match of html.matchAll(/(<article class="finding"[^>]*>)[\s\S]*?<\/article>/g)) {
     const cards = cardsByOpening.get(match[1]) ?? [];
@@ -647,13 +649,20 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   const bundleHtml = builtBundleSection(builtBundle, data.readiness);
   const readinessHtml = readinessSection(data.readiness);
   const readinessComparisonHtml = readinessDiffSection(data.readinessDiff, data.readiness);
-  const all = prepareFindings(data.findings).map((x) => ({ ...x, _bftb: bftb(x) }));
-  const bundleAssociations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, all, data.readiness);
-  const bundleIds = new Set(bundleAssociations.map((association) => all[association.findingIndex].id));
-  const comparisonErrors = baselineIntegrityErrors(data.baseline, all);
+  const recorded = prepareFindings(data.findings);
+  const bundleAssociations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, recorded, data.readiness);
+  const bundleIds = new Set(bundleAssociations.map((association) => recorded[association.findingIndex].id));
+  const comparisonErrors = baselineIntegrityErrors(data.baseline, recorded);
   if (comparisonErrors.length) throw new Error(`Invalid baseline: ${comparisonErrors.join("; ")}`);
-  const ledgerErrors = conservationIntegrityErrors(data.conservation, all);
+  const ledgerErrors = conservationIntegrityErrors(data.conservation, recorded);
   if (ledgerErrors.length) throw new Error(`Invalid conservation: ${ledgerErrors.join("; ")}`);
+  // GitLab #3970: locations are masked in one pass over every row printed, so two that mask alike print apart.
+  const resolvedRows = data.baseline?.resolved ?? [];
+  const unresolvedRows = data.baseline?.unresolved ?? [];
+  const printed = printedLocations([...recorded, ...resolvedRows, ...unresolvedRows]);
+  const all = printed.slice(0, recorded.length).map((x) => ({ ...x, _bftb: bftb(x) }));
+  const resolved = printed.slice(recorded.length, recorded.length + resolvedRows.length);
+  const unresolved = printed.slice(recorded.length + resolvedRows.length);
   const byId = new Map(all.map((x) => [x.id, x]));
   if (byId.size !== all.length || all.some((x) => typeof x.id !== "string" || !x.id.trim())) {
     throw new Error("Report findings require nonempty unique identities for navigation");
@@ -881,8 +890,8 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
     ${findingItems.map((item) => (item.kind === "group" ? groupCard(item) : findingCard(item.finding))).join("")}
     ${separated}
     ${data.fixHandoff ? fixSection(data.fixHandoff, byId) : ""}
-    ${data.baseline?.comparison && data.baseline?.resolved?.length ? resolvedSection(data.baseline.resolved) : ""}
-    ${data.baseline?.unresolved?.length ? `<h2>Unresolved prior evidence (${data.baseline.unresolved.length})</h2>${data.baseline.unresolved.map((x) => `<div class="na"><b>${esc(x.id)}: ${esc(x.title)}</b> — ${esc(x.baselineReason)} <code>${esc(x.location)}</code></div>`).join("")}` : ""}
+    ${data.baseline?.comparison && resolved.length ? resolvedSection(resolved) : ""}
+    ${unresolved.length ? `<h2>Unresolved prior evidence (${unresolved.length})</h2>${unresolved.map((x) => `<div class="na"><b>${esc(x.id)}: ${esc(x.title)}</b> — ${esc(x.baselineReason)} <code>${esc(x.location)}</code></div>`).join("")}` : ""}
     ${reviewFlagged.length ? reviewFlagSection(reviewFlagged) : ""}
     ${notApplicableSection(na.filter((finding) => !bundleIds.has(finding.id)))}
     ${na.filter((finding) => bundleIds.has(finding.id)).map(findingCard).join("")}
