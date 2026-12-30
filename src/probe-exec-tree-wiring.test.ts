@@ -129,10 +129,17 @@ describe("probeExec tells DescendantTree whether the child is unreaped", () => {
   });
 
   it("the child leaves between the first signal and the escalation: the escalation re-reads liveness and reports the root dead", async () => {
-    // The child exits 100 ms after SIGTERM, well before the 500 ms escalation, while a holder keeps the pipes open.
+    // The child exits after SIGTERM while a holder keeps the pipes open. GitLab#3957: the 500 ms escalation is held until
+    // the child has been reaped, so the child has no window to beat.
     seen.table = (child) => [row(1, 0, "init"), row(child, process.pid, "the child"), row(FAKE_DESCENDANT, child, "d"), row(process.pid, 1, "self")];
     const pidFile = join(root, "pids", "leaves.json");
-    const result = await runToDeadline(childScript(pidFile, 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100)); setTimeout(() => process.exit(99), 20000);', ""), pidFile, () => existsSync(pidFile));
+    const escalation = holdDeadline(500);
+    let result: Awaited<ReturnType<typeof probeExec>>;
+    try {
+      const pending = runToDeadline(childScript(pidFile, 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100)); setTimeout(() => process.exit(99), 20000);', ""), pidFile, () => existsSync(pidFile));
+      await escalation.expire(() => existsSync(`${pidFile}.reaped`));
+      result = await pending;
+    } finally { escalation.restore(); }
     expect(result.receipt?.outcome.state).toBe("timed-out");
     expect(seen.constructed[0]!.rootAlive, "alive at the deadline").toBe(true);
     expect(seen.killRemainingArgs.length).toBeGreaterThan(0);
