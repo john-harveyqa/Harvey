@@ -95,31 +95,31 @@ const BESIDE = {
   "pnpm-workspace.yaml": ["package.json", JSON.stringify({ name: "nested" })],
   "package.json": ["pnpm-workspace.yaml", "minimumReleaseAge: 1440\n"],
 } as const;
-const FORMS: Record<string, { why: string; write: (file: keyof typeof DECLARATIONS) => void }> = {
+const FORMS: Record<string, { said: string; write: (file: keyof typeof DECLARATIONS) => void }> = {
   "the process may not read (mode 000)": {
-    why: "the audit was not permitted to read it",
+    said: "the audit was not permitted to read it",
     write: (file) => {
       put(`nested/${file}`, DECLARATIONS[file]);
       lock(`nested/${file}`);
     },
   },
   "links out of the audited tree": {
-    why: "it resolves outside the scanned target",
+    said: "it resolves outside the scanned target",
     write: (file) => {
       put("outside", DECLARATIONS[file], base);
       link(`nested/${file}`, "../../outside");
     },
   },
   "links to a target that is not there": {
-    why: "it is a link to a target that is not there",
+    said: "it is a link to a target that is not there",
     write: (file) => link(`nested/${file}`, "gone"),
   },
   "links to itself": {
-    why: "it is a link that loops",
+    said: "it is a link that loops",
     write: (file) => link(`nested/${file}`, file),
   },
   "is a folder": {
-    why: "it is not a regular file (a FIFO, socket or device)",
+    said: "it is not a regular file (a FIFO, socket or device)",
     write: (file) => mkdirSync(join(dir, `nested/${file}`), { recursive: true }),
   },
 };
@@ -127,16 +127,16 @@ const FORMS: Record<string, { why: string; write: (file: keyof typeof DECLARATIO
 describe("a nested workspace declaration that was not read (GitLab#3813)", () => {
   const root = process.getuid?.() === 0;
   for (const file of Object.keys(DECLARATIONS) as (keyof typeof DECLARATIONS)[]) {
-    for (const [label, { why, write }] of Object.entries(FORMS)) {
+    for (const [label, { said, write }] of Object.entries(FORMS)) {
       for (const beside of [false, true]) {
         const name = `nested/${file} that ${label}, ${beside ? `beside a readable ${BESIDE[file][0]}` : "alone in its folder"}: the linked member is named on the page`;
         // Root reads a mode-000 file, so the row has nothing to show there.
-        it.skipIf(root && why.includes("permitted"))(`${name}${root ? " (skipped where the process is root)" : ""}`, () => {
+        it.skipIf(root && said.includes("permitted"))(`${name}${root ? " (skipped where the process is root)" : ""}`, () => {
           put("package.json", { name: "outer", private: true });
           linkedMember("nested/");
           if (beside) put(`nested/${BESIDE[file][0]}`, BESIDE[file][1]);
           write(file);
-          expectNamed(`nested/${file} was not read (${why})`);
+          expectNamed(`nested/${file} was not read (${said})`);
         });
       }
     }
