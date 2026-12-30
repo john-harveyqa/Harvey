@@ -11,7 +11,7 @@ const HIDDEN = "[REDACTED]";
 // Each row is written with its hidden parts as <V> and <W>: the text holds the values there and must print the marker.
 // The caller says what it holds, so each row is read as what it is: statements of a PL/pgSQL body stand in a block, a row that
 // opens with a SQL statement is a script, and the others are an expression.
-const inBlock = (sql: string): string => redactedFunctionBody(`begin\n${sql}\n; end`, "plpgsql").slice("begin\n".length, -"\n; end".length);
+const inBlock = (sql: string): string => redactedFunctionBody(`begin\n${sql}\n; end`, "plpgsql", ["p_raw_value"]).slice("begin\n".length, -"\n; end".length);
 const quoted = (sql: string): string => {
   if (/^begin\b/i.test(sql)) return redactedFunctionBody(sql, "plpgsql");
   if (/^(?:if|for|case|perform|raise|execute|v_\w+)\b[^]*(?:;|:=|perform|raise|execute)/i.test(sql)) return inBlock(sql);
@@ -438,19 +438,71 @@ end main;`;
 
   it.each([
     "update t set token = invite_code",
-    "if tg_op = 'INSERT' then update only public.t as x set token = invite_code; end if;",
+    "if tg_op = 'INSERT' then update only public.t as x set token = new.invite_code; end if;",
     "with x as (update \"T\" set token = invite_code returning id) select 1",
-    "for r in update t set token = invite_code returning id loop null; end loop",
+    "for r in update t set token = new.invite_code returning id loop null; end loop",
     "merge into t using s on t.id = s.id when matched then update set token = invite_code",
     `update t set a = 1${", b = 2".repeat(300)}, token = invite_code`,
     "set local app.mode = x; select token = invite_code from t",
     "create temp table x as select 1 from t where token = invite_code",
     "create policy p on t for update using (token = invite_code)",
     "do language plpgsql $a$ begin if token = invite_code then null; end if; end $a$; select 1",
-    "create function f() returns void as $a$ begin v_token := invite_code; end $a$ set search_path = '' language 'plpgsql'",
+    "create function f() returns void as $a$ begin v_token := new.invite_code; end $a$ set search_path = '' language 'plpgsql'",
     "CREATE OR REPLACE FUNCTION f() RETURNS void LANGUAGE sql AS $a$ UPDATE t SET token = invite_code $a$",
   ])("prints a name where the statement is known: %s", (sql) => {
     expect(quoted(sql)).toBe(sql);
+  });
+
+  // Review 492-S3-1: Postgres stores a PL/pgSQL body without looking up the word an assignment names, so a value typed with
+  // double quotes or with none can stand there. It prints only where the body or the function declares that name.
+  const ASSIGNMENTS = [
+    "v_token := <X>;", "token = <X>;", "v.token := <X>;", "v.token = <X>;", "tokens[1].token = <X>;", "if a then token = <X>; end if;",
+    "case a when 1 then token = <X>; else null; end case;", "update t set token = <X>;", "update t set a = 1, token = <X> where id = 1;",
+    "update t set a = case when b then 1 end, token = <X>;", "insert into t (a) values (1) on conflict (a) do update set token = <X>;",
+    "with x as (update t set token = <X> returning a) select 1 into b from x;", "for r in update t set token = <X> returning a loop null; end loop;",
+    "perform f(p_token := <X>);", "perform f(p_token =><X>);", "v_flag := f(p_token =><X>);", "raise exception 'a' using token = <X>;",
+  ];
+  const assignment = (row: string, word: string): string => `declare v_code text; begin ${row.replace("<X>", word)} end`;
+  it.each(ASSIGNMENTS)("hides a word no name is declared for, and prints a declared one: %s", (row) => {
+    for (const word of ["winter_fell", "\"winter_fell\"", "\"winter fell again\""]) {
+      const shown = redactedFunctionBody(assignment(row, word), "plpgsql", ["p_invite"]);
+      expect(shown).not.toMatch(/winter.fell/);
+      expect(shown).toContain(HIDDEN);
+    }
+    expect(redactedFunctionBody(assignment(row, "p_invite"), "plpgsql", ["p_invite"])).toBe(assignment(row, "p_invite"));
+  });
+  it.each(["(winter_fell)", "winter_fell::text", "winter_fell||p_invite", "p_invite||winter_fell", "crypt(winter_fell, p_invite)", "crypt(p_invite,winter_fell)", "winter_fell[1]"])("hides an assigned expression that holds such a word: %s", (operand) => {
+    expect(redactedFunctionBody(assignment("v_token := <X>;", operand), "plpgsql", ["p_invite"])).not.toContain("winter_fell");
+  });
+
+  it.each([
+    ["a declared variable", "declare v_invite text; begin token = v_invite; end"],
+    ["a declared variable, in capitals", "declare v_invite text; begin token = V_INVITE; end"],
+    ["a declared variable in double quotes", "declare \"My invite\" text; begin token := \"My invite\"; end"],
+    ["a variable of an inner block", "begin declare v_invite text; begin token = v_invite; end; end"],
+    ["a parameter", "begin update t set token = p_invite; end"],
+    ["a loop's variable", "begin for r_invite in 1..9 loop token = r_invite; end loop; end"],
+    ["a qualified name", "begin token := new.invite_code; end"],
+    ["a qualified name in double quotes", "begin token := r.\"Invite code\"; end"],
+    ["a call", "begin token := md5(p_invite); end"],
+    ["a call of a function in a schema", "begin token := public.make_invite (); end"],
+    ["a positional parameter", "begin token := $1::text; end"],
+    ["a comparison that is assigned", "declare v_ok boolean := token = invite_code; begin v_ok := token = invite_code; update t set ok = (token = invite_code); end"],
+    ["a comparison behind an UPDATE's list", "begin update t set a = b from u, v join w on v.a = w.a and token = invite_code where token = invite_code; end"],
+  ])("prints %s assigned in a PL/pgSQL body", (_name, body) => {
+    expect(redactedFunctionBody(body, "plpgsql", ["p_invite"])).toBe(body);
+  });
+
+  it("judges each assignment of one body by itself, in either order, and each body by its own names", () => {
+    for (const order of [ASSIGNMENTS, [...ASSIGNMENTS].reverse()]) {
+      const body = (word: string): string => `declare v_invite text; begin ${order.map((row, i) => row.replace("<X>", i % 2 ? word : "v_invite")).join(" ")} end`;
+      expect(redactedFunctionBody(body("winter_fell"), "plpgsql")).not.toContain("winter_fell");
+      expect(redactedFunctionBody(body("new.invite_code"), "plpgsql")).toBe(body("new.invite_code"));
+    }
+    const first = "do $$ declare winter_fell text; begin token = winter_fell; end $$";
+    const second = "do $$ begin token = winter_fell; end $$";
+    expect(redactedSqlText(`${first}; ${second}`, "statements").match(/token = winter_fell/g)).toHaveLength(1);
+    expect(redactedSqlText(`${second}; ${first}`, "statements").match(/token = winter_fell/g)).toHaveLength(1);
   });
 
   // A body is read as code only when its language is known to be SQL; where the clause stands, or what stands in it, is no matter.

@@ -1120,7 +1120,7 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     const file = join(ROOT, "src", "definer-review.ts");
     const text = ts.sys.readFile(file);
     if (text === undefined) throw new Error(`${file} was not read`);
-    const converted = "redactedFunctionBody(fn.body.trim(), fn.language)";
+    const converted = "redactedFunctionBody(fn.body.trim(), fn.language, fn.argNames)";
     expect(text.split(converted), "the evidence quotes the body through the shared step, once").toHaveLength(2);
     const caller = join(PLANT_DIRECTORY, "definer-body-caller.ts");
     const planted = `import { readFileSync } from "node:fs";\nimport { definerReviewFindings } from "../../definer-review.js";\nexport const found = definerReviewFindings([{ schema: "public", name: "f", argNames: [], exposedTo: [], body: readFileSync("m.sql", "utf8") }]);\n`;

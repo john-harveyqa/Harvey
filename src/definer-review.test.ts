@@ -117,6 +117,20 @@ describe("a definer body is read as SQL only when its language is SQL (GitLab #3
     }
   });
 
+  // Review 492-S3-1: Postgres stores an assignment of a word that names nothing, so a value can stand there.
+  it("hides an assigned word that names nothing, and prints a parameter, a variable and a qualified name", () => {
+    const body = (word: string): string => `declare v_code_1 text; begin v_token := ${word}; update t set token = ${word} where id = 1; end`;
+    const migrated = (word: string): string => definerReviewFindings([{ ...parseDefinerFunctions(`create function public.f(p_code_1 text) returns void security definer as $b$${body(word)}$b$ language plpgsql;`)[0]!, exposedTo: ["anon"] }])[0]!.evidence;
+    const deployed = (word: string): string => definerReviewFindings([{ schema: "public", name: "f", argNames: ["p_code_1"], exposedTo: ["anon"], body: body(word), language: "plpgsql" }])[0]!.evidence;
+    for (const evidence of [migrated, deployed]) {
+      for (const word of ["winter_fell", "\"winter_fell\"", "\"winter fell again\""]) {
+        expect(evidence(word)).not.toMatch(/winter.fell/);
+        expect(evidence(word).match(/\[REDACTED\]/g)).toHaveLength(2);
+      }
+      for (const word of ["p_code_1", "v_code_1", "new.invite_code"]) expect(evidence(word)).toContain(body(word));
+    }
+  });
+
   it("does not guess a language", () => {
     expect(definerReviewFindings([{ ...promoteToAdmin, body: "update t set a = 1 where token = invite_code" }])[0]!.evidence).not.toContain("invite_code");
   });

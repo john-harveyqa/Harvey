@@ -51,6 +51,7 @@ describe("a 100 kB text of each growth shape is read within a coarse CPU-time ce
   // under 1,000 (review 492-R2-2, MEASURED 2026-12-30 on the same machine).
   it.each<[string, () => string]>([
     ["comparisons", () => `select 1 where ${"(token = invite_code) and ".repeat(31_000)}true`],
+    ["assignments of a DO block", () => `do $$ begin ${"token := winter_fell; ".repeat(36_000)}end $$`],
     ...GROWTH_SHAPES.filter(([name]) => name.endsWith("each with a mark of its own")).map(([name, make]): [string, () => string] => [name, () => make(800_000)]),
   ])("reads 800 kB as SQL within a ceiling: %s", (_name, make) => {
     const text = make();

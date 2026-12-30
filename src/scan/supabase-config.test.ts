@@ -581,6 +581,14 @@ describe("checkCronJobs", () => {
     expect(findings[0]!.evidence).not.toContain("madeupvalue");
   });
 
+  // Review 492-S3-1: a word assigned in a DO block need not name anything.
+  it.each(["winter_fell", "\"winter_fell\"", "\"winter fell again\""])("hides a word assigned in a scheduled DO block: %s", (word) => {
+    const command = (assigned: string): string => `do $$ declare v_code_1 text; begin perform rollup_daily_stats(); password := ${assigned}; password = ${assigned}; update t set token = ${assigned}; end $$`;
+    const evidence = (assigned: string): string => checkCronJobs([{ ...baseJob, command: command(assigned) }], ["rollup_daily_stats"])[0]!.evidence;
+    expect(evidence(word)).not.toMatch(/winter.fell/);
+    for (const name of ["v_code_1", "new.invite_code"]) expect(evidence(name)).toContain(command(name));
+  });
+
   it("prints a scheduled statement's comparison with a column (GitLab #3893)", () => {
     const command = "delete from invites where token = used_token; select rollup_daily_stats();";
     expect(checkCronJobs([{ ...baseJob, command }], ["rollup_daily_stats"])[0]!.evidence).toContain(command);

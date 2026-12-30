@@ -1103,9 +1103,10 @@ const UNPLACED_WITHHELD = "[REDACTED: text withheld because its credential-beari
 //
 // GitLab #3849: `sql` is for a caller that knows the text is SQL. Only then do isSqlReference and beforeClosers show what
 // main's rules hid; any other text (a log line, a properties file) has no column to show, so there they show nothing.
-export function redactSecrets(text: string, configuredSecrets: readonly string[] = [], options: { sql?: SqlKind } = {}): string {
+export function redactSecrets(text: string, configuredSecrets: readonly string[] = [], options: { sql?: SqlKind; parameters?: readonly string[] } = {}): string {
   const was = sqlText.read;
   sqlText.read = options.sql;
+  sqlText.parameters = options.parameters ?? [];
   try {
     return redactReadings(text, configuredSecrets);
   } finally {
@@ -1116,8 +1117,8 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
 // `written` is the text as written, and the rest is what isSqlOperand has read of it.
 // `last` is the reading of the text asked about last. A pass asks about one text many times, and that text can equal `written`
 // without being the same string, where each comparison, and each lookup in `parts`, reads it whole.
-const sqlText: { read: SqlKind | undefined; written?: string; parts: Map<string, SqlReading>; last?: SqlReading; judged: Map<number, boolean>; operands?: Set<string> } =
-  { read: undefined, parts: new Map(), judged: new Map() };
+const sqlText: { read: SqlKind | undefined; parameters: readonly string[]; written?: string; parts: Map<string, SqlReading>; last?: SqlReading; judged: Map<number, boolean>; operands?: Set<string> } =
+  { read: undefined, parameters: [], parts: new Map(), judged: new Map() };
 function startSqlText(written: string | undefined): void {
   sqlText.written = written;
   sqlText.parts.clear();
@@ -3162,6 +3163,9 @@ const withWideHidden = (rendered: string, text: string): string => withExtraHidd
 //     options of ALTER, CREATE, COPY and the like take a bare word as a value. A SET is a list of assignments only where an
 //     UPDATE opens that clause;
 //   - only where the words can follow each other in an expression: `host=db user=app` stands in no SQL.
+// A word assigned in a PL/pgSQL body (`:=`, an `=` that opens a statement, an UPDATE's list, a named argument) needs more:
+// Postgres stores such a body without looking the word up, so a value typed with double quotes or with none can stand there.
+// It is shown only where its name is known: a variable or a parameter of the body, a loop's variable, a qualified name.
 // The operator and the whole operand must stand there. A name that looks generated stays hidden, and so does an operand
 // longer than SQL_LOOK.
 const SQL_LOOK = 256;
@@ -3214,11 +3218,12 @@ const SQL_AFTER_EMPTY = /^\s*(?:$|[),;|:\]=<>!+/*-]|(?:then|else|end|and|or|as|i
 interface SqlPart { from: number; to: number; name: boolean }
 // One expression as far as it is read. `compared`: it holds a comparison. `loose`: two operands stand in it with nothing between
 // (an alias, a type), or it names a table. Neither stands beside the other in SQL. `query`: a SELECT stands at its depth.
-interface SqlRun { compared: boolean; loose: boolean; table: boolean; query: boolean; square: boolean }
+// `sets`: it is an item of an UPDATE's list, whose first `=` assigns; false behind that sign.
+interface SqlRun { sets?: boolean; compared: boolean; loose: boolean; table: boolean; query: boolean; square: boolean }
 interface SqlStatement { from: number; head: string[]; names: boolean; reads: boolean; cases: number; unread?: boolean; set?: number; update?: { direct: boolean; until: string }; runs: SqlRun[] }
 // `parts`: what is not the statement itself, in order (`name` is a double-quoted name). `options`: where an unquoted word can
-// be a value, in order.
-interface SqlRead { parts: SqlPart[]; options: { from: number; to: number }[] }
+// be a value, in order. `assigned`: the operators that assign in a PL/pgSQL body, in order, with the names that body declares.
+interface SqlRead { parts: SqlPart[]; options: { from: number; to: number }[]; assigned: { from: number; to: number; names: Set<string> }[] }
 interface SqlReading { text: string; written: boolean; read: SqlRead | undefined }
 
 const sqlRun = (loose = false, table = false): SqlRun => ({ compared: false, loose, table, query: false, square: false });
@@ -3357,6 +3362,9 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
   const routines = held === "statements" || held === "sql" ? routineBodies(text) : undefined;
   const parts: SqlPart[] = [];
   const options: { from: number; to: number }[] = [];
+  const assigned: SqlRead["assigned"] = [];
+  // Postgres folds a name that is not quoted to lower case; the migration parser gives a quoted one with its quotes.
+  let names = new Set(sqlText.parameters.map((name) => name.startsWith('"') ? name.slice(1, -1) : name.toLowerCase()));
   const bodies: { mark: string; outer: SqlStatement }[] = [];
   let kind = held;
   let statement = sqlStatement(0);
@@ -3391,6 +3399,7 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
     run = sqlRun(loose, table);
     run.query = statement.runs.at(-1)!.query;
     run.square = statement.runs.at(-1)!.square;
+    run.sets = statement.runs.at(-1)!.sets;
     statement.runs[statement.runs.length - 1] = run;
     operand = false;
   };
@@ -3420,6 +3429,9 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
     run.compared = true;
     operand = false;
   };
+  // `v_token = other_token`, `v_row.token = ...`, `v_tokens[1] = ...`, an option of RAISE, or an item of an UPDATE's list.
+  const assigns = (token: string): boolean =>
+    token === "=>" || run.sets === true || statement.runs.length === 1 && !run.compared && (/^(?:=|\.|\[)$/.test(statement.head[1] ?? "") || statement.head[0] === "raise");
   // One token of the statement itself. A literal is `'`, a quoted name `"`.
   const step = (token: string, at: number): void => {
     const { update } = statement;
@@ -3451,6 +3463,9 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
       close(at);
       open(at);
     }
+    if (kind === "plpgsql" && top && (word || token === '"') && (declares ? statement.head.length === 0 : statement.head.length === 1 && /^for(?:each)?$/.test(statement.head[0]!))) {
+      names.add(word ? token : text.slice(at + 1, next('"', at + 1)));
+    }
     if (statement.head.length < 4 && statement.head[0] !== ":=") {
       statement.head.push(token);
       statement.names = named();
@@ -3461,8 +3476,8 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
     }
     if (word) {
       if (token === "set" && kind !== "clause") {
-        const assigns = update !== undefined && (SQL_UPDATE_SET.test(update.until.slice(0, -1)) || update.direct && update.until === "n");
-        if (!assigns) statement.set ??= at;
+        const list = update !== undefined && (SQL_UPDATE_SET.test(update.until.slice(0, -1)) || update.direct && update.until === "n");
+        if (!list) statement.set ??= at;
         statement.update = undefined;
       } else if (token === "update" && SQL_BEFORE_UPDATE.test(before)) statement.update = { direct: before === "do" || before === "then", until: "" };
       if (token === "end" && kind !== "clause" && statement.cases === 0) {
@@ -3478,6 +3493,7 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
         if (changes && operand && statement.head[0] !== "with") unread();
         statement.reads ||= token === "from" || changes;
         expression(token === "as", token !== "as");
+        if (token === "from") run.sets = undefined;
       }
       else if (SQL_STARTS_EXPRESSION.test(token)) {
         if (token === "case" && before !== "end" && (statement.head.length > 1 || kind !== "plpgsql")) statement.cases++;
@@ -3485,6 +3501,8 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
         if (SQL_OPENS_QUERY.test(token) && !SQL_JOINS_QUERIES.test(before) && (run.query || operand && !/^(?:insert|with|\()$/.test(statement.head[0] ?? ""))) unread();
         statement.reads ||= token === "using";
         expression();
+        if (token === "set") run.sets = kind === "plpgsql";
+        else if (/^(?:where|returning|select)$/.test(token)) run.sets = undefined;
         run.query ||= token === "select" || token === "perform" || token === "delete";
       } else if (SQL_IN_EXPRESSION.test(token)) operand = false;
       else place();
@@ -3502,9 +3520,15 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
       if (!top) statement.runs.pop();
       run = statement.runs.at(-1)!;
       operand = true;
-    } else if (token === ",") expression(false, run.table);
-    else if (token === "=" || token === "=-" || token === "=+" || token === "=>") compare();
-    else if (token === ":=") {
+    } else if (token === ",") {
+      expression(false, run.table);
+      if (run.sets !== undefined) run.sets = true;
+    } else if (token === "=" || token === "=-" || token === "=+" || token === "=>") {
+      if (kind === "plpgsql" && assigns(token)) assigned.push({ from: at, to: at + token.length, names });
+      if (run.sets !== undefined) run.sets = false;
+      compare();
+    } else if (token === ":=") {
+      if (kind === "plpgsql") assigned.push({ from: at, to: at + token.length, names });
       // A named argument, or the assignment that opened this statement.
       if (!top) compare();
       else if (statement.head[0] !== ":=" || statement.from !== at) unread();
@@ -3597,6 +3621,7 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
         before = "";
         declares = false;
         kind = language;
+        names = new Set();
         if (language === "plpgsql") {
           opening = true;
           openBlock(to);
@@ -3624,7 +3649,7 @@ function readSql(text: string, held: SqlKind): SqlRead | undefined {
   }
   if (bodies.length > 0) return undefined;
   close(text.length);
-  return lost ? undefined : { parts, options };
+  return lost ? undefined : { parts, options, assigned };
 }
 function sqlReading(text: string): SqlReading {
   if (sqlText.last?.text !== text) {
@@ -3674,6 +3699,18 @@ function writtenOperands(): Set<string> {
   }
   return sqlText.operands;
 }
+// Whether every name in an operand is one of the names given, a call, a type behind `::`, or qualified (`new.token`). Without
+// names it is no assignment, and any name will do.
+function namesKnown(text: string, from: number, to: number, names: Set<string> | undefined): boolean {
+  if (names === undefined) return true;
+  for (const { 0: word, index } of text.slice(from, to).matchAll(/"[^"]*"|[\p{L}_][\p{L}\p{N}_$]*/gu)) {
+    const at = from + index;
+    if (names.has(word.startsWith('"') ? word.slice(1, -1) : word.toLowerCase())) continue;
+    if (/(?:^|[^.])\.$|::$/.test(text.slice(Math.max(0, at - 2), at))) continue;
+    if (!/^(?:\.["\p{L}_]|\s{0,64}\()/u.test(text.slice(at + word.length, at + word.length + 66))) return false;
+  }
+  return true;
+}
 function isWrittenOperand(text: string, start: number, end: number): boolean {
   if (end - start > SQL_LOOK) return false;
   const before = text.slice(Math.max(0, start - SQL_LOOK), start);
@@ -3682,14 +3719,16 @@ function isWrittenOperand(text: string, start: number, end: number): boolean {
   const operator = start - before.length + before.lastIndexOf("=");
   const { read } = sqlReading(text);
   if (read === undefined || !inStatement(text, operator, operator + 1) || (reaching(read.options, operator)?.from ?? end) < end) return false;
+  const assignment = reaching(read.assigned, operator);
+  const names = assignment !== undefined && assignment.from <= operator ? assignment.names : undefined;
   if (assigned[1] === '"') {
     const part = reaching(read.parts, start);
-    if (part === undefined || !part.name || part.from !== start - 1 || end > part.to) return false;
+    if (part === undefined || !part.name || part.from !== start - 1 || end > part.to || !namesKnown(text, part.from, part.to, names)) return false;
     const name = text.slice(part.from + 1, part.to - 1);
     return SQL_QUOTED_REFERENCE.test(name) && !SQL_GENERATED.test(name);
   }
   const operand = text.slice(start, end);
-  return inStatement(text, start, end) && SQL_EXPRESSION.test(operand) && !SQL_LONG_NUMBER.test(operand) && !SQL_GENERATED.test(operand);
+  return inStatement(text, start, end) && namesKnown(text, start, end, names) && SQL_EXPRESSION.test(operand) && !SQL_LONG_NUMBER.test(operand) && !SQL_GENERATED.test(operand);
 }
 // The same for a credential word and its separators, with the type after a cast key (`->> 'api_key'::text)`) or a declared name.
 function isSqlReference(text: string, sep: string, valueAt: number, end: number): boolean {
