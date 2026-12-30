@@ -141,6 +141,7 @@ describe("probeExec tells DescendantTree whether the child is unreaped", () => {
       result = await pending;
     } finally { escalation.restore(); }
     expect(result.receipt?.outcome.state).toBe("timed-out");
+    expect(result.receipt?.outcome.observedExitCode, "the child left through its SIGTERM handler, not its own 20 s exit").toBe(0);
     expect(seen.constructed[0]!.rootAlive, "alive at the deadline").toBe(true);
     expect(seen.killRemainingArgs.length).toBeGreaterThan(0);
     expect(seen.killRemainingArgs[0], "the escalation found the child already exited").toBe(false);
