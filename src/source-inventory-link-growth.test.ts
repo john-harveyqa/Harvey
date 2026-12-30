@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQuickScanTestHarness } from "./cli/quick-scan-test-support.js";
-import { pathIsTooLong } from "./fs-walk.js";
 import { doublingChain, flatProduct, linkMesh, writeShape, type TreeShape } from "./source-inventory-shapes.js";
 import { productSourceInventory, type ProductSourceInventory } from "./source-inventory.js";
 import { FolderNames, type TreeFolder } from "./source-links.js";
@@ -143,22 +142,23 @@ describe("growth with links (GitLab #3908)", () => {
   });
 
   // 504-S2-2: the first name tried opens one link of the deep folder, and more names than the search tries open nothing.
-  // The search then ended with that link found and not opened, and the inventory failed on it.
-  it("opens the links it found before it stops, and leaves out what it did not get to try", () => {
+  // The search then ended with that link found and not opened, and the inventory failed on it. Built to the macOS limit:
+  // on Linux the first link's own text is longer than a link may hold.
+  it.runIf(process.platform === "darwin")("opens the links it found before it stops, and leaves out what it did not get to try", () => {
     const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
     dirs.push(base);
     const longerRoot = 42;
     const before = Buffer.byteLength(join(base, "root")) + longerRoot + 1;
-    const longest = pathIsTooLong(`${base}/${"./".repeat(700)}`) ? 1023 : 4095;
+    const longest = 1023;
     // Too long in the deep folder by the root as given and not by the real one, so the system says where it leads.
     const inward = `in${"k".repeat(30)}`;
     const outward = `out${"k".repeat(110)}`;
     // Room for the inward link and not for the outward one.
     const first = `a/${"p".repeat(longest).slice(0, longest - before - inward.length - 13).replace(/p{100}(?=p)/g, `${"p".repeat(99)}/`)}`;
-    // Folders that each link to the next, the first twelve twice, with names so long that the last leaves room for neither.
-    const levels = longest === 1023 ? 12 : 17;
+    // Folders that each link to the next twice, with names so long that the last leaves room for neither.
+    const levels = 12;
     const wide = Math.floor((longest - before - 40) / levels) - 1;
-    const mesh = Array.from({ length: levels }, (_, index) => (index < 12 ? ["a", "b"] : ["a"]).map((name) => [`c${index}/${name.repeat(wide)}`, index === levels - 1 ? "../<deep>" : `../c${index + 1}`] as const)).flat();
+    const mesh = Array.from({ length: levels }, (_, index) => ["a", "b"].map((name) => [`c${index}/${name.repeat(wide)}`, index === levels - 1 ? "../<deep>" : `../c${index + 1}`] as const)).flat();
     const { root } = writeShape(base, {
       files: { "package.json": "{}", "src/a.ts": "", "../outside/lib.ts": "", "<deep>/z.ts": "" }, longerRoot,
       links: [[first, `${"../".repeat(first.split("/").length - 1)}<deep>`], ...mesh, ["y/l", "../<deep>"], [`y/l/${inward}`, "<up>src"], [`y/l/${outward}`, "<up>../outside"]],
