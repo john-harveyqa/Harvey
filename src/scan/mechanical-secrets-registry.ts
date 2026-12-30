@@ -1,5 +1,5 @@
 import type { Finding } from "../findings.js";
-import { bundleScanSkippedFinding, resolveBundleScan, scanSecrets, type SecretVerificationTier } from "./secrets.js";
+import { bundleScanSkippedFinding, resolveBundleScan, scanSecrets, type ListedCredentials, type SecretVerificationTier } from "./secrets.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
 import {
@@ -19,6 +19,8 @@ interface SecretsInput {
   secretCandidateIdentity?: string;
   /** GitLab #2909: only "paid" lets TruffleHog test a credential by connecting to a host the scanned code names. */
   secretVerificationTier?: SecretVerificationTier;
+  /** GitLab#3921: filled with the listed values, for the Semgrep engine. Held in memory only. */
+  listedCredentials?: ListedCredentials;
   unitsExamined: number;
   context: MechanicalScanContext;
 }
@@ -51,6 +53,7 @@ function runSecretsEngine(input: SecretsInput): Finding[] {
     ...(input.secretVerificationTier !== undefined ? { verificationTier: input.secretVerificationTier } : {}),
     ...(bundle.bundleLabel !== undefined ? { bundleLabel: bundle.bundleLabel } : {}),
     placeInAuditedFolder: true,
+    ...(input.listedCredentials ? { listedCredentials: input.listedCredentials } : {}),
     // GitLab #1993: framework configuration for route trees, read through the context's admitted files once per scan.
     routeTrees: routeTreeFramework(input.context),
   }));

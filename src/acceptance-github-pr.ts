@@ -12,6 +12,7 @@
 // `GitLab#N`, a number inside a backtick code span excepted, and a closing keyword is refused outright: GitHub
 // acts on `Closes #N` against its own N. The gate rewrites `GitLab#N` to the `#N` the shared parser reads and
 // fails every grammar line that still carries another `#N`.
+import { createHash } from "node:crypto";
 import { checkAcceptance, pageNotes, parseBody, type EvidenceWorld, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
 import { dispositionedIssues, gateRetryBudget, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
 import { fetchTransportFailure, retryOnRateLimitAsync, type RateLimitHooks, type RetrySource } from "./rate-limit-retry.js";
@@ -114,6 +115,15 @@ class PendingRead extends Error {
 }
 
 const MAX_READS = 2000;
+
+/** Test files of one head that `evidenceAt` reads from GitHub, one request each; a run that needs more stops. */
+const MAX_HEAD_TEST_READS = 300;
+
+/** The largest head test file requested, the size GitHub's contents route stops at. */
+const MAX_TEST_BYTES = 1024 * 1024;
+
+/** Thrown by a title lookup that needs another head test file; `settle` reads one and scores again. */
+class PendingTest extends Error {}
 
 /**
  * The synchronous GlabApi the tracker and checkAcceptance call, over an asynchronous reader. The computation is
@@ -238,34 +248,66 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
      * What `met` evidence is checked against: the pull request's head, read as data. In GitHub Actions the gate
      * runs the default branch's code (.github/workflows/acceptance.yml), so the checkout holds main's tree and not
      * the files the pull request adds. Paths and top-level entries come from the head's git tree, scripts from its
-     * package.json, and test names from the head's copy of each test file the pull request changes and the
-     * checkout's copy (`baseTitles`, keyed by repo-relative path) of every other test file the head tree holds.
+     * package.json, and test names from the head's test files. `checkout` holds the titles of the checkout's test
+     * files by git blob id: a head file with one of those ids has the same bytes, so its titles are known with no
+     * request. Every other head test file is read by its id, one at a time, only when scoring asks for a title none
+     * of the known ones match, the pull request's own files first. `settle` runs the scoring through those reads.
      */
-    evidenceAt: async (pr: number, head: string, baseTitles: ReadonlyMap<string, readonly string[]>): Promise<EvidenceWorld> => {
+    evidenceAt: async (pr: number, head: string, checkout: ReadonlyMap<string, readonly string[]>): Promise<EvidenceWorld & { settle: <T>(score: () => Promise<T>) => Promise<T> }> => {
       if (!/^[a-f0-9]{40}$/.test(head)) throw new GitHubReadError(`evidence needs a 40-character head sha, got ${JSON.stringify(head)}`);
       const tree = await json(`/git/trees/${head}?recursive=1`);
       if (!isRecord(tree) || !Array.isArray(tree.tree) || tree.truncated !== false) throw new GitHubReadError(`the git tree of ${head} is missing or truncated; refusing to check evidence against part of it`);
       const paths = new Set<string>();
-      for (const e of tree.tree) if (isRecord(e) && typeof e.path === "string") paths.add(e.path);
-      const changed = new Set<string>();
-      for (let page = 1; ; page++) {
-        if (page > 30) throw new GitHubReadError(`pull request #${pr} lists 3,000 changed files or more, GitHub's limit; refusing to check evidence against a partial list`);
-        const rows = await json(`/pulls/${pr}/files?per_page=100&page=${page}`);
-        if (!Array.isArray(rows)) throw new GitHubReadError(`changed files page ${page} of pull request #${pr} is not a list`);
-        for (const r of rows) if (isRecord(r) && typeof r.filename === "string" && r.status !== "removed") changed.add(r.filename);
-        if (rows.length < 100) break;
+      const testBlobs = new Map<string, string>();
+      for (const e of tree.tree) {
+        if (!isRecord(e) || typeof e.path !== "string") continue;
+        paths.add(e.path);
+        if (!TEST_FILE.test(e.path) || e.type === "tree" || e.type === "commit") continue;
+        if (typeof e.sha !== "string" || !/^[a-f0-9]{40}$/.test(e.sha)) throw new GitHubReadError(`the git tree of ${head} names no blob id for ${e.path}; refusing to check evidence without it`);
+        if (!checkout.has(e.sha) && !(typeof e.size === "number" && e.size <= MAX_TEST_BYTES)) throw new GitHubReadError(`${e.path} at ${head} is over 1 MB, or the git tree names no size for it; refusing to read it`);
+        testBlobs.set(e.sha, e.path);
       }
-      const text = async (path: string): Promise<string> => {
-        const file = await json(`/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${head}`);
-        if (!isRecord(file) || file.encoding !== "base64" || typeof file.content !== "string") throw new GitHubReadError(`${path} at ${head} has no base64 content (a file over 1 MB, or not a file); refusing to check evidence without it`);
+      const unread = [...testBlobs].filter(([blob]) => !checkout.has(blob));
+      const decode = (file: unknown, what: string): string => {
+        if (!isRecord(file) || file.encoding !== "base64" || typeof file.content !== "string") throw new GitHubReadError(`${what} at ${head} has no base64 content (a file over 1 MB, or not a file); refusing to check evidence without it`);
         return Buffer.from(file.content, "base64").toString("utf8");
       };
       const testNames = new Set<string>();
-      for (const path of paths) {
-        if (!TEST_FILE.test(path)) continue;
-        const titles = changed.has(path) ? testTitles(await text(path)) : baseTitles.get(path) ?? [];
-        for (const t of titles) testNames.add(t);
-      }
+      for (const blob of testBlobs.keys()) for (const t of checkout.get(blob) ?? []) testNames.add(t);
+      /** The paths the pull request adds or changes, to read before the files the default branch moved. */
+      const changedByPullRequest = async (): Promise<Set<string>> => {
+        const changed = new Set<string>();
+        for (let page = 1; page <= 30; page++) {
+          const rows = await json(`/pulls/${pr}/files?per_page=100&page=${page}`);
+          if (!Array.isArray(rows)) throw new GitHubReadError(`changed files page ${page} of pull request #${pr} is not a list`);
+          for (const r of rows) if (isRecord(r) && typeof r.filename === "string") changed.add(r.filename);
+          if (rows.length < 100) break;
+        }
+        return changed;
+      };
+      let read = 0;
+      let ordered: [string, string][] | undefined;
+      const readNext = async (): Promise<void> => {
+        if (read === MAX_HEAD_TEST_READS) throw new GitHubReadError(`a quoted test title was not found in ${MAX_HEAD_TEST_READS} test files read at ${head}, the most this gate reads of the ${unread.length} that differ from the checkout's; cite a path or a command, or merge the default branch into the pull request's branch and run again`);
+        if (ordered === undefined) {
+          const own = await changedByPullRequest();
+          ordered = [...unread].sort(([, a], [, b]) => Number(own.has(b)) - Number(own.has(a)));
+        }
+        const [blob, path] = ordered[read]!;
+        for (const t of testTitles(decode(await json(`/git/blobs/${blob}`), path))) testNames.add(t);
+        read++;
+      };
+      const settle = async <T>(score: () => Promise<T>): Promise<T> => {
+        for (;;) {
+          try {
+            return await score();
+          } catch (e) {
+            if (!(e instanceof PendingTest)) throw e;
+            await readNext();
+          }
+        }
+      };
+      const text = async (path: string): Promise<string> => decode(await json(`/contents/${path}?ref=${head}`), path);
       let scripts: unknown;
       try {
         scripts = (JSON.parse(await text("package.json")) as { scripts?: unknown }).scripts;
@@ -280,6 +322,10 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
         pathsAt: "at the pull request's head",
         scripts: new Set(isRecord(scripts) ? Object.keys(scripts) : []),
         testNames,
+        moreTests: () => {
+          if (read < unread.length) throw new PendingTest("a head test file not read yet");
+        },
+        settle,
       };
     },
   };
@@ -287,7 +333,13 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
 
 /** A test file whose titles `met` evidence may name: one under src/, as the CLI's own walk reads. */
 const TEST_FILE = /^src\/.*\.test\.ts$/;
-const TITLE = /^\s*(?:it|test|describe)(?:\.\w+)?\(\s*"([^"]{8,})"/gm;
+// The leading run stays on its line: `\s*` crossed line ends, so a run of blank lines cost its length squared.
+const TITLE = /^[^\S\n\r\u2028\u2029]*(?:it|test|describe)(?:\.\w+)?\(\s*"([^"]{8,})"/gm;
+
+/** git's object id of a file's bytes. */
+export function gitBlobId(bytes: Buffer): string {
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
 
 /** The `it`/`test`/`describe` titles of one test file, as `met` evidence may name them. */
 export function testTitles(source: string): string[] {

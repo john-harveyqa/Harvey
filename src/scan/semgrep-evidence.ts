@@ -24,6 +24,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readNamesSafe } from "../fs-walk.js";
 import { TRACE_STEP_LIMIT, type TaintTrace, type TaintTraceStep } from "../findings.js";
 import { execSemgrep, semgrepCustomRulesDir, type SemgrepResult } from "./semgrep.js";
+import { listedCredentialMatcher } from "./secrets.js";
 import { clip, redactedLines, snippetFor, SOURCE_BYTES, WITHHELD_LINE } from "./source-excerpt.js";
 
 const TRACE_FILE_LIMIT = 2_000;
@@ -52,6 +53,17 @@ const SECRET_RULE = /secret|credential|password|passwd|private-key|api-key|apike
 function isSecretClassResult(result: SemgrepResult): boolean {
   const cwe = result.extra?.metadata?.cwe;
   return SECRET_RULE.test(result.check_id) || (Array.isArray(cwe) ? cwe : cwe ? [cwe] : []).some((entry) => SECRET_CWE.test(entry));
+}
+
+/** GitLab#3921: whether a result is a credential-class match on a value the secret scan lists (listedCredentialMatcher). */
+export function listedCredentialResult(listed: ReadonlyMap<string, ReadonlySet<string>>, dir: string): (result: SemgrepResult) => boolean {
+  const listedAt = listedCredentialMatcher(listed);
+  return (result) => {
+    const { line } = result.start ?? {};
+    const from = result.start?.offset;
+    const to = result.end?.offset;
+    return isSecretClassResult(result) && line !== undefined && from !== undefined && to !== undefined && listedAt(resolve(dir, result.path), line, from, to);
+  };
 }
 
 /**
