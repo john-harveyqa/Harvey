@@ -11,6 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./ci-context-test-support.js";
+import { tarGz } from "./testing/tar-gz.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "validate-acceptance.ts");
@@ -97,10 +98,19 @@ beforeAll(async () => {
       return send(world.refuse.status, { message: world.refuse.message });
     }
     if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path, type: path.includes(".") ? "blob" : "tree", sha: headBlob(path), size: path === "src/head.test.ts" ? (world.headSize ?? 100) : 100 })) });
-    if (url.pathname === "/gh/repos/acme/widgets/pulls/3/files") return send(200, url.searchParams.get("page") === "1" ? [{ filename: "src/head.test.ts" }] : []);
-    const blob = /^\/gh\/repos\/acme\/widgets\/git\/blobs\/(.+)$/.exec(url.pathname)?.[1];
+    // As GitHub does, the tarball route redirects to another origin, which serves the bytes.
+    if (url.pathname === `/gh/repos/acme/widgets/tarball/${world.head ?? HEAD}`) {
+      res.writeHead(302, { location: `${base.replace("127.0.0.1", "localhost")}/codeload` });
+      res.end();
+      return;
+    }
+    if (url.pathname === "/codeload") {
+      res.writeHead(200, { "content-type": "application/x-gzip" });
+      res.end(tarGz(HEAD_FILES));
+      return;
+    }
     const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname)?.[1];
-    const text = HEAD_FILES[(blob ? Object.keys(HEAD_FILES).find((path) => headBlob(path) === blob) : file) ?? ""];
+    const text = HEAD_FILES[file ?? ""];
     if (text !== undefined) return send(200, { encoding: "base64", content: Buffer.from(text).toString("base64") });
     if (url.pathname === "/gl/projects/acme%2Fwidgets") return send(200, { id: 42, path_with_namespace: "acme/widgets" });
     if (url.pathname === "/graphql") {
@@ -249,11 +259,12 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     ["no title is cited", "`src/only-at-head.ts` holds it", 0],
     ["the title is in a file the head did not change", '"returns undefined for every way a committed link fails to resolve, and a Stats for one that does" passes', 0],
     ["the title is in a file the pull request changes", '"a title only the head carries" passes', 1],
-  ])("requests no more test files than it needs when %s", async (_name, evidence, blobs) => {
+  ])("requests no more than it needs when %s", async (_name, evidence, archives) => {
     world = { body: `ACCEPTANCE GitLab#5.1 met: ${evidence}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, tree: [...HEAD_TREE, "src/fs-walk.test.ts"] };
     const r = await run(ARGS);
     expect(r.code, r.out).toBe(0);
-    expect(calls.filter((c) => c.includes("/git/blobs/"))).toHaveLength(blobs);
+    // The redirect leaves GitHub's API origin, and the token does not follow it.
+    expect(calls.filter((c) => c.includes("/tarball/") || c.startsWith("/codeload"))).toEqual([`/gh/repos/acme/widgets/tarball/${HEAD} Bearer gh-test-token`, "/codeload -"].slice(0, archives * 2));
   });
 
   it("exits 2 without requesting a test file the head tree states is over 1 MB (493-S1-1)", async () => {
@@ -261,7 +272,7 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     const r = await run(ARGS);
     expect(r.code, r.out).toBe(2);
     expect(r.out).toContain("src/head.test.ts at");
-    expect(calls.filter((c) => c.includes("/git/blobs/"))).toEqual([]);
+    expect(calls.filter((c) => c.includes("/tarball/"))).toEqual([]);
   });
 
   it("exits 2, could not run, when GitHub does not answer the pull request", async () => {

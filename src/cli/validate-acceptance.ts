@@ -611,7 +611,7 @@ if (seeded.length > 0) console.log("  The gate MUST exit 1 below. Exit 0 means i
 // GitLab #2724: in --github-pr mode `met` evidence is checked against the pull request's head, read from GitHub
 // as data; in Actions this checkout is the base branch, which lacks whatever the pull request adds.
 const local = evidenceWorld();
-const atHead = remote && initialPr ? await remote.pulls.evidenceAt(Number(prFlag), initialPr.head, local.titlesByBlob).catch((e: unknown) => {
+const atHead = remote && initialPr ? await remote.pulls.evidenceAt(initialPr.head, local.titlesByBlob).catch((e: unknown) => {
   if (e instanceof GitHubReadError) die(e.message);
   throw e;
 }) : undefined;
