@@ -43,7 +43,7 @@ import { detectOrm, mayHoldSupabase, ORM_LABELS, type TargetOrm } from "./scan/f
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedPath } from "./scan/evidence-label.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding, type PacketOmissions } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
@@ -1983,7 +1983,7 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
 const M6_PATHS_NAMED = 10;
 // The M6 reason sentences name as many paths as their coverage rows do (GitLab #2942).
-const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(encodedTargetPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(printedPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
 
 // The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
 // M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.

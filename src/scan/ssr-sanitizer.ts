@@ -26,7 +26,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { leadingDirective, loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
-import { redactedSourceText } from "./evidence-label.js";
+import { redactedPath, redactedSourceText } from "./evidence-label.js";
 
 const BROWSER_ONLY_PACKAGE = "dompurify";
 // A server DOM package, or one that registers a DOM on the globals (GitLab !260 260-R1-5), after
@@ -503,7 +503,7 @@ function parseOrUndefined(path: string, text: string): ts.SourceFile | undefined
 }
 
 function notAssessedFinding(paths: readonly string[]): Finding {
-  const listed = paths.slice(0, UNREAD_SHOWN).join(", ") + (paths.length > UNREAD_SHOWN ? `, and ${paths.length - UNREAD_SHOWN} more` : "");
+  const listed = paths.slice(0, UNREAD_SHOWN).map(redactedPath).join(", ") + (paths.length > UNREAD_SHOWN ? `, and ${paths.length - UNREAD_SHOWN} more` : "");
   return {
     id: "M1-SSR-SANITIZER-00",
     title: `Browser-only sanitizer check could not read ${paths.length} deeply nested file${paths.length === 1 ? "" : "s"}`,
@@ -513,7 +513,7 @@ function notAssessedFinding(paths: readonly string[]): Finding {
     taxonomy: "Coverage — browser-only sanitizer check not assessed (file too deeply nested for the shared parse)",
     // Emitted only for files whose shared parse overflowed, so the check did not read them (GitLab#3044).
     coverageClass: "core-not-run",
-    location: paths.length === 1 ? paths[0]! : "(multiple files)",
+    location: paths.length === 1 ? redactedPath(paths[0]!) : "(multiple files)",
     status: "Open",
     evidence: `These files import \`dompurify\` but are nested so deeply that Harvey's shared parse of them overflowed the call stack (TypeScript's parser, or the shared parse cache's own tree walk), so the check for a browser-only sanitizer in a server-rendered module did not read them: ${listed}. Provenance: src/scan/ssr-sanitizer.ts, the shared parse of each file that mentions the package. Falsifier: flatten the nesting (generated or minified code is the usual source) or exclude the file from the scan, then rerun; a rerun that reads the file replaces this row with its findings.`,
     impact: "A DOMPurify call in these files that runs where no DOM exists (it throws or hands the input back unchanged) was not looked for, so an absence of findings in them is not assessed, not clean. Every other file in the run was read.",
