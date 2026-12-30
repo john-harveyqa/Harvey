@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,7 +67,7 @@ interface ProcessCall {
 
 // Exercise the shipping execFileSync binding. These local executables only record argv/stdin;
 // neither contains a real git/gh invocation, a remote, or any network operation.
-function recordingExecutables(opts: { selfTarget?: boolean; fail?: boolean; response?: string } = {}) {
+function recordingExecutables(opts: { selfTarget?: boolean; fail?: boolean; response?: string; deaf?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-pr-transport-")));
   tempDirs.push(root);
   const bin = join(root, "bin");
@@ -122,7 +122,11 @@ if (file === "git" && args[0] === "version") {
   // GitLab #2413: gh is pointed at the repository the client checkout's remote names.
   process.stdout.write("git@github.com:acme/app.git\\0");
 } else if (file === "gh") {
-  if (${opts.fail ?? false}) {
+  if (${opts.deaf ?? false}) {
+    // GitLab #3912: never answers and ignores SIGTERM; the file appears only if it outlived its deadline.
+    process.on("SIGTERM", () => {});
+    setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(join(root, "survived"))}, "."), 6000);
+  } else if (${opts.fail ?? false}) {
     process.stdout.write(stdin);
     process.stderr.write(stdin);
     process.exitCode = 17;
@@ -135,6 +139,7 @@ if (file === "git" && args[0] === "version") {
   vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
   return {
     targetDir,
+    survived: (): boolean => existsSync(join(root, "survived")),
     calls: (): ProcessCall[] => readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as ProcessCall),
   };
 }
@@ -189,6 +194,15 @@ describe("default PR process transport", () => {
       base: input.base, head: input.head, title: input.title, body: input.body, draft: true, maintainer_can_modify: true,
     });
     expect(gh.args).toEqual(draftArgs);
+  });
+
+  it("kills a draft creation that never answers and says the pull request may exist (GitLab #3912)", () => {
+    const fixture = recordingExecutables({ deaf: true });
+    const client = createClient({ targetDir: fixture.targetDir, dryRun: false, ghTimeoutSeconds: 2 });
+    expect(() => openDraftPr(client, { base: "main", head: "harvey/fix/F-1", title: `${canary}TITLE`, body: `${canary}BODY` })).toThrow(
+      /^outcome UNKNOWN: no answer to gh api --method POST repos\/\{owner\}\/\{repo\}\/pulls within 2 s, so the child was killed; the write may have landed\. Nothing was retried\. A draft pull request may exist for the pushed branch: verify the remote before retrying\. Output withheld\.$/,
+    );
+    expect(fixture.survived()).toBe(false);
   });
 
   it("withholds both push and draft creation by default before spawning any process", () => {

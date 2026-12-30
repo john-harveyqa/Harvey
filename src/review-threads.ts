@@ -8,7 +8,8 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { glabJsonReader } from "./rate-limit-retry.js";
+import { deadlineOptions, killedWrite } from "./host-deadline.js";
+import { HOST_ANSWER_TIMEOUT_SECONDS, glabJsonReader } from "./rate-limit-retry.js";
 
 export const RESOLUTIONS = ["fixed", "wrong", "intentional", "not-material"] as const;
 export type Resolution = (typeof RESOLUTIONS)[number];
@@ -142,10 +143,15 @@ const ALLOWED_PATH = /^projects\/:id\/merge_requests(\/\d+\/discussions(\/[0-9a-
 
 // The body travels in a JSON file given to `--input`, never in `-f`/`-F`: glab substitutes `:id`
 // style placeholders inside field values, so prose such as "the :id route" would be rewritten.
-export function createGlabApi(bin = "glab"): GlabApi {
-  const read = glabJsonReader("review-threads", { bin });
-  const run = (args: string[]): unknown => {
-    const out = execFileSync(bin, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+export function createGlabApi(bin = "glab", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): GlabApi {
+  const read = glabJsonReader("review-threads", { bin, timeoutSeconds });
+  const run = (args: string[], write: string): unknown => {
+    let out: string;
+    try {
+      out = execFileSync(bin, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(timeoutSeconds) });
+    } catch (e) {
+      throw killedWrite(e, write, timeoutSeconds, "Run the same command again: it reads the merge request's discussions first and does not send a thread or reply that is already there.");
+    }
     return out.trim() === "" ? null : JSON.parse(out);
   };
   return {
@@ -159,7 +165,7 @@ export function createGlabApi(bin = "glab"): GlabApi {
       try {
         const file = join(dir, "body.json");
         writeFileSync(file, JSON.stringify(body));
-        return run(["api", "--method", method, "-H", "Content-Type: application/json", "--input", file, path]);
+        return run(["api", "--method", method, "-H", "Content-Type: application/json", "--input", file, path], `${method} ${path} (glab api)`);
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },
   };
@@ -183,7 +189,10 @@ export function postFindings(api: GlabApi, mr: number, findings: ReviewFinding[]
 export function resolveFinding(api: GlabApi, mr: number, id: string, reason: Resolution, text: string): void {
   const hit = listDiscussions(api, mr).find((x) => findingIdOf(x.d) === id);
   if (!hit) throw new Error(`no thread for finding ${id} on !${mr}`);
-  api.send("POST", `projects/:id/merge_requests/${mr}/discussions/${hit.d.id}/notes`, { body: `Resolution: ${reason} ${text}`.trim() });
+  const body = `Resolution: ${reason} ${text}`.trim();
+  // A run killed after its reply landed is run again (GitLab #3912): the newest answer already saying this is not repeated.
+  const answered = hit.d.notes.slice(1).filter((n) => !n.system && RESOLUTION_RE.test(n.body ?? "")).at(-1)?.body?.trim() === body;
+  if (!answered) api.send("POST", `projects/:id/merge_requests/${mr}/discussions/${hit.d.id}/notes`, { body });
   api.send("PUT", `projects/:id/merge_requests/${mr}/discussions/${hit.d.id}?resolved=true`, {});
 }
 

@@ -29,7 +29,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
-import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
+import { deadlineOptions, killedWrite } from "./host-deadline.js";
+import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord, sectionLinksAsWords } from "./review-egress-prose.js";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
 
@@ -71,13 +72,14 @@ export function createGhApi(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEOUT_SEC
       try {
         const file = join(dir, "body.json");
         writeFileSync(file, JSON.stringify({ query: DOCUMENTS[document], variables }));
-        // Only a query has a deadline: a mutation killed there may have landed.
-        const deadline = DOCUMENTS[document].startsWith("query") ? { timeout: timeoutSeconds * 1000, killSignal: "SIGKILL" as const } : {};
+        // A mutation killed at the deadline may have landed, so it is reported as unknown and not as a failed read.
+        const query = DOCUMENTS[document].startsWith("query");
         let out: string;
         try {
-          out = execFileSync(bin, ["api", "--hostname", "github.com", "--method", "POST", "graphql", "--input", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadline });
+          out = execFileSync(bin, ["api", "--hostname", "github.com", "--method", "POST", "graphql", "--input", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(timeoutSeconds) });
         } catch (e) {
-          throw killedRead(e, `gh api graphql (${document})`, timeoutSeconds);
+          const request = `gh api graphql (${document})`;
+          throw query ? killedRead(e, request, timeoutSeconds) : killedWrite(e, request, timeoutSeconds, "Run the same command again: it reads the pull request's threads first, does not send a thread or reply that is already there, and post refuses while a pending review of yours is open.");
         }
         const parsed = JSON.parse(out) as { data?: unknown; errors?: { message?: string }[] };
         if (parsed.errors?.length) throw new Error(`GitHub GraphQL ${document}: ${parsed.errors.map((e) => e.message).join("; ")}`);
@@ -334,7 +336,8 @@ function strippedView(text: string): { text: string; clean: (from: number, to: n
 
 function credentialHits(asWritten: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN, below = true): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   // A body that holds a held value is read whole: blanking must never stand between a value and its match.
-  const text = secrets.some((s) => s !== "" && asWritten.includes(s)) ? asWritten : blankProse(asWritten, below);
+  const holdsHeld = secrets.some((s) => s !== "" && asWritten.includes(s));
+  const text = holdsHeld ? asWritten : blankProse(asWritten, below);
   const hits: Hit[] = [];
   for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT, WIDENED_ASSIGNMENT]) {
     const re = new RegExp(source.source, source.flags);
@@ -365,8 +368,12 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
   }
   for (const [re, sep] of BASE64_RUNS) for (const m of asWritten.matchAll(re)) if (!isCapitalIdentifier(m[0]) && base64RunCounts(m[0], sep)) hits.push({ from: m.index, to: m.index + m[0].length, rule: "base64 run of 32+" });
   for (const m of asWritten.matchAll(HEX_RUN)) if (!GIT_SHA.test(m[0])) hits.push({ from: m.index, to: m.index + m[0].length, rule: "hex run of key length" });
-  const withHeld = replacedSpans(text, redactSecrets(text, secrets));
-  const patterns = replacedSpans(text, redactSecrets(text, []));
+  // GitLab #3976: the redactor writes the `#` it redacts after as `?`, so both sides are lined up with `#` read
+  // as `?`; every hidden run still comes out as a hit.
+  const forRedactor = holdsHeld ? text : sectionLinksAsWords(text);
+  const spansHidden = (held: readonly string[]): ReturnType<typeof replacedSpans> => replacedSpans(forRedactor.replaceAll("#", "?"), redactSecrets(forRedactor, held).replaceAll("#", "?"));
+  const withHeld = spansHidden(secrets);
+  const patterns = spansHidden([]);
   if (!withHeld || !patterns) return { hits: [...hits, { from: 0, to: text.length, rule: "redaction that could not be located" }], shown: undefined };
   for (const s of withHeld) {
     if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: HELD_VALUE });
@@ -377,7 +384,7 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
 
 // The refused body with every hit and every run redactSecrets replaces hidden, cut around each hit.
 function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }[] | undefined): string[] {
-  if (!shown) return ["excerpt withheld: the redacted text could not be lined up with the original"];
+  if (!shown) return [`${[...new Set(hits.map((h) => h.rule))].join(", ")}: excerpt withheld: the redacted text could not be lined up with the original`];
   const spans = [...hits.map((h) => ({ ...h, hit: true })), ...shown.map((s) => ({ ...s, rule: "", hit: false }))].sort((a, b) => a.from - b.from);
   const merged: { from: number; to: number; rules: Set<string>; hit: boolean }[] = [];
   for (const s of spans) {
@@ -588,7 +595,7 @@ const withRecord = (body: string, override: EgressOverride | undefined, lifted: 
 
 interface CommentNode { body: string; createdAt: string; viewerDidAuthor: boolean; authorAssociation: string; pullRequestReview: { state: string } | null }
 interface ThreadNode { id: string; isResolved: boolean; comments: { totalCount: number; nodes: CommentNode[] } }
-interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[] }
+interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[]; ownAnswer?: string }
 
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const RESOLUTION_LINE = /^\s*Resolution:/im;
@@ -601,12 +608,14 @@ function listThreads(api: GhApi, repo: GhRepo, pr: number): Thread[] {
     // misclassified; fail rather than count it.
     if (t.comments.totalCount > t.comments.nodes.length) throw new Error(`review thread ${t.id} on #${pr} has ${t.comments.totalCount} comments; only ${t.comments.nodes.length} are read`);
     const [head, ...replies] = t.comments.nodes;
+    const answer = replies.filter((c) => trusted(c) && RESOLUTION_LINE.test(c.body)).at(-1);
     return {
       d: { id: t.id, notes: [head, ...replies.filter(trusted)].filter((c): c is CommentNode => c !== undefined).map((c) => ({ body: c.body, created_at: c.createdAt })) },
       resolved: t.isResolved,
       pending: head?.pullRequestReview?.state === "PENDING",
       ours: head?.viewerDidAuthor === true,
       foreignAnswers: replies.filter((c) => !trusted(c) && RESOLUTION_LINE.test(c.body)).map((c) => c.authorAssociation),
+      ...(answer?.viewerDidAuthor === true && answer.pullRequestReview?.state !== "PENDING" ? { ownAnswer: answer.body } : {}),
     };
   });
 }
@@ -627,6 +636,8 @@ function anchorPath(f: ReviewFinding, changed: string[]): string {
   if (path === undefined) throw new Error(`the pull request changes no file, so finding ${f.id} has nothing to hang a review thread on`);
   return path;
 }
+
+const asRead = (body: string): string => body.replaceAll("\r\n", "\n").trim();
 
 const why = (x: unknown): string => (x instanceof Error ? x.message : String(x));
 
@@ -655,7 +666,7 @@ export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, finding
     }
     api.graphql("submitReview", { review });
   } catch (e) {
-    try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding this run's threads was not discarded either, so a later post refuses until it is submitted or discarded: ${why(d)}`); }
+    try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding this run's threads was not discarded either; if it is still pending, a later post refuses until it is submitted or discarded: ${why(d)}`); }
     throw e;
   }
   return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
@@ -666,8 +677,9 @@ export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: s
   const body = withRecord(checked!, override, lifted?.[0]);
   const hit = listThreads(api, repo, pr).find((t) => t.ours && !t.pending && findingIdOf(t.d) === id);
   if (!hit) throw new Error(`no thread of yours for finding ${id} on pull request #${pr}`);
-  api.graphql("reply", { thread: hit.d.id, body });
-  api.graphql("resolve", { thread: hit.d.id });
+  // A run killed after its reply or its resolve landed is run again (GitLab #3912), so neither is sent a second time.
+  if (hit.ownAnswer === undefined || asRead(hit.ownAnswer) !== asRead(body)) api.graphql("reply", { thread: hit.d.id, body });
+  if (!hit.resolved) api.graphql("resolve", { thread: hit.d.id });
   return { rewritten };
 }
 
