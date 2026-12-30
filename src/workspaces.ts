@@ -13,7 +13,7 @@
 // it is moved rather than reimplemented so M2 target discovery and the supply-chain scope can never
 // disagree about what a workspace member is.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
@@ -278,82 +278,141 @@ function joinRepoPath(dir: string, rest: string): string {
     .join("/");
 }
 
-function parseWorkspaceGlobs(repoRoot: string, admit?: (units: number) => boolean): {
+interface DeclaredGlobs {
   globs: string[];
   source: string;
   sourceField: WorkspaceDiscoveryEvidence["sourceField"];
   declarationError?: string;
   declarationGlob?: string;
   treeSearch?: true;
-  unread?: true;
-} {
-  const pnpm = join(repoRoot, "pnpm-workspace.yaml");
-  if (existsSync(pnpm)) {
-    // The declaration error reaches client rows. A read error names the operator's absolute path and is rebuilt from
-    // its fields; the YAML parser saw only the file's text, so its message is the client's own (GitLab !335 335-S1-1).
-    const unparsed = (cause: ClientText): ReturnType<typeof parseWorkspaceGlobs> => ({
-      globs: [],
-      source: "pnpm-workspace.yaml",
-      sourceField: "packages",
-      declarationError: `pnpm-workspace.yaml could not be parsed: ${renderClientText(cause, reportFrame(repoRoot))}`,
-    });
-    let text: string;
+  /** Each declaring file that is there and whose declaration was not taken, and why, in Harvey's own words. */
+  unread?: UnreadDeclaration[];
+  /** package.json's error, where `declarationError` carries the one for pnpm-workspace.yaml beside it. */
+  manifestError?: string;
+}
+
+/** GitLab#3813: `why` never quotes the file or an error message, so a row can print it. */
+interface UnreadDeclaration {
+  file: "pnpm-workspace.yaml" | "package.json";
+  why: string;
+}
+
+function unreadWhy(error: unknown): string {
+  if (error instanceof RefusedTargetFileError) return error.message.replace(/^not read: /, "");
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "EACCES" || code === "EPERM") return "the audit was not permitted to read it";
+  if (code === "ENOENT") return "it is a link to a target that is not there";
+  if (code === "ELOOP") return "it is a link that loops";
+  return code ? `the audit could not read it, ${code}` : "it could not be parsed";
+}
+
+// GitLab#3813: existsSync also answers no for a link that leads nowhere or loops, and such a file is there, so it is
+// reported. Only a path with no entry counts as absent.
+function presentButUnread(path: string): string | undefined {
+  try {
+    lstatSync(path);
+    // The system's own resolution throws for a link that leads nowhere, loops or passes through a folder not searched.
+    realpathSync.native(path);
+    return undefined;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
     try {
-      text = readFileInside(repoRoot, pnpm);
-    } catch (err) {
-      // GitLab#3428: a file refused for its size may name any member, so none is assumed absent.
-      const oversize = err instanceof RefusedTargetFileError && err.limit !== undefined;
-      return { ...unparsed(errorCause(err)), ...(oversize ? { treeSearch: true as const } : {}) };
+      lstatSync(path);
+    } catch {
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
     }
-    // Charged by length before the parse: the parse is the cost, and a search with no work left starts none.
-    if (admit && !admit(text.length * YAML_CHAR_WORK)) return { globs: [], source: "pnpm-workspace.yaml", sourceField: "packages" };
-    const parsed = readWorkspaceYaml(text, ["packages"]);
-    // GitLab#3801: so may a file that is YAML and was refused for what reading it would cost.
-    if (parsed.refused) return { ...unparsed([parsed.cause ?? `refused (${parsed.refused})`]), ...(parsed.refused === "syntax" ? {} : { treeSearch: true as const }) };
-    // GitLab#3384: a file with no `packages` key holds settings only and declares no members; package.json is read.
-    if (!parsed.entries || "packages" in parsed.entries) {
-      const packages = parsed.entries?.packages;
-      if (Array.isArray(packages) && packages.every((entry) => typeof entry === "string")) {
-        return { globs: packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
-      }
+    return unreadWhy(error);
+  }
+}
+
+// `boundary` is the audited tree: a declaration is read through no link that leaves it.
+function parseWorkspaceGlobs(repoRoot: string, admit?: (units: number) => boolean, boundary = repoRoot): DeclaredGlobs {
+  const pnpm = join(repoRoot, "pnpm-workspace.yaml");
+  if (!existsSync(pnpm)) {
+    const fromManifest = manifestGlobs(repoRoot, admit, boundary);
+    const why = presentButUnread(pnpm);
+    // pnpm takes such a file for absent, so package.json's patterns are still followed and the file is reported.
+    if (why === undefined) return fromManifest;
+    return {
+      ...fromManifest,
+      declarationError: `pnpm-workspace.yaml could not be read: ${why}`,
+      declarationGlob: PNPM_DECLARATION,
+      manifestError: fromManifest.declarationError,
+      unread: [{ file: "pnpm-workspace.yaml", why }, ...(fromManifest.unread ?? [])],
+    };
+  }
+  // The declaration error reaches client rows. A read error names the operator's absolute path and is rebuilt from
+  // its fields; the YAML parser saw only the file's text, so its message is the client's own (GitLab !335 335-S1-1).
+  const unparsed = (cause: ClientText, why: string): DeclaredGlobs => ({
+    globs: [],
+    source: "pnpm-workspace.yaml",
+    sourceField: "packages",
+    declarationError: `pnpm-workspace.yaml could not be parsed: ${renderClientText(cause, reportFrame(repoRoot))}`,
+    unread: [{ file: "pnpm-workspace.yaml", why }],
+  });
+  let text: string;
+  try {
+    text = readFileInside(boundary, pnpm);
+  } catch (err) {
+    // GitLab#3428: a file refused for its size may name any member, so none is assumed absent.
+    const oversize = err instanceof RefusedTargetFileError && err.limit !== undefined;
+    return { ...unparsed(errorCause(err), unreadWhy(err)), ...(oversize ? { treeSearch: true as const } : {}) };
+  }
+  // Charged by length before the parse: the parse is the cost, and a search with no work left starts none.
+  if (admit && !admit(text.length * YAML_CHAR_WORK)) return { globs: [], source: "pnpm-workspace.yaml", sourceField: "packages" };
+  const parsed = readWorkspaceYaml(text, ["packages"]);
+  // GitLab#3801: so may a file that is YAML and was refused for what reading it would cost.
+  if (parsed.refused) return { ...unparsed([parsed.cause ?? `refused (${parsed.refused})`], "it could not be parsed"), ...(parsed.refused === "syntax" ? {} : { treeSearch: true as const }) };
+  // GitLab#3384: a file with no `packages` key holds settings only and declares no members; package.json is read.
+  if (parsed.entries && !("packages" in parsed.entries)) return manifestGlobs(repoRoot, admit, boundary);
+  const packages = parsed.entries?.packages;
+  if (Array.isArray(packages) && packages.every((entry) => typeof entry === "string")) {
+    return { globs: packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
+  }
+  return {
+    globs: [],
+    source: "pnpm-workspace.yaml",
+    sourceField: "packages",
+    declarationError: "pnpm-workspace.yaml#packages must be a string array",
+    unread: [{ file: "pnpm-workspace.yaml", why: "its packages entry is not a list of strings" }],
+  };
+}
+
+function manifestGlobs(repoRoot: string, admit: ((units: number) => boolean) | undefined, boundary: string): DeclaredGlobs {
+  const single: DeclaredGlobs = { globs: ["."], source: "no workspace globs declared", sourceField: "root" }; // single-package repo
+  const pkgPath = join(repoRoot, "package.json");
+  if (!existsSync(pkgPath)) {
+    const why = presentButUnread(pkgPath);
+    return why === undefined ? single : { ...single, unread: [{ file: "package.json", why }] };
+  }
+  try {
+    const manifest = readFileInside(boundary, pkgPath);
+    if (admit && !admit(manifest.length >> 3)) return { globs: [], source: "package.json#workspaces", sourceField: "workspaces" };
+    const pkg = JSON.parse(manifest) as { workspaces?: string[] | { packages?: string[] } };
+    const ws: unknown = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
+    // #1681: a manifest whose `workspaces` is not a string array is target input to disclose,
+    // not a value to hand to string methods.
+    if (Array.isArray(ws) && !ws.every((entry) => typeof entry === "string")) {
       return {
         globs: [],
-        source: "pnpm-workspace.yaml",
-        sourceField: "packages",
-        declarationError: "pnpm-workspace.yaml#packages must be a string array",
+        source: "package.json#workspaces",
+        sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
+        declarationError: "package.json#workspaces must be a string array",
+        declarationGlob: MANIFEST_DECLARATION,
+        unread: [{ file: "package.json", why: "its workspaces entry is not a list of strings" }],
       };
     }
-  }
-  const pkgPath = join(repoRoot, "package.json");
-  if (existsSync(pkgPath)) {
-    try {
-      const manifest = readFileInside(repoRoot, pkgPath);
-      if (admit && !admit(manifest.length >> 3)) return { globs: [], source: "package.json#workspaces", sourceField: "workspaces" };
-      const pkg = JSON.parse(manifest) as { workspaces?: string[] | { packages?: string[] } };
-      const ws: unknown = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
-      // #1681: a manifest whose `workspaces` is not a string array is target input to disclose,
-      // not a value to hand to string methods.
-      if (Array.isArray(ws) && !ws.every((entry) => typeof entry === "string")) {
-        return {
-          globs: [],
-          source: "package.json#workspaces",
-          sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
-          declarationError: "package.json#workspaces must be a string array",
-          declarationGlob: MANIFEST_DECLARATION,
-        };
-      }
-      if (Array.isArray(ws) && ws.length) {
-        return {
-          globs: ws as string[],
-          source: "package.json#workspaces",
-          sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
-        };
-      }
-    } catch {
-      return { globs: ["."], source: "no workspace globs declared", sourceField: "root", unread: true };
+    if (Array.isArray(ws) && ws.length) {
+      return {
+        globs: ws as string[],
+        source: "package.json#workspaces",
+        sourceField: Array.isArray(pkg.workspaces) ? "workspaces" : "workspaces.packages",
+      };
     }
+  } catch (error) {
+    return { ...single, unread: [{ file: "package.json", why: unreadWhy(error) }] };
   }
-  return { globs: ["."], source: "no workspace globs declared", sourceField: "root" }; // single-package repo
+  return single;
 }
 
 // Dirs a glob walk never descends into — build output, deps, VCS internals — so a `**` can't
@@ -767,7 +826,7 @@ function scriptEvidence(manifestPath: string, scripts: WorkspaceManifest["script
     }));
 }
 
-function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?: boolean): {
+function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?: boolean, boundary?: string): {
   inventory: WorkspaceInventoryV1;
   records: WorkspaceRecord[];
   unresolvedGlobs: string[];
@@ -776,6 +835,8 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
   treeSearch?: true;
   searchGaps?: SearchGaps;
   linked: { path: string; dir: string }[];
+  /** Set where an unread declaration left the members unknown. */
+  unread?: UnreadDeclaration[];
 } {
   const logicalRoot = resolve(repoRoot);
   const expansion: Expansion = { work: budget?.work ?? EXPANSION_WORK_LIMIT, children: new Map(), shared: budget !== undefined, expired: budget?.expired };
@@ -788,17 +849,18 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
     charge(units);
     return !spent();
   };
-  const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, treeSearch, unread } = parseWorkspaceGlobs(logicalRoot, budget && admit);
+  const { globs, source, sourceField, declarationError, declarationGlob = PNPM_DECLARATION, manifestError, treeSearch, unread } = parseWorkspaceGlobs(logicalRoot, budget && admit, boundary);
   const sourceDetails = workspaceSourceDetails(source, sourceField);
   const observations: WorkspaceInventoryObservation[] = [];
   if (declarationError) {
     observations.push({
       kind: "invalid-glob",
       glob: declarationGlob,
-      sourcePath: sourceDetails.sourcePath,
+      sourcePath: declarationGlob === PNPM_DECLARATION ? "pnpm-workspace.yaml" : sourceDetails.sourcePath,
       reason: declarationError,
     });
   }
+  if (manifestError) observations.push({ kind: "invalid-glob", glob: MANIFEST_DECLARATION, sourcePath: "package.json", reason: manifestError });
   const excluded = new Set<string>();
   const unresolvedGlobs: string[] = [];
   const refuse = (glob: string, reason: string): void => {
@@ -965,12 +1027,13 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
     }
     applicationWorkspaceIds.add(workspaceIdForDir("."));
   }
+  // A tree search at the audited root reads what the unread file would have named; no other case knows what it names.
+  const unknownMembers = nested || !treeSearch ? unread : undefined;
   if (budget) {
     spent();
     budget.work = expansion.work;
     const unexpanded = observations.some((row) => row.kind === "invalid-glob" && UNEXPANDED_REASONS.has(row.reason));
-    const unreadNested = nested && (unread || declarationError !== undefined);
-    if (expansion.work <= 0 || unexpanded || unreadNested || searchGaps?.stopped !== undefined) budget.incomplete = true;
+    if (expansion.work <= 0 || unexpanded || unknownMembers || searchGaps?.stopped !== undefined) budget.incomplete = true;
   }
   const packages = inventoryPackages.map((entry) => ({
     id: entry.id,
@@ -993,6 +1056,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
     unresolvedGlobs,
     unreadable,
     linked,
+    ...(unknownMembers ? { unread: unknownMembers } : {}),
     ...(declarationError ? { declarationUnread: true as const } : {}),
     ...(treeSearch ? { treeSearch, searchGaps } : {}),
   };
@@ -1002,8 +1066,9 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
  * GitLab #3669: the members whose folder is under `node_modules`, with every path the declaration reaches each one by. A
  * scan's copy holds nothing under `node_modules`, so it asks the target which manifests it has to carry across.
  */
-export function linkedWorkspaceMembers(repoRoot: string, budget: WorkBudget, nested: boolean): { path: string; dir: string }[] {
-  return discoverWorkspaceRecords(repoRoot, budget, nested).linked;
+export function linkedWorkspaceMembers(auditedRoot: string, declarer: string, budget: WorkBudget): { linked: { path: string; dir: string }[]; unread?: UnreadDeclaration[] } {
+  const { linked, unread } = discoverWorkspaceRecords(join(auditedRoot, declarer), budget, declarer !== ".", auditedRoot);
+  return { linked, unread };
 }
 
 export function discoverWorkspaceInventory(repoRoot: string): WorkspaceInventoryV1 {
