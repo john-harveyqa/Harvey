@@ -13,8 +13,9 @@
 // OWNER: Harvey supervisor
 // DECISION: GitLab #1159 — the run artifact discloses `containment.sourceTree: "in-place"` with a falsifier instead of claiming a mutation-free run.
 // TOUCHES: src/journey-run-plan.ts src/journey-run.ts src/disposable-target.ts
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
+import { isSpecialFile, readRegularFileText } from "./fs-walk.js";
 import { adapterById } from "./journey-adapter-registry.js";
 import { parseStaticConfig, type StaticValue } from "./journey-discovery.js";
 import type { JourneyCommand, JourneyInventoryV2, JourneyProjectId, JourneySuite, JourneySuiteId, JourneyTestId } from "./journey-schema.js";
@@ -85,7 +86,7 @@ function envNames(texts: readonly string[]): string[] {
 }
 
 function readText(root: string, relative: string): string | undefined {
-  try { return readFileSync(join(root, ...relative.split("/")), "utf8"); }
+  try { return readRegularFileText(join(root, ...relative.split("/"))); }
   catch { return undefined; }
 }
 
@@ -231,9 +232,10 @@ function dependencyCheck(root: string, cwd: string, adapterId: JourneySuite["ada
       const relative = posix.join(directory, "node_modules", name, "package.json");
       checked.push(relative);
       const absolute = join(root, ...relative.split("/"));
-      if (!existsSync(absolute)) continue;
+      // GitLab #4000: a FIFO here is not an installed package, as the `test -f` falsifier below also has it.
+      if (!existsSync(absolute) || isSpecialFile(absolute)) continue;
       let version: string | null = null;
-      try { version = String((JSON.parse(readFileSync(absolute, "utf8")) as { version?: unknown }).version ?? "") || null; } catch { version = null; }
+      try { version = String((JSON.parse(readRegularFileText(absolute)) as { version?: unknown }).version ?? "") || null; } catch { version = null; }
       packages.push({ name, version, path: relative });
     }
   }

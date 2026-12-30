@@ -74,7 +74,7 @@ interface UnstagedMechanicalScan {
   readonly notAssessed: { readonly reason: string; readonly needs: string; readonly m5Note: string; readonly m6Reason: string; readonly inPlace?: string };
 }
 
-/** `links` arrive encoded (SourceCopyError.loopLinks), so they are joined as they are. */
+/** `links` arrive masked and encoded (SourceCopyError.loopLinks), so they are joined as they are. */
 function unstagedMechanicalScan(links: readonly string[], overBudget: { logical: number; distinct: number } | undefined): UnstagedMechanicalScan {
   const count = `${links.length} directory link${links.length === 1 ? "" : "s"}`;
   const all = `M1-LOOP-00 names all ${links.length}`;

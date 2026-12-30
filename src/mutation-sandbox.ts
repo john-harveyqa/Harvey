@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { ClientSandboxRefusal, linkFreePath, realOrSelf, realPathOf } from "./client-sandbox.js";
 import { isUnreadablePathError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedPath } from "./scan/evidence-label.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
 function within(parent: string, child: string): boolean {
@@ -94,7 +94,7 @@ export function linksNotMirroredNote(names: readonly string[]): string {
 
 /** The first five of `names`, paths a client chose, each encoded for a sentence that prints them, and how many more there are. */
 export function encodedNames(names: readonly string[]): string {
-  return `${names.slice(0, 5).map(encodedTargetPath).join(", ")}${names.length > 5 ? `, and ${names.length - 5} more` : ""}`;
+  return `${names.slice(0, 5).map(printedPath).join(", ")}${names.length > 5 ? `, and ${names.length - 5} more` : ""}`;
 }
 
 /**
