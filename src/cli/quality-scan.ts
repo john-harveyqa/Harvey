@@ -49,7 +49,8 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
-import { checkUnreadablePaths, specialFileWords } from "../scan/path-identity-coverage.js";
+import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
+import { specialFileRow } from "../special-file-row.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings, UNCONFIRMED_WORKSPACES_REFUSAL } from "../scan/knip-settings.js";
 import { createCitedFileReader, createInstallCheck, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
@@ -1596,7 +1597,7 @@ const findings: Finding[] = [
     evidenceLead: "quality-scan reads the target in place. These folders could not be listed or these files read (access was refused, or a path is longer than the system allows), so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
     impact: "No product source beneath these folders, nor in these files, was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
   }),
-  ...checkUnreadablePaths([...specialPaths], "M4-SPECIAL-00", specialFileWords("quality-scan's own source passes (M4 duplication, M5 dead code)")),
+  ...[specialFileRow([...specialPaths], "M4-SPECIAL-00", "quality-scan's own source passes (M4 duplication, M5 dead code)", held)].filter((row) => row !== undefined),
   ...(jscpdScopeDisclosure ? [jscpdScopeDisclosure] : []),
   ...(jscpdSettingsDisclosure ? [jscpdSettingsDisclosure] : []),
   ...(knipReport

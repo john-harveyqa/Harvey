@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isSpecialFile, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
+import { planMutationWorkspaces } from "./mutation-workspace.js";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 // Under the suite's per-test budget, so a child that waits on a pipe fails on its own status.
@@ -85,11 +86,11 @@ afterAll(() => {
 });
 
 /** Runs one step in a child with the preload; returns what it wrote and the blocking opens it tried. */
-function step(args: string[]): { status: number | null; stdout: string; stderr: string; opens: string } {
+function step(args: string[], env: Record<string, string> = {}): { status: number | null; stdout: string; stderr: string; opens: string } {
   const log = join(mkdtempSync(join(work, "log-")), "opens");
   const run = spawnSync(process.execPath, ["--require", join(work, "trap.cjs"), "--import", "tsx", ...args], {
     cwd: REPO, encoding: "utf8", timeout: CHILD_DEADLINE_MS, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, SPECIAL_OPEN_LOG: log },
+    env: { ...process.env, ...env, SPECIAL_OPEN_LOG: log },
   });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr, opens: existsSync(log) ? readFileSync(log, "utf8") : "" };
 }
@@ -130,7 +131,7 @@ describe("an entry that is not a regular file is never opened blocking (GitLab #
     expect(scan("quality-scan", rootTree).findings.find((finding) => finding.id === "M4-SPECIAL-00")?.evidence).toContain("src/pipe.ts");
   });
 
-  it("journey discovery and the readiness plan finish and name what they did not open", () => {
+  it("journey discovery and the readiness plan finish and name what they did not read", () => {
     const script = `
       import { discoverJourneyInventory } from "./src/journey-discovery.ts";
       import { discoverReadinessPlan } from "./src/audit-readiness.ts";
@@ -153,5 +154,98 @@ describe("an entry that is not a regular file is never opened blocking (GitLab #
       expect(() => readRegularFileText(join(tree, path))).toThrow(RefusedTargetFileError);
     }
     expect(isSpecialFile(join(tree, "src", "a.ts"))).toBe(false);
+  });
+});
+
+// The review of the first round: each of these was reached by a second read, a native read or a printed name.
+describe("the other ways to such an entry, and its name in print (GitLab #4000)", () => {
+  const manifest = (name: string, extra: Record<string, unknown> = {}): string => JSON.stringify({ name, version: "1.0.0", ...extra });
+  const config = "{\"testRunner\":\"vitest\",\"mutate\":[\"src/a.ts\"]}\n";
+  const member = (dir: string): Record<string, string> => ({
+    [`${dir}/package.json`]: manifest(dir.replace("/", "-"), { scripts: { test: "vitest run" }, devDependencies: { vitest: "1.0.0" } }),
+    [`${dir}/stryker.config.json`]: config,
+    [`${dir}/src/a.ts`]: "export const a = 1;\n",
+    [`${dir}/src/a.test.ts`]: "import { a } from './a';\ntest('a', () => { expect(a).toBe(1); });\n",
+  });
+  const workspace = { "package.json": manifest("w", { workspaces: ["packages/*"] }), ...member("packages/one"), ...member("packages/two") };
+
+  it("a catalog that is a pipe is reported as not compared, before any module", () => {
+    const target = join(work, "brief");
+    plant(target, { "package.json": manifest("b") }, ["docs/runbooks/anti-patterns.md"]);
+    // The seam that ends run-audit after the brief check, before any module (status 3).
+    const run = step(["src/cli/run-audit.ts", target], { HARVEY_STOP_AFTER: "brief-check" });
+    expect(run.opens).toBe("");
+    expect(run.stdout).toContain("was not read: it is not a regular file");
+    expect(run.stdout).toContain("not compared");
+    expect(run.status, run.stderr.slice(-2000)).toBe(3);
+  });
+
+  it.each(["@stryker-mutator/core", "typescript"])("M8 does not ask Node to resolve past a %s manifest that is a pipe", (name) => {
+    const target = mkdtempSync(join(work, "native-"));
+    const pipe = `node_modules/${name}/package.json`;
+    plant(target, { "package.json": manifest("n"), "stryker.config.json": config, "src/a.ts": "export const a = 1;\n", "src/a.test.ts": "import { a } from './a';\ntest('a', () => { expect(a).toBe(1); });\n", ...(name === "typescript" ? { "node_modules/@stryker-mutator/core/package.json": manifest(name, { main: "i.js" }), "node_modules/@stryker-mutator/core/i.js": "" } : {}) }, [pipe]);
+    expect(scan("mutation-scan", target).findings.find((finding) => finding.id === "M8-SPECIAL-00")?.evidence).toContain(pipe);
+  });
+
+  it("the workspace runner names such a manifest and states that the tooling was not resolved", () => {
+    const target = join(work, "ws-native");
+    plant(target, workspace, ["node_modules/vitest/package.json"]);
+    const output = scan("mutation-scan", target);
+    expect(output.findings.find((finding) => finding.id === "M8-SPECIAL-00")?.evidence).toContain("node_modules/vitest/package.json");
+    expect(output.moduleRecord?.note).toContain("the tooling was not resolved");
+  });
+
+  it("an oversize settings file elsewhere in a workspace is hashed, and the planner still finishes", () => {
+    const target = join(work, "ws-big");
+    plant(target, { ...workspace, "fixtures/pnpm-workspace.yaml": `packages: []\n#${"x".repeat(1_100_000)}\n` }, ["src-pipe.ts"]);
+    const out = join(mkdtempSync(join(work, "out-")), "out.json");
+    const run = step(["src/cli/mutation-scan.ts", target, "--plan", "--out", out]);
+    expect(run.status, run.stderr.slice(-2000)).toBe(0);
+    expect(readFileSync(out, "utf8")).toContain("M8-SPECIAL-00");
+  });
+
+  it("the planner states one gap for any number of pipes, and quotes none of their names", () => {
+    const target = mkdtempSync(join(work, "many-"));
+    const names = ["a; touch PWNED;.ts", ...Array.from({ length: 30 }, (_, index) => `p${index}.ts`)];
+    plant(target, { "package.json": manifest("m") }, names);
+    const gaps = planMutationWorkspaces(target).gaps.filter((gap) => gap.includes("regular file"));
+    expect(gaps).toEqual([expect.stringContaining(`${names.length} entries that are not regular files`)]);
+    expect(gaps[0]).not.toContain("PWNED");
+    expect(gaps[0]!.length).toBeLessThan(200);
+  });
+
+  it("a credential-shaped name is redacted in every row and scope that lists it", () => {
+    const value = `ghp_${"a1B2".repeat(9)}`;
+    const target = mkdtempSync(join(work, "named-"));
+    plant(target, { "package.json": manifest("c") }, [`src/${value}.ts`]);
+    for (const [cli, id] of [["mutation-scan", "M8-SPECIAL-00"], ["quality-scan", "M4-SPECIAL-00"]] as const) {
+      const row = scan(cli, target).findings.find((finding) => finding.id === id);
+      expect(row?.evidence).toContain("src/");
+      expect(row?.evidence).not.toContain(value);
+    }
+    const script = `
+      import { discoverJourneyInventory } from "./src/journey-discovery.ts";
+      process.stdout.write(JSON.stringify(discoverJourneyInventory(${JSON.stringify(target)}).observations.filter((row) => row.reason === "special-file")));
+    `;
+    const run = step(["--input-type=module", "-e", script]);
+    expect(run.status, run.stderr.slice(-2000)).toBe(0);
+    expect(run.stdout).toContain("src/");
+    expect(run.stdout).not.toContain(value);
+  });
+
+  it("the journey run plan counts a manifest that is a pipe as not installed", () => {
+    const target = mkdtempSync(join(work, "journey-"));
+    plant(target, { "package.json": manifest("j", { scripts: { e2e: "playwright test" }, devDependencies: { "@playwright/test": "1.0.0" } }), "e2e/home.spec.ts": "import { test } from '@playwright/test';\ntest('home', async ({ page }) => { await page.goto('/'); });\n" }, ["node_modules/@playwright/test/package.json"]);
+    const script = `
+      import { discoverJourneyInventory } from "./src/journey-discovery.ts";
+      import { planJourneyRun } from "./src/journey-run-plan.ts";
+      const root = ${JSON.stringify(target)};
+      const plan = planJourneyRun(discoverJourneyInventory(root), { root, repeatEach: 1 });
+      process.stdout.write(JSON.stringify(plan.tasks.map((task) => task.dependencies.status)));
+    `;
+    const run = step(["--input-type=module", "-e", script]);
+    expect(run.opens).toBe("");
+    expect(run.status, run.stderr.slice(-2000)).toBe(0);
+    expect(run.stdout).toBe('["missing"]');
   });
 });

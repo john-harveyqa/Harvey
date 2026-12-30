@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, existsSync, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -286,6 +286,9 @@ export function readRegularFileText(path: string): string {
   return readRegularFileBytes(path).toString("utf8");
 }
 
+/** For a hash of whatever the tree holds: no settings bound, so a large settings file is hashed, not refused (GitLab #4000). */
+export const readAnySizeRegularFileBytes = (path: string): Buffer => readOpenedRegularFile(path, 0);
+
 /** readRegularFileText's bytes, for a caller that decodes them itself. */
 export function readRegularFileBytes(path: string): Buffer {
   return readOpenedRegularFile(path, 0, settingsBound(path));
@@ -303,6 +306,24 @@ export function isSpecialFile(path: string): boolean {
     if (!isUnreadablePathError(error)) throw error;
   }
   return info !== undefined && !info.isFile() && !info.isDirectory();
+}
+
+/**
+ * GitLab #4000: Node's resolver reads package.json files itself and waits for ever on a FIFO. The first one that is not a
+ * regular file among those resolving the package `name` from `fromDir` reads: the folder's own package scope, and
+ * `node_modules/<name>` in each folder upward, each as far as the first one that exists.
+ */
+export function specialManifestOnLookup(fromDir: string, name: string): string | undefined {
+  let scope = false, found = false;
+  for (let dir = resolve(fromDir); !(scope && found); dir = dirname(dir)) {
+    const own = join(dir, "package.json"), installed = join(dir, "node_modules", name, "package.json");
+    if (!scope && isSpecialFile(own)) return own;
+    if (!found && isSpecialFile(installed)) return installed;
+    scope ||= existsSync(own);
+    found ||= existsSync(installed);
+    if (dirname(dir) === dir) break;
+  }
+  return undefined;
 }
 
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is

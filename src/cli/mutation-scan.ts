@@ -121,10 +121,10 @@ import { relativizeRunPaths } from "../terminal-text.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
-import { checkUnreadablePaths, specialFileWords } from "../scan/path-identity-coverage.js";
+import { specialFileRow } from "../special-file-row.js";
 import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
-import { isSpecialFile, isUnreadablePathError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readRegularFileBytes, readRegularFileText, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { isSpecialFile, isUnreadablePathError, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -319,9 +319,9 @@ function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
   const output = withCopyGaps(unnoted);
   const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
   const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
-  const special = checkUnreadablePaths([...specialPaths], "M8-SPECIAL-00", specialFileWords("mutation-scan"))[0];
+  const special = specialFileRow([...specialPaths], "M8-SPECIAL-00", "mutation-scan", heldCredentials());
   if (disclosure === undefined && wide === undefined && special === undefined) return output;
-  const specialNote = special && `Not assessed: ${specialPaths.size} entr${specialPaths.size === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not opened by mutation testing (M8-SPECIAL-00).`;
+  const specialNote = special && `Not assessed: ${specialPaths.size} entr${specialPaths.size === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not read by mutation testing (M8-SPECIAL-00).`;
   const note = [disclosure?.note, wide?.note, specialNote].filter(Boolean).join(" ");
   const record = output.moduleRecord as { note?: unknown } | undefined;
   // `noSuite` says the verdict is complete; with a folder unread it is not, so the flag is dropped and the row reads partial.
@@ -586,12 +586,22 @@ function readTypeScriptVersionAt(pkgPath: string): string | undefined {
 // consequence: the former was 5.9 while core imported 7.0 and still crashed in
 // parseConfigFileTextToJson. Resolving core first mirrors Node's lookup boundary without importing
 // or executing any target code. The direct path remains a fallback for PATH-provided/fake binaries.
+// GitLab #4000: Node's resolver reads the manifests on a lookup path itself and waits for ever on a FIFO, so it is not
+// asked when one of them is not a regular file; that manifest is named for M8-SPECIAL-00.
+function manifestsAreRegular(fromDir: string, name: string): boolean {
+  const special = specialManifestOnLookup(fromDir, name);
+  if (special === undefined) return true;
+  const named = relative(targetDir, special).split(sep).join("/");
+  specialPaths.add(named.startsWith("../") ? "package.json above the target" : named);
+  return false;
+}
+
 function readStrykerTypeScriptVersion(dir: string): string | undefined {
   try {
-    // GitLab #4000: Node's resolver reads this package.json itself, natively, and waits for ever on a FIFO.
-    if (isSpecialFile(join(dir, "package.json"))) return undefined;
+    if (!manifestsAreRegular(dir, "@stryker-mutator/core")) return undefined;
     const fromTarget = createRequire(join(dir, "package.json"));
     const coreEntry = fromTarget.resolve("@stryker-mutator/core");
+    if (!manifestsAreRegular(dirname(coreEntry), "typescript")) return undefined;
     const fromCore = createRequire(coreEntry);
     return readTypeScriptVersionAt(fromCore.resolve("typescript/package.json"));
   } catch {
@@ -892,7 +902,7 @@ function snapshotTreePaths(root: string): Map<string, string> {
       if (!st) continue; // a link that resolved during readEntriesSafe but not now
       const rel = relative(root, full).split(sep).join("/");
       // An unreadable file keeps a stamp from its size and time, so one added or removed beside it still shows as drift.
-      const bytes = st.isFile() ? readOrNameUnreadable(root, full, () => readRegularFileBytes(full)) : undefined;
+      const bytes = st.isFile() ? readOrNameUnreadable(root, full, () => readAnySizeRegularFileBytes(full)) : undefined;
       paths.set(rel, st.isDirectory() ? "dir" : `${st.size}:${st.mtimeMs}:${bytes === undefined ? "unreadable" : createHash("sha256").update(bytes).digest("hex")}`);
       if (st.isDirectory() && !PRISTINE_WALK_EXCLUDED_DIR.test(name)) walk(full);
     }
@@ -1109,6 +1119,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
     const storage = allocateMutationWorkspaceStorage(join(scratchRoot(), "workspaces-"));
     const forwarded = [...(concurrency ? ["--concurrency", concurrency] : []), ...(incremental ? ["--incremental"] : []), ...(install ? ["--install"] : []), ...(hotspotsPath ? ["--hotspots", resolve(hotspotsPath)] : [])];
     const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });
+    for (const path of (output.specialManifests as string[] | undefined) ?? []) specialPaths.add(path);
     assertTreePristine(pristine, "#1285");
     output.targetTreeUntouched = { pristine: true, scratchDir: storage, note: `${args.includes("--plan") ? "Plan-only; no workspace commands executed." : "Invoked workspace commands used disposable source copies."} Original source, configurations and existing reports passed the complete target snapshot assertion.` };
     // GitLab #2522, 455-R2-1: the run's sandbox state as a whole. The workspace runner's own vitest (discovery, baseline)
@@ -1893,7 +1904,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const localBin = join(cwd, "node_modules", ".bin", "stryker");
   const copyRootBin = copyInstall?.copy === undefined ? undefined : join(copyInstall.copy, "node_modules", ".bin", "stryker");
   let strykerBin = existsSync(localBin) ? localBin : copyRootBin !== undefined && existsSync(copyRootBin) ? copyRootBin : "stryker";
-  if (strykerBin === "stryker" && args.includes("--single-workspace") && !isSpecialFile(join(cwd, "package.json"))) {
+  if (strykerBin === "stryker" && args.includes("--single-workspace") && manifestsAreRegular(cwd, "@stryker-mutator/core")) {
     try {
       const manifest = createRequire(join(cwd, "package.json")).resolve("@stryker-mutator/core/package.json");
       const installed = join(dirname(manifest), "bin", "stryker.js");
@@ -1908,7 +1919,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   // including test selection, concurrency and timeout policy, stays in the comparison identity.
   for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];
   const comparisonIdentity = {
-    sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readRegularFileBytes(resolve(cwd, path))) ?? "unreadable")]))),
+    sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readAnySizeRegularFileBytes(resolve(cwd, path))) ?? "unreadable")]))),
     selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental: incrementalRun, timeout: "no-parent-timeout" })),
     toolchainSha256: sha256Text(JSON.stringify({ node: process.version, stryker: installedPackageVersion(cwd, "@stryker-mutator/core"), vitest: installedPackageVersion(cwd, "vitest"), executableSha256: existsSync(strykerBin) ? sha256Text(readFileSync(strykerBin)) : null })),
   };

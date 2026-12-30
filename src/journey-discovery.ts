@@ -1,7 +1,9 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 import ts from "typescript";
+import { printedTreeName } from "./client-path-text.js";
 import { isSpecialFile, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
+import { heldCredentials } from "./secret-redact.js";
 import {
   JOURNEY_ADAPTER_REGISTRY,
   adapterById,
@@ -160,10 +162,13 @@ const SPECIAL_FILES_NAMED = 5;
 
 function specialFileObservation(paths: readonly string[]): JourneyObservation {
   const more = paths.length > SPECIAL_FILES_NAMED ? `, and ${paths.length - SPECIAL_FILES_NAMED} more` : "";
+  const held = heldCredentials();
+  const printed = paths.map((path) => printedTreeName(path, held));
   return {
     status: "not-assessed", subject: "tests", reason: "special-file", populationCount: paths.length, unitsExamined: 0,
-    scope: `${paths.slice(0, SPECIAL_FILES_NAMED).join(", ")}${more}`,
-    provenance: paths.map((path) => sourceEvidence("test-source", path)),
+    // The client chose these names: each is redacted, then encoded, before it is printed.
+    scope: `${printed.slice(0, SPECIAL_FILES_NAMED).join(", ")}${more}`,
+    provenance: printed.map((path) => sourceEvidence("test-source", path)),
     falsifier: "Replace each entry with a regular file or remove it (`test -f <path>` then succeeds, or the path is gone), then rerun discovery.",
   };
 }

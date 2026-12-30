@@ -179,14 +179,6 @@ export const OVERSIZE_SETTINGS_WORDS = {
   fix: "Reduce each file to the settings it needs, then rerun the audit; or review its settings by hand.",
 };
 
-// GitLab #4000: what a module that reads the target in place says for the entries it did not open because they are not
-// regular files. `checks` names what therefore did not read them.
-export const specialFileWords = (checks: string): { evidenceLead: string; impact: string; fix: string } => ({
-  evidenceLead: `These entries are not regular files (a FIFO, a socket or a device, or a link to one), so ${checks} did not open them:`,
-  impact: "What they hold or point to was not assessed by these checks, so an absence of findings in them is not clean.",
-  fix: "Replace each with a regular file or remove it, then rerun the audit. This row is wrong once `test -f <path>` succeeds at the target root for every path named, or the path no longer exists.",
-});
-
 // GitLab #1440 (operator ruling 2026-12-10) — the over-wide half. The scratch copy reads each directory no further than
 // the per-directory enumeration bound (DIRECTORY_ENTRY_LIMIT, src/fs-walk.ts) and leaves a wider one out instead of
 // refusing the scan, so the copy names it with its reason and this row carries it to the client. detect-static names its

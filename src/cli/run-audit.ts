@@ -104,7 +104,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
-import { isDirectorySafe, isSpecialFile, readRegularFileText } from "../fs-walk.js";
+import { isDirectorySafe } from "../fs-walk.js";
 import { basename, delimiter, join, resolve } from "node:path";
 import { coverageLedger, deriveCoverage, modulesRanInReport, printedCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
@@ -133,7 +133,7 @@ import { engagementTextClaims } from "../effectiveness-claims.js";
 import { effectivenessLedger, formatEffectivenessSummary } from "../effectiveness-report.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage, printedTreeName } from "../audit-coverage.js";
-import { briefFreshnessBanner } from "../brief-freshness.js";
+import { briefFreshnessBanner, readTargetCatalog } from "../brief-freshness.js";
 import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit-execution-log.js";
 import { formatFailures, formatIdCollisions, runAudit, type RunContext } from "../audit-runner.js";
 import { createAuditReplayBinding, effectivenessCarrier, effectivenessCarrierSha256, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
@@ -605,9 +605,11 @@ if (Object.keys(schemaHints).length) console.log(`Per-app schema hints (M10, #53
 // this issue was filed for happened in the first place. Behind is FATAL: the semantic pass is about
 // to hunt an out-of-date class list, and a run that proceeds silently is the stale-brief defect.
 const targetCatalogPath = join(targetDir, "docs", "runbooks", "anti-patterns.md");
+const targetCatalog = readTargetCatalog(targetDir);
 const freshness = briefFreshnessBanner(
   readFileSync(new URL("../../briefs/anti-patterns.md", import.meta.url), "utf8"),
-  existsSync(targetCatalogPath) && !isSpecialFile(targetCatalogPath) ? readRegularFileText(targetCatalogPath) : undefined,
+  targetCatalog.text,
+  targetCatalog.refused,
 );
 for (const line of freshness.lines) console.log(line);
 if (freshness.behind.length > 0) {

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isSpecialFile, readEntriesSafe, readRegularFileBytes, readRegularFileText } from "./fs-walk.js";
+import { isSpecialFile, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
 import { detectTestRunner, inTestLocation, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, packageTestGapReason, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
@@ -93,17 +93,18 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
         try {
           if (isSpecialFile(entry.path)) {
             specialFiles.push(path);
-            gaps.push(`Not assessed: ${projectPath(path)} is not a regular file (a FIFO, socket or device), so it was not opened [MEASURED; falsifier: test -f ${projectPath(path)} || ! test -e ${projectPath(path)}]`);
             continue;
           }
           if (!within(root, realpathSync.native(entry.path))) { gaps.push(`Source alias escapes target: ${projectPath(path)}`); continue; }
           const excluded = sourceInventory.exclusionsFor(path).map(row => row.reason).join("; ");
-          files.push({ path, sha256: createHash("sha256").update(readRegularFileBytes(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
+          files.push({ path, sha256: createHash("sha256").update(readAnySizeRegularFileBytes(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
         } catch { gaps.push(`Unreadable source input: ${projectPath(path)}`); }
       }
     }
   };
   walk(root);
+  // One sentence for all of them, with no file name: M8-SPECIAL-00 names them, redacted and capped (GitLab #4000).
+  if (specialFiles.length) gaps.push(`Not assessed: ${specialFiles.length} entr${specialFiles.length === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not read by the workspace planner (M8-SPECIAL-00 names them)`);
   files.sort((a, b) => a.path.localeCompare(b.path));
   const allSource = files.filter(file => sourcePattern.test(file.path) && !/\.d\.[cm]?ts$/.test(file.path));
   const members = [...inventory.packages].sort((a, b) => b.dir.length - a.dir.length);
