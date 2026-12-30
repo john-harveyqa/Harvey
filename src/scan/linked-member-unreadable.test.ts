@@ -39,10 +39,13 @@ const lock = (path: string, mode = 0): void => {
   locked.push(join(dir, path));
   chmodSync(join(dir, path), mode);
 };
+const git = (...args: string[]): void => {
+  execFileSync("git", ["-C", dir, "-c", "user.email=a@example.test", "-c", "user.name=a", ...args], { stdio: "ignore" });
+};
 const commit = (): void => {
-  for (const args of [["init", "-q"], ["add", "-A"], ["commit", "-qm", "fixture"]]) {
-    execFileSync("git", ["-C", dir, "-c", "user.email=a@example.test", "-c", "user.name=a", ...args], { stdio: "ignore" });
-  }
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-qm", "fixture");
 };
 
 const META = {
