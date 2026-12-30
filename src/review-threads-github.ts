@@ -30,7 +30,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
 import { deadlineOptions, killedWrite } from "./host-deadline.js";
-import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
+import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord, sectionLinksAsWords } from "./review-egress-prose.js";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
 
@@ -336,7 +336,8 @@ function strippedView(text: string): { text: string; clean: (from: number, to: n
 
 function credentialHits(asWritten: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN, below = true): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   // A body that holds a held value is read whole: blanking must never stand between a value and its match.
-  const text = secrets.some((s) => s !== "" && asWritten.includes(s)) ? asWritten : blankProse(asWritten, below);
+  const holdsHeld = secrets.some((s) => s !== "" && asWritten.includes(s));
+  const text = holdsHeld ? asWritten : blankProse(asWritten, below);
   const hits: Hit[] = [];
   for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT, WIDENED_ASSIGNMENT]) {
     const re = new RegExp(source.source, source.flags);
@@ -367,8 +368,12 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
   }
   for (const [re, sep] of BASE64_RUNS) for (const m of asWritten.matchAll(re)) if (!isCapitalIdentifier(m[0]) && base64RunCounts(m[0], sep)) hits.push({ from: m.index, to: m.index + m[0].length, rule: "base64 run of 32+" });
   for (const m of asWritten.matchAll(HEX_RUN)) if (!GIT_SHA.test(m[0])) hits.push({ from: m.index, to: m.index + m[0].length, rule: "hex run of key length" });
-  const withHeld = replacedSpans(text, redactSecrets(text, secrets));
-  const patterns = replacedSpans(text, redactSecrets(text, []));
+  // GitLab #3976: the redactor writes the `#` it redacts after as `?`, so both sides are lined up with `#` read
+  // as `?`; every hidden run still comes out as a hit.
+  const forRedactor = holdsHeld ? text : sectionLinksAsWords(text);
+  const spansHidden = (held: readonly string[]): ReturnType<typeof replacedSpans> => replacedSpans(forRedactor.replaceAll("#", "?"), redactSecrets(forRedactor, held).replaceAll("#", "?"));
+  const withHeld = spansHidden(secrets);
+  const patterns = spansHidden([]);
   if (!withHeld || !patterns) return { hits: [...hits, { from: 0, to: text.length, rule: "redaction that could not be located" }], shown: undefined };
   for (const s of withHeld) {
     if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: HELD_VALUE });
@@ -379,7 +384,7 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
 
 // The refused body with every hit and every run redactSecrets replaces hidden, cut around each hit.
 function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }[] | undefined): string[] {
-  if (!shown) return ["excerpt withheld: the redacted text could not be lined up with the original"];
+  if (!shown) return [`${[...new Set(hits.map((h) => h.rule))].join(", ")}: excerpt withheld: the redacted text could not be lined up with the original`];
   const spans = [...hits.map((h) => ({ ...h, hit: true })), ...shown.map((s) => ({ ...s, rule: "", hit: false }))].sort((a, b) => a.from - b.from);
   const merged: { from: number; to: number; rules: Set<string>; hit: boolean }[] = [];
   for (const s of spans) {
