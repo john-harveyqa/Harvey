@@ -141,6 +141,8 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     "node-path": started("node --experimental-vm-modules node_modules/jest/bin/jest.js --config cfg/unit.js", "jest"),
     "npm-run": started("npm run unit", "jest", { unit: "jest --config cfg/unit.js" }),
     "npm-run-args": started("npm run unit -- --config cfg/unit.js", "jest", { unit: "jest" }),
+    "after-and": started("tsc --noEmit && jest --config cfg/unit.js", "jest"),
+    "quoted-list": started('sh -c "cd . && mocha checks/*.js"', "jest"),
   };
 
   it("reads not assessed, with no nested command, for each spelling of a pattern or a runner start (#3995, #3996)", () => {

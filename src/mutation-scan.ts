@@ -903,26 +903,65 @@ function namesOtherPlaces(word: string): boolean {
   return place !== "" && place !== "." && /[*/]|\.[cm]?[jt]sx?$/.test(word) && !USUAL_FOLDER.test(place) && !USUAL_ENDING.test(place);
 }
 
-// The same places as a jest --testMatch glob or --testRegex spells them (GitLab #3995).
-const PATTERN_FOLDER = /(?:^|\/|\^)(?:test|tests|__tests__|\{(?:test|tests|__tests__)(?:,(?:test|tests|__tests__))*\}|[@+]?\((?:test|tests|__tests__)(?:\|(?:test|tests|__tests__))*\))\//;
-const PATTERN_ENDING = /(?:(?:\.|\?\(\*\.\)|\(\.\|\/\))(?:test|spec|\{(?:test|spec)(?:,(?:test|spec))*\}|[@+]?\((?:test|spec)(?:\|(?:test|spec))*\))|\{\.(?:test|spec)(?:,\.(?:test|spec))*\})\.[^/]*$/;
+// The same places as one spelling of a jest --testMatch glob or --testRegex names them (GitLab #3995).
+const PATTERN_FOLDER = /(?:^|\/|\^)(?:test|tests|__tests__)\//;
+const PATTERN_ENDING = /\.(?:test|spec)\.[^/]*$/;
+// Jest's own default patterns also accept a bare `test.js`, and stay on the side of the absent verdict.
+const JEST_DEFAULT_REGEX = /\((?:\.\|\/|\/\|\.)\)/g;
+const JEST_DEFAULT_GLOB = "?(*.)";
+const PATTERN_SPELLING_LIMIT = 64;
 
-// Split at each `|` outside brackets: every branch has to stay in the usual places.
-function branches(pattern: string): string[] {
-  const out = [""];
-  let depth = 0;
-  for (const c of pattern) {
-    if (c === "(" || c === "[" || c === "{") depth++;
-    else if (c === ")" || c === "]" || c === "}") depth--;
-    if (c === "|" && depth === 0) out.push("");
-    else out[out.length - 1] += c;
-  }
-  return out;
+// Each spelling that a pattern's `(a|b)` and `{a,b}` lists stand for. `undefined` past the limit, or with a bracket that
+// is not closed: the pattern then counts as choosing files.
+function spellings(pattern: string): string[] | undefined {
+  let at = 0;
+  const read = (closer: string, separator: string): string[] | undefined => {
+    const done: string[] = [];
+    let open = [""];
+    const append = (next: string[]): boolean => {
+      if (done.length + open.length * next.length > PATTERN_SPELLING_LIMIT) return false;
+      open = open.flatMap((start) => next.map((end) => start + end));
+      return true;
+    };
+    while (at < pattern.length && pattern[at] !== closer) {
+      const c = pattern[at++]!;
+      if (c === separator) {
+        done.push(...open);
+        open = [""];
+      } else if (c === "(" || c === "{") {
+        const end = c === "(" ? ")" : "}";
+        const prefix = c === "(" ? (/^[@+?*!]$/.exec(pattern[at - 2] ?? "")?.[0] ?? "") : "";
+        const inner = read(end, c === "(" ? "|" : ",");
+        if (!inner || pattern[at++] !== end) return undefined;
+        if (inner.length === 1) {
+          if (!append([c + inner[0]! + end])) return undefined;
+          continue;
+        }
+        // `+(a|b)` and `@(a|b)` pick one; `?(…)`, `*(…)`, `!(…)` or a `?` or `*` after the list also allow none of them.
+        if (prefix) open = open.map((start) => start.slice(0, -1));
+        const optional = /[?*!]/.test(prefix) || /^[?*]/.test(pattern.slice(at, at + 1));
+        if (!append(optional ? [...inner, ""] : inner)) return undefined;
+      } else if (c === ")" || c === "}") {
+        return undefined;
+      } else if (c === "[") {
+        const end = pattern.indexOf("]", at);
+        if (end < 0) return undefined;
+        append([pattern.slice(at - 1, end + 1)]);
+        at = end + 1;
+      } else {
+        append([c]);
+      }
+    }
+    return done.length + open.length > PATTERN_SPELLING_LIMIT ? undefined : [...done, ...open];
+  };
+  return read("", "|");
 }
 
 // A negated pattern only takes files away.
 function choosesOtherFiles(pattern: string): boolean {
-  return !pattern.startsWith("!") && !branches(pattern.replaceAll("\\", "")).every((branch) => PATTERN_FOLDER.test(branch) || PATTERN_ENDING.test(branch));
+  if (pattern.startsWith("!")) return false;
+  const written = pattern.replaceAll("\\", "").replaceAll("(?:", "(").replace(JEST_DEFAULT_REGEX, ".").replaceAll(JEST_DEFAULT_GLOB, "*.");
+  return !spellings(written)?.every((spelling) => PATTERN_FOLDER.test(spelling) || PATTERN_ENDING.test(spelling));
 }
 
 // GitLab #3996: how many `npm run`-like steps one test command is followed through. A longer chain is not read to its
@@ -982,16 +1021,9 @@ function startedProgram(words: string[], scripts: Readonly<Record<string, unknow
   return programNamed(words);
 }
 
-function segmentNamesTestFiles(segment: string, extra: readonly string[], scripts: Readonly<Record<string, unknown>>, follow: { left: number }): boolean {
-  const words = [...segment.trim().split(/\s+/).map((word) => word.replace(/["']/g, "")), ...extra];
-  while (words[0] === "cross-env" || /^\w+=/.test(words[0] ?? "")) words.shift();
-  const started = startedProgram(words, scripts);
-  if ("script" in started) {
-    if (follow.left-- <= 0) return true;
-    const body = scripts[started.script];
-    return typeof body === "string" && scriptNamesTestFiles(body, scripts, started.args, follow);
-  }
-  const { program, args } = started;
+// Whether these arguments give the program settings, or files outside the places the census reads. `plain` judges a
+// jest pattern as `plainlyNamesTestFiles` needs it: by whether it mentions test or spec.
+function argumentsNameTestFiles({ program, args }: Started, plain = false): boolean {
   const known = program !== undefined && Object.hasOwn(RUNNER_ARGUMENTS, program) ? RUNNER_ARGUMENTS[program]! : undefined;
   // node and tsx run whatever script they are given unless --test makes them a test runner.
   if (!known || ((program === "node" || program === "tsx") && !nodeRunsTests(args))) return false;
@@ -999,14 +1031,16 @@ function segmentNamesTestFiles(segment: string, extra: readonly string[], script
   for (let i = 0; i < args.length; i++) {
     const word = args[i]!.replace(/^--spec=/, "");
     const [flag, inline] = word.split(/=(.*)/);
+    const pattern = known.selects.includes(flag!) && /^--test(?:Match|Regex)$/.test(flag!);
     // A jest pattern may name only what the census already reads. It takes several values, up to the next option.
-    if (known.selects.includes(flag!) && /^--test(?:Match|Regex)$/.test(flag!)) {
+    if (pattern && !plain) {
       const values = inline === undefined ? [] : [inline];
       while (inline === undefined && args[i + 1] !== undefined && !/^(?:-|&|\d*(?:>|<(?!rootDir>)))/.test(args[i + 1]!)) values.push(args[++i]!);
       if (values.some(choosesOtherFiles)) return true;
       continue;
     }
     if (/[<>$()]/.test(word)) return false;
+    if (pattern) return !/test|spec/i.test(inline ?? args[i + 1] ?? "test");
     if (known.selects.includes(flag!)) return true;
     if (VALUE_RUNNER_FLAGS.has(word)) i++;
     else if (word.startsWith("-") && !word.includes("=") && !BARE_RUNNER_FLAGS.has(word)) readable = false;
@@ -1015,13 +1049,42 @@ function segmentNamesTestFiles(segment: string, extra: readonly string[], script
   return false;
 }
 
-// The commands of a script, split where the shell splits them: a `|` inside quotes is part of a pattern.
-const COMMAND = /(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|&(?!&)|[^;|&"'\\])+/gs;
+const unquoted = (words: readonly string[]): string[] => words.map((word) => word.replace(/["']/g, ""));
 
-// Whether the test command gives a runner settings, or files outside the places the census reads. `extra` is what the
-// command that runs this script adds to the end of it.
+const pastEnvironment = (words: string[]): string[] => {
+  while (words[0] === "cross-env" || /^\w+=/.test(words[0] ?? "")) words.shift();
+  return words;
+};
+
+// The first reading: split at every separator and every space, inside quotes too. That reaches a command held in a
+// quoted argument (`sh -c "cd x && mocha checks/*.js"`), and it is kept as it was so that no script it answers for can
+// go back to "no test suite" when the closer reading below changes.
+function plainlyNamesTestFiles(script: string): boolean {
+  return script.split(/&&|\|\||[;|]/).some((segment) => {
+    const [program, ...args] = pastEnvironment(unquoted(segment.trim().split(/\s+/)));
+    return argumentsNameTestFiles({ program, args }, true);
+  });
+}
+
+// The commands of a script and the words of a command, as the shell splits them: quoted text is never split.
+const COMMAND = /(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|(?<!&)&(?!&)|[^;|&"'\\])+/gs;
+const WORD = /(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'\\])+/gs;
+
+function segmentNamesTestFiles(segment: string, extra: readonly string[], scripts: Readonly<Record<string, unknown>>, follow: { left: number }): boolean {
+  const started = startedProgram(pastEnvironment([...unquoted(segment.match(WORD) ?? []), ...extra]), scripts);
+  if ("script" in started) {
+    if (follow.left-- <= 0) return true;
+    const body = scripts[started.script];
+    return typeof body === "string" && scriptNamesTestFiles(body, scripts, started.args, follow);
+  }
+  return argumentsNameTestFiles(started);
+}
+
+// Whether the test command gives a runner settings, or files outside the places the census reads, by either reading.
+// `extra` is what the command that runs this script adds to the end of it.
 function scriptNamesTestFiles(script: string, scripts: Readonly<Record<string, unknown>>, extra: readonly string[] = [], follow = { left: SCRIPT_FOLLOW_LIMIT }): boolean {
   if (script.length > SCRIPT_READ_LIMIT) return false;
+  if (plainlyNamesTestFiles(script)) return true;
   const commands = script.match(COMMAND) ?? [];
   return commands.some((command, i) => segmentNamesTestFiles(command, i === commands.length - 1 ? extra : [], scripts, follow));
 }
