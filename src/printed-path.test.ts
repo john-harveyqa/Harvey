@@ -272,7 +272,7 @@ describe("a finding's printed location", () => {
   const rows = (...locations: string[]): { location: string }[] => locations.map((location) => ({ location }));
 
   it("keeps the line, leaves ordinary names and URLs as recorded, and keeps digits that are the value masked", () => {
-    const ordinary = ["src/auth/token.ts:12", "src/password.ts:3:7", "public.users (password, token)", "http://h/auth/v1/token?grant_type=password"];
+    const ordinary = ["src/auth/token.ts:12", "src/password.ts:3:7", "public.users (password, token)", "http://h/auth/v1/token?grant_type=password", "GET /resetPassword (measure) at http://127.0.0.1:3000"];
     expect(printedLocations(rows(...ordinary))).toEqual(rows(...ordinary));
     expect(printedLocations(rows(`src/password=${VALUE}.ts:12-20`, `src/password=${VALUE}.ts:44`, "a/password:48151623"))).toEqual(rows("src/password=[REDACTED]:12-20", "src/password=[REDACTED]:44", "a/password:[REDACTED]"));
   });

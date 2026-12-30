@@ -141,11 +141,12 @@ export function distinctPrinted(names: readonly string[], print: (name: string) 
 const LINE_SUFFIX = /(?<=\.[A-Za-z][A-Za-z0-9]{0,7})(?::\d+(?:-\d+)?){1,2}$/;
 
 // GitLab #3970: the rows as the report prints them. A stored row keeps the real location, which excerpts, SARIF and fix
-// execution read. The line is set aside first, because an assignment rule takes it with the value. A URL names no file of
-// the client's tree, so it prints as recorded.
+// execution read. The line is set aside first, because an assignment rule takes it with the value. A location that holds a
+// URL (an endpoint, or `GET /route at http://…`) is no path in the client's tree, so it prints as recorded. A malformed
+// row with no location passes through for the validator to judge.
 export function printedLocations<T extends { location: string }>(rows: readonly T[]): T[] {
   const places = rows.map(({ location }) => {
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(location) || redactedPath(location) === location) return undefined;
+    if (typeof location !== "string" || location.includes("://") || redactedPath(location) === location) return undefined;
     const line = LINE_SUFFIX.exec(location)?.[0] ?? "";
     return { path: location.slice(0, location.length - line.length), line };
   });
