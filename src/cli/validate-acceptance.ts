@@ -402,7 +402,7 @@ if (closedIssueFlag) {
   if (args.includes("--act")) {
     const read = gh(["issue", "view", String(issue), ...repoArgs, "--json", "labels", "--jq", "[.labels[].name] | join(\",\")"]);
     if (read.status !== 0) console.log(`\n✗ could not read the labels of #${issue}, treated as unlabelled: ${read.stderr.trim()}`);
-    const act = closeActions(closeReport.ok, read.stdout.trim().split(",").includes(CLOSE_LABEL));
+    const act = closeActions(closeReport.ok, read.status === 0 && read.stdout.trim().split(",").includes(CLOSE_LABEL));
     // GitLab #3980: a write gh refused is named, and no ACTED line claims it.
     const write = (ghArgs: string[], done: string, refused: string, input?: string): void => {
       const r = gh(ghArgs, input);
