@@ -127,6 +127,44 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     }
   });
 
+  const started = (test: string, runner: "jest" | "vitest", extra: Record<string, string> = {}) => ({ manifest: { scripts: { test, ...extra }, devDependencies: { [runner]: "*" } }, files: { "checks/payTest.js": TEST } });
+  const SPELLED = {
+    // GitLab #3995: a jest pattern that says test or spec and names files the census does not count.
+    "match-name": started("jest --testMatch '**/*Test.js'", "jest"),
+    "match-regex": started("jest --testRegex='Test\\.js$'", "jest"),
+    "match-second": started("jest --testMatch '**/*.test.js' '**/*Spec.js'", "jest"),
+    // GitLab #3996: the runner started through another command.
+    "npx-vitest": started("npx vitest run --config config/unit.mts", "vitest"),
+    "npx-jest": started("npx --no-install jest --config cfg/unit.js", "jest"),
+    "pnpm-exec": started("pnpm exec vitest run --config config/unit.mts", "vitest"),
+    "yarn-jest": started("yarn jest --testMatch '**/checks/*.js'", "jest"),
+    "node-path": started("node --experimental-vm-modules node_modules/jest/bin/jest.js --config cfg/unit.js", "jest"),
+    "npm-run": started("npm run unit", "jest", { unit: "jest --config cfg/unit.js" }),
+    "npm-run-args": started("npm run unit -- --config cfg/unit.js", "jest", { unit: "jest" }),
+    "after-and": started("tsc --noEmit && jest --config cfg/unit.js", "jest"),
+    "quoted-list": started('sh -c "cd . && mocha checks/*.js"', "jest"),
+  };
+
+  it("reads not assessed, with no nested command, for each spelling of a pattern or a runner start (#3995, #3996)", () => {
+    for (const order of [Object.entries(SPELLED), Object.entries(SPELLED).reverse()]) {
+      const result = scan(monorepo(Object.fromEntries(order)));
+      const names = Object.keys(SPELLED);
+      expect(names.map((name) => [name, result.row(name).state, result.noSuite(name), result.row(name).receipts.length])).toEqual(names.map((name) => [name, "tests-not-assessed", false, 0]));
+    }
+  });
+
+  it("keeps M8-00 for an untested member whose runner start or jest pattern chooses no other file", () => {
+    const untested = {
+      "npx-bare": { manifest: jest({ scripts: { test: "npx jest" } }) },
+      "npm-run-bare": { manifest: jest({ scripts: { test: "npm run unit", unit: "jest --coverage" } }) },
+      "default-match": { manifest: jest({ scripts: { test: "jest --testMatch '**/?(*.)+(spec|test).[jt]s?(x)'" } }) },
+      "usual-regex": { manifest: jest({ scripts: { test: "jest --testRegex '(/__tests__/.*|(\\.|/)(test|spec))\\.[jt]sx?$'" } }) },
+    };
+    const result = scan(monorepo(untested));
+    const names = Object.keys(untested);
+    expect(names.map((name) => [name, result.row(name).state, result.noSuite(name)])).toEqual(names.map((name) => [name, "no-tests", true]));
+  });
+
   it("keeps M8-00 for an untested member with a preset only, or with only helpers in its test folders", () => {
     const untested = {
       "preset": { manifest: jest({ jest: { preset: "ts-jest" } }) },
