@@ -13,6 +13,7 @@ import { linksNotMirroredNote } from "./mutation-sandbox.js";
 import { jscpdIgnoreScopeFinding } from "./quality-scan.js";
 import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
 import { supabaseSigns } from "./scan/framework-detect.js";
+import { checkOutsiderChain, linkOutsiderChains } from "./scan/gha-outsider-chain.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
 import { gitHistoryInput } from "./scan/git-probe.js";
 import { checkInfrastructureScope } from "./scan/infra-scope.js";
@@ -20,6 +21,7 @@ import { outwardLinkRefusal, outwardReferenceSentence } from "./scan/knip-sandbo
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { withLeftOutDirectories } from "./scan/polyglot-quality.js";
+import { parseSemgrepFindings } from "./scan/semgrep.js";
 import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
 import { detectSsrSanitizerFindings } from "./scan/ssr-sanitizer.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
@@ -246,5 +248,52 @@ describe("the reason on an M4 scope row is masked whole", () => {
     const row = jscpdIgnoreScopeFinding([{ glob: "password/**", count: 1, reason: `compiler output declared by ${folder}/tsconfig.json` }]);
     expect(row?.evidence).toContain("compiler output declared by");
     expect(row?.evidence).not.toContain("Zq9hunterTwo7xLm4");
+  });
+});
+
+// GitLab #3500: the outsider-chain rows quote the workflow's own file, job, environment, secret and action names.
+describe("the outsider-chain rows mask what they quote from a workflow", () => {
+  const OTHER = ["ghp", "c3D4".repeat(9)].join("_");
+  const chainWorkflow = (job: string) => `on: issue_comment
+permissions: { contents: write }
+jobs:
+  ${job}:
+    environment: "${TOKEN}"
+    env:
+      A: \${{ secrets['${TOKEN}'] }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "refs/pull/\${{ github.event.issue.number }}/merge" }
+      - run: npm test
+  other:
+    steps:
+      - uses: acme/act@${TOKEN}
+`;
+  const rows = (files: Record<string, string>): Finding[] => checkOutsiderChain(tree(files));
+
+  it.each(SHAPES)("in every field, with %s in the file name", (_label, name, secret) => {
+    const path = `.github/workflows/${name}.yml`;
+    const semgrep = parseSemgrepFindings({ results: [{ check_id: "pull-request-target-code-checkout", path, start: { line: 9, col: 9 }, end: { line: 10, col: 1 }, extra: { severity: "ERROR", message: "m", metadata: {} } }] } as never);
+    const [chain, unresolved] = linkOutsiderChains([...rows({ [path]: chainWorkflow(TOKEN) }), ...semgrep]);
+    for (const row of [chain!, unresolved!]) {
+      const printed = [row.id, row.title, row.location, row.evidence].join("\n");
+      expect(printed).not.toContain(TOKEN);
+      expect(printed).not.toContain(secret);
+    }
+    expect(chain!.title).toContain("in job `[REDACTED]`");
+    expect(chain!.location).toBe(`${redactedPath(path)}:10`);
+    expect(chain!.evidence).toContain("(the checkout, ");
+    expect(unresolved!.evidence).toContain("the job runs the action `acme/act@[REDACTED]`");
+  });
+
+  it("keeps two files and two jobs that mask alike apart", () => {
+    const found = rows({
+      [`.github/workflows/${TOKEN}.yml`]: chainWorkflow(TOKEN),
+      [`.github/workflows/${OTHER}.yml`]: chainWorkflow(OTHER),
+    });
+    const [first, second, unresolved] = found;
+    expect(second!.id).toBe(`${first!.id}~2`);
+    expect(unresolved!.title).toMatch(/^2 place\(s\)/);
+    expect(JSON.stringify(found)).not.toContain(OTHER);
   });
 });

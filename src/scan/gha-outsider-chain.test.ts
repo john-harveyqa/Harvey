@@ -2,15 +2,21 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { assessOutsiderChains, checkOutsiderChain, linkOutsiderChains, OUTSIDER_CHAIN_CLASS } from "./gha-outsider-chain.js";
 import { checkWorkflowPermissions } from "./gha-permissions.js";
+import { redactedPath } from "./evidence-label.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
 import { parseSemgrepFindings } from "./semgrep.js";
+
+vi.mock("./evidence-label.js", async (original) => {
+  const real = await original<typeof import("./evidence-label.js")>();
+  return { ...real, redactedPath: vi.fn(real.redactedPath) };
+});
 
 const fixtures = fileURLToPath(new URL("./__fixtures__/gha-outsider-chain", import.meta.url));
 const roots: string[] = [];
@@ -439,5 +445,14 @@ describe("a workflow file that is not readable as one", () => {
     expect(unresolved).toMatchObject([{ kind: "workflow-not-read", location: ".github/workflows/a.yml" }]);
     expect(findings).toHaveLength(1);
     expect(workflowsExamined).toEqual([".github/workflows/comment-positive.yml"]);
+  });
+});
+
+describe("the bound on a quoted value", () => {
+  it("gives the credential patterns no more than 4000 characters of one", () => {
+    vi.mocked(redactedPath).mockClear();
+    const [row] = checkOutsiderChain(workflow(`on: issue_comment\npermissions: { contents: write }\njobs:\n  a:\n    steps:\n      - uses: acme/${"a".repeat(10_000)}\n`));
+    expect(row!.evidence).toContain("`acme/aaaa");
+    expect(Math.max(...vi.mocked(redactedPath).mock.calls.map(([text]) => text.length))).toBe(4000);
   });
 });
