@@ -12,6 +12,7 @@ import type { Finding } from "../findings.js";
 import { readEntriesLstatSafe } from "../fs-walk.js";
 import { fixArtifactStem } from "../fix/interactive.js";
 import { fixBranch } from "../fix/result.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 import { capturePatch, disposeCorpus, materialize, readCalibration, type MaterializedCorpus } from "../fix/materialize-calibration.js";
 
 const execFileAsync = promisify(execFile);
@@ -120,7 +121,7 @@ describe("fix tier file names (GitLab #3915)", () => {
         const document = join(e.out, "findings.json");
         const green = await cli("src/cli/fix-interactive.ts", [e.doc, e.manifest, "--target", c.dir, "--finding", id, "--apply-diff", diff, "--out", e.out, "--findings-out", document, "--paid"]);
         expect(green.code, green.out).toBe(0);
-        expect(green.out).toContain(`branch: ${fixBranch(id)}\n`);
+        expect(green.out).toContain(`branch: ${redactTerminalLine(fixBranch(id))}\n`);
         expectClean(green.out);
         const record = JSON.parse(readFileSync(join(e.out, `${fixArtifactStem(id)}.fix-ingest.json`), "utf8")) as { findingId: string; branch: string };
         expect(record).toMatchObject({ findingId: id, branch: fixBranch(id) });

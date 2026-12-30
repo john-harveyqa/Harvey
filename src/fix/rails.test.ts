@@ -116,19 +116,20 @@ describe("branch rails", () => {
   });
 
   // GitLab #3923: the branch is named after a finding id, which can hold anything a client's file or object name does.
-  // By operator ruling only an id git refuses, or one holding `/`, is renamed.
+  // By operator ruling a slash is no reason to rename: an id git takes as written keeps its name.
   const hex = "0123456789abcdef".repeat(2);
   const keptIds = [
     "CAL-UNUSED-PARAM", "M1-SEM-01", "M4_DUP.2", "SEC-GL-source-1", "SEC-GL-SOURCE-1", "a", "A", "F-1", "f-1", "F-pay-01",
     "F@1", "-a", "a+b", `a+${hex.slice(1)}`, "x\x9b", "x\ufffd", "\u00e9", "A".repeat(250), "\u00e9".repeat(125),
+    "a/b", "M4-src/a.ts", "BAD/GREEN", `a+${hex}/b`,
   ];
   const renamedIds = [
     "", "..", ".", ".a", "a.", "a..b", "a...b", "a.lock", "a@{b", "a b", "F-1:other-branch", "a\tb", "a\nb", "a\x00b", "a\x7fb",
-    "a/b", "a/", "a//b", "a/.b", "a/../../escaped", "a.lock/b", "x\ud800", "x\udc00",
+    `a/b+${hex}`, "a/", "a//b", "a/.b", "a/../../escaped", "a.lock/b", "x\ud800", "x\udc00",
     "A".repeat(251), "\u00e9".repeat(126), `${"A".repeat(300)}1`, `${"A".repeat(300)}2`,
   ];
 
-  it("keeps harvey/fix/<id> for an id git accepts that holds no slash, and renames every other id", () => {
+  it("keeps harvey/fix/<id> for an id git accepts, slash or not, and renames every other id", () => {
     for (const id of keptIds) expect(fixBranch(id), JSON.stringify(id)).toBe(`harvey/fix/${id}`);
     for (const id of renamedIds) {
       expect(fixBranch(id), JSON.stringify(id)).toMatch(/^harvey\/fix\/[^/]*\+[0-9a-f]{32}$/);
@@ -142,7 +143,7 @@ describe("branch rails", () => {
       ...renamedIds,
       ...Array.from({ length: 128 }, (_, i) => `q${String.fromCharCode(i)}q`),
       // Each of these reads as the branch another id in this list is given.
-      tail("a b"), tail("a b").toUpperCase(), tail("a/b"), tail(tail("a b")),
+      tail("a b"), tail("a b").toUpperCase(), tail("a/../../escaped"), tail(tail("a b")),
     ];
     for (const order of [ids, [...ids].reverse()]) {
       const names = order.map(fixBranch);
@@ -154,10 +155,31 @@ describe("branch rails", () => {
     for (const id of renamedIds) expect(folded.filter((name) => name === fixBranch(id).toLowerCase()), JSON.stringify(id)).toHaveLength(1);
     for (const name of ids.map(fixBranch)) {
       expect(checkPushRef(name), name).toEqual({ ok: true });
-      // No name holds a further `/`, so no branch is a folder another one needs.
-      expect(name.slice("harvey/fix/".length), name).not.toContain("/");
       expect(Buffer.byteLength(name.slice("harvey/fix/".length)), name).toBeLessThanOrEqual(250);
       expect(() => execFileSync("git", ["check-ref-format", "--branch", name], { cwd: tmpdir(), stdio: "ignore" }), name).not.toThrow();
+    }
+  });
+
+  // The price of keeping a slash, which git itself collects: a branch cannot also be a folder of branches.
+  it("has git refuse the second of two ids in a prefix relation, leaving the first branch as it was", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-prefix-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      const commit = (message: string) => git("-c", "user.name=Operator", "-c", "user.email=operator@example.invalid", "commit", "--quiet", "--allow-empty", "-m", message);
+      git("init", "--quiet");
+      git("init", "--quiet", "--bare", "remote.git");
+      commit("first");
+      for (const [first, second] of [["a", "a/b"], ["c/d", "c"]] as const) {
+        const push = (id: string) => git("push", "--quiet", "./remote.git", `HEAD:refs/heads/${fixBranch(id)}`);
+        push(first);
+        const before = git("ls-remote", "./remote.git");
+        commit(second);
+        expect(checkPushRef(fixBranch(second))).toEqual({ ok: true });
+        expect(() => push(second), second).toThrow(/cannot lock ref|directory file conflict/);
+        expect(git("ls-remote", "./remote.git"), second).toBe(before);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
