@@ -267,6 +267,11 @@
       "issue": 3899,
       "reason": "MEASURED 2026-12-29: GitLab #3899 is withheld from this file. Its replay case is owed once the fix is on main, tracked in GitLab #3867.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 3899 -R harvieux-enterprises-group/Harvey 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^state:[[:space:]]*closed' && exit 0; exit 1"
+    },
+    {
+      "issue": 3976,
+      "reason": "MEASURED 2026-12-29: GitLab merge request !519, which introduced the publish check, states in its own description that any run redactSecrets hides refuses the post, with no exemption for a value that looks harmless, so the refusal of a plain URL fragment is behaviour the change told its reviewer it intended. A case would score a reviewer on that point. The description does not say that such a refusal names no rule.",
+      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab api projects/87481294/merge_requests/519 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q 'no exemption for a value that looks harmless' && exit 1; exit 0"
     }
   ],
   "notReplayable": [

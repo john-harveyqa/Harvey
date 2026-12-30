@@ -342,6 +342,34 @@ export function dotenvValues(text: string, below = true): { from: number; core: 
 const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>
   spans.reduce((out, [from, to]) => out.slice(0, from) + filler.repeat(to - from) + out.slice(to), text);
 
+// GitLab #3976: the redactor reads a `#fragment` as it reads a query, so a link to a section of a page was
+// refused. A fragment is excused only when it is spelled like a section or a line anchor: words of one case
+// pattern, short numbers that are not side by side, or a comment id of this host. Anything with `=`, `&`, `%`,
+// `@`, a slash, mixed case inside a word or letters joined to digits stays with the redactor. Still sent: a
+// secret written as hyphen-joined plain words, as it already is in a URL path.
+const SECTION_WORD = "(?:[a-z]{1,24}|[A-Z][a-z]{1,23}|L\\d{1,6})";
+const SECTION_PART = `(?:${SECTION_WORD}|\\d{1,4}(?![-_]\\d))`;
+const SECTION = new RegExp(`^(?:(?:issuecomment-|pullrequestreview-|discussion_r|note_)\\d{1,12}|${SECTION_WORD}(?:[-_]${SECTION_PART})*)[)\\]}>"'\`.,;:!?*_]*$`);
+const LONGEST_SECTION = 100;
+
+/**
+ * `text` with the `#` of each such link written as a space, at the same length. Only the redactor reads this, so it
+ * still reads the section's words, as the prose they are (`#pwd: value` is judged as `pwd: value`; read as a path
+ * it would be sent). Each unbroken run is read once: its first
+ * URL, that URL's first `?` or `#`, and at most LONGEST_SECTION characters after it; a longer one is not excused.
+ */
+export function sectionLinksAsWords(text: string): string {
+  return text.replace(/\S+/g, (run) => {
+    const scheme = /https?:\/\//i.exec(run);
+    if (!scheme) return run;
+    const separator = /[?#]/g;
+    separator.lastIndex = scheme.index + scheme[0].length + 1;
+    const found = separator.exec(run);
+    if (found?.[0] !== "#" || run.length - found.index - 1 > LONGEST_SECTION || !SECTION.test(run.slice(found.index + 1))) return run;
+    return `${run.slice(0, found.index)} ${run.slice(found.index + 1)}`;
+  });
+}
+
 /**
  * `text` with each provably valueless construct blanked, at the same length so offsets still line up.
  * Only the rules that judge text by the words around it read this; the rules that judge a run by its
