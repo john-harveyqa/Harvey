@@ -6152,5 +6152,37 @@
     "approvedAt": "2026-12-30",
     "appliedAt": "2026-12-30",
     "appliedHash": "c0c04900249763e328be4fd6d9eded5ad331e098c227deb6167b83d9f37e19be"
+  },
+  {
+    "id": "DD-0388",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- **Reader report.** The supervisor's check is not run in a cloud session and is owed from the shared Mac. Its download of GitHub's copy of main's manifest is refused here (MEASURED 2026-12-28: the download host is not on the cloud environment's allowed list), and GitLab's copy has not been published since 2026-12-14 (GitLab #3877). Say in the handoff that it is owed.",
+    "recommended": "- **Reader report.** The supervisor's check runs in a cloud session when the command is started with `NODE_USE_ENV_PROXY=1` in front of it (MEASURED 2026-12-30): without it Node sends its requests past the session's proxy and GitHub answers HTTP 401. Where the download of main's manifest is refused, the check reads the copy main's run printed in its job log, held to the artifact's recorded digest. GitLab's copy has not been published since 2026-12-14 (GitLab #3877).",
+    "claim": "The supervisor's reader report check is not run in a cloud session",
+    "provenance": "MEASURED 2026-12-30 in a cloud session: with NODE_USE_ENV_PROXY=1 the reader-report template command fetched main's manifest from the job-log copy and answered; without it GitHub answered HTTP 401. Wording approved by the operator (Jenny, 2026-12-30)",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-30",
+    "status": "applied",
+    "approvedWording": "- **Reader report.** The supervisor's check runs in a cloud session when the command is started with `NODE_USE_ENV_PROXY=1` in front of it (MEASURED 2026-12-30): without it Node sends its requests past the session's proxy and GitHub answers HTTP 401. Where the download of main's manifest is refused, the check reads the copy main's run printed in its job log, held to the artifact's recorded digest. GitLab's copy has not been published since 2026-12-14 (GitLab #3877).",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-30",
+    "appliedAt": "2026-12-30",
+    "appliedHash": "f84b46ad29d1ba376e098f1d61ceb569f63c21e2681cc4611c59b067deb4af60"
+  },
+  {
+    "id": "DD-0389",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- A PR is in the batch only when its required checks are green, its gate passes against GitHub's current `main`, and its reader report check passes.",
+    "recommended": "- A PR is in the batch only when its required checks are green, its gate passes against GitHub's current `main`, and its reader report check passes. When the reader report check answers that main has not yet published a manifest that holds an earlier merge, the PR joins the batch all the same, the handoff says the check is owed, and it is run once that manifest is published (operator ruling 2026-12-30, Jenny).",
+    "claim": "A PR whose reader report check cannot yet answer stays out of a back-to-back batch",
+    "provenance": "Operator ruling 2026-12-30 (Jenny): merge and read main's run afterwards; the check is owed and run once main's manifest is published",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-30",
+    "status": "applied",
+    "approvedWording": "- A PR is in the batch only when its required checks are green, its gate passes against GitHub's current `main`, and its reader report check passes. When the reader report check answers that main has not yet published a manifest that holds an earlier merge, the PR joins the batch all the same, the handoff says the check is owed, and it is run once that manifest is published (operator ruling 2026-12-30, Jenny).",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-30",
+    "appliedAt": "2026-12-30",
+    "appliedHash": "297f57955fb758cd6b1b5479a9bdbfc8b877d46967523247aca0cc1098d0b054"
   }
 ]
