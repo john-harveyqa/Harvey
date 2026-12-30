@@ -747,28 +747,68 @@ const TEST_CASE_RE = /\b(?:it|test)(?:\.\w+)*\s*\(/g;
 const ASSERTION_HEAD_RE = /\b(?:expect|assert(?:\.\w+)*)\s*\(/g;
 const CONSTANT_ASSERTION_ARG = /^(?:|true|false|null|undefined|-?\d+(?:\.\d+)?|'[^']*'|"[^"]*"|`[^`]*`)$/;
 
-// First (balanced-paren) argument of every expect(...)/assert.*(...) call in the file.
-function assertionArgs(text: string): string[] {
-  const args: string[] = [];
-  for (const m of text.matchAll(ASSERTION_HEAD_RE)) {
-    let depth = 1;
-    let arg = "";
-    for (let i = m.index + m[0].length; i < text.length && depth > 0 && arg.length < 200; i++) {
-      const c = text[i]!;
-      if (c === "(") depth++;
-      else if (c === ")") depth--;
-      if (depth > 0 && !(depth === 1 && c === ",")) arg += c;
-      if (depth === 1 && c === ",") break;
-    }
-    args.push(arg.trim());
+// First (balanced-paren) argument of the call whose opening parenthesis ends at `from`.
+function firstArgument(text: string, from: number): string {
+  let depth = 1;
+  let arg = "";
+  for (let i = from; i < text.length && depth > 0 && arg.length < 200; i++) {
+    const c = text[i]!;
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    if (depth > 0 && !(depth === 1 && c === ",")) arg += c;
+    if (depth === 1 && c === ",") break;
   }
-  return args;
+  return arg.trim();
+}
+
+// First argument of every assertion in the file: expect(...), assert.*(...), and the assertion methods ava, tap and
+// tape put on the test callback's parameter (or on the runner's own import).
+function assertionArgs(text: string): string[] {
+  const args = [...text.matchAll(ASSERTION_HEAD_RE)].map((m) => firstArgument(text, m.index + m[0].length));
+  return [...args, ...methodAssertionArgs(text)];
+}
+
+// A check ava, tap or tape names. `t.plan`, `t.end`, `t.log` and the like check nothing and are not here.
+const ASSERTION_METHOD = "pass|fail|ok|notOk|true|false|truthy|falsy|is|isNot|isnt|not|equal|equals|isEqual|notEqual|inequal|strictEqual|notStrictEqual|looseEqual|notLooseEqual|deepEqual|notDeepEqual|deepStrictEqual|notDeepStrictEqual|deepLooseEqual|same|notSame|strictSame|strictNotSame|like|match|notMatch|doesNotMatch|regex|notRegex|has|notHas|hasStrict|hasProp|hasProps|hasOwnProp|hasOwnProps|matchOnly|matchStrict|type|throws|throwsAsync|notThrows|notThrowsAsync|doesNotThrow|rejects|doesNotReject|resolves|resolveMatch|resolveMatchSnapshot|emits|error|ifError|ifErr|snapshot|matchSnapshot";
+const PARAMETER = String.raw`([A-Za-z_$][\w$]{0,40})`;
+const TITLE = String.raw`(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\])*\x60|[A-Za-z_$][\w$.]{0,80})`;
+
+/** The names a test callback gives its one parameter, or the names it takes out of it (`({ is }) => …`). */
+function callbackParameters(text: string, runners: readonly string[]): { objects: string[]; methods: string[] } {
+  // Any call is matched and its name looked up after, so the pattern does not grow with the names a file chooses.
+  const named = new Set(["it", "test", ...runners]);
+  const head = new RegExp(
+    String.raw`(?<![\w$.])([\w$]+(?:\.[\w$]+)*)\s*\(\s*(?:${TITLE}\s*,\s*)?(?:\{[^{}]{0,300}\}\s*,\s*)?(?:async\b\s*)?` +
+      String.raw`(?:function\b(?:\s*\*)?(?:\s+[\w$]+)?\s*\(\s*${PARAMETER}|\(\s*${PARAMETER}\s*(?::[^()=]{0,100})?\)\s*(?::[^=(){}]{0,100})?=>|${PARAMETER}\s*=>|\(\s*\{([^{}]{0,300})\})`,
+    "g",
+  );
+  const found = [...text.matchAll(head)].filter((m) => m[1]!.split(".").some((part) => named.has(part)));
+  return {
+    objects: [...new Set(found.flatMap((m) => m[2] ?? m[3] ?? m[4] ?? []))],
+    methods: [...new Set(found.flatMap((m) => m[5]?.match(new RegExp(String.raw`(?<![\w$:])(?:${ASSERTION_METHOD})(?![\w$])`, "g")) ?? []))],
+  };
+}
+
+function methodAssertionArgs(text: string): string[] {
+  const runners = runnerNames(text);
+  const { objects, methods } = callbackParameters(text, runners);
+  const receivers = new Set([...objects, ...runners]);
+  const onParameter = receivers.size ? [...text.matchAll(new RegExp(String.raw`(?<![.\w$])([\w$]+)\.(${ASSERTION_METHOD})\s*\(`, "g"))].filter((m) => receivers.has(m[1]!)) : [];
+  const takenOut = methods.length ? [...text.matchAll(new RegExp(String.raw`(?<![.\w$])()(${methods.join("|")})\s*\(`, "g"))] : [];
+  return [...onParameter, ...takenOut].map((m) => {
+    // `pass()` checks nothing that can fail; `fail()` is reached only when a check around it says so.
+    if (m[2] === "pass") return "";
+    return m[2] === "fail" ? "fail()" : firstArgument(text, m.index + m[0].length);
+  });
 }
 
 export function isPlaceholderSpec(text: string): { placeholder: boolean; why?: string } {
-  const cases = text.match(TEST_CASE_RE)?.length ?? 0;
-  if (cases === 0) return { placeholder: true, why: "it declares no test cases (no it()/test() calls)" };
+  const own = new Set(runnerNames(text).filter((name) => name !== "it" && name !== "test"));
+  const titled = own.size ? [...text.matchAll(new RegExp(String.raw`(?<![.\w$])([\w$]+)(?:\.(?:only|skip|serial|todo|concurrent|failing))?${TITLE_ARGUMENT}`, "g"))].filter((m) => own.has(m[1]!)).length : 0;
+  const cases = (text.match(TEST_CASE_RE)?.length ?? 0) + titled;
   const args = assertionArgs(text);
+  // tap also runs checks made on its import outside any test case.
+  if (cases === 0 && methodAssertionArgs(text).every((a) => CONSTANT_ASSERTION_ARG.test(a))) return { placeholder: true, why: "it declares no test cases (no it()/test() calls)" };
   if (args.length === 0) return { placeholder: true, why: `its ${cases} test case(s) contain zero assertions` };
   if (args.every((a) => CONSTANT_ASSERTION_ARG.test(a))) {
     return { placeholder: true, why: "every assertion is over a constant literal (e.g. expect(true)) — tautological" };
@@ -804,11 +844,16 @@ const RUNNER_BINDINGS = [
 ];
 const RUNNER_NAMED_LIST = String.raw`\{([^{}]*)\}\s*(?:from\s*|=\s*require\s*\(\s*)${RUNNER_MODULE}`;
 
-// A titled call to what the file loads from a runner under its own name: `tape("adds", …)`, `check("adds", …)`.
-function callsItsRunner(text: string): boolean {
+// What the file calls what it loads from a runner: `import t from "tap"`, `const tape = require("tape")`, `{ test as check }`.
+function runnerNames(text: string): string[] {
   const names = RUNNER_BINDINGS.flatMap((pattern) => [...text.matchAll(new RegExp(pattern, "g"))].map((m) => m[1]!));
   for (const list of text.matchAll(new RegExp(RUNNER_NAMED_LIST, "g"))) names.push(...[...list[1]!.matchAll(/\b(?:test|it)\s*(?:\sas\s|:)\s*(\w+)/g)].map((m) => m[1]!));
-  return names.some((name) => new RegExp(String.raw`(?<![.\w$])${name}(?:\.(?:only|skip|serial|todo|concurrent|failing))?${TITLE_ARGUMENT}`).test(text));
+  return [...new Set(names)];
+}
+
+// A titled call to what the file loads from a runner under its own name: `tape("adds", …)`, `check("adds", …)`.
+function callsItsRunner(text: string): boolean {
+  return runnerNames(text).some((name) => new RegExp(String.raw`(?<![.\w$])${name}(?:\.(?:only|skip|serial|todo|concurrent|failing))?${TITLE_ARGUMENT}`).test(text));
 }
 const holdsTestCase = (text: string): boolean => TEST_CASE_CALL.test(text) || DOTTED_TEST_CALL.test(text) || callsItsRunner(text);
 const countedByFolderAlone = (path: string): boolean => !TEST_SUFFIX.test(path) && !/(^|\/)__tests__\//.test(path);
@@ -836,8 +881,8 @@ const MANIFEST_RUNNER_KEYS = ["jest", "mocha", "ava"] as const;
 // What Harvey reads out of a test command, per program: the options that hand it settings or file names, and whether a
 // bare argument is a file or folder to run (jest's and vitest's only filter). Anything else is left unread.
 const RUNNER_ARGUMENTS: Readonly<Record<string, { selects: readonly string[]; positionals: boolean }>> = {
-  vitest: { selects: ["--config", "-c"], positionals: false },
-  jest: { selects: ["--config", "-c", "--testMatch", "--testRegex"], positionals: false },
+  vitest: { selects: ["--config", "-c", "--dir", "--root"], positionals: false },
+  jest: { selects: ["--config", "-c", "--testMatch", "--testRegex", "--rootDir", "--roots"], positionals: false },
   mocha: { selects: ["--config"], positionals: true },
   ava: { selects: ["--config"], positionals: true },
   jasmine: { selects: ["--config"], positionals: true },
@@ -953,13 +998,38 @@ interface TestSelection {
   choosesFiles: boolean;
 }
 
+/** The names of files that can hold a runner's settings, for a caller that reads only those. */
+export const mayHoldTestSettings = (path: string): boolean => (!path.includes("/") && /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path)) || path === "spec/support/jasmine.json";
+
+// Settings that take theirs from another local file, where Harvey does not follow them. One whitespace run at a time:
+// two around an optional parenthesis took quadratic time on a long blank line in a scanned file.
+const SETTINGS_ELSEWHERE = /(?:\brequire\s*\(|\bfrom|\bimport(?:\s*\()?|\b(?:extends|preset)["']?\s*:)\s*["'](?:\.{1,2}\/|<rootDir>)/;
+
+/**
+ * GitLab #3642: the same question for one package of a larger repository. Only settings that choose files, or take
+ * them from another local file, leave it open: a preset from an installed package keeps the absent verdict.
+ */
+export function packageTestGapReason(pkg: PackageJsonForTestDetection | undefined, files: readonly { path: string; text?: string }[], testFiles: readonly { path: string; text: string }[], candidates: readonly { path: string; text: string }[]): string | undefined {
+  const selection = testSelection(pkg, files);
+  const manifestSettings = MANIFEST_RUNNER_KEYS.map((key) => JSON.stringify((pkg as Record<string, unknown> | undefined)?.[key]) ?? "");
+  // Only what a runner reads as its settings: an ordinary tsconfig or lint file extending a local one chooses no test.
+  const settingsTexts = files.filter((file) => isRunnerSettings(file.path, file.text)).map((file) => file.text ?? "");
+  const open = selection.choosesFiles || [...manifestSettings, ...settingsTexts].some((text) => SETTINGS_ELSEWHERE.test(text));
+  return testSelectionGapReason(open ? selection : { namedBy: [], choosesFiles: false }, testFiles, candidates, "package");
+}
+
+// A file a test runner reads as its own settings; `path` is relative to the folder the runner is started in.
+function isRunnerSettings(path: string, text: string | undefined): boolean {
+  if (path === "spec/support/jasmine.json") return true;
+  return !path.includes("/") && (RUNNER_CONFIG_NAME.test(path) || (VITE_CONFIG_NAME.test(path) && (text === undefined || VITE_TEST_BLOCK.test(text))));
+}
+
 // `rootFiles` are the files of the scanned folder; `text` is undefined for one that could not be read.
 export function testSelection(pkg: PackageJsonForTestDetection | undefined, rootFiles: readonly { path: string; text?: string }[]): TestSelection {
   const namedBy: string[] = [];
   let choosesFiles = false;
   for (const { path, text } of rootFiles) {
-    const jasmine = path === "spec/support/jasmine.json";
-    if (!jasmine && (path.includes("/") || !(RUNNER_CONFIG_NAME.test(path) || (VITE_CONFIG_NAME.test(path) && (text === undefined || VITE_TEST_BLOCK.test(text)))))) continue;
+    if (!isRunnerSettings(path, text)) continue;
     namedBy.push(projectPath(path));
     choosesFiles ||= text === undefined || FILE_SELECTION_KEY.test(text);
   }
@@ -981,16 +1051,16 @@ export function testSelection(pkg: PackageJsonForTestDetection | undefined, root
  * GitLab #3612: the reason to report a gap in place of "no automated test suite". With nothing counted, any runner
  * configuration may collect files the census does not name as tests; with a lone placeholder, one that chooses files may.
  */
-export function testSelectionGapReason(selection: TestSelection, testFiles: readonly { path: string; text: string }[], candidates: readonly { path: string; text: string }[] = []): string | undefined {
+export function testSelectionGapReason(selection: TestSelection, testFiles: readonly { path: string; text: string }[], candidates: readonly { path: string; text: string }[] = [], subject: "project" | "package" = "project"): string | undefined {
   const lonePlaceholder = testFiles.length === 1 && isPlaceholderSpec(testFiles[0]!.text).placeholder;
   // A test folder whose files load a runner, none of them read as a test: Harvey may be missing how they call it.
   const unread = candidates.filter((file) => countedByFolderAlone(file.path) && RUNNER_IMPORT.test(file.text) && !isCensusTestFile(file.path, file.text));
   if (unread.length && (testFiles.length === 0 || (lonePlaceholder && countedByFolderAlone(testFiles[0]!.path)))) {
-    return `${unread.length} file${unread.length === 1 ? "" : "s"} in a test folder (the first: ${projectPath(unread[0]!.path)}) load${unread.length === 1 ? "s" : ""} a test runner, and Harvey read no test in ${unread.length === 1 ? "it" : "them"}, so whether this project has an automated test suite is not assessed, not absent`;
+    return `${unread.length} file${unread.length === 1 ? "" : "s"} in a test folder (the first: ${projectPath(unread[0]!.path)}) load${unread.length === 1 ? "s" : ""} a test runner, and Harvey read no test in ${unread.length === 1 ? "it" : "them"}, so whether this ${subject} has an automated test suite is not assessed, not absent`;
   }
   if (!selection.namedBy.length || (testFiles.length > 0 && !(lonePlaceholder && selection.choosesFiles))) return undefined;
   const counted = testFiles.length === 0 ? "no file Harvey recognises as a test" : `only one placeholder test file (${projectPath(testFiles[0]!.path)})`;
-  return `${selection.namedBy.join(", ")} may tell the test runner to run files that Harvey does not recognise as tests by their name or folder, and Harvey found ${counted}, so whether this project has an automated test suite is not assessed, not absent`;
+  return `${selection.namedBy.join(", ")} may tell the test runner to run files that Harvey does not recognise as tests by their name or folder, and Harvey found ${counted}, so whether this ${subject} has an automated test suite is not assessed, not absent`;
 }
 
 export function testSelectionGapModuleRecord(reason: string): { status: "partial"; note: string; falsifier: string } {

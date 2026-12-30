@@ -42,6 +42,7 @@ import {
   noTestSuiteFinding,
   noTestSuiteModuleRecord,
   noTestRunnerReason,
+  packageTestGapReason,
   perTestCoverageGap,
   planTsconfigRewrites,
   reRootReportToApp,
@@ -78,6 +79,7 @@ import {
   type StrykerReport,
   projectPath,
 } from "./mutation-scan.js";
+import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 
 // GitLab #2522, #2525: the record says whether the client's tests ran sandboxed and where --install put their runner, and
 // the report's scope statement says both.
@@ -2098,6 +2100,8 @@ describe("the one definition of a test file (#3612)", () => {
     ["test/tap.js", "const tap = require('tap');\ntap.test('adds', (t) => { t.equal(a, 1); });\n", true],
     ["test/tape.js", "const tape = require('tape');\ntape('adds', (t) => { t.equal(a, 1); });\n", true],
     ["test/named.mjs", "import { test as check } from 'node:test';\ncheck('adds', () => { t.ok(a); });\n", true],
+    ["test/top.js", "const t = require('tap');\nt.equal(add(1, 2), 3);\n", true],
+    ["test/helper.js", "export const check = (t, x) => { t.equal(x, 1); };\n", false],
     ["test/regex.js", "export const no = (re) => re.test('abc');\n", false],
     ["test/setup.js", "import { vi } from 'vitest';\nvi.mock('./db', () => ({}));\n", false],
     ["test/table.js", "it.each\x60\n a\n $\x7b1\x7d\n\x60('adds', () => {});\n", true],
@@ -2106,7 +2110,7 @@ describe("the one definition of a test file (#3612)", () => {
   });
 
   it("reports a gap when test folder files load a runner and none is read as a test", () => {
-    const unread = [{ path: "test/math.js", text: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" }];
+    const unread = [{ path: "test/math.js", text: "const t = require('tap');\ncheckSums(t, add);\n" }];
     const none = { namedBy: [], choosesFiles: false };
     expect(testSelectionGapReason(none, [], unread)).toContain("load");
     expect(testSelectionGapReason(none, [], [{ path: "test/factory.js", text: "export const b = 2;\n" }])).toBeUndefined();
@@ -2119,6 +2123,22 @@ describe("the one definition of a test file (#3612)", () => {
     expect(verdict("assert(add(1, 2) === 3);\n")).toBe(false);
     expect(verdict("assert(true);\n")).toBe(true);
     expect(verdict("module.exports = {};\n")).toBe(true);
+  });
+});
+
+describe("settings taken from another local file (#3642)", () => {
+  const manifest = { scripts: { test: "jest" }, devDependencies: { jest: "^30.0.0" } };
+  const reason = (text: string) => packageTestGapReason(manifest, [{ path: "jest.config.js", text }], [], []);
+
+  it.each(["import './base';", "const base = await import(\n  './base'\n);", "module.exports = require ( '../base' );"])("leaves the suite unassessed for %j", (text) => {
+    expect(reason(text)).toContain("not assessed, not absent");
+  });
+
+  // One coarse CPU ceiling, since backtracking happens inside one call. The quadratic pattern took seconds on this
+  // text, and one that reads each blank once takes about a millisecond.
+  it("reads a long run of blanks after `import` once", () => {
+    const text = `import${" ".repeat(100_000)}`;
+    expect(cpuMsPerPass(() => reason(text))).toBeLessThan(1_000);
   });
 });
 
@@ -2224,7 +2244,7 @@ describe("the not-assessed record of the command (#3612)", () => {
   });
 
   it("reports a gap for test folder files that load tap and hold no test it reads", () => {
-    const body = "const t = require('tap');\nt.equal(add(1, 2), 3);\n";
+    const body = "const t = require('tap');\ncheckSums(t, add);\n";
     const dir = project({ "package.json": manifest({ test: "tap" }), "test/a.js": body, "test/b.js": body });
     try {
       const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only"], { cwd: ROOT, encoding: "utf8" });
@@ -2442,7 +2462,7 @@ describe("script names and paths quoted by the command", () => {
   });
 
   it("quotes a test file name through the shared helper in the scope record", () => {
-    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "tap" }, devDependencies: { tap: "1.0.0" } }), [`test/${SAMPLE}.js`]: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" });
+    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "tap" }, devDependencies: { tap: "1.0.0" } }), [`test/${SAMPLE}.js`]: "const t = require('tap');\ncheckSums(t, add);\n" });
     try {
       const run = scan(dir, "--detect-only", true);
       expect(run.scope).toContain("the first: [path not printed]");
@@ -2460,6 +2480,63 @@ describe("script names and paths quoted by the command", () => {
       const run = scan(dir, "--plan");
       expect(run.titles).toContain("Mutation coverage: packages/a%E2%80%AEb — ");
       for (const text of [run.titles, run.evidence, run.note]) for (const piece of ["\u202e", SAMPLE]) expect(text).not.toContain(piece);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a lone test file that checks through the test callback's parameter (#3667)", () => {
+  const ROOT = fileURLToPath(new URL("../", import.meta.url));
+  const AVA = "import test from 'ava';\nimport { add } from './pay.js';\ntest('adds', (t) => { t.is(add(1, 2), 3); });\n";
+
+  it.each([
+    ["ava", AVA],
+    ["ava without a title", "import test from 'ava';\ntest(async (t) => { t.deepEqual(await load(), [1]); });\n"],
+    ["ava taking the check out of the parameter", "import test from 'ava';\ntest('adds', ({ is }) => { is(add(1, 2), 3); });\n"],
+    ["tape under its own name", "const tape = require('tape');\ntape('adds', function (assert) { assert.equal(add(1, 2), 3); assert.end(); });\n"],
+    ["tap subtests", "import tap from 'tap';\ntap.test('adds', async (t) => { t.test('one', (inner) => { inner.equal(add(1, 0), 1); }); });\n"],
+    ["tap checks on its import, with no test case", "const t = require('tap');\nt.equal(add(1, 2), 3);\n"],
+    ["a typed parameter", "import test from 'ava';\ntest('adds', (t: ExecutionContext<Context>): void => { t.true(ok()); });\n"],
+    ["a lone fail() behind a check", "import test from 'ava';\ntest('adds', (t) => { if (add(1, 2) !== 3) t.fail(); });\n"],
+  ])("is not a placeholder: %s", (_name, text) => {
+    expect(isPlaceholderSpec(text)).toEqual({ placeholder: false });
+  });
+
+  it.each([
+    ["no assertion at all", "import test from 'ava';\ntest('adds', (t) => { add(1, 2); });\n", "contain zero assertions"],
+    ["only bookkeeping calls", "import test from 'ava';\ntest('adds', (t) => { t.plan(0); t.log('x'); t.end(); });\n", "contain zero assertions"],
+    ["only pass()", "import test from 'ava';\ntest('adds', (t) => { t.pass(); });\n", "tautological"],
+    ["a check over a constant", "const tape = require('tape');\ntape('adds', (t) => { t.ok(true); });\n", "tautological"],
+    ["a method on something that is not the callback's parameter", "it('adds', () => { db.is(user, admin); });\n", "contain zero assertions"],
+    ["no test case and no check", "import test from 'ava';\nexport const x = 1;\n", "declares no test cases"],
+  ])("is still a placeholder: %s", (_name, text, why) => {
+    expect(isPlaceholderSpec(text).why).toContain(why);
+  });
+
+  it("builds the same number of patterns however many parameter names a file declares", () => {
+    const file = (count: number): string => Array.from({ length: count }, (_, i) => `test('a${i}', (t${i}) => { t${i}.is(add(${i}), 1); });`).join("\n");
+    const built = (text: string): number[] => {
+      const scans = vi.spyOn(String.prototype, "matchAll");
+      expect(isPlaceholderSpec(text).placeholder).toBe(false);
+      const patterns = scans.mock.calls.map(([pattern]) => (pattern as RegExp).source.length);
+      scans.mockRestore();
+      return patterns;
+    };
+    expect(built(file(3000))).toEqual(built(file(2)));
+  });
+
+  it("counts a lone ava file as a suite through the command, with no M8-00", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-3667-cli-"));
+    try {
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "p", type: "module", scripts: { test: "ava" }, devDependencies: { ava: "^6.0.0" } }));
+      writeFileSync(join(dir, "src", "pay.js"), "export const add = (a, b) => a + b;\n");
+      writeFileSync(join(dir, "src", "pay.test.js"), AVA);
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only"], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      expect(run.stdout).not.toContain("M8-00");
+      expect(run.stderr).toContain("test suite detected");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
