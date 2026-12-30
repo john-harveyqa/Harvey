@@ -99,25 +99,25 @@ describe("fix tier file names (GitLab #3915)", () => {
     }
   });
 
-  // GitLab #3923: the last four are ids git refuses as a branch name under the old `harvey/fix/<id>`: a line break, a tab,
-  // an escape, a C1 control, a space, a colon, a parent-folder step, a bracketed route folder and a dot folder.
-  it("fix-interactive writes the prompt, the ingest record and the findings document inside --out for awkward ids", async () => {
-    const source = readCalibration(M5_FILE);
-    const c = clientRepo({ [M5_FILE]: source });
-    try {
-      const diff = join(c.dir, "good.diff");
-      writeFileSync(diff, capturePatch(c, M5_FILE, source.replace("export async function GET(request: Request) {", "export async function GET() {")));
-      const ids = ["a/../../escaped", "BAD/GREEN\x9b", ID, "M4-app/[id]: a\tb/.hidden"];
-      const e = engagement(c, ids.map((id) => finding(id, M5_FILE, { location: `${M5_FILE}:8` })));
-      const written: string[] = [];
-      for (const [i, id] of ids.entries()) {
+  // GitLab #3923: ids git refuses as a branch name under the old `harvey/fix/<id>`: a parent-folder step, a line break,
+  // an escape, a C1 control, a space, a colon, a tab, a bracketed route folder and a dot folder. BAD/GREEN is the slash
+  // id git accepted.
+  it.each(["a/../../escaped", "BAD/GREEN\x9b", ID, "M4-app/[id]: a\tb/.hidden"])(
+    "fix-interactive writes the prompt, the ingest record and the findings document inside --out for %j",
+    async (id) => {
+      const source = readCalibration(M5_FILE);
+      const c = clientRepo({ [M5_FILE]: source });
+      try {
+        const diff = join(c.dir, "good.diff");
+        writeFileSync(diff, capturePatch(c, M5_FILE, source.replace("export async function GET(request: Request) {", "export async function GET() {")));
+        const e = engagement(c, [finding(id, M5_FILE, { location: `${M5_FILE}:8` })]);
         const emitted = await cli("src/cli/fix-interactive.ts", [e.doc, e.manifest, "--target", c.dir, "--finding", id, "--interactive", "--out", e.out]);
         expect(emitted.code, emitted.out).toBe(0);
         const prompt = join(e.out, `${fixArtifactStem(id)}.fix-prompt.md`);
         expect(emitted.out).toContain(`Written: ${prompt}\n`);
         expect(readFileSync(prompt, "utf8")).toContain("- **title**: Unused parameter\n");
 
-        const document = join(e.out, `findings-${i}.json`);
+        const document = join(e.out, "findings.json");
         const green = await cli("src/cli/fix-interactive.ts", [e.doc, e.manifest, "--target", c.dir, "--finding", id, "--apply-diff", diff, "--out", e.out, "--findings-out", document, "--paid"]);
         expect(green.code, green.out).toBe(0);
         expect(green.out).toContain(`branch: ${fixBranch(id)}\n`);
@@ -125,15 +125,14 @@ describe("fix tier file names (GitLab #3915)", () => {
         const record = JSON.parse(readFileSync(join(e.out, `${fixArtifactStem(id)}.fix-ingest.json`), "utf8")) as { findingId: string; branch: string };
         expect(record).toMatchObject({ findingId: id, branch: fixBranch(id) });
         const out = JSON.parse(readFileSync(document, "utf8")) as { findings: Finding[] };
-        expect(out.findings.filter((f) => f.suggestedFix !== undefined).map((f) => f.id)).toEqual([id]);
-        written.push(`${fixArtifactStem(id)}.fix-prompt.md`, `${fixArtifactStem(id)}.fix-ingest.json`, `findings-${i}.json`);
+        expect(out.findings.map((f) => [f.id, f.suggestedFix !== undefined])).toEqual([[id, true]]);
+        expect(namesIn(e.out)).toEqual([`${fixArtifactStem(id)}.fix-ingest.json`, `${fixArtifactStem(id)}.fix-prompt.md`, "findings.json"].sort());
+        expect(namesIn(e.dir)).toEqual(["findings.json", "manifest.json", "out"]);
+      } finally {
+        disposeCorpus(c);
       }
-      expect(namesIn(e.out)).toEqual(written.sort());
-      expect(namesIn(e.dir)).toEqual(["findings.json", "manifest.json", "out"]);
-    } finally {
-      disposeCorpus(c);
-    }
-  }, 240_000);
+    },
+  );
 });
 
 describe("fix tier and validation CLIs print a finding id on one line without controls (GitLab #3916)", () => {
