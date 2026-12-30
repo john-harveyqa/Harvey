@@ -50,6 +50,8 @@
 //
 // Exit 2 means the gate or control did not run. A seeded run exits 1 only when the same run passes
 // without its seeds, so a gate that already fails does not satisfy a negative control (GitLab#4037).
+// The producer-receipt check, which builds the effectiveness inventory from source (over a minute), runs on the
+// unplanted pass only: a seeded run builds it once, as a run without seeds does.
 
 import "./sync-stdio.js";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
@@ -206,14 +208,16 @@ function judge(plant: boolean, say: (line: string) => void, warn: (line: string)
   }
 
   const report = checkConservation({ findingsByModule, recorded: run.recorded, delivered: doc.findings, required });
-  const effectiveness = buildEffectivenessInventory({ root: REPO_ROOT, producerExecutionReceipts: report.producerExecutionReceipts });
-  const effectivenessProblems = validateEffectivenessInventory(effectiveness, { root: REPO_ROOT });
-  effectivenessProblems.push(...validateEffectivenessDelivery(effectiveness, report.producerExecutionReceipts.flatMap((receipt) => receipt.edges.some((edge) => edge.kind === "client-delivery")
-    ? receipt.findingIds.map((findingId) => ({ findingId, producerId: receipt.producerId, familyId: receipt.findingFamilyIds[0]!, venueId: "run-audit" }))
-    : [])));
-  if (effectivenessProblems.length) {
-    warn(`Conservation producer receipts are invalid:\n${effectivenessProblems.join("\n")}`);
-    return failed;
+  if (!plant) {
+    const effectiveness = buildEffectivenessInventory({ root: REPO_ROOT, producerExecutionReceipts: report.producerExecutionReceipts });
+    const effectivenessProblems = validateEffectivenessInventory(effectiveness, { root: REPO_ROOT });
+    effectivenessProblems.push(...validateEffectivenessDelivery(effectiveness, report.producerExecutionReceipts.flatMap((receipt) => receipt.edges.some((edge) => edge.kind === "client-delivery")
+      ? receipt.findingIds.map((findingId) => ({ findingId, producerId: receipt.producerId, familyId: receipt.findingFamilyIds[0]!, venueId: "run-audit" }))
+      : [])));
+    if (effectivenessProblems.length) {
+      warn(`Conservation producer receipts are invalid:\n${effectivenessProblems.join("\n")}`);
+      return failed;
+    }
   }
 
   if (args.includes("--json")) say(JSON.stringify({ ledger, baselineLedger: bLedger, plants: report }, null, 2));
