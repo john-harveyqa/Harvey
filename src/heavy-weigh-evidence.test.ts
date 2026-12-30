@@ -78,7 +78,7 @@ describe("heavy re-weigh evidence", () => {
     expect(evidence.excludedSamples.failedRuns.map((r) => [r.jobId, r.file, r.cause.kind])).toEqual([[3, "src/a.test.ts", "test-failure"]]);
     expect(evidence.otherFailedJobs.map((o) => [o.jobId, o.failureReason])).toEqual([[4, "script_failure"], [5, "runner_system_failure"]]);
     expect(evidence.population).toEqual({ jobs: 6, withTimings: 4, killedAtJobLimit: 1, failedFileRuns: 1 });
-    expect(evidence.excludedSamples.failedRuns[0]!.cause.detail).toContain("expected <tmp> to equal 1");
+    expect(evidence.excludedSamples.failedRuns[0]!.cause.detail).toContain("expected <path> to equal 1");
   });
 
   it("never weighs a failed run, leaves out an outlier, and names it", () => {
@@ -100,6 +100,48 @@ describe("heavy re-weigh evidence", () => {
     expect(run("Error: STACK_TRACE_ERROR", 61, () => source)).toBe("test-timeout");
     expect(run("Error: STACK_TRACE_ERROR", 61, () => undefined)).toBe("unknown");
     expect(run("child timed out after 120000ms (signal SIGKILL)", 121, () => undefined)).toBe("child-process-timeout");
+  });
+
+  // 495-S1-1: the detail is committed to a public repository. Every made-up value is joined at run time.
+  const password = ["zq-made", "up-pass-2649"].join("-");
+  const bearer = ["zqMadeUp", "Bearer2649abcdefXYZ0123456789"].join("");
+  const causeDetail = (message: string, title = "does the thing"): string =>
+    buildEvidence([job(3, "failed", "script_failure")], new Map([[3, report(file("a.test.ts", 1, message, title))]]), options).excludedSamples.failedRuns[0]!.cause.detail;
+  it.each([
+    ["a URL credential", `Error: Command failed: git clone https://zq-user:${password}@git.invalid/x.git`, password],
+    ["an authorization header", `Error: sent Authorization: Bearer ${bearer}`, bearer],
+    ["a credential that the cut would split", `${"x".repeat(100)} https://zq-user:${password}@git.invalid/x.git`, password.slice(0, 7)],
+    ["a path under /opt", "Error: ENOENT /opt/zq-private/engagement/key", "zq-private"],
+    ["a path under /root", "Error: spawn /root/zq-private/bin failed", "zq-private"],
+    ["a quoted path with a space", "Error: open '/Volumes/zq Disk/zq-private'", "zq-private"],
+    ["an unquoted path with a space", "Error: open /Volumes/zq Disk/zq-private/x failed", "zq-private"],
+    ["a path glued to a flag", "Error: cc -I/srv/zq-private/include", "zq-private"],
+  ])("keeps %s out of a failed run's cause", (_shape, message, secret) => {
+    expect(causeDetail(message)).not.toContain(secret);
+  });
+
+  it("keeps a path and a credential in a test title out of the cause, and leaves a relative path readable", () => {
+    expect(causeDetail("boom", "reads /Users/zq-operator/notes")).not.toContain("zq-operator");
+    expect(causeDetail("boom", `rejects https://zq-user:${password}@git.invalid`)).not.toContain(password);
+    expect(causeDetail("AssertionError: expected 1 to be 2 // Object.is equality")).toContain("2 // Object.is equality");
+    expect(causeDetail("Error: read file:///opt/zq-private/a")).not.toContain("zq-private");
+    expect(causeDetail("Error: src/cli/x.ts and /tmp/zq-run/y", "boom")).toContain("Error: src/cli/x.ts and <tmp>");
+  });
+
+  // 495-S1-2: both halves of the git operand come from GitLab.
+  it.each([
+    ["a commit id that is an option", "--output=zq", "a.test.ts"],
+    ["a short commit id", "abc1234", "a.test.ts"],
+    ["a path that climbs", SHA, "../../zq.test.ts"],
+    ["a path holding a NUL", SHA, "a\0.test.ts"],
+    ["a file outside src/", SHA, "/opt/zq/other.test.ts"],
+  ])("refuses %s before git is asked for the source", (_shape, sha, name) => {
+    const result = file("a.test.ts", 61, "Error: STACK_TRACE_ERROR");
+    result.name = name.startsWith("/") ? name : `/builds/group/project/src/${name}`;
+    let reads = 0;
+    const bad = { ...job(3, "failed", "script_failure"), commit: { id: sha } };
+    expect(() => buildEvidence([bad], new Map([[3, report(result)]]), { ...options, sourceAt: () => { reads++; return undefined; } })).toThrow(/commit id|repository-relative|outside src/);
+    expect(reads).toBe(0);
   });
 
   it("reproduces its own record, and reports one that lost a failed run", () => {

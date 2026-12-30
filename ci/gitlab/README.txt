@@ -496,7 +496,8 @@ your own `glab` login. GitLab drops a job's artifacts after 14 days, so fetch fi
      the first entry. Rewrite the sentences of workloadEvidence.method that describe the window and what the rules decided.
   4. ... write (the arguments of compare) writes workloadEvidence: every sample left out, every failed file run with its
      cause, every job killed at the limit, any other failed job, and the counts, in the method too. Do not edit these by
-     hand. A job that passed and has no report stops it.
+     hand. A job that passed and has no report stops it. Read each cause.detail before you commit it: it quotes a private
+     job's output into a public file, and only known credential forms and absolute paths are taken out.
   5. ... check --since <same> --until <same> compares the counts and the failed and killed jobs with GitLab's job list,
      which still answers after the artifacts are gone; it exits 1 on any difference. Paste its output into the pull request.
      Hosted CI holds no GitLab credential, so this is the operator's step, not a hosted check. A file run missing from a job

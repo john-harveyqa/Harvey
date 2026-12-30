@@ -2,6 +2,7 @@
 // heavy:cli job list and the jobs' vitest reports. Every job that ended success or failed stays in the
 // output: a killed or failed run is never a timing sample, so this record is the only trace of it
 // (operator ruling 2026-12-07 on the job that was killed).
+import { redactSecrets } from "./secret-redact.js";
 import type { HeavyExcludedSample, HeavyFailureCause, HeavyKilledJob, HeavyOtherFailedJob, HeavyRegistry } from "./heavy-test-plan.mjs";
 
 export interface SavedJob {
@@ -79,8 +80,32 @@ export function jobsInWindow(jobs: readonly SavedJob[], { since, until }: Window
 
 const relativeFile = (name: string): string => {
   const at = name.lastIndexOf("/src/");
-  return at === -1 ? name : name.slice(at + 1);
+  const file = at === -1 ? name : name.slice(at + 1);
+  // The name is committed and read back from git, so one outside src/ (a path of the job's machine) stops the run.
+  if (!file.startsWith("src/")) throw new Error("a report names a test file outside src/");
+  return file;
 };
+
+// A quoted absolute path is taken whole, spaces included; an unquoted one runs on through later words that hold a "/".
+// The lookbehind keeps a relative path (src/x, ./x) and takes one glued to a short flag (-I/x) or to a written \n.
+const ABSOLUTE_PATH = /(["'`])~?\/(?:(?!\1)[^\n])*\1|(?:(?<![\w.@+~/-])|(?<=(?<![\w-])-[A-Za-z])|(?<=\\[nrt]))~?\/+(?=[^\s"'`/])(?:[^\s"'`]|[ \t](?=[^\s"'`/]*\/))*/g;
+
+/**
+ * Text of a private job's report, made fit for the public registry: credentials the shared rules know are hidden and
+ * every absolute path is replaced. It runs on the whole text, before any cut. A host name or a secret in a form no rule
+ * knows can still be there, so the cause texts are read before they are committed.
+ */
+const publicText = (text: string): string =>
+  redactSecrets(text).replace(ABSOLUTE_PATH, (path: string, quote?: string) => {
+    const label = /^["'`]?\/tmp\//.test(path) ? "<tmp>" : "<path>";
+    return quote ? `${quote}${label}${quote}` : label;
+  });
+
+/** Both halves of the `cat-file blob` operand came from GitLab: anything but a full commit id and a repository path is refused. */
+function checkOperands(sha: string, file: string): void {
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("a job's commit id is not 40 hex characters");
+  if (/^[-/]|\.\.|\0/.test(file)) throw new Error("a test file path is not a plain repository-relative path");
+}
 
 function sourceTimeout(source: string | undefined, title: string): number | undefined {
   const at = source?.indexOf(title) ?? -1;
@@ -89,7 +114,10 @@ function sourceTimeout(source: string | undefined, title: string): number | unde
   return match ? Number(match[1]!.replaceAll("_", "")) : undefined;
 }
 
-const shortTitle = (title: string): string => (title.length > 90 ? `${title.slice(0, 87)}...` : title);
+const shortTitle = (raw: string): string => {
+  const title = publicText(raw);
+  return title.length > 90 ? `${title.slice(0, 87)}...` : title;
+};
 
 function causeOf(result: VitestReport["testResults"][number], file: string, sha: string, sourceAt: EvidenceOptions["sourceAt"]): HeavyFailureCause {
   const at = sha.slice(0, 9);
@@ -101,13 +129,13 @@ function causeOf(result: VitestReport["testResults"][number], file: string, sha:
   const child = /timed out after (\d+)ms \(signal (\w+)\)/.exec(message);
   if (child) return { kind: "child-process-timeout", detail: `a child process the test started was killed (${child[2]}) after ${child[1]} ms: "${shortTitle(first.title)}"`, failedTests };
   if (/^Error: STACK_TRACE_ERROR/.test(message)) {
+    checkOperands(sha, file);
     const limit = sourceTimeout(sourceAt(sha, file), first.title);
     const ran = first.duration ?? 0;
     if (limit !== undefined && ran >= limit) return { kind: "test-timeout", detail: `vitest test timeout of ${limit} ms (read from ${file} at ${at}); the test ran ${Math.round(ran)} ms: "${shortTitle(first.title)}"`, failedTests };
     return { kind: "unknown", detail: `vitest reported STACK_TRACE_ERROR after ${Math.round(ran)} ms but the test's timeout at ${at} could not be read from the source`, failedTests };
   }
-  // The registry is committed to a public repository, so no path of the machine that ran the job goes in.
-  const line = message.split("\n")[0]!.replace(/\/(?:tmp|Users|home|builds|private|var\/folders)\/[^\s'"]+/g, "<tmp>").slice(0, 140);
+  const line = publicText(message).split("\n")[0]!.slice(0, 140);
   return { kind: "test-failure", detail: `the test failed without a timeout: "${shortTitle(first.title)}": ${line}`, failedTests };
 }
 

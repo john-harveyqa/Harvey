@@ -57,7 +57,7 @@ function run(): number {
   if (command === "check") {
     const jobs = listHeavyJobs(read, PROJECT, window);
     const problems = jobListProblems(loadHeavyRegistry(registryPath), jobs, window);
-    console.log(`GitLab lists ${jobsInWindow(jobs, window).length} heavy:cli job(s) that ended in ${window.since} to ${window.until}`);
+    console.log(`GitLab lists ${jobsInWindow(jobs, window).length} heavy:cli job(s) that started in ${window.since} to ${window.until}`);
     for (const problem of problems) console.log(`  ${problem}`);
     console.log(problems.length === 0 ? "the committed population, killed jobs and failed jobs agree with the job list" : `${problems.length} disagreement(s) with the job list`);
     return problems.length === 0 ? 0 : 1;
