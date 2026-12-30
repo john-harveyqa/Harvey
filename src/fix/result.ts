@@ -44,9 +44,10 @@ export function redactClientText(text: string): string {
 
 function clientCheckRow(c: CommandRun): string {
   const command = redactClientText(c.command);
-  if (c.skipped) return `| \`${command}\` | skipped — ${c.skipped} |`;
+  const left = c.leftover === undefined ? "" : `. ${redactTerminalLine(c.leftover)}`;
+  if (c.skipped) return `| \`${command}\` | skipped — ${c.skipped}${left} |`;
   const status = c.exitCode === 0 ? "exit 0" : `exit ${c.exitCode}`;
-  return `| \`${command}\` | ${status}, ${Math.round(c.durationMs / 1000)}s |`;
+  return `| \`${command}\` | ${status}, ${Math.round(c.durationMs / 1000)}s${left} |`;
 }
 
 // §7 PR body template, filled from the result. The rollback paragraph is

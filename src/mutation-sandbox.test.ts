@@ -451,6 +451,36 @@ describe("cleanups of run folders check the folder first (GitLab #2524)", () => 
   });
 });
 
+// GitLab #2510 (item 3): what M8 writes into Stryker's work folder goes through replaceChildFile, which follows no link,
+// whether or not a sandboxed child has run there before. The CLI's own rows run only in the heavy lane.
+describe("M8's writes into Stryker's work folder follow no link (GitLab #2510)", () => {
+  const WRITERS = ["redirectStrykerWritesOffTree", "runStryker", "bypassTs7InRedirectedConfig"];
+
+  /** The plain writes in those functions, but for the one to the incremental store, which no child is given. */
+  function plainWrites(text: string): string[] {
+    const source = ts.createSourceFile("mutation-scan.ts", text, ts.ScriptTarget.Latest, true);
+    const found: string[] = [];
+    const writers = source.statements.filter((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && WRITERS.includes(node.name?.text ?? ""));
+    expect(writers.map((writer) => writer.name!.text).sort()).toEqual([...WRITERS].sort());
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && /^(?:writeFileSync|appendFileSync|copyFileSync|cpSync)$/.test(node.expression.text)) {
+        const to = node.arguments[/^c/.test(node.expression.text) ? 1 : 0]!.getText(source);
+        if (to !== "stored") found.push(`${node.expression.text} to ${to}`);
+      }
+      ts.forEachChild(node, visit);
+    };
+    writers.forEach(visit);
+    return found;
+  }
+
+  it("holds in the M8 CLI, and names a plain write put back", () => {
+    const cli = readFileSync(fileURLToPath(new URL("./cli/mutation-scan.ts", import.meta.url)), "utf8");
+    expect(plainWrites(cli)).toEqual([]);
+    const back = cli.replace("replaceChildFile(workFolder, preload, ", "writeFileSync(preload, ").replace("replaceChildFile(root, staged, readFileSync(stored))", "copyFileSync(stored, staged)");
+    expect(plainWrites(back)).toEqual(["copyFileSync to staged", "writeFileSync to preload"]);
+  });
+});
+
 // GitLab #2520 (431-S4-1): a report a sandboxed run left is bound in its command receipt without the receipt opening the
 // run's path, even when the report was refused for its size and a process the run left behind swaps it afterwards.
 describe("the report a command receipt binds for a run (GitLab #2520)", () => {

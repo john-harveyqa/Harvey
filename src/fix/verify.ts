@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { clientChildEnv } from "../client-child-env.js";
+import { leftoverNote, ownRunGroup } from "../client-run-group.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun } from "../client-sandbox.js";
 import type { DenialObservation, SandboxedFailureCause } from "../sandbox-denials.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
@@ -27,6 +28,8 @@ export interface CommandRun {
   skipped?: "needs-ci" | "pre-existing-failure-on-baseline" | "not-verified-in-sandbox";
   /** The command ran inside the client-code sandbox. */
   sandboxed?: true;
+  /** GitLab #2510: what became of the processes the command left running, client-facing; absent when it left none. */
+  leftover?: string;
   /** Harvey did not start the command, and why. */
   notRun?: string;
   /** What the sandbox denied this run, when the caller watched it (verify-harness `observeDenials`); never in the evidence. */
@@ -213,12 +216,15 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
   liveClientCommands++;
   peakClientCommands = Math.max(peakClientCommands, liveClientCommands);
   return new Promise<CommandRun>((resolve) => {
-    // Keep the suite in the caller's foreground process group so Ctrl-C reaches it naturally.
+    // GitLab #2510: the command leads a process group of its own, so that Harvey ends what it leaves running before the
+    // run copy is touched again. A terminal's interrupt reaches Harvey's group only; when Harvey ends, however it ends,
+    // the command's group is killed (ownRunGroup).
     // The timeout does not wait for `close`: a self-detaching descendant can leave the wrapper's
     // group while retaining its stdout/stderr fds, and `close` then waits until that descendant
     // exits. The timer below stops waiting, closes Harvey's pipe readers, and settles the evidence
     // row itself, settling the evidence at the timer boundary (#1797).
-    const child = spawn(sandboxed.file, sandboxed.args, { cwd, env: clientChildEnv(process.env, { ...sandboxed.env, HARVEY_CLIENT_VERIFY_COMMAND: command }) });
+    const child = spawn(sandboxed.file, sandboxed.args, { cwd, env: clientChildEnv(process.env, { ...sandboxed.env, HARVEY_CLIENT_VERIFY_COMMAND: command }), detached: true });
+    const group = ownRunGroup(child);
     let captured = "";
     let timedOut = false;
     let settled = false;
@@ -244,13 +250,15 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       child.stdout.destroy();
       child.stderr.destroy();
       child.unref();
-      finish(1);
+      void finish(1);
     }, timeoutMs);
-    const finish = (exitCode: number) => {
+    const finish = async (exitCode: number): Promise<void> => {
       if (settled) return;
       settled = true;
-      liveClientCommands--;
+      const durationMs = Date.now() - start;
       clearTimeout(timer);
+      const leftover = leftoverNote("this command", [await group.end()]);
+      liveClientCommands--;
       sandboxed.cleanup();
       // Review 317-R1-4: scrubbed before the 50-line cut, so a private-key block whose BEGIN line falls above the cut is
       // still read as one; cut first, its body lines printed. GitLab #2188: scrubbing all of a 32 MiB capture took
@@ -260,13 +268,13 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       const outputTail = timedOut
         ? `${scrubbedTail(captured, 49)}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
         : scrubbedTail(captured, 50);
-      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail, ...(sandboxed.sandboxed ? { sandboxed: true as const } : {}) });
+      resolve({ command, cwd, exitCode, durationMs, outputTail, ...(sandboxed.sandboxed ? { sandboxed: true as const } : {}), ...(leftover === undefined ? {} : { leftover }) });
     };
     child.on("error", (err) => {
       capture(err.message);
-      finish(1);
+      void finish(1);
     });
-    child.on("close", (code, signal) => finish(code ?? (signal !== null ? 1 : 0)));
+    child.on("close", (code, signal) => void finish(code ?? (signal !== null ? 1 : 0)));
   });
 }
 

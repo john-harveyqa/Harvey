@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { killIfStillOwned, type OwnedPid, ownedNow } from "../cli/process-start-test-support.js";
 import { clientSandbox } from "../client-sandbox.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
@@ -35,6 +36,8 @@ afterEach(() => {
 });
 
 const node = process.execPath;
+/** The process group of a pid, by a read of the test's own. */
+const groupOf = (pid: number): number => Number(execFileSync("/bin/ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } }).trim());
 
 describe("discoverVerifyCommands", () => {
   it("prefers a single verify script over everything else", () => {
@@ -121,7 +124,8 @@ describe("runCommand", () => {
         expect(run.outputTail).toBe(`${literal}\ncwd=${dir}\nparent=\n`);
       }
       // GitLab #2454: under the sandbox the baseline run is also watched by `log stream`, which holds no client value.
-      const clientSpawns = vi.mocked(spawn).mock.calls.map((call, i) => ({ call, result: vi.mocked(spawn).mock.results[i]! })).filter(({ call }) => call[0] !== "/usr/bin/log");
+      // GitLab #2510: and Harvey's own watcher of the command's group (src/owned-group-watch.ts), given a pid and a date.
+      const clientSpawns = vi.mocked(spawn).mock.calls.map((call, i) => ({ call, result: vi.mocked(spawn).mock.results[i]! })).filter(({ call }) => call[0] !== "/usr/bin/log" && call[1]?.[0] !== "owned-group-watcher.mjs");
       expect(clientSpawns).toHaveLength(2);
       for (const { result } of clientSpawns) {
         expect(result.type).toBe("return");
@@ -1240,65 +1244,94 @@ describe("runCommand — the timeout bound", () => {
     expect(slow.outputTail).toContain("exceeded the client-check timeout");
   }, 20_000);
 
-  it("keeps the client suite in the caller's foreground process group so SIGINT reaches it (#1797)", async () => {
+  // GitLab #2510. The command starts one process that shares no pipe with it, says which, and exits. `detached` is how that
+  // process leaves the command's group.
+  async function leaving(detached: boolean): Promise<{ run: CommandRun; at: OwnedPid | undefined; left: OwnedPid | undefined }> {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-run-command-left-")));
+    const pidFile = join(dir, "left.pid");
+    // Every group signal this process sends is checked here, by code that shares nothing with src/run-group-end.ts.
+    const own = groupOf(process.pid);
+    const send = process.kill.bind(process);
+    const refused: number[] = [];
+    const guard = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (Number.isSafeInteger(pid) && (pid > 1 || (pid < -1 && -pid !== own))) return send(pid, signal);
+      refused.push(pid);
+      throw new Error(`the test refuses ${String(signal)} to ${pid}`);
+    });
+    let at: OwnedPid | undefined;
+    try {
+      writeFileSync(join(dir, "leave.cjs"), `const fs=require("node:fs");const c=require("node:child_process").spawn(process.execPath,["-e","setTimeout(()=>{},60000)"],{stdio:"ignore",detached:${detached}});c.unref();fs.writeFileSync(${JSON.stringify(pidFile)},String(c.pid));setTimeout(()=>process.exit(0),500);`);
+      let finished = false;
+      const pending = runCommand(`${node} leave.cjs`, dir, 15_000, { root: dir }).finally(() => { finished = true; });
+      while (!finished && !(existsSync(pidFile) && readFileSync(pidFile, "utf8") !== "")) await new Promise((done) => setTimeout(done, 5));
+      at = ownedNow(Number(readFileSync(pidFile, "utf8")));
+      const run = await pending;
+      const now = at === undefined ? undefined : ownedNow(at.pid);
+      expect(refused).toEqual([]);
+      return { run, at, left: now?.started === at?.started ? now : undefined };
+    } finally {
+      if (at) killIfStillOwned(at);
+      guard.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("ends a process the command left running before it reports, and says so (GitLab #2510)", async () => {
+    const { run, at, left } = await leaving(false);
+    expect(run.exitCode).toBe(0);
+    expect(at, "the command left a process running").toBeDefined();
+    expect(left, "it is gone when the command is reported").toBeUndefined();
+    expect(run.leftover).toBe("Harvey ended 1 process this command left running. A process that moved to a process group of its own is not found or ended");
+  }, 20_000);
+
+  // The stated limit, held so that the sentence above stays true: nothing ties such a process to the run any more.
+  it("does not find a process that moved to a group of its own, and reports none (GitLab #2510)", async () => {
+    const { run, at, left } = await leaving(true);
+    expect(run.exitCode).toBe(0);
+    expect(at, "the command left a process running").toBeDefined();
+    expect(left).toEqual(at);
+    expect(run.leftover).toBeUndefined();
+  }, 20_000);
+
+  // GitLab #2510: the command leads a group of its own, so an interrupt of Harvey's group reaches Harvey alone and the
+  // command's group is killed when Harvey ends (#1797 held the command in Harvey's group for this).
+  it("ends the client suite when the caller's foreground process group is interrupted (#1797)", async () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-run-command-sigint-"));
     const ready = join(dir, "ready");
-    const interrupted = join(dir, "interrupted");
-    // The handler is installed BEFORE the ready marker is written, and the marker records how many
-    // SIGINT listeners existed at that moment. The reverse order lets the test's SIGINT land between
-    // marker and handler, killing the client by default action without writing `interrupted`: a false
-    // failure only host load exposes (GitLab #1680).
-    const client =
-      `const fs=require("node:fs"); process.on("SIGINT",()=>{fs.writeFileSync(${JSON.stringify(interrupted)},"yes");process.exit(130)}); ` +
-      `fs.writeFileSync(${JSON.stringify(ready)},process.pid+":"+process.listenerCount("SIGINT")); setTimeout(()=>{},5000);`;
+    // The client outlives this test's own bound, so only the interrupt can end it in time.
+    const client = `require("node:fs").writeFileSync(${JSON.stringify(ready)},String(process.pid)); setTimeout(()=>{},60000);`;
     const command = `${node} -e ${JSON.stringify(client)}`;
-    // The client writes its markers into `dir`, so `dir` is the run copy the sandbox lets it write (GitLab #2383).
+    // The client writes its marker into `dir`, so `dir` is the run copy the sandbox lets it write (GitLab #2383).
     const moduleUrl = new URL("./verify.ts", import.meta.url).href;
-    const driver = `import { runCommand } from ${JSON.stringify(moduleUrl)}; void runCommand(${JSON.stringify(command)}, ${JSON.stringify(realpathSync(dir))}, 5000, { root: ${JSON.stringify(realpathSync(dir))} });`;
+    const driver = `import { runCommand } from ${JSON.stringify(moduleUrl)}; void runCommand(${JSON.stringify(command)}, ${JSON.stringify(realpathSync(dir))}, 60000, { root: ${JSON.stringify(realpathSync(dir))} });`;
     const processGroup = spawn(resolve("node_modules/.bin/tsx"), ["-e", driver], {
       cwd: process.cwd(),
       detached: true,
       stdio: "ignore",
     });
-    // Each wait ends on its evidence or on the death of the process that should have produced it, never
-    // on a fixed window: a 2 s window on the driver's tsx startup failed under runner load (GitLab
-    // #1408). A client outside the foreground group never sees SIGINT and exits on its own 5 s timer
-    // without writing `interrupted`, so the failing direction stays bounded by the client, not the host.
+    // The wait for the marker ends on its evidence or on the death of the process that should have produced it, never on a
+    // fixed window: a 2 s window on the driver's tsx startup failed under runner load (GitLab #1408).
     let driverExited = false;
     processGroup.once("exit", () => { driverExited = true; });
-    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-    const written = (file: string) => existsSync(file) && readFileSync(file, "utf8") !== "";
-    const waitFor = async (file: string, producerAlive: () => boolean) => {
-      for (;;) {
-        if (written(file)) return true;
-        if (!producerAlive()) return written(file);
-        await new Promise((done) => setTimeout(done, 10));
-      }
+    // A signal goes only to the group of the driver this test started, never to the test's own group.
+    const own = groupOf(process.pid);
+    const signalDriver = (signal: NodeJS.Signals): void => {
+      const group = processGroup.pid;
+      if (group === undefined || !Number.isSafeInteger(group) || group <= 1 || group === own) throw new Error("the test refuses to signal this group");
+      process.kill(-group, signal);
     };
+    const written = () => existsSync(ready) && readFileSync(ready, "utf8") !== "";
+    let suite: OwnedPid | undefined;
     try {
-      expect(await waitFor(ready, () => !driverExited)).toBe(true);
-      if (processGroup.pid === undefined) throw new Error("SIGINT test driver has no pid");
-      const [pidText, listeners] = readFileSync(ready, "utf8").split(":");
-      const clientPid = Number(pidText);
-      expect(listeners, "the client must be listening for SIGINT before it announces itself").toBe("1");
-      process.kill(-processGroup.pid, "SIGINT");
-      expect(await waitFor(interrupted, () => alive(clientPid))).toBe(true);
+      while (!written() && !driverExited) await new Promise((done) => setTimeout(done, 10));
+      expect(written(), "the client suite started").toBe(true);
+      suite = ownedNow(Number(readFileSync(ready, "utf8")));
+      expect(suite, "the client suite is running").toBeDefined();
+      signalDriver("SIGINT");
+      while (ownedNow(suite!.pid)?.started === suite!.started) await new Promise((done) => setTimeout(done, 25));
     } finally {
-      if (existsSync(ready)) {
-        const clientPid = Number(readFileSync(ready, "utf8").split(":")[0]);
-        try {
-          process.kill(clientPid, "SIGKILL");
-        } catch {
-          // The client already exited after receiving SIGINT.
-        }
-      }
-      if (processGroup.pid !== undefined) {
-        try {
-          process.kill(-processGroup.pid, "SIGKILL");
-        } catch {
-          // The driver already exited after the foreground-group SIGINT.
-        }
-      }
+      if (suite) killIfStillOwned(suite);
+      if (!driverExited) { try { signalDriver("SIGKILL"); } catch { /* the driver ended with the interrupt */ } }
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
