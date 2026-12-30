@@ -29,6 +29,9 @@ import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivene
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, ledgerWithinBudget, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
+const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
+// A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
+const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
 
 const SEV = {
@@ -905,17 +908,17 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   </script></body></html>`;
   assertFindingNavigation(html);
   const readinessCheck = reconcileReadinessHtml(data.readiness, html);
-  if (!readinessCheck.ok) throw new Error(`Invalid rendered readiness: ${readinessCheck.errors.join("; ")}`);
+  if (!readinessCheck.ok) throw new Error(`Invalid rendered readiness: ${quoted(readinessCheck.errors)}`);
   const readinessDiffCheck = reconcileReadinessDiffHtml(data.readinessDiff, data.readiness, html);
-  if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${readinessDiffCheck.errors.join("; ")}`);
+  if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${quoted(readinessDiffCheck.errors)}`);
   const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html);
-  if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${bundleCheck.errors.join("; ")}`);
+  if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${quoted(bundleCheck.errors)}`);
   const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html);
-  if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${candidateCheck.errors.join("; ")}`);
+  if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${quoted(candidateCheck.errors)}`);
   const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html);
-  if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${journeyCheck.errors.join("; ")}`);
+  if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${quoted(journeyCheck.errors)}`);
   const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html);
-  if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${effectivenessCheck.errors.join("; ")}`);
+  if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${quoted(effectivenessCheck.errors)}`);
   return html;
 }
 
@@ -1010,7 +1013,7 @@ if (isMain) {
   const admission = await admitStoredReport(raw);
   if (admission.notice) console.error(admission.notice);
   if (!admission.ok) {
-    for (const error of admission.errors) console.error(`✗ ${error}`);
+    for (const error of admission.errors) console.error(`✗ ${redactTerminalLine(error)}`);
     console.error(`REFUSED: ${findingsPath} is not an admissible findings document; nothing was rendered to ${outDir}.`);
     process.exit(1);
   }

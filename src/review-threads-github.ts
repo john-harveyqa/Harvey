@@ -29,6 +29,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
+import { deadlineOptions, killedWrite } from "./host-deadline.js";
 import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
@@ -71,13 +72,14 @@ export function createGhApi(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEOUT_SEC
       try {
         const file = join(dir, "body.json");
         writeFileSync(file, JSON.stringify({ query: DOCUMENTS[document], variables }));
-        // Only a query has a deadline: a mutation killed there may have landed.
-        const deadline = DOCUMENTS[document].startsWith("query") ? { timeout: timeoutSeconds * 1000, killSignal: "SIGKILL" as const } : {};
+        // A mutation killed at the deadline may have landed, so it is reported as unknown and not as a failed read.
+        const query = DOCUMENTS[document].startsWith("query");
         let out: string;
         try {
-          out = execFileSync(bin, ["api", "--hostname", "github.com", "--method", "POST", "graphql", "--input", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadline });
+          out = execFileSync(bin, ["api", "--hostname", "github.com", "--method", "POST", "graphql", "--input", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(timeoutSeconds) });
         } catch (e) {
-          throw killedRead(e, `gh api graphql (${document})`, timeoutSeconds);
+          const request = `gh api graphql (${document})`;
+          throw query ? killedRead(e, request, timeoutSeconds) : killedWrite(e, request, timeoutSeconds, "Run the same command again: it reads the pull request's threads first, does not send a thread or reply that is already there, and post refuses while a pending review of yours is open.");
         }
         const parsed = JSON.parse(out) as { data?: unknown; errors?: { message?: string }[] };
         if (parsed.errors?.length) throw new Error(`GitHub GraphQL ${document}: ${parsed.errors.map((e) => e.message).join("; ")}`);
@@ -133,6 +135,10 @@ const rootsWith = (sep: string, name: string): string[] => [
   `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`,
 ];
 
+// This machine's own home and temp roots that hold a stop character, and the same with any backslashed slash spelling.
+const ownStopRoots = (): string[] => [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root));
+const eitherSlash = (root: string): string => escapeRe(root).replaceAll("/", "\\\\{0,8}/");
+
 function localPathRe(afterEscape: boolean): RegExp {
   const plain = rootsWith("/", `[^/${PATH_STOP}]+`);
   if (!afterEscape) return new RegExp(`(?<![\\w.~-])(?:${plain.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
@@ -153,7 +159,7 @@ function localPathRe(afterEscape: boolean): RegExp {
   // in an account name). Met inside a run that opened earlier, such a root is taken whole, as the
   // narrow form takes it when the run opens there, in either spelling of its slashes (GitLab #3314,
   // 240-R1-1, 240-S1-1).
-  const whole = [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root)).map((root) => escapeRe(root).replaceAll("/", "\\\\{0,8}/"));
+  const whole = ownStopRoots().map(eitherSlash);
   const rest = whole.length ? `(?:${whole.join("|")}|[^${PATH_STOP}])*` : `[^${PATH_STOP}]*`;
   // A bare `/home` or `/Users` directly before such a root must not take the root's first piece as
   // its own directory name, or the run would again end at the stop character.
@@ -172,6 +178,14 @@ function legacyLocalPathRe(): RegExp {
   return new RegExp(`${open}(?:${[...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
+// Such a root is also looked for on its own, wherever it stands and whatever follows it: a colon or a full stop after
+// it, or a `/private` before it, otherwise leaves a shorter root to end the run at its space (GitLab #3319). Longest
+// first, so a temp root inside the home directory wins.
+function ownRootRe(): RegExp | undefined {
+  const any = ownStopRoots().sort((a, b) => b.length - a.length).map(eitherSlash).join("|");
+  return any ? new RegExp(`(?:${any})(?:${any}|[^${PATH_STOP}])*`, "g") : undefined;
+}
+
 const placeholderFor = (path: string): string => LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
 
 function replaceLocalPaths(text: string, afterEscape = true, re = localPathRe(afterEscape)): { text: string; count: number } {
@@ -181,6 +195,25 @@ function replaceLocalPaths(text: string, afterEscape = true, re = localPathRe(af
     return placeholderFor(path);
   });
   return { text: out, count };
+}
+
+// The text to be sent: everything the wide form matches, joined with everything ownRootRe matches, so the second can
+// only add to what is replaced.
+function replaceForSend(text: string): { text: string; count: number } {
+  const spans = [localPathRe(true), ownRootRe()].flatMap((re) => (re ? [...text.matchAll(re)].map((m) => ({ from: m.index, to: m.index + m[0].length })) : [])).sort((a, b) => a.from - b.from);
+  const merged: { from: number; to: number }[] = [];
+  for (const span of spans) {
+    const top = merged.at(-1);
+    if (top && span.from < top.to) top.to = Math.max(top.to, span.to);
+    else merged.push(span);
+  }
+  let out = "";
+  let at = 0;
+  for (const { from, to } of merged) {
+    out += text.slice(at, from) + placeholderFor(text.slice(from, to));
+    at = to;
+  }
+  return { text: out + text.slice(at), count: merged.length };
 }
 
 // `core` is where the matched value ends; `to` also covers the rest of the line a rule hides. `name` is where the
@@ -220,16 +253,20 @@ const credentialName = (name: string): boolean => {
   return /_(?:KEY|SECRET|TOKEN)$/i.test(n) || environmentCredentialValues({ [n]: "xxxxxxxx" }).length > 0;
 };
 
-// Main's expression, unchanged. Apart from a bare file-and-line citation (isFileLineReference), a body it refused is refused here, so no
+// The three expressions below stop at the first character of the value, and VALUE_REST reads the rest only for a
+// credential name. A value runs to the next space, quote, comma or semicolon, so reading it whole for every name of an
+// unbroken `a:b:c:` chain, each search restarting inside the last value, is quadratic (GitLab #3306).
+const VALUE_REST = /[^\s"'`,;]*/y;
+// Main's expression but for that last group. Apart from a bare file-and-line citation (isFileLineReference), a body it refused is refused here, so no
 // change to the expression below can turn a refusal into a send (GitLab #2744: the first rewrite did, three rounds running, each time for another shape of name).
-const LEGACY_ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+const LEGACY_ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;])/dgi;
 // The same shape read from the start of a run of name characters only, so it stays linear (GitLab #2744).
-const ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
+const ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;])/dgi;
 // That shape, also reading an appending or defaulting assignment (`+=`, `?=`, `||=`, `??=`, `&&=`), and taking no
 // scheme word that is itself assigned to, as in `config.yml:token = ["value"]` (GitLab #3320). It is a third source and
 // never replaces the second: once it reads `opts += "`, the search goes on inside the quote of a `"--db-auth"` behind
 // it, a name only the second then reads (327-R1-1, 327-S1-1).
-const WIDENED_ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|(?:[+?]|\|\||\?\?|&&)?=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+(?!(?:[+?]|\|\||\?\?|&&)?[:=]))?([^\s"'`,;]+)/dgi;
+const WIDENED_ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|(?:[+?]|\|\||\?\?|&&)?=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+(?!(?:[+?]|\|\||\?\?|&&)?[:=]))?([^\s"'`,;])/dgi;
 
 const VENDOR_PREFIX = /(?<![A-Za-z0-9_-])(?:sk-ant-|sk-proj-|sk-|npm_|sb_secret_|AGE-SECRET-KEY-|gh[opsu]_|github_pat_|glpat-|xox[abp]-)[A-Za-z0-9_-]{8,}/g;
 
@@ -275,13 +312,13 @@ const TOKEN_CHAR = /[A-Za-z0-9._~+/=-]/;
 const LINE_REFERENCE = /^\d{1,6}(?:[-:]\d{1,6})?[).\]}]*$/;
 const FILE_EXTENSION = /\.([A-Za-z0-9]+)$/;
 const NAME_AGAIN = /[\s,;)\]}"'`]*(?::|=)/y;
-function isFileLineReference(text: string, m: RegExpMatchArray, clean: (from: number, to: number) => boolean): boolean {
-  if (m[1] !== "" || !LINE_REFERENCE.test(m[3]!)) return false;
+function isFileLineReference(text: string, m: RegExpMatchArray, to: number, clean: (from: number, to: number) => boolean): boolean {
+  if (m[1] !== "" || !LINE_REFERENCE.test(text.slice(m.indices![3]![0], to))) return false;
   const [keyFrom, keyTo] = m.indices![2]!;
   if (text[keyTo] !== ":" || !/\d/.test(text[keyTo + 1] ?? "")) return false;
   // A citation that holds an invisible character in the original is not a bare citation, so it is not exempt.
-  if (!clean(keyFrom, m.indices![3]![1])) return false;
-  NAME_AGAIN.lastIndex = m.indices![3]![1];
+  if (!clean(keyFrom, to)) return false;
+  NAME_AGAIN.lastIndex = to;
   if (NAME_AGAIN.test(text)) return false;
   const ext = FILE_EXTENSION.exec(m[2]!)?.[1];
   return (text[keyFrom - 1] === "/" && /[\w.-]/.test(text[keyFrom - 2] ?? "")) || (ext !== undefined && !credentialName(ext));
@@ -304,11 +341,14 @@ function credentialHits(asWritten: string, secrets: readonly string[], clean: (f
   for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT, WIDENED_ASSIGNMENT]) {
     const re = new RegExp(source.source, source.flags);
     for (let m = re.exec(text); m !== null; m = re.exec(text)) {
-      const [from, to] = m.indices![3]!;
+      const from = m.indices![3]![0];
       // A name that is not a credential name does not use up its value: in `"line": "DB_AUTH=x"` the
       // value opens an assignment of its own, so the search goes on from the value's start (226-S3-2).
       if (!credentialName(m[2]!)) { re.lastIndex = Math.max(from, m.index + 1); continue; }
-      if (isFileLineReference(text, m, clean)) continue;
+      VALUE_REST.lastIndex = from;
+      VALUE_REST.exec(text);
+      const to = (re.lastIndex = VALUE_REST.lastIndex);
+      if (isFileLineReference(text, m, to, clean)) continue;
       hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value", core: to, name: m.indices![2]![0] });
     }
   }
@@ -470,7 +510,7 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
   const sent = bodies.map(({ id, body }) => {
     const released = new Map<number, string>();
     const denied = new Set<string>();
-    const { text, count } = replaceLocalPaths(body);
+    const { text, count } = replaceForSend(body);
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
     // The rules read the body with only the paths that open at a word boundary replaced, as written
     // and with invisible characters taken out. A path runs on through `:name:` to the next space, so
@@ -516,8 +556,9 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     const releasedLate: Map<number, string>[] = [];
     // Taking this machine's own root whole inside a run can take a credential name behind it too, so
     // the body is also read as the wide form read it before, where that name is left standing
-    // (240-S2-1, 240-S3-1). A reading equal to `read` has been judged above.
-    const views = [...new Set([text, replaceLocalPaths(body, true, legacyLocalPathRe()).text])].filter((view) => view !== read);
+    // (240-S2-1, 240-S3-1). The same holds for a root found on its own, so the wide form's own result is read as
+    // well (GitLab #3319). A reading equal to `read` has been judged above.
+    const views = [...new Set([text, replaceLocalPaths(body).text, replaceLocalPaths(body, true, legacyLocalPathRe()).text])].filter((view) => view !== read);
     if (views.length) {
       const late = views.flatMap((view) => {
         const releasedAsSent = new Map<number, string>();
@@ -549,7 +590,7 @@ const withRecord = (body: string, override: EgressOverride | undefined, lifted: 
 
 interface CommentNode { body: string; createdAt: string; viewerDidAuthor: boolean; authorAssociation: string; pullRequestReview: { state: string } | null }
 interface ThreadNode { id: string; isResolved: boolean; comments: { totalCount: number; nodes: CommentNode[] } }
-interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[] }
+interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[]; ownAnswer?: string }
 
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const RESOLUTION_LINE = /^\s*Resolution:/im;
@@ -562,12 +603,14 @@ function listThreads(api: GhApi, repo: GhRepo, pr: number): Thread[] {
     // misclassified; fail rather than count it.
     if (t.comments.totalCount > t.comments.nodes.length) throw new Error(`review thread ${t.id} on #${pr} has ${t.comments.totalCount} comments; only ${t.comments.nodes.length} are read`);
     const [head, ...replies] = t.comments.nodes;
+    const answer = replies.filter((c) => trusted(c) && RESOLUTION_LINE.test(c.body)).at(-1);
     return {
       d: { id: t.id, notes: [head, ...replies.filter(trusted)].filter((c): c is CommentNode => c !== undefined).map((c) => ({ body: c.body, created_at: c.createdAt })) },
       resolved: t.isResolved,
       pending: head?.pullRequestReview?.state === "PENDING",
       ours: head?.viewerDidAuthor === true,
       foreignAnswers: replies.filter((c) => !trusted(c) && RESOLUTION_LINE.test(c.body)).map((c) => c.authorAssociation),
+      ...(answer?.viewerDidAuthor === true && answer.pullRequestReview?.state !== "PENDING" ? { ownAnswer: answer.body } : {}),
     };
   });
 }
@@ -588,6 +631,8 @@ function anchorPath(f: ReviewFinding, changed: string[]): string {
   if (path === undefined) throw new Error(`the pull request changes no file, so finding ${f.id} has nothing to hang a review thread on`);
   return path;
 }
+
+const asRead = (body: string): string => body.replaceAll("\r\n", "\n").trim();
 
 const why = (x: unknown): string => (x instanceof Error ? x.message : String(x));
 
@@ -616,7 +661,7 @@ export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, finding
     }
     api.graphql("submitReview", { review });
   } catch (e) {
-    try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding this run's threads was not discarded either, so a later post refuses until it is submitted or discarded: ${why(d)}`); }
+    try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding this run's threads was not discarded either; if it is still pending, a later post refuses until it is submitted or discarded: ${why(d)}`); }
     throw e;
   }
   return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
@@ -627,8 +672,9 @@ export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: s
   const body = withRecord(checked!, override, lifted?.[0]);
   const hit = listThreads(api, repo, pr).find((t) => t.ours && !t.pending && findingIdOf(t.d) === id);
   if (!hit) throw new Error(`no thread of yours for finding ${id} on pull request #${pr}`);
-  api.graphql("reply", { thread: hit.d.id, body });
-  api.graphql("resolve", { thread: hit.d.id });
+  // A run killed after its reply or its resolve landed is run again (GitLab #3912), so neither is sent a second time.
+  if (hit.ownAnswer === undefined || asRead(hit.ownAnswer) !== asRead(body)) api.graphql("reply", { thread: hit.d.id, body });
+  if (!hit.resolved) api.graphql("resolve", { thread: hit.d.id });
   return { rewritten };
 }
 

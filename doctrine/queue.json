@@ -6088,5 +6088,53 @@
     "approvedAt": "2026-12-28",
     "appliedAt": "2026-12-28",
     "appliedHash": "83745b0ede209008f8f086cc3ae4fbb47ac162e6be98150d64e897d8abaabe21"
+  },
+  {
+    "id": "DD-0384",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "so after every merge, or after a batch merged back to back (\"Merging several PRs back to back\" below), read `main`'s push run of the `ci` workflow to its end (`gh run list -R john-harveyqa/Harvey --workflow ci --branch main --event push --limit 1 --json databaseId,status,conclusion,headSha`, whose `headSha` is the merge commit) and treat a `failure` as red main.",
+    "recommended": "so after every merge, or after a batch merged back to back (\"Merging several PRs back to back\" below), read to its end the `ci` run of `main` at the merge commit itself, never the latest run: runs of `main` are grouped per commit and can finish out of order (GitLab #3831). Take the sha from `gh pr view <number> -R john-harveyqa/Harvey --json mergeCommit --jq .mergeCommit.oid`, then `gh run list -R john-harveyqa/Harvey --workflow ci --branch main --commit <that sha> --json databaseId,event,status,conclusion,headSha`. A `failure`, `timed_out` or `startup_failure` is red main. Open a `cancelled` run before setting it aside: a `verify` job stopped at its 75-minute limit also shows as `cancelled`, and a second one in a row is red main. An empty list 15 minutes after the merge, or a run cancelled before any job started, is not a result: start one with `gh workflow run ci.yml -R john-harveyqa/Harvey --ref main` while that commit is still `main`'s head, else read the run of the next merge commit.",
+    "claim": "Since GitHub PR 445 (GitLab #3831) main's ci runs are grouped per commit: a newer push no longer cancels a waiting run, runs can finish out of order, and reading the latest run is no longer reading the merge commit's run",
+    "provenance": "MEASURED 2026-12-29 - gh run list -R john-harveyqa/Harvey --workflow ci --branch main --event push -L 8 after PR 445 merged: six consecutive main runs each completed with success, none cancelled, and run 52603538103 finished after three later ones",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-29",
+    "status": "applied",
+    "approvedWording": "so after every merge, or after a batch merged back to back (\"Merging several PRs back to back\" below), read to its end the `ci` run of `main` at the merge commit itself, never the latest run: runs of `main` are grouped per commit and can finish out of order (GitLab #3831). Take the sha from `gh pr view <number> -R john-harveyqa/Harvey --json mergeCommit --jq .mergeCommit.oid`, then `gh run list -R john-harveyqa/Harvey --workflow ci --branch main --commit <that sha> --json databaseId,event,status,conclusion,headSha`. A `failure`, `timed_out` or `startup_failure` is red main. Open a `cancelled` run before setting it aside: a `verify` job stopped at its 75-minute limit also shows as `cancelled`, and a second one in a row is red main. An empty list 15 minutes after the merge, or a run cancelled before any job started, is not a result: start one with `gh workflow run ci.yml -R john-harveyqa/Harvey --ref main` while that commit is still `main`'s head, else read the run of the next merge commit.",
+    "approvedBy": "John",
+    "approvedAt": "2026-12-29",
+    "appliedAt": "2026-12-29",
+    "appliedHash": "e46fa3a3f223f7381d3ec9a23fd10da6972dbe6744c92809345321d23cf10031"
+  },
+  {
+    "id": "DD-0385",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "Then read `main`'s `ci` push runs to the end of the run on the batch's last merge commit. GitHub cancels a waiting run of `main` when a newer one queues, so a batch can get fewer runs than merges; a cancelled run is not a result, and if the run on the last merge commit was cancelled by a later merge, read the next completed run of `main` that contains it.",
+    "recommended": "Then read the run of every merge commit in the batch to its end, as \"Hosted checks\" says. Each merge a person makes gets its own run (GitLab #3831); an auto-merged Dependabot update starts none. A run that fails is accounted for in the report even when the last one passes.",
+    "claim": "Since GitHub PR 445 (GitLab #3831) main's ci runs are grouped per commit: a newer push no longer cancels a waiting run, runs can finish out of order, and reading the latest run is no longer reading the merge commit's run",
+    "provenance": "MEASURED 2026-12-29 - gh run list -R john-harveyqa/Harvey --workflow ci --branch main --event push -L 8 after PR 445 merged: six consecutive main runs each completed with success, none cancelled, and run 52603538103 finished after three later ones",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-29",
+    "status": "applied",
+    "approvedWording": "Then read the run of every merge commit in the batch to its end, as \"Hosted checks\" says. Each merge a person makes gets its own run (GitLab #3831); an auto-merged Dependabot update starts none. A run that fails is accounted for in the report even when the last one passes.",
+    "approvedBy": "John",
+    "approvedAt": "2026-12-29",
+    "appliedAt": "2026-12-29",
+    "appliedHash": "27947576a96889e189bb16cbe8e0e763e6d844335853ee7b25d1141067a4f269"
+  },
+  {
+    "id": "DD-0386",
+    "file": "CLAUDE.md",
+    "anchor": "A cloud session works on the `claude/<name>` branch it is assigned and pushes to no other; its PR body carries the issue (`refs GitLab#N`), which is what the acceptance gate reads.",
+    "recommended": "A cloud session works on the `claude/<name>` branch it is assigned. A cloud session that supervises a sweep may also push one `claude/sweep-<issue>-<slug>` branch for each pull request, named in the `CLAIMED` note of its issue, without asking first (operator ruling 2026-12-29, Jenny); it pushes to no other branch. Each PR body carries the issue (`refs GitLab#N`), which is what the acceptance gate reads.",
+    "claim": "A cloud session pushes to no branch but the one it is assigned",
+    "provenance": "MEASURED 2026-12-29: the operator (Jenny) answered 'Yes and update the documentation to always allow it' when asked whether a cloud sweep session may push one claude/sweep-<issue>-<slug> branch per pull request, and approved this exact wording with 'All approved'",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-29",
+    "status": "applied",
+    "approvedWording": "A cloud session works on the `claude/<name>` branch it is assigned. A cloud session that supervises a sweep may also push one `claude/sweep-<issue>-<slug>` branch for each pull request, named in the `CLAIMED` note of its issue, without asking first (operator ruling 2026-12-29, Jenny); it pushes to no other branch. Each PR body carries the issue (`refs GitLab#N`), which is what the acceptance gate reads.",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-29",
+    "appliedAt": "2026-12-29",
+    "appliedHash": "0b840c69e71e2a15c9214540219b5f4050e0a2e646179582843196e83c7a3968"
   }
 ]

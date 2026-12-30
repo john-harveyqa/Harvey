@@ -201,6 +201,34 @@ describe("what reaches a public pull request", () => {
   });
 });
 
+// GitLab #3912: a post killed at its deadline may have landed, and the way out is to run the command again.
+describe("a gate summary or handoff run again", () => {
+  const gate = { head_sha: HEAD, ok: true, reviews: [] };
+
+  it("is not posted a second time when the newest one of its kind already holds that text", () => {
+    const { api, comments } = memory();
+    postGate(api, REPO, 7, gate, []);
+    expect(postGate(api, REPO, 7, gate, [])).toEqual({ header: `REVIEW GATE ${HEAD}`, rewritten: [], alreadyPosted: true });
+    postHandoff(api, REPO, 7, "HANDOFF 2026-12-22 A\nfirst", []);
+    expect(postHandoff(api, REPO, 7, "HANDOFF 2026-12-22 A\nfirst\n", [])).toEqual({ rewritten: [], alreadyPosted: true });
+    expect(comments).toHaveLength(2);
+  });
+
+  it("is posted when the text differs, an older one held it, the match was edited or a stranger wrote it", () => {
+    const { api, comments } = memory();
+    postGate(api, REPO, 7, gate, []);
+    postGate(api, REPO, 7, { ...gate, ok: false }, []);
+    postGate(api, REPO, 7, gate, []);
+    expect(comments).toHaveLength(3);
+    postHandoff(api, REPO, 7, "HANDOFF 2026-12-22 A\nfirst", []);
+    comments.at(-1)!.edited = true;
+    postHandoff(api, REPO, 7, "HANDOFF 2026-12-22 A\nfirst", []);
+    comments.at(-1)!.authorAssociation = "NONE";
+    postHandoff(api, REPO, 7, "HANDOFF 2026-12-22 A\nfirst", []);
+    expect(comments).toHaveLength(6);
+  });
+});
+
 describe("a handoff comment", () => {
   it("is read as the newest one a trusted author wrote, whatever a stranger posts after it", () => {
     const { api } = memory();

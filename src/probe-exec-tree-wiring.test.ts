@@ -10,10 +10,11 @@
 // direct child only, and Node sends nothing once that child has been reaped (the handle is gone). Nothing here calls
 // process.kill with the spy removed except the cleanup of the holder, after the spy is restored, gated on the start
 // time recorded for it.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { holdDeadline, lateStart } from "./cli/held-deadline-test-support.js";
 import { killIfStillOwned, ownedNow, type OwnedPid } from "./cli/process-start-test-support.js";
 import type { ProcessRow } from "./process-tree.js";
 
@@ -66,19 +67,42 @@ afterEach(() => {
 });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 
-// A child that starts a holder of its inherited pipes (outliving it, with a bounded life of its own) and records the
-// holder's pid. `onTerm` decides how the child itself leaves.
-const childScript = (pidFile: string, onTerm: string): string => `
+// A child that starts a holder of its inherited pipes (outliving it, with a bounded life of its own) and publishes the
+// holder's pid. The holder writes `<pidFile>.reaped` once the child has been reaped. `beforePublish` and `afterPublish`
+// decide how the child itself leaves. GitLab#3930: all of it starts after the rows' 1500 ms deadline would have passed.
+const HOLDER = `
+  const [child, reaped] = process.argv.slice(1);
+  const wait = setInterval(() => { try { process.kill(Number(child), 0); } catch { clearInterval(wait); require("node:fs").writeFileSync(reaped, "1"); } }, 10);
+  setTimeout(() => process.exit(0), 40000);
+`;
+const childScript = (pidFile: string, beforePublish: string, afterPublish: string): string => `
+  ${lateStart(1_600)}
   const { spawn } = require("node:child_process");
-  const { writeFileSync } = require("node:fs");
-  const holder = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(0), 40000); setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+  const { writeFileSync, renameSync } = require("node:fs");
+  const holder = spawn(process.execPath, ["-e", ${JSON.stringify(HOLDER)}, String(process.pid), ${JSON.stringify(`${pidFile}.reaped`)}], { stdio: ["ignore", "inherit", "inherit"], detached: true });
   holder.unref();
-  writeFileSync(${JSON.stringify(pidFile)}, String(holder.pid));
-  ${onTerm}
+  ${beforePublish}
+  writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, String(holder.pid));
+  renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)});
+  ${afterPublish}
 `;
 const recordHolder = (pidFile: string): void => {
+  if (!existsSync(pidFile)) return;
   const holder = ownedNow(Number(readFileSync(pidFile, "utf8")));
   if (holder) owned.push(holder);
+};
+
+// Runs probeExec and expires its 1500 ms deadline only once `ready` holds.
+const runToDeadline = async (script: string, pidFile: string, ready: () => boolean): ReturnType<typeof probeExec> => {
+  const deadline = holdDeadline(1_500);
+  try {
+    const pending = probeExec(process.execPath, ["-e", script], { timeoutMs: 1_500 });
+    await deadline.expire(ready);
+    return await pending;
+  } finally {
+    deadline.restore();
+    recordHolder(pidFile);
+  }
 };
 
 describe("probeExec tells DescendantTree whether the child is unreaped", () => {
@@ -86,8 +110,7 @@ describe("probeExec tells DescendantTree whether the child is unreaped", () => {
     // The injected table lists the child's pid as an unrelated process that has a child of its own.
     seen.table = (child) => [row(1, 0, "init"), row(child, 1, "an unrelated process"), row(FAKE_UNRELATED_CHILD, child, "x"), row(process.pid, 1, "self")];
     const pidFile = join(root, "pids", "exited.json");
-    const result = await probeExec(process.execPath, ["-e", childScript(pidFile, "process.exit(0);")], { timeoutMs: 1_500 });
-    recordHolder(pidFile);
+    const result = await runToDeadline(childScript(pidFile, "", "process.exit(0);"), pidFile, () => existsSync(`${pidFile}.reaped`));
     expect(result.receipt?.outcome.state).toBe("timed-out");
     expect(result.receipt?.outcome.observedExitCode, "the child had exited 0 before the deadline").toBe(0);
     expect(seen.constructed).toHaveLength(1);
@@ -109,8 +132,7 @@ describe("probeExec tells DescendantTree whether the child is unreaped", () => {
     // The child exits 100 ms after SIGTERM, well before the 500 ms escalation, while a holder keeps the pipes open.
     seen.table = (child) => [row(1, 0, "init"), row(child, process.pid, "the child"), row(FAKE_DESCENDANT, child, "d"), row(process.pid, 1, "self")];
     const pidFile = join(root, "pids", "leaves.json");
-    const result = await probeExec(process.execPath, ["-e", childScript(pidFile, 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100)); setInterval(() => {}, 1000);')], { timeoutMs: 1_500 });
-    recordHolder(pidFile);
+    const result = await runToDeadline(childScript(pidFile, 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100)); setTimeout(() => process.exit(99), 20000);', ""), pidFile, () => existsSync(pidFile));
     expect(result.receipt?.outcome.state).toBe("timed-out");
     expect(seen.constructed[0]!.rootAlive, "alive at the deadline").toBe(true);
     expect(seen.killRemainingArgs.length).toBeGreaterThan(0);

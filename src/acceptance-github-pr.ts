@@ -236,10 +236,10 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
     },
     /**
      * What `met` evidence is checked against: the pull request's head, read as data. In GitHub Actions the gate
-     * runs the base branch's code (.github/workflows/acceptance.yml), so the checkout holds the base tree and not
+     * runs the default branch's code (.github/workflows/acceptance.yml), so the checkout holds main's tree and not
      * the files the pull request adds. Paths and top-level entries come from the head's git tree, scripts from its
      * package.json, and test names from the head's copy of each test file the pull request changes and the
-     * base's copy (`baseTitles`, keyed by repo-relative path) of every other test file the head tree holds.
+     * checkout's copy (`baseTitles`, keyed by repo-relative path) of every other test file the head tree holds.
      */
     evidenceAt: async (pr: number, head: string, baseTitles: ReadonlyMap<string, readonly string[]>): Promise<EvidenceWorld> => {
       if (!/^[a-f0-9]{40}$/.test(head)) throw new GitHubReadError(`evidence needs a 40-character head sha, got ${JSON.stringify(head)}`);
@@ -321,8 +321,8 @@ export function withGitHubVenues(
  * The head and action a pull_request or pull_request_target event names, bound to this repository and number, or
  * undefined off such an event. A pull request whose head branch lives in another repository (a fork) is refused:
  * the workflow hands this run a GitLab credential, and it serves branches of this repository only. So is one into a
- * branch other than the repository's default branch (522-S2-1): the token job checks out the base commit, and only
- * the default branch's code is reviewed code.
+ * branch other than the repository's default branch (522-S2-1): the token job runs only the default branch's code, and
+ * the gate holds that line itself.
  */
 export function eventHead(env: NodeJS.ProcessEnv, readFile: (path: string) => string, repo: string, pr: number): { head: string; action: string } | undefined {
   if (env.GITHUB_EVENT_NAME !== "pull_request" && env.GITHUB_EVENT_NAME !== "pull_request_target") return undefined;

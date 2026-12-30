@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runGuardCommand } from "./guard-mutation-process.js";
 import { GroupCpuMeter } from "./process-group-cpu.js";
+import { goneWithin, holdDeadline, lateStart } from "./cli/held-deadline-test-support.js";
+import { killIfStillOwned, ownedNow, type OwnedPid } from "./cli/process-start-test-support.js";
 
 const dirs: string[] = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -49,14 +51,26 @@ describe("isolated guard processes and first-byte responsiveness", () => {
   });
 
   it("times out a silent process and kills its independently running descendant", async () => {
-    const p = fixture(`const {spawn}=require('node:child_process'); const fs=require('node:fs');
-const child=spawn(process.execPath,['-e',"setInterval(()=>{},1000)"],{stdio:'ignore'});
-fs.writeFileSync('descendant.pid',String(child.pid)); process.on('SIGTERM',()=>{}); setInterval(()=>{},1000);`);
-    const result = await runGuardCommand({ ...p.options, timeoutMs: 350 });
-    expect(result.state).toBe("timed-out"); expect(result.firstByteAt).toBeNull();
-    expect(result.terminationAcknowledged).toBe(true); expect(result.elapsedMs).toBeLessThan(2_000);
-    const pid = Number(readFileSync(join(p.dir, "descendant.pid"), "utf8"));
-    expect(() => process.kill(pid, 0)).toThrow();
+    // GitLab#3930: the descendant is started and its pid written after the 350 ms deadline would have passed.
+    const p = fixture(`${lateStart(450)} const {spawn}=require('node:child_process'); const fs=require('node:fs');
+const child=spawn(process.execPath,['-e',"setTimeout(()=>{},40000)"],{stdio:'ignore'});
+process.on('SIGTERM',()=>{}); fs.writeFileSync('pid.tmp',String(child.pid)); fs.renameSync('pid.tmp','descendant.pid'); setTimeout(()=>process.exit(99),20000);`);
+    const pidFile = join(p.dir, "descendant.pid");
+    const deadline = holdDeadline(350);
+    let descendant: OwnedPid | undefined;
+    try {
+      const pending = runGuardCommand({ ...p.options, timeoutMs: 350 });
+      const expired = await deadline.expire(() => existsSync(pidFile));
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      descendant = ownedNow(pid);
+      const result = await pending;
+      expect(result.state).toBe("timed-out"); expect(result.firstByteAt).toBeNull();
+      expect(result.terminationAcknowledged).toBe(true); expect(performance.now() - expired).toBeLessThan(2_000);
+      expect(await goneWithin(pid), "the descendant is still running").toBe(true);
+    } finally {
+      deadline.restore();
+      if (descendant) killIfStillOwned(descendant);
+    }
   });
 
   it("records cancellation and a missing executable as terminal results", async () => {
