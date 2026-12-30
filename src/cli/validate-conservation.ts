@@ -49,7 +49,7 @@
 //                 the batch. Exits 2 (not 1) when no captured finding carries a receipt to drop.
 //
 // Exit 2 means the gate or control did not run. A seeded run exits 1 only when the same run passes
-// without its seeds, so a gate that already fails cannot satisfy a negative control (GitLab#4037).
+// without its seeds, so a gate that already fails does not satisfy a negative control (GitLab#4037).
 
 import "./sync-stdio.js";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
