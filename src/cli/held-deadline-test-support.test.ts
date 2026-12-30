@@ -30,6 +30,22 @@ describe("holdDeadline (GitLab#3930)", () => {
     } finally { deadline.restore(); }
   });
 
+  it("holds a timer that an expired deadline arms, when that hold was asked for first (GitLab#3957)", async () => {
+    const grace = holdDeadline(500);
+    const deadline = holdDeadline(100);
+    const fired: string[] = [];
+    try {
+      setTimeout(() => { fired.push("deadline"); setTimeout(() => fired.push("grace"), 500); }, 100);
+      await deadline.expire(() => true);
+      expect(fired).toEqual(["deadline"]);
+      expect(grace.armed()).toBe(true);
+      await pause(560);
+      expect(fired).toEqual(["deadline"]);
+      await grace.expire(() => true);
+      expect(fired).toEqual(["deadline", "grace"]);
+    } finally { deadline.restore(); grace.restore(); }
+  });
+
   it("holds one timer only and leaves every other delay and every other clear real", async () => {
     const deadline = holdDeadline(100);
     const fired: string[] = [];
