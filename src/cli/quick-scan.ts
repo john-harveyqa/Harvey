@@ -748,6 +748,20 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
           : "deliberately left out of your grade — triaged in the deep scan, never counted here.)"),
     );
   }
+  if (r.reviewTierRepeatsOfCounted > 0) {
+    lines.push("");
+    lines.push(
+      `  (${r.reviewTierRepeatsOfCounted} more lower-confidence row${r.reviewTierRepeatsOfCounted === 1 ? " repeats" : "s each repeat"} a credential already counted in the signals above, ` +
+        `so ${r.reviewTierRepeatsOfCounted === 1 ? "it is" : "they are"} not counted again.)`,
+    );
+  }
+  if (r.reviewTierRepeats > 0) {
+    lines.push("");
+    lines.push(
+      `  (${r.reviewTierRepeats} more lower-confidence row${r.reviewTierRepeats === 1 ? " reports" : "s report"} a credential ` +
+        `listed above, so ${r.reviewTierRepeats === 1 ? "it is" : "they are"} not counted again.)`,
+    );
+  }
   lines.push("");
   return lines.join("\n");
 }
@@ -814,7 +828,7 @@ async function main(): Promise<void> {
   // front of every finding location is unreadable and looks like a leaked internal path.
   // GitLab #2617: a directory-link loop stops the mechanical scan before it starts; the run goes on and says so.
   resetEgress();
-  const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, secretVerificationTier, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
+  const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, secretVerificationTier, markRepeatedCredentials: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
   const unstaged = "notAssessed" in mechanical ? mechanical.notAssessed : undefined;
   // Every request this run makes is made by the mechanical scan, so the account is complete here.
   const dataSent = egressSentences(egressSnapshot(), credentialTestingAgreed);

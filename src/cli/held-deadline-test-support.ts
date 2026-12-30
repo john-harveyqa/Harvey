@@ -4,12 +4,16 @@
 // cancels must not fire in the row either. Every other timer, the child and the signals stay real.
 //
 // A row that fails on a cleared deadline runs nothing that would stop its child, so give each child an end of its own.
+//
+// GitLab#3957: the same holds for the grace timer between a first signal and SIGKILL, which a child's handler has to beat.
+// To hold both, call for the grace first and the deadline second, give them delays 50 ms or more apart, and restore them
+// in the reverse order: the deadline's call wraps the grace's, so the timer the expired deadline arms is held too.
 import { vi } from "vitest";
 
 const READY_BOUND_MS = 30_000;
 
 /** Call before the run under test: the first timer armed for `ms` (or for up to 50 ms less) is the one held. */
-export function holdDeadline(ms: number): { expire(ready: () => boolean): Promise<number>; restore(): void } {
+export function holdDeadline(ms: number): { armed(): boolean; expire(ready: () => boolean): Promise<number>; restore(): void } {
   const realSet = setTimeout;
   const realClear = clearTimeout;
   let held: { run: () => void; due: number; handle: NodeJS.Timeout; cleared: boolean } | undefined;
@@ -25,6 +29,8 @@ export function holdDeadline(ms: number): { expire(ready: () => boolean): Promis
     realClear(handle);
   }) as typeof clearTimeout);
   return {
+    /** For a row that holds a timer it never expires: false means no such timer was armed, so nothing was held. */
+    armed: () => held !== undefined,
     /**
      * Waits for `ready` and for the deadline's own time, then expires it and returns when it did. Throws, without running
      * the deadline, when the code under test has cleared it.

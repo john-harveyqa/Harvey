@@ -94,7 +94,7 @@ process.on('SIGTERM',()=>{}); fs.writeFileSync('pid.tmp',String(child.pid)); fs.
 
   it("caps the combined raw prefix, reports observed versus retained bytes, and kills the overflowing group", async () => {
     const p = fixture(`const {spawn}=require('node:child_process'),fs=require('node:fs');
-const child=spawn(process.execPath,['-e',"setInterval(()=>{},1000)"],{stdio:'ignore'});
+const child=spawn(process.execPath,['-e',"setTimeout(()=>{},40000)"],{stdio:'ignore'});
 fs.writeFileSync('descendant.pid',String(child.pid)); process.on('SIGTERM',()=>{});
 process.stdout.write('FIRST:'+ 'x'.repeat(10000)); process.stderr.write('SECOND:'+ 'y'.repeat(10000)); setInterval(()=>{},1000);`);
     const result = await runGuardCommand({ ...p.options, maxOutputBytes: 2048 });
@@ -111,7 +111,8 @@ process.stdout.write('FIRST:'+ 'x'.repeat(10000)); process.stderr.write('SECOND:
       expect(retained.toString()).toBe(complete.slice(0, retained.length));
       expect(output.sha256).toBe(createHash("sha256").update(retained).digest("hex"));
     }
-    expect(() => process.kill(Number(readFileSync(join(p.dir, "descendant.pid"), "utf8")), 0)).toThrow();
+    // GitLab#3957: the leader may be killed before it reaps the descendant, which then waits for PID 1 to.
+    expect(await goneWithin(Number(readFileSync(join(p.dir, "descendant.pid"), "utf8"))), "the descendant is still running").toBe(true);
   });
 
   it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])("rejects invalid output cap %s before spawning", async (maxOutputBytes) => {
@@ -209,11 +210,16 @@ while(!fs.existsSync('release')) spin(); process.stdout.write('DONE\\n');`;
   // grandchild's CPU spends the budget, and the group kill takes the grandchild with it.
   it("measures the whole group: an idle leader with a spinning grandchild spends its budget, never stalls", async () => {
     const p = fixture(`const {spawn}=require('node:child_process'); const fs=require('node:fs');
-const child=spawn(process.execPath,['-e','for(;;){}'],{stdio:'ignore'});
-fs.writeFileSync('grandchild.pid',String(child.pid)); setInterval(()=>{},1000);`);
+const child=spawn(process.execPath,['-e','const end=Date.now()+40000; while(Date.now()<end){}'],{stdio:'ignore'});
+fs.writeFileSync('grandchild.pid',String(child.pid)); setTimeout(()=>process.exit(99),40000);`);
     const result = await runGuardCommand({ ...cpuOnly(p.options), cpuBound: { budgetMs: 1_500, stallMs: 1_000 } });
-    expect(result).toMatchObject({ state: "timed-out", boundReached: "cpu-budget", terminationAcknowledged: true });
-    expect(() => process.kill(Number(readFileSync(join(p.dir, "grandchild.pid"), "utf8")), 0)).toThrow();
+    const pid = Number(readFileSync(join(p.dir, "grandchild.pid"), "utf8"));
+    const grandchild = ownedNow(pid);
+    try {
+      expect(result).toMatchObject({ state: "timed-out", boundReached: "cpu-budget", terminationAcknowledged: true });
+      // GitLab#3957: the grandchild is an orphan once its leader is killed, and stays listed until PID 1 reaps it.
+      expect(await goneWithin(pid), "the grandchild is still running").toBe(true);
+    } finally { if (grandchild) killIfStillOwned(grandchild); }
   });
 
   // #1734: the wall ceiling. The child sleeps and burns about 1 ms of CPU every 5 s, so it never spends

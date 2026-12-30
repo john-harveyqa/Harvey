@@ -247,7 +247,7 @@ function pnpmfileShape(root: string, read: (path: string) => string | undefined,
   const settings: Array<[string, unknown]> = [];
   const workspace = read("pnpm-workspace.yaml");
   if (workspace !== undefined) {
-    const parsed = readWorkspaceYaml(workspace, [...PNPMFILE_SETTINGS, "configDependencies"], { merge: true });
+    const parsed = readWorkspaceYaml(workspace, [...PNPMFILE_SETTINGS, "configDependencies"]);
     if (parsed.refused) shape.uncovered.push(`pnpm-workspace.yaml could not be parsed for pnpmfile settings${causeSuffix(parsed)}`);
     const entries = parsed.refused ? {} : parsed.entries ?? {};
     for (const key of PNPMFILE_SETTINGS) if (entries[key] !== undefined && entries[key] !== null) settings.push([`pnpm-workspace.yaml ${key}`, entries[key]]);
