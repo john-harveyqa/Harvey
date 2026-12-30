@@ -237,6 +237,26 @@ describe("no client credential reaches the suggested fix", () => {
     expect(attachSuggestedFix(proposal({ diff }), { paid: true }).finding.suggestedFix?.diff).toBe(diff);
   });
 
+  it.each([
+    ["keeps the note written before it", "On a hotspot.", FIX_WITHHELD_NOTE, "On a hotspot."],
+    ["keeps the notes on both sides of it", "On a hotspot.", `${FIX_WITHHELD_NOTE} Seen again.`, "On a hotspot. Seen again."],
+    ["keeps the note written after it", undefined, `${FIX_WITHHELD_NOTE} Seen again.`, "Seen again."],
+    ["drops a note that held only the sentence", undefined, FIX_WITHHELD_NOTE, undefined],
+  ])("removes the withheld sentence when a later patch is attached, and %s", (_what, before, after, expected) => {
+    const withheld = attachSuggestedFix(proposal({ finding: finding({ note: before }), diff: patch(`-const password = "${PASSWORD}";`, "+const a = 2;") }), { paid: true }).finding;
+    expect(withheld.note).toContain(FIX_WITHHELD_NOTE);
+    const stored = JSON.parse(JSON.stringify({ ...withheld, note: withheld.note!.replace(FIX_WITHHELD_NOTE, after) })) as Finding;
+    const out = attachSuggestedFix(proposal({ finding: stored, diff: DIFF }), { paid: true }).finding;
+    expect(out.note).toBe(expected);
+    expect("note" in out).toBe(expected !== undefined);
+    const { report, ticket } = delivered(out);
+    for (const text of [report, ticket]) expect(text).not.toContain(FIX_WITHHELD_NOTE);
+    expect(report).not.toContain(esc(FIX_WITHHELD_NOTE));
+    expect(report).toContain(esc("export async function GET() {"));
+    expect(ticket).toContain("export async function GET() {");
+    if (expected) expect(report).toContain(esc(expected));
+  });
+
   it("keeps an earlier note, drops an earlier patch, and does not say the sentence twice", () => {
     const diff = patch(`-const password = "${PASSWORD}";`, "+const a = 2;");
     const earlier = finding({ note: "On a hotspot.", suggestedFix: { diff, verified: true } });

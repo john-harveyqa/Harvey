@@ -121,8 +121,14 @@ export function attachSuggestedFix(input: AttachInput, opts: AttachOptions): Att
   }
 
   const verification = verificationSentence(input.evidence);
+  const patched: Finding = { ...finding, suggestedFix: { diff, verified: true, verification } };
+  // An earlier run's withheld sentence is false beside a printed patch.
+  if (patched.note?.includes(FIX_WITHHELD_NOTE)) {
+    patched.note = patched.note.replace(` ${FIX_WITHHELD_NOTE}`, "").replace(`${FIX_WITHHELD_NOTE} `, "").replace(FIX_WITHHELD_NOTE, "");
+    if (patched.note === "") delete patched.note;
+  }
   return {
-    finding: { ...finding, suggestedFix: { diff, verified: true, verification } },
+    finding: patched,
     attached: true,
     reason: `verified and attached — ${verification}`,
   };
