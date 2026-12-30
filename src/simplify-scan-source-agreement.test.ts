@@ -332,6 +332,27 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     }
   });
 
+  // 472-R3-1: a file git does not list, in a list-only folder of a nested repository, is asked about by itself.
+  const listOnlyBelow: [string, boolean][] = [
+    ["a target that is no repository", false],
+    ["a submodule of a git target", true],
+  ];
+  it.skipIf(skipUnrefused).each(listOnlyBelow)("names an unlisted file it may not ask about in a nested repository's list-only build folder: %s (skipped where the process may open everything and setpriv cannot stop it)", async (_name, submodule) => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "r1/src/l.ts": source("l") });
+    committed(join(repo, "r1"));
+    if (submodule) git(repo, ["init", "-q"], ["add", "package.json", "src/a.ts", "r1"]);
+    ignored(join(repo, "r1/build/o.ts"));
+    chmodSync(join(repo, "r1/build"), 0o444);
+    try {
+      const packet = await packetOf(repo, [], REFUSED);
+      expect(packet.files).toEqual(["r1/src/l.ts", "src/a.ts"]);
+      expect(packet.text).not.toContain("MARKER");
+      expect(readPacketOmissions(packet.sidecar, repo).unreadable).toEqual(["r1/build/o.ts"]);
+    } finally {
+      chmodSync(join(repo, "r1/build"), 0o700);
+    }
+  });
+
   // A folder that only looks like a submodule: git would answer for the repository above it.
   it("builds no packet when a listed submodule folder holds files and no repository", async () => {
     const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "build/z.ts": source("z") });

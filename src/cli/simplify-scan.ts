@@ -274,7 +274,10 @@ const manifestPaths = manifestFiles(targetDir);
 // Untracked output goes to no reviewer, and a packet silently short of what the indicator layer counted would read as whole.
 const held = [...untrackedBelow].filter((rel) => {
   const file = join(targetDir, rel);
-  return statSafe(file)?.isFile() === true && readable(file) && !isGeneratedSource(file, readFileInside(targetDir, file));
+  // A list-only folder refuses this question (GitLab #2571); null is a link that leads nowhere.
+  const stat = readUnlessUnreadable(() => statSafe(file) ?? null);
+  if (stat === undefined) unreadable.add(rel);
+  return stat?.isFile() === true && readable(file) && !isGeneratedSource(file, readFileInside(targetDir, file));
 }).sort();
 if (held.length) noPacket(`a submodule or nested repository holds ${held.length} build-folder source file(s) git does not list (${held.slice(0, 5).map(encodedTargetPath).join(", ")}${held.length > 5 ? ", ..." : ""}). Audit a clean clone and rerun`, "the indicator layer reads untracked build-folder source that is not handed to reviewers");
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
