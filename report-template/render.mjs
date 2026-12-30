@@ -30,6 +30,7 @@ import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservation
 const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
+const { mayDeclareWithinBudget } = await loadTs("../src/findings.ts", import.meta.url);
 const { printedLocation, printedLocations, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
 const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
@@ -380,14 +381,18 @@ export function conservationSection(ledger, { publicSample = false } = {}) {
 
 // GitLab #3970: the accounting rows quote locations inside their sentences. Each recorded one prints as its card does; the
 // rest of the sentence is masked around it, because a second pass over a masked name would take its number and line. A row is
-// compared only with the locations recorded under its own id. The render checks read the ledger this returns.
+// compared only with the locations recorded under its own id. A budget measurement's rows quote routes, not paths, and their
+// producer redacted them: a second pass hides the word after a route such as /resetPassword (GitLab #2192). The render checks
+// read the ledger this returns.
 export function printedLedger(ledger, findings) {
   if (!ledger) return ledger;
   const quoted = new Map();
+  const measured = new Set();
   for (const f of findings) {
     for (const a of f.absorbed ?? []) {
       const id = `${a.ruleId}@${a.location}`;
       quoted.set(id, (quoted.get(id) ?? new Set()).add(a.location).add(f.location));
+      if (mayDeclareWithinBudget(f)) measured.add(id);
     }
   }
   const shown = (text, places) => places
@@ -395,6 +400,7 @@ export function printedLedger(ledger, findings) {
     .map((part) => (part.done ? part.text : redactedPath(part.text)))
     .join("");
   const rows = ledger.rows.map((row) => {
+    if (measured.has(row.id)) return row;
     const places = [...(quoted.get(row.id) ?? [])].filter((place) => typeof place === "string" && printedLocation(place) !== place).sort((a, b) => b.length - a.length);
     return { ...row, id: shown(row.id, places), reason: shown(row.reason, places) };
   });
