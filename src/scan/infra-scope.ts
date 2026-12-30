@@ -19,6 +19,7 @@ import { relative, sep } from "node:path";
 import { readEntriesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { isComposeFileName } from "./compose-config.js";
+import { redactedPath } from "./evidence-label.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 
 const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
@@ -107,7 +108,7 @@ export function checkInfrastructureScope(target: string | AdmittedFiles): Findin
   if (byClass.size === 0) return [];
 
   const ranked = [...byClass.entries()].sort((a, b) => b[1].files - a[1].files);
-  const describe = (rows: typeof ranked): string => rows.map(([kind, hit]) => `${kind}: ${hit.files} file${hit.files === 1 ? "" : "s"} (e.g. ${hit.example})`).join("; ");
+  const describe = (rows: typeof ranked): string => rows.map(([kind, hit]) => `${kind}: ${hit.files} file${hit.files === 1 ? "" : "s"} (e.g. ${redactedPath(hit.example)})`).join("; ");
   const checked = ranked.filter(([kind]) => kind === COMPOSE_KIND);
   const unread = ranked.filter(([kind]) => kind !== COMPOSE_KIND);
   if (checked.length > 0) {

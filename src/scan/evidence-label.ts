@@ -9,6 +9,7 @@
 // chains into one string.
 import ts from "typescript";
 import { redactSecrets } from "../secret-redact.js";
+import { encodedTargetPath } from "./target-path-identity.js";
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
 
@@ -115,6 +116,25 @@ export function redactedSourceLine(sf: ts.SourceFile, line: number, max: number)
 // like a credential is masked.
 export function redactedPath(path: string): string {
   return redactSecrets(path);
+}
+
+// GitLab #2800: the shared step for a path a row prints percent-encoded. Masked before and after encoding: the encoder
+// turns the separator of `word=value` into an escape the assignment rules do not read, and only the encoded form shows a
+// key that sat next to a character the encoder changed.
+export function printedPath(path: string): string {
+  return redactedPath(encodedTargetPath(redactedPath(path)));
+}
+
+// Two files whose names differ only inside the masked part print the same text. Where a list or an id has to keep them
+// apart, the later ones (in the order given) carry a number.
+export function distinctPrinted(names: readonly string[], print: (name: string) => string): string[] {
+  const seen = new Map<string, number>();
+  return names.map((name) => {
+    const shown = print(name);
+    const count = (seen.get(shown) ?? 0) + 1;
+    seen.set(shown, count);
+    return count === 1 ? shown : shown.endsWith("/") ? `${shown.slice(0, -1)}~${count}/` : `${shown}~${count}`;
+  });
 }
 
 // GitLab #3845: the shared step for SQL a finding quotes whole, which has no syntax tree here. Only the shared

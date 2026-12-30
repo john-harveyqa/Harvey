@@ -50,7 +50,7 @@ import { isCliEntryPoint } from "../cli-entry-point.js";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
 import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-outside-target.js";
-import { encodedTargetPath } from "../scan/target-path-identity.js";
+import { printedPath, redactedPath } from "../scan/evidence-label.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize, readPopulation } from "../scan/codebase-size.js";
@@ -344,7 +344,7 @@ export function classifySchema(dir: string, disclosed: Disclosed): { tables: num
     // Each cause keeps its own words and its own row: a link out is M1-ALIAS-00's, an unreadable path M1-UNREAD-00's (GitLab #2961).
     const clause = (paths: string[], single: string, plural: string, row: string): string => {
       const one = paths.length === 1;
-      return `${paths.map(encodedTargetPath).join(", ")} ${one ? single : plural} (${row} names ${one ? "it" : "them"})`;
+      return `${paths.map(printedPath).join(", ")} ${one ? single : plural} (${row} names ${one ? "it" : "them"})`;
     };
     const causes = [
       ...(refused.length > 0 ? [clause(refused, "is a link that leaves the scanned tree, so the audit did not follow it", "are links that leave the scanned tree, so the audit did not follow them", "M1-ALIAS-00")] : []),
@@ -898,7 +898,7 @@ async function main(): Promise<void> {
     ? size.excludedFiles > 0
       ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
         (configuredExclusions.length ? configuredExclusions : sourceInventory.excludedDirectories)
-          .map((entry) => `${entry.path} (${entry.reason})`)
+          .map((entry) => `${redactedPath(entry.path)} (${redactedPath(entry.reason)})`)
           .join("; ")
       }. No JS/TS product source was inspected.`
       : "No JS/TS product source was available for this scan. The product-source inventory admitted zero application files in the selected target. Supply authored JS/TS source, or correct the target and configured source boundaries, then rerun."
@@ -922,7 +922,7 @@ async function main(): Promise<void> {
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
     ? duplicationGaps
-      .map((gap) => `${gap.path}: ${gap.reason}`)
+      .map((gap) => `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`)
       .join("; ")
     : undefined;
 

@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
-import { readEntriesSafe, RefusedTargetFileError } from "./fs-walk.js";
+import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
@@ -101,13 +101,18 @@ function dependencies(root: string, copy: string, directories: string[]): string
   return outside;
 }
 
-function packageInfo(cwd: string, name: string): { version: string; directory?: string } {
+function packageInfo(cwd: string, name: string, specialManifests: Set<string>): { version: string; directory?: string } {
   try {
+    const special = specialManifestOnLookup(cwd, name);
+    if (special) {
+      specialManifests.add(special);
+      return { version: "unavailable" };
+    }
     const require = createRequire(join(cwd, "package.json"));
     let path: string;
     try { path = require.resolve(`${name}/package.json`); }
     catch { path = join(dirname(require.resolve(name)), "..", "package.json"); }
-    const value = JSON.parse(readFileSync(path, "utf8")) as { version: string };
+    const value = JSON.parse(readRegularFileText(path)) as { version: string };
     return { version: value.version, directory: dirname(path) };
   } catch { return { version: "unavailable" }; }
 }
@@ -330,7 +335,7 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
   return [noTestSuiteFinding(reason!)];
 }
 
-function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[]): WorkspaceResult {
+function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: ReturnType<typeof manifestUnder>[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   let notMirrored: string[] = [];
   const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, state, reason: notMirrored.length ? `${reason.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(notMirrored)}` : reason });
@@ -351,10 +356,16 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path));
     notMirrored = dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
     const cwd = join(copy, workspace.invocationDirectory);
+    const refused = new Set<string>();
     const versions = [workspace.runner, "@stryker-mutator/core", `@stryker-mutator/${workspace.runner}-runner`, "typescript"].map(name => {
-      const local = packageInfo(join(copy, workspace.directory), name);
-      return { name, ...(local.directory ? local : packageInfo(cwd, name)) };
+      const local = packageInfo(join(copy, workspace.directory), name, refused);
+      return { name, ...(local.directory ? local : packageInfo(cwd, name, refused)) };
     });
+    if (refused.size) {
+      // Named as the target holds them; one above the copy has no such name.
+      for (const path of refused) specialManifests.push(manifestUnder(copy, path));
+      return stop("discovery-failed", "A package.json that finding the installed tooling reads is not a regular file, so the tooling was not resolved (M8-SPECIAL-00 says which)");
+    }
     versions.push({ name: "node", version: process.version });
     // Make each selected package's installed tooling reachable from the repository execution root.
     for (const tool of versions.filter(row => row.name.startsWith("@stryker-mutator/") && row.directory)) {
@@ -469,13 +480,14 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
 export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { storage: string; cliPath: string; flags?: string[]; planOnly?: boolean }): Record<string, unknown> {
   const results: WorkspaceResult[] = [];
   const findings: Finding[] = [];
+  const specialManifests: ReturnType<typeof manifestUnder>[] = [];
   const combined: StrykerReport = { files: {}, testFiles: {} };
   for (const workspace of plan.workspaces) {
     const key = createHash("sha256").update(workspace.id).digest("hex").slice(0, 12);
     // GitLab #2521 (item 1): a moved run folder is this workspace's sandbox-not-assessed state, not the end of the run.
     const result = options.planOnly
       ? { id: workspace.id, state: "not-selected" as const, reason: "Plan-only invocation; native discovery and mutation execution have not run", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: workspace.productionSources, receipts: [] }
-      : withoutRunFolderMovedHandler(() => execute(plan, workspace, join(options.storage, key), options.cliPath, options.flags ?? []));
+      : withoutRunFolderMovedHandler(() => execute(plan, workspace, join(options.storage, key), options.cliPath, options.flags ?? [], specialManifests));
     results.push(result);
     const raw = result.artifact?.effectiveReport as StrykerReport | undefined;
     const label = plan.workspaces.filter(row => row.directory === workspace.directory).length > 1 ? `[${workspace.id}]/` : "";
@@ -496,6 +508,7 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
   const summary = summarizeMutationReport(combined);
   return {
     schemaVersion: 1, mutationWorkspacePlan: plan, workspaces: results, findings,
+    ...(specialManifests.length ? { specialManifests } : {}),
     ...(Object.keys(combined.files).length ? { summary, reportRows: toReportRows(summary) } : {}),
     workspaceCoverage: { complete: !incomplete, planned: plan.workspaces.length, observed: results.length, missing: missing.map(row => row.id), production: [...new Set(plan.workspaces.flatMap(row => [...row.productionSources, ...row.configuredSources]))].length, reported: new Set(results.flatMap(result => result.reportedSources)).size },
     ...(incomplete ? { moduleRecord: { status: "partial", note: `Workspace mutation coverage is incomplete. ${plan.gaps.join("; ")} ${missing.map(row => `${projectWorkspaceId(row.id)}: missing execution`).join("; ")} ${results.filter(row => !["complete", "no-production"].includes(row.state)).map(row => `${projectWorkspaceId(row.id)}: ${row.state}: ${row.reason}`).join("; ")}` } } : {}),

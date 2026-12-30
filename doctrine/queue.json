@@ -6187,6 +6187,22 @@
   },
   {
     "id": "DD-0390",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "- **Timing.** Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn.",
+    "recommended": "- **Timing.** Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn. A row that asserts something a child does before a deadline holds that timer with `holdDeadline` (`src/cli/held-deadline-test-support.ts`) until the child is ready, and starts the child late with `lateStart`.",
+    "claim": "Rows that time a child against a deadline use the holdDeadline helper",
+    "provenance": "GitHub PR 478 (GitLab #3930), merged 2026-12-29; helper re-verified by the acceptance verifier",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-30",
+    "status": "applied",
+    "approvedWording": "- **Timing.** Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn. A row that asserts something a child does before a deadline holds that timer with `holdDeadline` (`src/cli/held-deadline-test-support.ts`) until the child is ready, and starts the child late with `lateStart`.",
+    "approvedBy": "Marcus",
+    "approvedAt": "2026-12-30",
+    "appliedAt": "2026-12-30",
+    "appliedHash": "1998e1c66fa8f962f949e3441961c13bfd27a811e462497eaf6f12e0775c5ded"
+  },
+  {
+    "id": "DD-0391",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "its 75-minute limit",
     "recommended": "its 100-minute limit",

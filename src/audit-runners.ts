@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
-import { briefFreshnessBanner } from "./brief-freshness.js";
+import { briefFreshnessBanner, readTargetCatalog } from "./brief-freshness.js";
 import { mkdtempRemovedOnExit } from "./capture-dir.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
 import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
@@ -43,7 +43,7 @@ import { detectOrm, mayHoldSupabase, ORM_LABELS, type TargetOrm } from "./scan/f
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedPath } from "./scan/evidence-label.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding, type PacketOmissions } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
@@ -1425,14 +1425,15 @@ function connectedChecksNotRunFinding(unproven: boolean): Finding {
 // assembled document through M1's own probe, so it is conserved and rendered like any other row.
 function briefProvenanceFinding(targetDir: string): Finding[] {
   const vendored = readFileSync(new URL("../briefs/anti-patterns.md", import.meta.url), "utf8");
-  const targetCatalog = join(targetDir, "docs", "runbooks", "anti-patterns.md");
-  const { lines, behind } = briefFreshnessBanner(vendored, existsSync(targetCatalog) ? readFileSync(targetCatalog, "utf8") : undefined);
+  const target = readTargetCatalog(targetDir);
+  const { lines, behind } = briefFreshnessBanner(vendored, target.text, target.refused);
   return [
     {
       id: "M1-BRIEF-00",
       // Measured by diffing the vendored catalog against the target's own: classes the target catalogues that the brief lacks
       // were never hunted, so that part of the semantic pass did not run. With none behind, the row states a version (GitLab #3047).
-      coverageClass: behind.length > 0 ? "core-not-run" : "method-limit",
+      // A catalog that is there and was not read leaves the comparison not made, which is not a clean one (GitLab #4000).
+      coverageClass: behind.length > 0 || target.refused !== undefined ? "core-not-run" : "method-limit",
       title: "D-091 anti-pattern catalog version this engagement's M1 semantic brief was built from",
       severity: "Info",
       confidence: "N/A",
@@ -1744,6 +1745,7 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
         + (typeof sourceGap === "string" && sourceGap.trim() ? ` Source coverage disclosure: ${sourceGap}` : ""),
       provenance: "MEASURED",
       falsifier: countsFalsifier(command, '"linesCompared":[1-9]'),
+      findings: ownRows(findings, "M4"),
     };
   }
   // GitLab#3199 (operator ruling 2026-12-20): jscpd compared lines, but of no file in a programming language. The CLI says so in
@@ -1981,7 +1983,7 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
 const M6_PATHS_NAMED = 10;
 // The M6 reason sentences name as many paths as their coverage rows do (GitLab #2942).
-const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(encodedTargetPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(printedPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
 
 // The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
 // M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.

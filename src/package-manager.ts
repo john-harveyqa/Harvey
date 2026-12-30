@@ -7,8 +7,9 @@
 // never a safe default for a target it did not choose. The target's own lockfile says which package
 // manager actually resolves its tree.
 
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { readRegularFileBytes, readRegularFileText } from "./fs-walk.js";
 
 // Shared by the legacy execution helpers and the evidence-bearing readiness contract.
 export type PackageManager = "npm" | "pnpm" | "yarn";
@@ -66,7 +67,7 @@ export function resolvePackageManagerEvidence(dir: string): PackageManagerResolu
   if (existsSync(manifestPath)) {
     let pkg: { packageManager?: unknown };
     try {
-      pkg = JSON.parse(readFileSync(manifestPath, "utf8")) as typeof pkg;
+      pkg = JSON.parse(readRegularFileText(manifestPath)) as typeof pkg;
     } catch {
       return { status: "not-assessed", reason: "unreadable-manifest", detail: "package.json could not be read as JSON", evidence };
     }
@@ -207,7 +208,7 @@ export function withRestoredManifest<T>(dirs: string | readonly string[], pm: Pa
     join(dir, "package.json"),
     ...(lockName ? [join(dir, lockName)] : []),
   ]);
-  const before = paths.map((path) => ({ path, content: existsSync(path) ? readFileSync(path) : undefined }));
+  const before = paths.map((path) => ({ path, content: existsSync(path) ? readRegularFileBytes(path) : undefined }));
   try {
     return fn();
   } finally {
@@ -225,7 +226,7 @@ export async function withRestoredManifestAsync<T>(dirs: string | readonly strin
     join(dir, "package.json"),
     ...(lockName ? [join(dir, lockName)] : []),
   ]);
-  const before = paths.map((path) => ({ path, content: existsSync(path) ? readFileSync(path) : undefined }));
+  const before = paths.map((path) => ({ path, content: existsSync(path) ? readRegularFileBytes(path) : undefined }));
   try {
     return await fn();
   } finally {

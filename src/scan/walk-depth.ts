@@ -6,6 +6,8 @@
 import type { Finding } from "../findings.js";
 import { MAX_WALK_DEPTH, type UnwalkableSource } from "../detectors/walk-depth-screen.js";
 
+import { redactedPath } from "./evidence-label.js";
+
 export { unwalkableReason, type UnwalkableSource } from "../detectors/walk-depth-screen.js";
 export { isStackOverflow } from "../json-nesting.js";
 
@@ -25,7 +27,7 @@ export interface DetectorOverflow {
 export function detectUnwalkableSourceFindings(unwalkable: readonly UnwalkableSource[], id = "MECH-DEEP-NESTING-00", overflowed: readonly DetectorOverflow[] = []): Finding[] {
   const overflowRows = overflowed.map((entry) => detectorOverflowFinding(entry.detector, entry.selectedFiles));
   if (unwalkable.length === 0) return overflowRows;
-  const listed = unwalkable.slice(0, UNWALKABLE_SHOWN).map((file) => `${file.path} (${file.reason})`).join("; ")
+  const listed = unwalkable.slice(0, UNWALKABLE_SHOWN).map((file) => `${redactedPath(file.path)} (${file.reason})`).join("; ")
     + (unwalkable.length > UNWALKABLE_SHOWN ? `; and ${unwalkable.length - UNWALKABLE_SHOWN} more` : "");
   const one = unwalkable.length === 1;
   return [{
@@ -37,7 +39,7 @@ export function detectUnwalkableSourceFindings(unwalkable: readonly UnwalkableSo
     taxonomy: UNWALKABLE_SOURCE_TAXONOMY,
     // Source files no in-process detector read, counted: a population not assessed (GitLab#3044).
     coverageClass: "core-not-run",
-    location: one ? unwalkable[0]!.path : "(multiple files)",
+    location: one ? redactedPath(unwalkable[0]!.path) : "(multiple files)",
     status: "Open",
     evidence: `No in-process structural detector (the M1, M5, M6, M7, M8 and M9 checks that walk a file's syntax tree) read ${one ? "this file" : "these files"}, and none counts ${one ? "it" : "them"} as examined: ${listed}. Every other file in the run was read by every detector. Semgrep and the other external tools are not affected by this limit. Provenance: src/scan/walk-depth.ts, measured on each JavaScript/TypeScript file of the scan inventory and of the source loader before any detector runs (the limit is ${MAX_WALK_DEPTH} tree levels, half the smallest depth measured to overflow a detector). Falsifier: rerun after the nesting is flattened or the file is excluded from the scan; a file the walks can read replaces this row with that file's findings.`,
     impact: `A defect inside ${one ? "this file" : "these files"} was not looked for by the in-process checks, so an absence of their findings there is not assessed, not clean. Deeply nested source is usually generated or minified code.`,

@@ -34,6 +34,7 @@ A cloud session is a Linux container, not the shared Mac (MEASURED 2026-12-24 on
 - **Probes.** Make your own directory with `mktemp -d` under the session scratchpad and write only inside it; never write through a glob that can match another agent's directory.
 - **Pre-push hook.** The environment setup installs it. If `git config --get core.hooksPath` prints nothing, run `pnpm prepush:install` and report that the setup did not.
 - **Heavy-job wait.** A cloud session shares no machine with the Mac's heavy jobs, so it may set `HARVEY_LOCAL_YIELD=off`; the switch skips only that wait and no check.
+- **Credential tests mean nothing here.** In a cloud session the network proxy signs every request to gitlab.com and api.github.com as the repository's account. A secret scanner's live test of a candidate credential for those services therefore succeeds for any string, so "verified" means nothing here. Do not regenerate the dry-run family in a cloud session, do not run an engagement with `--verify-credentials` there, and never report a credential as live on the strength of a cloud-session run. Any program you start here, a client's code included, reaches both hosts as the account.
 
 ## Verify the defect before you fix it
 

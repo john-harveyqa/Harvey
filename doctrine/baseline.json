@@ -50,9 +50,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "6546d8d51d402a93e2207815dcd9a487e9c408c53580f3255278b20d73abd93c",
-    "entryId": "DD-0329",
-    "at": "2026-12-20"
+    "sha": "1998e1c66fa8f962f949e3441961c13bfd27a811e462497eaf6f12e0775c5ded",
+    "entryId": "DD-0390",
+    "at": "2026-12-30"
   },
   "docs/runbooks/full-engagement-run.md": {
     "sha": "c0c04900249763e328be4fd6d9eded5ad331e098c227deb6167b83d9f37e19be",
@@ -91,7 +91,7 @@
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
     "sha": "ddd365ad8d170fb95e30bc8bf7c74c497205adfaa7832696e740427884021426",
-    "entryId": "DD-0390",
+    "entryId": "DD-0391",
     "at": "2026-12-30"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
