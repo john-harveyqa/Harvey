@@ -921,8 +921,9 @@ function nestedTexts(text: string, quoted: readonly QuotedText[]): QuotedText[] 
 
 // The spans the shared redactor hides in `t`, each piece it prints placed where it stands both when the pieces are sought
 // from the left and when they are sought from the right. A piece that stands elsewhere from each side is counted as hidden,
-// and so is all of `t` when it holds more pieces than are placed.
-function certainSpans(t: string): [number, number][] {
+// and so is all of `t` when it holds more pieces than are placed. Those spans are `loose`: they may cover text the redactor
+// prints.
+function certainSpans(t: string): { at: [number, number]; loose: boolean }[] {
   const redacted = redactSecrets(t);
   if (redacted === t) return [];
   const same = (s: string): string => s.replaceAll("#", "?");
@@ -930,23 +931,28 @@ function certainSpans(t: string): [number, number][] {
   const pieces = redacted.split(SCRIPT_MASK).map(same);
   const last = pieces.length - 1;
   const lastAt = t.length - pieces[last]!.length;
-  if (last === 0 || last > SCRIPT_READ_MAX / SCRIPT_PIECE_MAX || !plain.startsWith(pieces[0]!) || !plain.endsWith(pieces[last]!) || lastAt < pieces[0]!.length) return [[0, t.length]];
+  if (last === 0 || last > SCRIPT_READ_MAX / SCRIPT_PIECE_MAX || !plain.startsWith(pieces[0]!) || !plain.endsWith(pieces[last]!) || lastAt < pieces[0]!.length) return [{ at: [0, t.length], loose: true }];
   const left: number[] = [0];
   for (let i = 1, at = pieces[0]!.length; i < last; i++) {
     left[i] = plain.indexOf(pieces[i]!, at);
-    if (left[i]! < 0) return [[pieces[0]!.length, lastAt]];
+    if (left[i]! < 0) return [{ at: [pieces[0]!.length, lastAt], loose: true }];
     at = left[i]! + pieces[i]!.length;
   }
-  const spans: [number, number][] = [];
+  const spans: { at: [number, number]; loose: boolean }[] = [];
   let to = lastAt;
+  let loose = false;
   for (let i = last - 1, at = lastAt; i > 0; i--) {
     const right = plain.lastIndexOf(pieces[i]!, at - pieces[i]!.length);
     at = right;
-    if (pieces[i] === "" || right !== left[i]) continue;
-    spans.push([right + pieces[i]!.length, to]);
+    if (pieces[i] === "" || right !== left[i]) {
+      loose ||= pieces[i]!.trim() !== "";
+      continue;
+    }
+    spans.push({ at: [right + pieces[i]!.length, to], loose });
     to = right;
+    loose = false;
   }
-  return [...spans, [pieces[0]!.length, to]];
+  return [...spans, { at: [pieces[0]!.length, to], loose }];
 }
 
 // What of a hidden span `a`-`b` the rules above do not read as an address's query, value by value: past what URL_SPAN reads and
@@ -969,13 +975,14 @@ function unreadQuery(text: string, quoted: QuotedText, a: number, b: number): [n
 }
 
 // What the shared redactor hides of each quoted text, as far as it hides it there (`shared`), and what it hides of a value in
-// quotes of its own read across its line breaks, where the redactor stops (`joined`). Shell operators and quote marks at the end
-// of a span that ends a shell word are the command's, not the value's.
+// quotes of its own read across its line breaks, where the redactor stops (`joined`, with the loose spans). Shell operators and quote marks at
+// the end of a span that ends a shell word are the command's, not the value's.
 function quotedFloor(text: string, segments: readonly ScriptSegment[], quoted: readonly QuotedText[]): { shared: [number, number][]; joined: [number, number][] } {
   const shared: [number, number][] = [];
   const joined: [number, number][] = [];
-  const add = (out: [number, number][], window: string, base: number, wants: (a: number, b: number) => boolean): void => {
-    for (const [lo, hi] of certainSpans(window)) {
+  const add = (into: [number, number][], window: string, base: number, wants: (a: number, b: number) => boolean): void => {
+    for (const { at: [lo, hi], loose } of certainSpans(window)) {
+      const out = loose ? joined : into;
       const b = base + hi;
       for (const inside of quoted) {
         const a = Math.max(base + lo, inside.from);
@@ -1348,17 +1355,100 @@ function shownSpans(source: string, printed: string, spans: readonly [number, nu
   return out;
 }
 
+// Operator ruling on GitLab #3834: where it is not certain how the shell reads a script, its row is the one printed before this
+// change. A script is read only when it holds nothing but constructs whose quoting is certain, in every shell that may run it
+// and once more when a quoted text of it is itself run as a script. Everything else is refused here, never guessed at.
+// The quote marks inside a quoted text must pair within it, because a shell that is handed several texts reads them joined.
+// Returned by character: 0 outside quote marks, else one more than the number of `$(` open around it.
+const UNREAD_CONSTRUCT = /<<|[<>]\(|\$(?:\(\(|\[)|\b(?:case|esac|alias)\b/;
+const UNREAD_SPELLING = /\$["']|[$<>]\\[\r\n]|(?:^|[\s;|&()<>"'`\\$])#/; // a `$"…"` or `$'…'`, an opening split over lines, a comment
+const spelledWhole = (text: string): string => text.replace(/\\[\r\n]+|["'\\]/g, ""); // `e''val` and a word split over lines, as the shell joins them
+const READ_ESCAPE = /\\(?:["\r\n]|\\(?!["'\\$])|\$(?=\w))/y; // in double quotes
+const READ_EXPANSION = /\$(?:\{\w{1,128}\}|(?![{$]))/y; // `$$(` opens nothing
+function quotedDepths(text: string): Uint16Array | undefined {
+  if (UNREAD_SPELLING.test(text) || UNREAD_CONSTRUCT.test(text) || UNREAD_CONSTRUCT.test(spelledWhole(text))) return undefined;
+  const reads = (construct: RegExp, i: number): boolean => {
+    construct.lastIndex = i;
+    return construct.test(text);
+  };
+  const quoted = new Uint16Array(text.length);
+  const open: { mark: "\"" | "(" | "$("; inner: string }[] = [];
+  let captures = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    const top = open.at(-1);
+    if (c === "$" && !reads(READ_EXPANSION, i)) return undefined;
+    if (c === "$" && text[i + 1] === "(") {
+      open.push({ mark: "$(", inner: "" });
+      captures++;
+      i++;
+    } else if (top?.mark === "\"") {
+      if (c === "`") return undefined;
+      const escaped = c === "\\";
+      if (escaped && (open.length > 1 || !reads(READ_ESCAPE, i++))) return undefined;
+      const mark = escaped ? text[i]! : c;
+      if (mark === "'" || (escaped && mark === "\"")) top.inner = top.inner === "" ? mark : top.inner === mark ? "" : top.inner;
+      else if (c === "\"") {
+        if (top.inner !== "") return undefined;
+        open.pop();
+      }
+      if (open.at(-1) === top) quoted[i] = 1 + captures;
+    } else if (c === "\\") {
+      if (text[++i] !== "\n") return undefined;
+    } else if (c === "\"") open.push({ mark: "\"", inner: "" });
+    else if (c === "'" || c === "`") {
+      const end = text.indexOf(c, i + 1);
+      const body = text.slice(i + 1, end);
+      if (end < 0 || (c === "`" ? /[\\"'$()]/.test(body) : /`|\$\(|\\(?![\r\n])/.test(body) || body.split("\"").length % 2 === 0)) return undefined;
+      if (c === "'") quoted.fill(1 + captures, i + 1, end);
+      i = end;
+    } else if (c === "(") open.push({ mark: "(", inner: "" });
+    else if (c === ")") {
+      if (top === undefined) return undefined;
+      if (open.pop()!.mark === "$(") captures--;
+    }
+  }
+  return open.length === 0 ? quoted : undefined;
+}
+
+// Whether a value that a rule above hides, and the shared redactor does not, could cover a command: an operator or line break
+// outside quotes, or in a text that a program named in the script may run as a script. When one such program is named, a text
+// in quotes of its own inside the text it runs is still a value. With two, or beside an expansion, which could hold a quote mark
+// or name such a program, no text is; the `$(` a value stands in is no such expansion where no program is named. A blank counts
+// where the word behind it can be a command: past an assignment, or beside such a program or an expansion.
+const SCRIPT_RUNNER = /(?<![\w.-])(?:(?:ba|z|da|k|mk|a|c|tc|fi|pw|power)?sh(?:\.exe)?|cmd(?:\.exe)?|busybox|eval|source|trap|exec|xargs|parallel|ssh|su|sudo|doas|runuser|script|flock|env|watch|nodemon|onchange|chokidar|concurrently|start-server-and-test|cross-env(?:-shell)?|npx|run-[ps]|npm-run-all)(?![\w.-])/g;
+const SCRIPT_CALL = /\bexec\w*\s*\(|\b(?:spawn|system|popen)/; // `node -e "….execSync('…')"`: the text in quotes of its own is the script
+const ASSIGNMENT_BEFORE = /(?:^|[\s;|&("'])[A-Za-z_][\w.[\]]{0,127}\+?=\S*$|^\S{256}$/; // read in the 256 characters in front; a longer word counts
+function coversCommand(text: string, quoted: Uint16Array, nested: readonly QuotedText[]): (span: [number, number]) => boolean {
+  const runners = Math.max(...[text, spelledWhole(text)].map((spelling) => SCRIPT_CALL.test(spelling) ? 2 : spelling.match(SCRIPT_RUNNER)?.length ?? 0));
+  const value = new Uint8Array(text.length);
+  const expansions = text.match(/[$`]/g)?.length ?? 0;
+  if (runners === 0) for (let i = 0; i < text.length; i++) value[i] = quoted[i] === 1 + expansions ? 1 : 0;
+  else if (runners === 1 && expansions === 0) for (const { from, to } of nested) value.fill(1, from, to);
+  const upTo = (stop: RegExp): Int32Array => {
+    const count = new Int32Array(text.length + 1);
+    for (let i = 0; i < text.length; i++) count[i + 1] = count[i]! + (value[i] !== 1 && stop.test(text[i]!) ? 1 : 0);
+    return count;
+  };
+  const operators = upTo(/[;|&<>()\n\r]/);
+  const blanks = upTo(/\s/);
+  return ([a, b]) => operators[b]! > operators[a]! || (blanks[b]! > blanks[a]! && (runners > 0 || expansions > 0 || ASSIGNMENT_BEFORE.test(text.slice(Math.max(0, a - 256), a))));
+}
+
 // The row with the spans above hidden as well. `row` is what the readings print once the dotted-key reader has read it: that
 // reader stops at a marker, so it runs before anything is added. Nothing is added back and no word is masked whole: the row is
 // cut where it shows a character a span covers, found through what each segment printed.
 function withValuesHidden({ text, segments, spans, printed }: ScriptReading, row: string): string {
+  const depths = quotedDepths(text);
+  if (depths === undefined) return row;
   const quoted = quotedTexts(segments);
   const nested = nestedTexts(text, quoted);
   const ends = new Map([...quoted, ...nested].map(({ from, to }) => [from, to]));
   const { outside, argument, substituted } = keptCommands(text, quoted, nested);
   const { shared, joined } = quotedFloor(text, segments, quoted);
+  const command = coversCommand(text, depths, nested);
   const own = [...joined, ...addressLogins(text, quoted, nested), ...shortFlagValues(text, ends), ...escapedLogins(text, ends), ...quotedArguments(text, segments), ...valuesToEnd(segments, spans)];
-  const more = mergeSpans([...mergeSpans(shared.filter((span) => !substituted(span))).flatMap((span) => outside(span, true)), ...mergeSpans(own.filter((span) => !argument(span))).flatMap((span) => outside(span, false))]);
+  const more = mergeSpans([...mergeSpans(shared.filter((span) => !substituted(span))).flatMap((span) => outside(span, true)), ...mergeSpans(own.filter((span) => !argument(span) && !command(span))).flatMap((span) => outside(span, false))]);
   if (more.length === 0) return row;
   const inPlain: [number, number][] = [];
   let at = 0;
