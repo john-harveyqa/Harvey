@@ -480,6 +480,34 @@ plus an exact-head acceptance run. Corpus campaigns remain blocked because their
 mirror, artifact graph, and cache provenance have not been rebound. A pending or blocked row never
 reports success.
 
+Re-weighing the heavy shards (GitLab #2649). The planner's weights, and the record of which runs they left out
+(weightProvenance.workloadEvidence in src/heavy-test-workloads.json), come from src/cli/heavy-weigh.ts. It reads GitLab with
+your own `glab` login. GitLab drops a job's artifacts after 14 days, so fetch first, and pick a window inside that time:
+--since is the first instant counted, --until the first one not counted, both against the time a job started.
+  1. tools/harvey-tsx src/cli/heavy-weigh.ts fetch --since 2026-01-01T00:00:00Z --until 2026-01-15T00:00:00Z --out <dir>
+     saves every heavy:cli job that ended success or failed, and its .vitest-heavy-shard-N.json. Keep <dir> outside the
+     checkout and keep it after the merge: it is the only copy once GitLab drops the artifacts.
+  2. ... compare --since <same> --until <same> --raw <dir> [--split <test file>=<test count>] [--cut 1.5]
+     prints the largest counted sample of each file and the job that gave it, and the jobs to list. A sample is one file's
+     wall time in one report; a failed file run is never one; a sample above --cut times its file's median is left out; --split
+     leaves out reports of a file from before it was split. Both numbers are decisions: say what you used in the method.
+  3. In src/heavy-test-workloads.json, by hand: set each weightSeconds to the ceiling of its sample, set its receipt in
+     weightProvenance.workloads, and list those jobs (and the one with the largest overhead) in weightProvenance.jobs, after
+     the first entry. Rewrite the sentences of workloadEvidence.method that describe the window and what the rules decided.
+  4. ... write (the arguments of compare) writes workloadEvidence: every sample left out, every failed file run with its
+     cause, every job killed at the limit, any other failed job, and the counts, in the method too. Do not edit these by
+     hand. A job that passed and has no report stops it. Read each cause.detail before you commit it: it quotes a private
+     job's output into a public file. Terminal control codes are removed and known credential forms and absolute paths are
+     replaced; the path rule also shortens URLs, regular expressions and other text that starts with a slash.
+  5. ... check --since <same> --until <same> compares the counts and the failed and killed jobs with GitLab's job list,
+     which still answers after the artifacts are gone; it exits 1 on any difference. Paste its output into the pull request.
+     Hosted CI holds no GitLab credential, so this is the operator's step, not a hosted check. A file run missing from a job
+     that records another failed file is visible only to compare.
+  6. tools/harvey-tsx src/heavy-test-plan.mjs --event schedule --max-shards <the matrix width in .gitlab-ci.yml>, and
+     pnpm test:file src/heavy-test-plan.test.ts: the budget guard reads the new weights and the shard limit.
+The 2026-12-06 window reproduces with --since 2026-11-22T00:00:00Z --until 2026-12-06T00:00:00Z
+--split src/cli/quick-scan-inventory.test.ts=19, from the copy of its artifacts kept on the shared Mac.
+
 The recovered hosted-provider controls were not observable. Two concrete controlled jobs avoid
 replacing them with checkboxes: security:semgrep-ast runs pinned Semgrep over the product source and
 fails on findings or engine/config errors; dependency:renovate runs pinned Renovate against only

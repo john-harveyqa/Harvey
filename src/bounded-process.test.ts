@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -13,6 +14,9 @@ import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget 
 
 const roots: string[] = [];
 const pids = new Set<number>();
+// GitLab#3957: a killed orphan stays in its process group until PID 1 reaps it, which was seen to take 2 s. A row whose
+// verdict needs the group gone gives the runner this long to see that; the run settles as soon as it does.
+const ORPHAN_REAP_BOUND_MS = 10_000;
 const identity: BoundedProcessRedactor = (text) => text;
 const defaults: BoundedProcessOptions = { timeoutMs: 5_000, killGraceMs: 100, closeGraceMs: 800, redact: identity };
 
@@ -56,6 +60,19 @@ async function runToReady(request: ReadinessSpawnRequest, timeoutMs: number, opt
     await deadline.expire(() => ready);
     return await pending;
   } finally { deadline.restore(); }
+}
+
+// GitLab#3957: as runToReady, and SIGKILL is sent only once the child's SIGTERM handler has written `handled`, so the
+// handler has no grace window to beat.
+async function runToEscalation(request: ReadinessSpawnRequest, handled: string): Promise<BoundedProcessResult> {
+  const grace = holdDeadline(500);
+  try {
+    let settled = false;
+    const pending = runToReady(request, 400, { killGraceMs: 500, closeGraceMs: ORPHAN_REAP_BOUND_MS }).finally(() => { settled = true; });
+    // A run that ends without the handler having run has cleared its grace timer, which expire() reports by name.
+    await grace.expire(() => settled || existsSync(handled));
+    return await pending;
+  } finally { grace.restore(); }
 }
 
 function digest(value: string): string { return createHash("sha256").update(value).digest("hex"); }
@@ -234,7 +251,13 @@ process.stdout.write(JSON.stringify(result));
 
   it("retains graceful timeout-handler stderr and exit 0 as a timed-out failure", async () => {
     const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>{process.stderr.write('GRACEFUL-TAIL\\n',()=>process.exit(0));}); process.stdout.write('READY\\n'); setTimeout(()=>process.exit(99),20000);`);
-    const result = await runToReady(p.request, 400, { killGraceMs: 500 });
+    // GitLab#3957: SIGKILL is held and never sent, so the handler has no grace window to beat.
+    const grace = holdDeadline(500);
+    let result: BoundedProcessResult;
+    try {
+      result = await runToReady(p.request, 400, { killGraceMs: 500, closeGraceMs: ORPHAN_REAP_BOUND_MS });
+      expect(grace.armed()).toBe(true);
+    } finally { grace.restore(); }
     expect(result).toMatchObject({ state: "timed-out", succeeded: false, exit: { code: 0, signal: null }, close: { code: 0, signal: null }, stderr: { head: "GRACEFUL-TAIL\n", complete: true } });
     expect(result.firstByteAt).not.toBeNull();
     expect(result.termination.attempts.map((attempt) => attempt.signal)).toEqual(["SIGTERM"]);
@@ -242,8 +265,8 @@ process.stdout.write(JSON.stringify(result));
   });
 
   it("escalates a SIGTERM-resistant child to SIGKILL and retains both signal attempts", async () => {
-    const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>process.stderr.write('IGNORED-TERM\\n')); process.stdout.write('READY\\n'); setTimeout(()=>process.exit(99),20000);`);
-    const result = await runToReady(p.request, 400, { killGraceMs: 500 });
+    const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>process.stderr.write('IGNORED-TERM\\n',()=>require('node:fs').writeFileSync('term-handled','1'))); process.stdout.write('READY\\n'); setTimeout(()=>process.exit(99),20000);`);
+    const result = await runToEscalation(p.request, join(p.dir, "term-handled"));
     expect(result).toMatchObject({ state: "timed-out", succeeded: false, exit: { code: null, signal: "SIGKILL" }, close: { code: null, signal: "SIGKILL" }, stderr: { head: "IGNORED-TERM\n" }, termination: { reason: "timeout", tree: "absent" } });
     expect(result.termination.attempts.map((attempt) => [attempt.signal, attempt.status])).toEqual([["SIGTERM", "sent"], ["SIGKILL", "sent"]]);
     assertNoProcess(result.pid!);
@@ -262,12 +285,11 @@ process.stdout.write('WRAPPER-READY\\n'); child.unref(); process.exit(0);`);
   });
 
   it("kills a descendant that holds fds after the wrapper has already exited zero", async () => {
-    const descendant = lateHolder(500, "descendant.pid", "process.on('SIGTERM',()=>console.error('DESCENDANT-TERM'));", "DESCENDANT-READY");
+    const descendant = lateHolder(500, "descendant.pid", "process.on('SIGTERM',()=>process.stderr.write('DESCENDANT-TERM\\n',()=>require('node:fs').writeFileSync('term-handled','1')));", "DESCENDANT-READY");
     const p = await fixture(`const {spawn}=require('node:child_process');
 const child=spawn(process.execPath,['-e',${JSON.stringify(descendant)},String(process.pid)],{stdio:['ignore','inherit','inherit']});
 child.unref(); process.exit(0);`);
-    // The grace before SIGKILL is long enough for a loaded runner to run the descendant's SIGTERM handler.
-    const result = await runToReady(p.request, 400, { killGraceMs: 500 });
+    const result = await runToEscalation(p.request, join(p.dir, "term-handled"));
     expect(result.succeeded).toBe(false);
     expect(result.exit).toMatchObject({ code: 0, signal: null });
     expect(result.close).toMatchObject({ code: 0, signal: null });
@@ -280,9 +302,9 @@ child.unref(); process.exit(0);`);
 
   it("terminates background descendants even when they have closed all inherited output fds", async () => {
     const p = await fixture(`const {spawn}=require('node:child_process'); const fs=require('node:fs');
-const child=spawn(process.execPath,['-e',"require('node:fs').writeFileSync('descendant.pid',String(process.pid)); setInterval(()=>{},1000);"],{stdio:'ignore'});
+const child=spawn(process.execPath,['-e',"require('node:fs').writeFileSync('descendant.pid',String(process.pid)); setTimeout(()=>{},40000);"],{stdio:'ignore'});
 const wait=setInterval(()=>{if(fs.existsSync('descendant.pid')){clearInterval(wait);child.unref();process.exit(0);}},10);`);
-    const result = await run(p.request);
+    const result = await run(p.request, { closeGraceMs: ORPHAN_REAP_BOUND_MS });
     expect(result).toMatchObject({ state: "descendant-cleanup", succeeded: false, exit: { code: 0 }, close: { code: 0 }, termination: { reason: "descendants", tree: "absent" } });
     expect(result.termination.attempts[0]).toMatchObject({ signal: "SIGTERM", status: "sent" });
     assertNoProcess(Number(await readFile(join(p.dir, "descendant.pid"), "utf8")));

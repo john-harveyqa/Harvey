@@ -262,8 +262,9 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
 
     // Secrets — source, git history, and built bundle (auto-detected .next/static or dist/, #588).
     const listedCredentials = opts.markRepeatedCredentials && !opts.phaseCache ? new Map<string, Set<string>>() : undefined;
+    const countedCredentials = listedCredentials && new Map<string, Set<string>>();
     const secrets = await runPhase("secrets-history", allUnits, () => {
-      const result = runRegisteredSecretsEngines({ originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, secretVerificationTier, listedCredentials, unitsExamined: allUnits, context });
+      const result = runRegisteredSecretsEngines({ originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, secretVerificationTier, listedCredentials, countedCredentials, unitsExamined: allUnits, context });
       return { findings: result.findings, producers: result.records, scope: { unitsExamined: allUnits, description: secretCandidateIdentity
         ? `pinned working-tree secret candidates under identity ${secretCandidateIdentity}; provider verification belongs to the live lane`
         : "tracked source tree, pinned git history, and discovered built bundle" } };
@@ -346,7 +347,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // counted in SEM-SCOPE-00. A suppression the deliverable does not mention is one the audited
     // party made on the auditor's behalf.
     const semgrepPhase = await runPhase("semgrep", allUnits, async () => {
-      const result = await runRegisteredSemgrepEngines({ context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, listedCredentials, unitsExamined: allUnits });
+      const result = await runRegisteredSemgrepEngines({ context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, listedCredentials, countedCredentials, unitsExamined: allUnits });
       return {
         findings: result.findings,
         producers: result.records,

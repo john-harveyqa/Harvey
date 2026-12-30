@@ -115,7 +115,9 @@ describe("a CLI read that is never answered (GitLab #3912)", () => {
     const earlier = [{ body: "closing" }];
     const { got, asked } = closeGate([...earlier, ours(noticeFor(ONE, earlier).replaceAll("\n", "\r\n"))], "exit 0");
     expect(asked).not.toContain("issue comment");
-    expect(got.stdout).toContain("ACTED: notice already present, not repeated; labelled and RE-OPENED");
+    expect(got.stdout).toContain("notice already present, not repeated.");
+    expect(got.stdout).toContain("ACTED: labelled #1 `acceptance-unaccounted`.");
+    expect(got.stdout).toContain("ACTED: RE-OPENED");
     expect({ status: got.status, last: asked.at(-1) }).toEqual({ status: 1, last: "issue reopen" });
   });
 
@@ -130,12 +132,14 @@ describe("a CLI read that is never answered (GitLab #3912)", () => {
     const { got, asked, posted } = closeGate([...comments(noticeFor())], "exit 0", body);
     expect(asked).toContain("issue comment");
     expect(posted()).toContain("1.1 [—] a criterion");
-    expect(got.stdout).toContain("ACTED: commented, labelled and RE-OPENED");
+    expect(got.stdout).toContain("ACTED: commented.");
+    expect(got.stdout).toContain("ACTED: RE-OPENED");
   });
 
   it("does not say it commented when gh refuses the notice", () => {
     const { got } = closeGate([], "echo refused >&2; exit 1");
-    expect(got.stdout).toContain("ACTED: comment NOT posted (refused); labelled and RE-OPENED");
+    expect(got.stdout).toContain("✗ comment NOT posted (exit 1): refused");
+    expect(got.stdout).toContain("ACTED: RE-OPENED");
     expect(got.stdout).not.toContain("commented");
   });
 });
