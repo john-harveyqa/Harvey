@@ -360,8 +360,7 @@ const ASSIGNED_AFTER = new RegExp(`[^\\p{L}\\p{N}${SIGN}]*[${SIGN}]`, "uy");
 
 /**
  * `text` with the `#` of each such link written as a space, at the same length. Only the redactor reads this, so it
- * still reads the section's words, as the prose they are (`#pwd: value` is judged as `pwd: value`; read as a path
- * it would be sent). Each unbroken run is read once: its first
+ * still reads the section's words, as ordinary words and not as part of a path. Each unbroken run is read once: its first
  * URL, that URL's first `?` or `#`, and at most LONGEST_SECTION characters after it; a longer one is not excused.
  * What follows a section's words is read up to the next letter or digit, which every later link starts with.
  */

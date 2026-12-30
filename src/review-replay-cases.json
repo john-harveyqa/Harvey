@@ -5084,8 +5084,10 @@
         }
       ],
       "known": [],
-      "citedAs": [],
-      "provenance": "GitLab #3976 traces Introduced-by: !519, Should-have-caught: defect-review. Range: merge request !519, base a72d700ee to its merged head 638f0bef2. Intent: the description version of 2026-12-09 16:00 UTC, the one in force when the head was authored (16:21 UTC), read from GitLab's description versions; removed from it: the follow-up and attribution lines, the review-round and fix-round items and narrations, the supervisor's to-do section, local paths and path spellings, and digests. Measured 2026-12-29 by a dry run of postFindingsGithub from the head's own source: a finding linking to a page section was refused with no rule named, and the same finding without the fragment was accepted. defect-reviewer.md and security-reviewer.md grepped 2026-12-29 for 3976, the head sha, 'lined up' and 'excerpt withheld': no match. No baseline has been measured when this was authored.",
+      "citedAs": [
+        "A recorded number, reason or claim in the diff that the code or a run contradicts"
+      ],
+      "provenance": "GitLab #3976 traces Introduced-by: !519, Should-have-caught: defect-review. Range: merge request !519, base a72d700ee to its merged head 638f0bef2. Intent: the description version of 2026-12-09 16:00 UTC, the one in force when the head was authored (16:21 UTC), read from GitLab's description versions; removed from it: the follow-up and attribution lines, the review-round and fix-round items and narrations, the supervisor's to-do section, local paths and path spellings, and digests. Measured 2026-12-29 by a dry run of postFindingsGithub from the head's own source: a finding linking to a page section was refused with no rule named, and the same finding without the fragment was accepted. defect-reviewer.md and security-reviewer.md grepped 2026-12-29 for 3976, the head sha, 'lined up' and 'excerpt withheld': no match. Judged for the shape as well: defect-reviewer.md:44 (`A recorded number, reason or claim in the diff that the code or a run contradicts`) states it, since the diff at the head comments and prints that each refused finding's rule is named and a run shows one that is not, so a catch is recall of a described class and is marked cited the conservative way GitLab #1931 favours. No baseline has been measured when this was authored.",
       "baseline": null
     }
   ]
