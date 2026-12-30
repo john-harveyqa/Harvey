@@ -10,6 +10,7 @@ import { buildHtml } from "../report-template/render.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
+import { jscpdIgnoreScopeFinding } from "./quality-scan.js";
 import { distinctPrinted, printedPath, redactedPath, redactedReason } from "./scan/evidence-label.js";
 import { supabaseSigns } from "./scan/framework-detect.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
@@ -251,6 +252,21 @@ describe("redactedReason masks a path and the words around it apart", () => {
     expect(shown).not.toContain(value);
     expect(shown).toContain("resolves outside");
     expect(shown).toContain("was left out");
+  });
+  // Review finding 481-S3-1: the path's text inside a longer name is part of that name.
+  it.each([
+    ["password", "declared by password=Zq9hunterTwo7xLm4/tsconfig.json"],
+    ["out", "declared by cfg/token=Zq9houtTwo7xLm4/tsconfig.json"],
+    ["a", "declared by lib/secret=Zq9hunterTwoa7xLm4.json"],
+  ])("does not cut a longer name at the text of the path %s", (path, reason) => {
+    expect(redactedReason(path, `${path} is an output folder, ${reason}`)).toBe(`${redactedPath(path)} is an output folder, ${redactedPath(reason)}`);
+    expect(redactedReason(path, reason)).not.toMatch(/Zq9h\w*7xLm4/);
+  });
+  it("keeps the sentence of an M4 scope row whose excluded folder ends in a credential word", () => {
+    const path = "src/auth/password";
+    const reason = `Source alias ${path} resolves outside the selected source tree`;
+    const row = jscpdIgnoreScopeFinding([{ glob: `${path}/**`, count: 1, reason, path }]);
+    expect(row?.evidence).toContain(reason);
   });
   it("returns a reason with no path in it, or an empty path, unchanged", () => {
     expect(redactedReason("", "no such file")).toBe("no such file");

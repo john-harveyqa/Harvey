@@ -175,6 +175,24 @@ describe("links that stay as they were (GitLab #3892)", () => {
   });
 });
 
+// Review finding 481-R3-1: GitLab #3669 reads a linked member's manifest, so the member's link is not also called unread.
+describe("a link into node_modules belongs to the linked-member step", () => {
+  const INSTALLED = { "node_modules/pkg/package.json": JSON.stringify({ name: "pkg" }), "node_modules/pkg/ci.yml": WORKFLOW };
+
+  it("does not call a declared member unread when its manifest was read", () => {
+    const result = scan(false, { files: { ...INSTALLED, "package.json": JSON.stringify({ name: "root", workspaces: ["apps/*"] }) }, links: { "apps/pkg": "../node_modules/pkg" } });
+    expect(existsSync(join(result.scanDir, "apps/pkg/package.json"))).toBe(true);
+    expect(result.named).toEqual([]);
+    expect(result.m1).toBe("");
+  });
+
+  it("names nothing for an undeclared link into node_modules, and still names a workflow link there", () => {
+    const result = scan(false, { files: { ...CI, ...INSTALLED }, links: { "shortcuts/pkg": "../node_modules/pkg", [LINK]: "../../node_modules/pkg/ci.yml" } });
+    expect(result.named).toEqual([LINK]);
+    expect(result.unread).toContain(LINK);
+  });
+});
+
 describe("an excluded link that does not resolve leaves the scan running", () => {
   const long = "x".repeat(300);
   it.each([

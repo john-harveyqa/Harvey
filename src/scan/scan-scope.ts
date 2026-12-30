@@ -326,6 +326,20 @@ export function resolveScanScope(
     rmSync(scratch, { recursive: true, force: true });
     throw error;
   }
+  // GitLab #3669 reads a linked workspace member's manifest and names what it could not; a link into node_modules is
+  // that step's to name or pass over, so it is not also named here as left out (review finding 481-R3-1). A workflow
+  // link stays named: the workflow check must say which file it did not read.
+  const root = realpathSync.native(dir);
+  const intoInstalled = (path: string): boolean => {
+    try {
+      return relative(root, realpathSync.native(join(dir, path))).split(sep).includes("node_modules");
+    } catch {
+      return false;
+    }
+  };
+  const handledByStaging = (path: string): boolean => existsSync(join(scratch, path))
+    || specialFiles.some((alias) => alias.path.startsWith(`${path}/`))
+    || (!path.startsWith(".github/") && intoInstalled(path));
   // For a repository only a tracked link was ever in scope; an untracked or ignored one the copy would have left out anyway.
   const trackedPaths = tracked === undefined ? undefined : new Set(tracked);
   const named = new Set<string>();
@@ -333,7 +347,7 @@ export function resolveScanScope(
     // A member of a non-repository workspace inherits its root's gaps, remapped to `../../name`: not a link in this target.
     .filter((gap) => gap.kind === "source-alias" && isPathInTarget(gap.path) && (trackedPaths === undefined || trackedPaths.has(gap.path)))
     .map(({ path, reason }): UnassessedAlias => ({ path, reason }))
-    .concat(specialFiles, leftOutLinks)
+    .concat(specialFiles, leftOutLinks.filter((alias) => !handledByStaging(alias.path)))
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias) => !named.has(alias.path) && named.add(alias.path));
   return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()),

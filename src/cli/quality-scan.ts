@@ -1124,7 +1124,10 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
     }
   };
   walk(rel);
-  return tally.rows();
+  // The row masks a reason apart from the folder it repeats, so each configured row carries its folder.
+  const folders = new Map<string, string>();
+  for (const { glob, path } of configured) if (!folders.has(glob)) folders.set(glob, path);
+  return tally.rows().map((row) => (folders.has(row.glob) ? { ...row, path: folders.get(row.glob)! } : row));
 }
 
 const VITE_CONFIG_NAMES = ["vite.config.ts", "vite.config.js", "vite.config.mjs", "vite.config.cjs", "vite.config.mts", "vite.config.cts"];
