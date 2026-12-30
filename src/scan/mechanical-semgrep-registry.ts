@@ -94,6 +94,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "crossFileGuardListUnreadFinding" },
     { file: "src/scan/semgrep.ts", exportName: "crossFilePathBuilderUncheckedFinding" },
     { file: "src/scan/semgrep-evidence.ts", exportName: "annotateSemgrepResults" },
+    { file: "src/scan/semgrep-evidence.ts", exportName: "listedCredentialResult" },
     { file: "src/scan/semgrep.ts", exportName: "withExplicitPassResults" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "semgrepDiagnosticEvidence" },
