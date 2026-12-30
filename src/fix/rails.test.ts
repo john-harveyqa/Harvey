@@ -13,6 +13,7 @@ import {
   parseDiffFacts,
 } from "./rails.js";
 import { isGitBranchName } from "../client-git.js";
+import { fixBranch } from "./result.js";
 
 function blast(overrides: Partial<BlastRadius> = {}): BlastRadius {
   return {
@@ -109,6 +110,27 @@ describe("branch rails", () => {
         accepted = false;
       }
       expect(isGitBranchName(name), JSON.stringify(name)).toBe(accepted);
+    }
+  });
+
+  // GitLab #3923: the branch is named after a finding id, which can hold anything a client's file or object name does.
+  it("names a pushable branch after any finding id, one branch per id, also on a file system that ignores case", () => {
+    for (const id of ["CAL-UNUSED-PARAM", "M1-SEM-01", "M4_DUP.2"]) expect(fixBranch(id)).toBe(`harvey/fix/${id}`);
+    const ids = [
+      ...Array.from({ length: 128 }, (_, i) => `a${String.fromCharCode(i)}b`),
+      ...["a..b", "a...b", "..", ".", "", "-a", ".a", "a.", "a/", "a//b", "a/.b", "a/../../escaped", "a.lock", "a.lock/b", "a@{b", "@", "a+b", "x\x9b", "x\ud800", "x\udc00", "x\ufffd", "\u00e9"],
+      ...["a", "A", "a/b", "a_b", "F-1", "f-1", "SEC-GL-source-1", "SEC-GL-SOURCE-1", `${"A".repeat(300)}1`, `${"A".repeat(300)}2`],
+      // An id written as another id's branch tail does not take that branch.
+      fixBranch("a b").slice("harvey/fix/".length),
+    ];
+    const names = ids.map(fixBranch);
+    expect(new Set(names.map((name) => name.toLowerCase())).size).toBe(new Set(ids).size);
+    for (const name of names) {
+      expect(checkPushRef(name), name).toEqual({ ok: true });
+      // No name holds a further `/`, so no branch is a folder another one needs.
+      expect(name.slice("harvey/fix/".length), name).not.toContain("/");
+      expect(name.length, name).toBeLessThanOrEqual(124);
+      expect(() => execFileSync("git", ["check-ref-format", "--branch", name], { cwd: tmpdir(), stdio: "ignore" }), name).not.toThrow();
     }
   });
 

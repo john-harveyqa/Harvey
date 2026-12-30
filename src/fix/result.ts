@@ -2,7 +2,9 @@
 // body is generated deterministically from the result. See
 // docs/design/fix-implementation.md §5 (FixResult) and §7 (PR conventions).
 
+import { createHash } from "node:crypto";
 import type { Finding } from "../findings.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 import type { EscalationTier, FixPlan } from "./plan.js";
 import type { CommandRun, VerificationEvidence } from "./verify.js";
 
@@ -12,7 +14,7 @@ export interface FixResult {
   findingId: string;
   outcome: FixOutcome;
   plan: FixPlan;
-  branch?: string; // harvey/fix/<finding-id>
+  branch?: string; // fixBranch(findingId)
   prUrl?: string; // draft PR
   evidence?: VerificationEvidence;
   tiersUsed: EscalationTier[]; // e.g. ["cheap","standard"] — cost/quality telemetry
@@ -21,8 +23,24 @@ export interface FixResult {
   railEvents: string[]; // any rail checks that fired, even non-fatal ones
 }
 
+// The name, without its extension, of a file the fix tier writes for a finding (GitLab #3915). An id in Harvey's plain
+// upper-case shape names its file as before. Any other id can hold a path separator, `..`, a control or a second spelling
+// that differs only by case (one file on macOS), so it keeps a readable part and takes a hash of the id as written.
+const PLAIN_ARTIFACT_ID = /^[A-Z0-9]+(?:[._-][A-Z0-9]+)*$/;
+const MAX_ID_IN_FILE_NAME = 80;
+export function fixArtifactStem(id: string): string {
+  const shown = redactTerminalLine(id);
+  if (shown === id && id.length <= MAX_ID_IN_FILE_NAME && PLAIN_ARTIFACT_ID.test(id)) return id;
+  const readable = shown.slice(0, MAX_ID_IN_FILE_NAME).replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "_");
+  // `~` is in no plain id, so the two forms never meet. UTF-16 keeps apart ids UTF-8 would not (a lone surrogate).
+  return `${readable}~${createHash("sha256").update(Buffer.from(id, "utf16le")).digest("hex").slice(0, 32)}`;
+}
+
+// GitLab #3923: the file name's rule, so two ids never share a branch, also where refs are files on a file system that
+// ignores case, and none is a folder of another. git refuses `~` and `..`: the hash follows `+`, which no plain id
+// holds, and a run of dots in the readable part becomes `_`.
 export function fixBranch(findingId: string): string {
-  return `harvey/fix/${findingId}`;
+  return `harvey/fix/${fixArtifactStem(findingId).replace("~", "+").replace(/\.{2,}/g, "_")}`;
 }
 
 /** The fix commit's message (GitLab #2442): fixed by the finding, so the live push rebuilds the commit the evidence names. */

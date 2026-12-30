@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
-import { renderPrBody } from "./result.js";
+import { fixBranch, renderPrBody } from "./result.js";
 import type { VerificationEvidence } from "./verify.js";
 import { pushClientCommit } from "../client-git.js";
 import { createClient, deliverFix, openDraftPr, pushFixBranch, violatesRollback, type CommandRunner } from "./transport.js";
@@ -408,21 +408,31 @@ describe("no privileged PR mutations exist in the transport source", () => {
   });
 });
 
-describe("a finding id the fix branch cannot be named after", () => {
-  it("is refused by a live delivery before any git or gh call, on one line without its controls", () => {
-    for (const id of ["F-1:other-branch", "F-1..2", "F\x1b[2K:x"]) {
+describe("a finding id git would refuse inside a branch name", () => {
+  const ids = ["F-1:other-branch", "F-1..2", "F\x1b[2K:x"];
+
+  it("is delivered under the branch named for it (GitLab #3923)", () => {
+    for (const id of ids) {
+      const client = createClient({ targetDir: "/nowhere", run: recorder().run });
+      const result = deliverFix(client, { finding: { ...finding, id }, plan, evidence: evidence(true), operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], diff: DIFF });
+      expect(result.branch, id).toBe(fixBranch(id));
+      expect(result.downgradeOrAbortReason, id).toContain("draft PR withheld pending a live run");
+    }
+  });
+
+  it("is still refused as a raw branch name, on one line without its controls, before any command runs", () => {
+    for (const id of ids) {
       const rec = recorder();
       const client = createClient({ targetDir: "/nowhere", dryRun: false, run: rec.run });
       let message = "";
       try {
-        deliverFix(client, { finding: { ...finding, id }, plan, evidence: evidence(true), operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], diff: DIFF });
+        pushFixBranch(client, `harvey/fix/${id}`, { commit: "w", baseline: "base", diff: DIFF, message: "m", date: "0 +0000" });
       } catch (error) {
         message = (error as Error).message;
       }
       expect(message, id).toContain("names a second ref: harvey/fix/F");
       expect(message).not.toContain("\x1b");
       expect(message).not.toContain("\n");
-      expect(() => pushFixBranch(client, `harvey/fix/${id}`, { commit: "w", baseline: "base", diff: DIFF, message: "m", date: "0 +0000" })).toThrow("names a second ref");
       expect(rec.calls).toEqual([]);
     }
   });
