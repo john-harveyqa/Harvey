@@ -12,6 +12,8 @@
 // `GitLab#N`, a number inside a backtick code span excepted, and a closing keyword is refused outright: GitHub
 // acts on `Closes #N` against its own N. The gate rewrites `GitLab#N` to the `#N` the shared parser reads and
 // fails every grammar line that still carries another `#N`.
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { checkAcceptance, pageNotes, parseBody, type EvidenceWorld, type IssueRecord, type LinkedChange } from "./acceptance-conservation.js";
 import { dispositionedIssues, gateRetryBudget, GitLabReadError, type GlabApi, type GlabResult } from "./acceptance-gitlab.js";
 import { fetchTransportFailure, retryOnRateLimitAsync, type RateLimitHooks, type RetrySource } from "./rate-limit-retry.js";
@@ -63,16 +65,30 @@ export function gitLabReferencesOnGitHub(raw: string): HostedBody {
   return { body: lines.join("\n"), problems };
 }
 
-/** A GET that answers status and text. The CLI passes `httpGet`; tests serve fixtures. */
-export type HttpGet = (url: string, headers: Record<string, string>) => Promise<{ status: number; text: string; retryAfter?: string }>;
+/**
+ * A GET that answers status and text. The CLI passes `httpGet`; tests serve fixtures. With `maxBytes`, a 200 answers
+ * its body as `bytes`, and a longer body than that throws.
+ */
+export type HttpGet = (url: string, headers: Record<string, string>, maxBytes?: number) => Promise<{ status: number; text: string; bytes?: Buffer; retryAfter?: string }>;
 
 const TIMEOUT_MS = 30_000;
+/** For the head's archive (45 MB, 4 s measured 2026-12-30), the one large body this module reads. */
+const ARCHIVE_TIMEOUT_MS = 120_000;
 
 /** The one network read of this module: Harvey's own GitHub pull requests and GitLab issues, never a target. */
-export const httpGet: HttpGet = async (url, headers) => {
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+export const httpGet: HttpGet = async (url, headers, maxBytes) => {
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(maxBytes === undefined ? TIMEOUT_MS : ARCHIVE_TIMEOUT_MS) });
   const retryAfter = response.headers.get("retry-after");
-  return { status: response.status, text: await response.text(), ...(retryAfter === null ? {} : { retryAfter }) };
+  const answer = { status: response.status, ...(retryAfter === null ? {} : { retryAfter }) };
+  if (maxBytes === undefined || response.status !== 200) return { ...answer, text: await response.text() };
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.length;
+    if (size > maxBytes) throw new GitHubReadError(`the archive is over ${maxBytes} bytes; refusing to read it`);
+    chunks.push(chunk);
+  }
+  return { ...answer, text: "", bytes: Buffer.concat(chunks) };
 };
 
 const retryAfterLine = (value: string | undefined): string => (value !== undefined && /^\d+$/.test(value) ? `\nretry-after: ${value}` : "");
@@ -114,6 +130,48 @@ class PendingRead extends Error {
 }
 
 const MAX_READS = 2000;
+
+/** The largest head test file whose titles are read. */
+const MAX_TEST_BYTES = 1024 * 1024;
+
+/** The head's archive, compressed and unpacked: 45 MB and 148 MB measured 2026-12-30. */
+const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+const MAX_TAR_BYTES = 512 * 1024 * 1024;
+
+/** Thrown by a title lookup that needs the head's other test files; `settle` reads them and scores again. */
+class PendingTest extends Error {}
+
+/**
+ * The titles of the `wanted` test files in a gzipped tar of the head, by git blob id. Entry names are ignored and
+ * nothing is written: a title is taken only from bytes that hash to a blob id the head's git tree names for a test
+ * file, so an entry that is not that file adds nothing. An archive that does not read to its end marker throws.
+ */
+function titlesInArchive(archive: Buffer, wanted: ReadonlySet<string>): Map<string, string[]> {
+  const unreadable = new GitHubReadError(`the head's archive is not a readable gzipped tar of at most ${MAX_TAR_BYTES} bytes; refusing to check evidence against it`);
+  let tar: Buffer;
+  try {
+    tar = gunzipSync(archive, { maxOutputLength: MAX_TAR_BYTES });
+  } catch {
+    throw unreadable;
+  }
+  const found = new Map<string, string[]>();
+  for (let at = 0; ; ) {
+    const header = tar.subarray(at, at + 512);
+    if (header.length < 512) throw unreadable;
+    if (header.every((b) => b === 0)) return found;
+    const octal = header.toString("latin1", 124, 136).replace(/[\0 ]+$/, "");
+    const size = /^[0-7]+$/.test(octal) ? Number.parseInt(octal, 8) : Number.NaN;
+    const end = at + 512 + size;
+    if (!(end <= tar.length)) throw unreadable;
+    const regular = header[156] === 0x30 || header[156] === 0;
+    if (regular && size <= MAX_TEST_BYTES) {
+      const data = tar.subarray(at + 512, end);
+      const blob = gitBlobId(data);
+      if (wanted.has(blob)) found.set(blob, testTitles(data.toString("utf8")));
+    }
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+}
 
 /**
  * The synchronous GlabApi the tracker and checkAcceptance call, over an asynchronous reader. The computation is
@@ -181,11 +239,12 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
   };
   const base = `${api.replace(/\/+$/, "")}/repos/${repo}`;
   const hooks = { ...retry, sleep: retry.sleep ?? wait, source: GITHUB };
-  const read = async (path: string) => {
+  const read = async (path: string, maxBytes?: number) => {
     let r: Awaited<ReturnType<HttpGet>>;
     try {
-      r = await get(`${base}${path}`, headers);
+      r = await get(`${base}${path}`, headers, maxBytes);
     } catch (e) {
+      if (e instanceof GitHubReadError) throw e;
       const transport = fetchTransportFailure(e);
       throw Object.assign(new GitHubReadError(`GET ${path} on GitHub failed: ${transport ?? (e instanceof Error ? e.name : "error")}`), { transport });
     }
@@ -194,10 +253,12 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
     const after = RETRIED_GITHUB_STATUSES.has(r.status) ? retryAfterLine(r.retryAfter) : "";
     throw Object.assign(new GitHubReadError(`GET ${path} on GitHub answered HTTP ${r.status}${after}`), { status: r.status });
   };
-  const json = async (path: string): Promise<unknown> => {
-    const r = await retryOnRateLimitAsync(() => read(path), `GET ${path} on GitHub`, hooks).catch((e: unknown) => {
+  const retried = (path: string, maxBytes?: number) =>
+    retryOnRateLimitAsync(() => read(path, maxBytes), `GET ${path} on GitHub`, hooks).catch((e: unknown) => {
       throw e instanceof GitHubReadError || !(e instanceof Error) ? e : new GitHubReadError(e.message);
     });
+  const json = async (path: string): Promise<unknown> => {
+    const r = await retried(path);
     try {
       return JSON.parse(r.text);
     } catch {
@@ -236,36 +297,55 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
     },
     /**
      * What `met` evidence is checked against: the pull request's head, read as data. In GitHub Actions the gate
-     * runs the base branch's code (.github/workflows/acceptance.yml), so the checkout holds the base tree and not
+     * runs the default branch's code (.github/workflows/acceptance.yml), so the checkout holds main's tree and not
      * the files the pull request adds. Paths and top-level entries come from the head's git tree, scripts from its
-     * package.json, and test names from the head's copy of each test file the pull request changes and the
-     * base's copy (`baseTitles`, keyed by repo-relative path) of every other test file the head tree holds.
+     * package.json, and test names from the head's test files. `checkout` holds the titles of the checkout's test
+     * files by git blob id: a head file with one of those ids has the same bytes, so its titles are known with no
+     * request. The other head test files are read from the head's archive, one request however many they are (GitLab
+     * #4026), only when scoring asks for a title none of the known ones match. `settle` runs the scoring through it.
      */
-    evidenceAt: async (pr: number, head: string, baseTitles: ReadonlyMap<string, readonly string[]>): Promise<EvidenceWorld> => {
+    evidenceAt: async (head: string, checkout: ReadonlyMap<string, readonly string[]>): Promise<EvidenceWorld & { settle: <T>(score: () => Promise<T>) => Promise<T> }> => {
       if (!/^[a-f0-9]{40}$/.test(head)) throw new GitHubReadError(`evidence needs a 40-character head sha, got ${JSON.stringify(head)}`);
       const tree = await json(`/git/trees/${head}?recursive=1`);
       if (!isRecord(tree) || !Array.isArray(tree.tree) || tree.truncated !== false) throw new GitHubReadError(`the git tree of ${head} is missing or truncated; refusing to check evidence against part of it`);
       const paths = new Set<string>();
-      for (const e of tree.tree) if (isRecord(e) && typeof e.path === "string") paths.add(e.path);
-      const changed = new Set<string>();
-      for (let page = 1; ; page++) {
-        if (page > 30) throw new GitHubReadError(`pull request #${pr} lists 3,000 changed files or more, GitHub's limit; refusing to check evidence against a partial list`);
-        const rows = await json(`/pulls/${pr}/files?per_page=100&page=${page}`);
-        if (!Array.isArray(rows)) throw new GitHubReadError(`changed files page ${page} of pull request #${pr} is not a list`);
-        for (const r of rows) if (isRecord(r) && typeof r.filename === "string" && r.status !== "removed") changed.add(r.filename);
-        if (rows.length < 100) break;
+      const testBlobs = new Map<string, string>();
+      for (const e of tree.tree) {
+        if (!isRecord(e) || typeof e.path !== "string") continue;
+        paths.add(e.path);
+        // A symlink (mode 120000) holds a path, not tests, and the archive carries no content for it.
+        if (!TEST_FILE.test(e.path) || e.type === "tree" || e.type === "commit" || e.mode === "120000") continue;
+        if (typeof e.sha !== "string" || !/^[a-f0-9]{40}$/.test(e.sha)) throw new GitHubReadError(`the git tree of ${head} names no blob id for ${e.path}; refusing to check evidence without it`);
+        if (!checkout.has(e.sha) && !(typeof e.size === "number" && e.size <= MAX_TEST_BYTES)) throw new GitHubReadError(`${e.path} at ${head} is over 1 MB, or the git tree names no size for it; refusing to read it`);
+        testBlobs.set(e.sha, e.path);
       }
-      const text = async (path: string): Promise<string> => {
-        const file = await json(`/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${head}`);
-        if (!isRecord(file) || file.encoding !== "base64" || typeof file.content !== "string") throw new GitHubReadError(`${path} at ${head} has no base64 content (a file over 1 MB, or not a file); refusing to check evidence without it`);
+      const unread = [...testBlobs].filter(([blob]) => !checkout.has(blob));
+      const decode = (file: unknown, what: string): string => {
+        if (!isRecord(file) || file.encoding !== "base64" || typeof file.content !== "string") throw new GitHubReadError(`${what} at ${head} has no base64 content (a file over 1 MB, or not a file); refusing to check evidence without it`);
         return Buffer.from(file.content, "base64").toString("utf8");
       };
       const testNames = new Set<string>();
-      for (const path of paths) {
-        if (!TEST_FILE.test(path)) continue;
-        const titles = changed.has(path) ? testTitles(await text(path)) : baseTitles.get(path) ?? [];
-        for (const t of titles) testNames.add(t);
-      }
+      for (const blob of testBlobs.keys()) for (const t of checkout.get(blob) ?? []) testNames.add(t);
+      /** The differing test files the archive did not carry byte for byte; undefined until it is read. */
+      let missing: string[] | undefined;
+      const readArchive = async (): Promise<void> => {
+        const r = await retried(`/tarball/${head}`, MAX_ARCHIVE_BYTES);
+        if (r.bytes === undefined) throw new GitHubReadError(`GET /tarball/${head} on GitHub returned no bytes`);
+        const found = titlesInArchive(r.bytes, new Set(unread.map(([blob]) => blob)));
+        for (const titles of found.values()) for (const t of titles) testNames.add(t);
+        missing = unread.filter(([blob]) => !found.has(blob)).map(([, path]) => path);
+      };
+      const settle = async <T>(score: () => Promise<T>): Promise<T> => {
+        for (;;) {
+          try {
+            return await score();
+          } catch (e) {
+            if (!(e instanceof PendingTest)) throw e;
+            await readArchive();
+          }
+        }
+      };
+      const text = async (path: string): Promise<string> => decode(await json(`/contents/${path}?ref=${head}`), path);
       let scripts: unknown;
       try {
         scripts = (JSON.parse(await text("package.json")) as { scripts?: unknown }).scripts;
@@ -280,6 +360,14 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
         pathsAt: "at the pull request's head",
         scripts: new Set(isRecord(scripts) ? Object.keys(scripts) : []),
         testNames,
+        moreTests: () => {
+          if (missing === undefined) {
+            if (unread.length > 0) throw new PendingTest("the head's other test files are not read yet");
+          } else if (missing.length > 0) {
+            throw new GitHubReadError(`a quoted test title was not found, and the archive of ${head} does not hold ${missing.length} of the head's test files byte for byte (${missing[0]}; a .gitattributes export or line-ending rule does this), so the head is not shown to lack it; cite a path or a command`);
+          }
+        },
+        settle,
       };
     },
   };
@@ -287,7 +375,13 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
 
 /** A test file whose titles `met` evidence may name: one under src/, as the CLI's own walk reads. */
 const TEST_FILE = /^src\/.*\.test\.ts$/;
-const TITLE = /^\s*(?:it|test|describe)(?:\.\w+)?\(\s*"([^"]{8,})"/gm;
+// The leading run stays on its line: `\s*` crossed line ends, so a run of blank lines cost its length squared.
+const TITLE = /^[^\S\n\r\u2028\u2029]*(?:it|test|describe)(?:\.\w+)?\(\s*"([^"]{8,})"/gm;
+
+/** git's object id of a file's bytes. */
+export function gitBlobId(bytes: Buffer): string {
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
 
 /** The `it`/`test`/`describe` titles of one test file, as `met` evidence may name them. */
 export function testTitles(source: string): string[] {
@@ -321,8 +415,8 @@ export function withGitHubVenues(
  * The head and action a pull_request or pull_request_target event names, bound to this repository and number, or
  * undefined off such an event. A pull request whose head branch lives in another repository (a fork) is refused:
  * the workflow hands this run a GitLab credential, and it serves branches of this repository only. So is one into a
- * branch other than the repository's default branch (522-S2-1): the token job checks out the base commit, and only
- * the default branch's code is reviewed code.
+ * branch other than the repository's default branch (522-S2-1): the token job runs only the default branch's code, and
+ * the gate holds that line itself.
  */
 export function eventHead(env: NodeJS.ProcessEnv, readFile: (path: string) => string, repo: string, pr: number): { head: string; action: string } | undefined {
   if (env.GITHUB_EVENT_NAME !== "pull_request" && env.GITHUB_EVENT_NAME !== "pull_request_target") return undefined;

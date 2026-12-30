@@ -50,10 +50,10 @@ import { isCliEntryPoint } from "../cli-entry-point.js";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
 import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-outside-target.js";
-import { encodedTargetPath } from "../scan/target-path-identity.js";
+import { printedPath, redactedPath } from "../scan/evidence-label.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
-import { measureCodebaseSize } from "../scan/codebase-size.js";
+import { measureCodebaseSize, readPopulation } from "../scan/codebase-size.js";
 import { egressFinding, egressSentences, egressSnapshot, resetEgress } from "../scan/egress.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
@@ -344,7 +344,7 @@ export function classifySchema(dir: string, disclosed: Disclosed): { tables: num
     // Each cause keeps its own words and its own row: a link out is M1-ALIAS-00's, an unreadable path M1-UNREAD-00's (GitLab #2961).
     const clause = (paths: string[], single: string, plural: string, row: string): string => {
       const one = paths.length === 1;
-      return `${paths.map(encodedTargetPath).join(", ")} ${one ? single : plural} (${row} names ${one ? "it" : "them"})`;
+      return `${paths.map(printedPath).join(", ")} ${one ? single : plural} (${row} names ${one ? "it" : "them"})`;
     };
     const causes = [
       ...(refused.length > 0 ? [clause(refused, "is a link that leaves the scanned tree, so the audit did not follow it", "are links that leave the scanned tree, so the audit did not follow them", "M1-ALIAS-00")] : []),
@@ -748,6 +748,20 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
           : "deliberately left out of your grade — triaged in the deep scan, never counted here.)"),
     );
   }
+  if (r.reviewTierRepeatsOfCounted > 0) {
+    lines.push("");
+    lines.push(
+      `  (${r.reviewTierRepeatsOfCounted} more lower-confidence row${r.reviewTierRepeatsOfCounted === 1 ? " repeats" : "s each repeat"} a credential already counted in the signals above, ` +
+        `so ${r.reviewTierRepeatsOfCounted === 1 ? "it is" : "they are"} not counted again.)`,
+    );
+  }
+  if (r.reviewTierRepeats > 0) {
+    lines.push("");
+    lines.push(
+      `  (${r.reviewTierRepeats} more lower-confidence row${r.reviewTierRepeats === 1 ? " reports" : "s report"} a credential ` +
+        `listed above, so ${r.reviewTierRepeats === 1 ? "it is" : "they are"} not counted again.)`,
+    );
+  }
   lines.push("");
   return lines.join("\n");
 }
@@ -814,7 +828,7 @@ async function main(): Promise<void> {
   // front of every finding location is unreadable and looks like a leaked internal path.
   // GitLab #2617: a directory-link loop stops the mechanical scan before it starts; the run goes on and says so.
   resetEgress();
-  const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, secretVerificationTier, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
+  const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, secretVerificationTier, markRepeatedCredentials: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
   const unstaged = "notAssessed" in mechanical ? mechanical.notAssessed : undefined;
   // Every request this run makes is made by the mechanical scan, so the account is complete here.
   const dataSent = egressSentences(egressSnapshot(), credentialTestingAgreed);
@@ -879,11 +893,12 @@ async function main(): Promise<void> {
   const sourceScope = { root: absDir, inventory: sourceInventory, disclosedUnreadable };
   const size = measureCodebaseSize(absDir, sourceInventory, disclosedUnreadable);
   const configuredExclusions = sourceInventory.excludedDirectories.filter((entry) => ![".git", "node_modules"].includes(entry.path));
-  const sourcePopulationGap = size.files === 0
+  const read = readPopulation(size);
+  const sourcePopulationGap = read.files === 0
     ? size.excludedFiles > 0
       ? `All ${size.excludedFiles} discovered JS/TS source file(s) were excluded from product input by configuration-derived boundaries: ${
         (configuredExclusions.length ? configuredExclusions : sourceInventory.excludedDirectories)
-          .map((entry) => `${entry.path} (${entry.reason})`)
+          .map((entry) => `${redactedPath(entry.path)} (${redactedPath(entry.reason)})`)
           .join("; ")
       }. No JS/TS product source was inspected.`
       : "No JS/TS product source was available for this scan. The product-source inventory admitted zero application files in the selected target. Supply authored JS/TS source, or correct the target and configured source boundaries, then rerun."
@@ -893,7 +908,7 @@ async function main(): Promise<void> {
   const m11WorkflowPopulation = "phases" in mechanical ? pipelineWorkflowPopulation(mechanical) : undefined;
   const m1AssessmentGap = m1SourcePopulation.productJsTs.files === 0
     ? [
-        unstaged?.reason ?? sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${size.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
+        unstaged?.reason ?? sourcePopulationGap ?? `No JS/TS product source was inspected by the mechanical scan. Discovery measured ${read.files} JS/TS file(s) for pricing, but none qualified as mechanically admitted product source.`,
         mechanicalInputAvailability(m1SourcePopulation),
       ].join(" ")
     : undefined;
@@ -907,7 +922,7 @@ async function main(): Promise<void> {
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
     ? duplicationGaps
-      .map((gap) => `${gap.path}: ${gap.reason}`)
+      .map((gap) => `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`)
       .join("; ")
     : undefined;
 
@@ -952,14 +967,14 @@ async function main(): Promise<void> {
   const scorecard = buildHealthScorecard({
     m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings), coverageRows: m1CoverageRows(rawFindings) },
     sources,
-    kloc: size.loc / 1000,
+    kloc: read.loc / 1000,
     framework: detectTargetFramework(absDir, sourceScope),
     nonNextWorkspaces: nonNextWorkspaces(absDir, sourceScope),
     orm: detectOrm(absDir, sourceScope),
     ...(inventoryGap
       ? { duplicationGap: `Product-source configuration is unresolved: ${inventoryGap}. M4 was not graded because configured output cannot be separated from authored source without guessing.` }
       // The named paths only: `disclosedUnreadable` also holds each one's parent directories, which are readable.
-      : measureDuplication(absDir, size.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
+      : measureDuplication(absDir, read.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
     handrolledClasses: report.handrolled.length,
     handrolledTotal: report.handrolled.reduce((sum, c) => sum + c.total, 0),
     ...(unstaged ? { mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs } } : {}),

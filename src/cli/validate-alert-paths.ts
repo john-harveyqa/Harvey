@@ -35,6 +35,7 @@ import { assertKnownFlags } from "./args.js";
 import { recordMeasured } from "../ci-liveness.js";
 import { checkAlertPaths, checkDisclosureTracking, expectedLabels, retrying, seedClosedTrackingPopulation, staleProofs, workflowFacts, type AlertPathRegistry } from "../alert-paths.js";
 import { isCliEntryPoint } from "../cli-entry-point.js";
+import { cliDeadlineSeconds, deadlineOptions, killedByDeadline, noAnswer } from "../host-deadline.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const WORKFLOWS = join(REPO_ROOT, ".github", "workflows");
@@ -52,7 +53,7 @@ export function loadRegistry(root = REPO_ROOT): AlertPathRegistry {
 }
 
 if (isCliEntryPoint(import.meta.url)) {
-  assertKnownFlags(["--labels", "--seed-unprovable", "--seed-missing-label", "--seed-closed-tracking"]);
+  assertKnownFlags(["--labels", "--seed-unprovable", "--seed-missing-label", "--seed-closed-tracking", "--host-deadline"]);
   if (!existsSync(join(REPO_ROOT, ".github", "alert-paths.json"))) {
     console.error("NOT ASSESSED — .github/alert-paths.json and the GitHub workflows it registers were removed with the dead .github/ tree (#1480). The GitLab alert adapter this gate would check is not ported (ci/gitlab/migration-map.json: .github/workflows/alert-paths.yml is blocked), so there is no alert path to validate. This is not a clean result.");
     process.exit(127);
@@ -103,7 +104,16 @@ if (isCliEntryPoint(import.meta.url)) {
 
   if (process.argv.includes("--labels")) {
     const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-    const runGh = (args: string[]) => retrying(() => spawnSync("gh", args, { encoding: "utf8", cwd: REPO_ROOT }), 3, sleep);
+    const seconds = cliDeadlineSeconds();
+    // A killed gh is not retried (GitLab #3912): each further attempt would cost the whole deadline again.
+    const runGh = (args: string[]) => retrying(() => {
+      const r = spawnSync("gh", args, { encoding: "utf8", cwd: REPO_ROOT, ...deadlineOptions(seconds) });
+      if (killedByDeadline(r.error)) {
+        console.error(`✗ UNVERIFIABLE — ${noAnswer(`gh ${args.slice(0, 3).join(" ")}`, seconds)}. This is no measurement at all.`);
+        process.exit(127);
+      }
+      return r;
+    }, 3, sleep);
     const unverifiable = (what: string, detail: string): never => {
       console.error(`✗ UNVERIFIABLE — ${what} could not run after 3 attempts (${detail.trim().slice(0, 200)}). This is not "the labels are fine" and not "the labels are gone"; it is no measurement at all.`);
       process.exit(127);

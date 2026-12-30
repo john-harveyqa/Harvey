@@ -326,7 +326,8 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   are not read. The count of workflow files read is the number the token-permission check opened; local action
   definitions (`action.yml`) are not in it. A workflow path directly inside `.github/workflows` (or that folder itself)
   that the scan found and did not read, because of its name, its permissions, a link or special file, or the
-  per-directory bound, is named in `M11-WORKFLOW-UNREAD-00`, and M11 reads partial. YAML in a subfolder of
+  per-directory bound, is named in `M11-WORKFLOW-UNREAD-00`, and M11 reads partial (not assessed when no
+  workflow file was read at all). YAML in a subfolder of
   `.github/workflows` is not counted and is named in the method note `M11-WORKFLOW-NESTED-00`. Each of these two rows
   names at most ten paths and counts the rest, and neither is a finding.
 - **Tiers:** the source tier is the one that exists. The connected tier is a read-only check of the repository's

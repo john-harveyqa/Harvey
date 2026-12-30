@@ -193,7 +193,7 @@ if (detectOrm(targetDir) === "prisma") {
   }
   const prismaLayout = readPrismaLayout(targetDir);
   const prismaVerdict = assessPrismaStandUp(prismaLayout);
-  console.log(`Dynamic-validation assessment (Prisma path) — ${targetDir}`);
+  console.log(`Dynamic-validation assessment (Prisma path) — ${line(targetDir)}`);
   console.log(`  verdict:  ${prismaVerdict.canStandUp ? "GO" : "NO-GO"} (${prismaVerdict.coverage})`);
   console.log(`  reason:   ${line(prismaVerdict.reason)}`);
   for (const l of prismaVerdict.limitations) console.log(`  limitation: ${line(l)}`);
@@ -248,10 +248,10 @@ const layout = readRepoLayout(targetDir, tree);
 // GitLab #3014 (165-R3-2): one contract describes one app. On a target with several Supabase projects each project's stand-up would be
 // handed it, and a project it does not describe would read as a step that did not run; per-project contracts are GitLab #3106's.
 if (serviceCredentialContractPath && splitLayoutByProject(targetDir, layout).length > 1) {
-  refuseFlag(`--service-credential-contract ${serviceCredentialContractPath}`, `${targetDir} holds ${layout.migrationDirs.length} Supabase projects, and a service-credential contract describes one app; it is not supported on a multi-project target yet, so remove the flag or audit one project's folder`);
+  refuseFlag(`--service-credential-contract ${serviceCredentialContractPath}`, `${line(targetDir)} holds ${layout.migrationDirs.length} Supabase projects, and a service-credential contract describes one app; it is not supported on a multi-project target yet, so remove the flag or audit one project's folder`);
 }
 const verdict = assessStandUpAbility(layout, tree);
-console.log(`Dynamic-validation assessment — ${targetDir}`);
+console.log(`Dynamic-validation assessment — ${line(targetDir)}`);
 console.log(`  verdict:  ${verdict.canStandUp ? "GO" : "NO-GO"} (${verdict.coverage})`);
 console.log(`  reason:   ${line(verdict.reason)}`);
 for (const l of verdict.limitations) console.log(`  limitation: ${line(l)}`);

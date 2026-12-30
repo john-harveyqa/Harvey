@@ -40,6 +40,7 @@ import { CLAIM_BASELINE } from "../unstructured-claims-baseline.js";
 import { parityExemptionReasons } from "../scan/calibration.js";
 import { pathWithPinnedSemgrep } from "../scan/semgrep-pin.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
+import { cliDeadlineSeconds, deadlineOptions, killedByDeadline, noAnswer } from "../host-deadline.js";
 import {
   DEFAULT_ROOTS,
   KNOWN_FALSIFIER_TIERS,
@@ -231,7 +232,12 @@ function malformedIssueResponse(detail: string): never {
 function ghOutput(args: string[], detail: string): string {
   // Each page is capped independently. A tracker can grow without making one child process retain
   // an unbounded aggregate response; if one page itself exceeds this cap, fail rather than omit it.
-  const r = spawnSync("gh", args, { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: GH_OUTPUT_LIMIT });
+  const seconds = cliDeadlineSeconds();
+  const r = spawnSync("gh", args, { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: GH_OUTPUT_LIMIT, ...deadlineOptions(seconds) });
+  if (killedByDeadline(r.error)) {
+    console.error(`✗ --issues: ${noAnswer(`gh ${args.slice(0, 2).join(" ")}`, seconds)}: ${detail}. Reporting zero issue-recorded claims here would be the silent pass this gate exists to prevent.`);
+    process.exit(1);
+  }
   if (r.status !== 0 || r.error || r.signal) issueFetchFailure(args, r, detail);
   return (r.stdout ?? "").toString();
 }

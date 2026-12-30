@@ -401,8 +401,8 @@ practice means a job started by `issue_comment`. A `pull_request_target` or `wor
 review-level and names the repository setting that decides it.
 
 **What it cannot see:** M11 reads workflow files directly inside `.github/workflows`, from source. A workflow
-path there that the scan found and did not read is named in `M11-WORKFLOW-UNREAD-00` and M11 reads partial; YAML in a
-subfolder is named in `M11-WORKFLOW-NESTED-00` and is not counted as read, nor are local `action.yml` files. The
+path there that the scan found and did not read is named in `M11-WORKFLOW-UNREAD-00` and M11 reads partial (not
+assessed when no workflow file was read at all); YAML in a subfolder is named in `M11-WORKFLOW-NESTED-00` and is not counted as read, nor are local `action.yml` files. The
 repository's GitHub settings (default token permissions, approval of runs from outside contributors, branch
 protection) are not read, and the report says so. GitLab CI and other pipeline systems are not read. A
 repository with no workflow file is recorded as not assessed. Dependency checks are M1. A job whose files do

@@ -214,6 +214,35 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
     expect(readFileSync(join(lhrDir, manifest.lhrs[2]!.file), "utf8")).toContain("http://localhost:1/slow?page=2&sort=asc");
   });
 
+  // Review 469-S1-1: a rewrite of the app-written text ran before the value scrub, so a credential the message quoted no
+  // longer matched by value. The last form holds a space, where cutting the address alone would leave the value's tail.
+  it("scrubs a route credential by value before a finding rewrites the message that quotes it (GitLab #3844)", async () => {
+    const value = "MadeUpRouteCred)Tail0042";
+    const spaced = "MadeUpSpaced Cred0077";
+    const measured = JSON.parse(readFileSync(FAKE_MEASURED, "utf8")) as { audits: Record<string, unknown>; runWarnings?: string[] };
+    measured.audits["largest-contentful-paint"] = { scoreDisplayMode: "error", errorMessage: `Could not load /slow?key=${value} from the page` };
+    measured.audits["total-blocking-time"] = { scoreDisplayMode: "error", errorMessage: `Could not load wss://live.example.test/(a)/s?key=${value} or ${value} or /slow?pin=${spaced}` };
+    const template = join(workDir, "fake-echo.json");
+    writeFileSync(template, JSON.stringify(measured));
+    const out = await run(
+      [CLI, "--url", "http://localhost:1", "--route", `/slow?key=${value}`, "--route", `/slow?pin=${spaced}`, "--out", join(workDir, "findings.json")],
+      fakeEnv([template, template]),
+    );
+    const all = everyOutput(out);
+    expect(all).toContain("Could not load /slow");
+    for (const part of ["Tail0042", "MadeUpRouteCred", "Cred0077", "MadeUpSpaced"]) expect(all).not.toContain(part);
+  });
+
+  it("scrubs a --url credential by value from a runtime error that ends the run (GitLab #3844)", async () => {
+    const value = "MadeUpUrlCred)Tail0099";
+    const template = join(workDir, "fake-runtime.json");
+    writeFileSync(template, JSON.stringify({ runtimeError: { code: "NO_FCP", message: `failed on /x?key=${value} and ${value}` }, audits: {}, categories: {} }));
+    const out = await run([CLI, "--url", `http://localhost:1/?key=${value}`, "--out", join(workDir, "findings.json")], fakeEnv([template, template, template]));
+    const all = everyOutput(out);
+    expect(all).toContain("NO_FCP");
+    for (const part of ["Tail0099", "MadeUpUrlCred"]) expect(all).not.toContain(part);
+  });
+
   // GitLab #2187: a token after a camelCase step and two segments after the step (Django's reset link) reached every
   // output whole. Made-up values; `/verifyEmail/sent` stays readable.
   it("hides a route token after a camelCase step or two segments on in every output (GitLab #2187)", async () => {

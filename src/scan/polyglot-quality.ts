@@ -8,7 +8,7 @@ import {
 import type { Finding } from "../findings.js";
 import { maskLiterals, matchingBrace } from "./brace-scan.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
-import { encodedTargetPath } from "./target-path-identity.js";
+import { printedPath } from "./evidence-label.js";
 
 export type SourcePopulationModule = "M5" | "M6";
 type SourcePopulationStatus = "examined" | "partial" | "not-assessed" | "not-applicable";
@@ -65,7 +65,7 @@ function supportedLanguages(module: SourcePopulationModule): ReadonlySet<SourceL
 export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut: readonly { readonly path: string }[], wideRowId?: string): SourcePopulationReceipt {
   if (leftOut.length === 0) return receipt;
   if (wideRowId === undefined) throw new Error("a left-out directory is named by the row of the caller's own path: pass wideRowId");
-  const named = leftOut.map((directory) => encodedTargetPath(directory.path)).sort().join(", ");
+  const named = leftOut.map((directory) => printedPath(directory.path)).sort().join(", ");
   const note = `${leftOut.length} director${leftOut.length === 1 ? "y" : "ies"} wider than the per-directory enumeration bound (${named}) `
     + `${leftOut.length === 1 ? "was" : "were"} left out of the copy unread, so this count leaves out every file beneath ${leftOut.length === 1 ? "it" : "them"}.`;
   return {

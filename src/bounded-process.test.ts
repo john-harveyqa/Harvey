@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
@@ -8,10 +9,14 @@ import { admitReadinessStage, bindReadinessPlanV1, createReadinessAdmission, typ
 import { discoverReadinessPlan } from "./audit-readiness.js";
 import { type BoundedProcessOptions, type BoundedProcessRedactor, type BoundedProcessResult } from "./bounded-process.js";
 import { createBoundedProcessRunner } from "../test-fixtures/readiness-native-process-group.js";
+import { goneWithin, holdDeadline, lateStart } from "./cli/held-deadline-test-support.js";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget } from "./disposable-target.js";
 
 const roots: string[] = [];
 const pids = new Set<number>();
+// GitLab#3957: a killed orphan stays in its process group until PID 1 reaps it, which was seen to take 2 s. A row whose
+// verdict needs the group gone gives the runner this long to see that; the run settles as soon as it does.
+const ORPHAN_REAP_BOUND_MS = 10_000;
 const identity: BoundedProcessRedactor = (text) => text;
 const defaults: BoundedProcessOptions = { timeoutMs: 5_000, killGraceMs: 100, closeGraceMs: 800, redact: identity };
 
@@ -45,11 +50,42 @@ async function run(request: ReadinessSpawnRequest, options: Partial<BoundedProce
   return result;
 }
 
+// Runs a child under a deadline that is expired only once the child has written its first byte, so the row does not
+// depend on the child getting that far within the deadline (GitLab#3930).
+async function runToReady(request: ReadinessSpawnRequest, timeoutMs: number, options: Partial<BoundedProcessOptions>): Promise<BoundedProcessResult> {
+  let ready = false;
+  const deadline = holdDeadline(timeoutMs);
+  try {
+    const pending = run(request, { ...options, timeoutMs, onFirstByte: () => { ready = true; } });
+    await deadline.expire(() => ready);
+    return await pending;
+  } finally { deadline.restore(); }
+}
+
+// GitLab#3957: as runToReady, and SIGKILL is sent only once the child's SIGTERM handler has written `handled`, so the
+// handler has no grace window to beat.
+async function runToEscalation(request: ReadinessSpawnRequest, handled: string): Promise<BoundedProcessResult> {
+  const grace = holdDeadline(500);
+  try {
+    let settled = false;
+    const pending = runToReady(request, 400, { killGraceMs: 500, closeGraceMs: ORPHAN_REAP_BOUND_MS }).finally(() => { settled = true; });
+    // A run that ends without the handler having run has cleared its grace timer, which expire() reports by name.
+    await grace.expire(() => settled || existsSync(handled));
+    return await pending;
+  } finally { grace.restore(); }
+}
+
 function digest(value: string): string { return createHash("sha256").update(value).digest("hex"); }
 
 function assertNoProcess(pid: number): void {
   expect(() => process.kill(pid, 0)).toThrow();
 }
+
+// GitLab#3930: a grandchild that starts after the row's deadline would have passed, and reports ready on stdout only once
+// its pid is written and the wrapper (argv[1]) has been reaped.
+const lateHolder = (delayMs: number, pidName: string, onTerm: string, ready: string): string => `${lateStart(delayMs)}
+require('node:fs').writeFileSync('${pidName}',String(process.pid)); ${onTerm}
+const wait=setInterval(()=>{try{process.kill(Number(process.argv[1]),0)}catch{clearInterval(wait);console.log('${ready}')}},10); setTimeout(()=>{},40000);`;
 
 describe.skipIf(process.platform === "win32")("bounded readiness child lifecycle", () => {
   it("runs the exact B1 admitted command in its disposable copy and preserves the source", async () => {
@@ -214,8 +250,14 @@ process.stdout.write(JSON.stringify(result));
   });
 
   it("retains graceful timeout-handler stderr and exit 0 as a timed-out failure", async () => {
-    const p = await fixture("process.on('SIGTERM',()=>{process.stderr.write('GRACEFUL-TAIL\\n',()=>process.exit(0));}); process.stdout.write('READY\\n'); setInterval(()=>{},1000);");
-    const result = await run(p.request, { timeoutMs: 400, killGraceMs: 250 });
+    const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>{process.stderr.write('GRACEFUL-TAIL\\n',()=>process.exit(0));}); process.stdout.write('READY\\n'); setTimeout(()=>process.exit(99),20000);`);
+    // GitLab#3957: SIGKILL is held and never sent, so the handler has no grace window to beat.
+    const grace = holdDeadline(500);
+    let result: BoundedProcessResult;
+    try {
+      result = await runToReady(p.request, 400, { killGraceMs: 500, closeGraceMs: ORPHAN_REAP_BOUND_MS });
+      expect(grace.armed()).toBe(true);
+    } finally { grace.restore(); }
     expect(result).toMatchObject({ state: "timed-out", succeeded: false, exit: { code: 0, signal: null }, close: { code: 0, signal: null }, stderr: { head: "GRACEFUL-TAIL\n", complete: true } });
     expect(result.firstByteAt).not.toBeNull();
     expect(result.termination.attempts.map((attempt) => attempt.signal)).toEqual(["SIGTERM"]);
@@ -223,8 +265,8 @@ process.stdout.write(JSON.stringify(result));
   });
 
   it("escalates a SIGTERM-resistant child to SIGKILL and retains both signal attempts", async () => {
-    const p = await fixture("process.on('SIGTERM',()=>process.stderr.write('IGNORED-TERM\\n')); process.stdout.write('READY\\n'); setInterval(()=>{},1000);");
-    const result = await run(p.request, { timeoutMs: 400 });
+    const p = await fixture(`${lateStart(500)} process.on('SIGTERM',()=>process.stderr.write('IGNORED-TERM\\n',()=>require('node:fs').writeFileSync('term-handled','1'))); process.stdout.write('READY\\n'); setTimeout(()=>process.exit(99),20000);`);
+    const result = await runToEscalation(p.request, join(p.dir, "term-handled"));
     expect(result).toMatchObject({ state: "timed-out", succeeded: false, exit: { code: null, signal: "SIGKILL" }, close: { code: null, signal: "SIGKILL" }, stderr: { head: "IGNORED-TERM\n" }, termination: { reason: "timeout", tree: "absent" } });
     expect(result.termination.attempts.map((attempt) => [attempt.signal, attempt.status])).toEqual([["SIGTERM", "sent"], ["SIGKILL", "sent"]]);
     assertNoProcess(result.pid!);
@@ -243,10 +285,11 @@ process.stdout.write('WRAPPER-READY\\n'); child.unref(); process.exit(0);`);
   });
 
   it("kills a descendant that holds fds after the wrapper has already exited zero", async () => {
+    const descendant = lateHolder(500, "descendant.pid", "process.on('SIGTERM',()=>process.stderr.write('DESCENDANT-TERM\\n',()=>require('node:fs').writeFileSync('term-handled','1')));", "DESCENDANT-READY");
     const p = await fixture(`const {spawn}=require('node:child_process');
-const child=spawn(process.execPath,['-e',"require('node:fs').writeFileSync('descendant.pid',String(process.pid)); process.on('SIGTERM',()=>console.error('DESCENDANT-TERM')); console.log('DESCENDANT-READY'); setInterval(()=>{},1000);"],{stdio:['ignore','inherit','inherit']});
+const child=spawn(process.execPath,['-e',${JSON.stringify(descendant)},String(process.pid)],{stdio:['ignore','inherit','inherit']});
 child.unref(); process.exit(0);`);
-    const result = await run(p.request, { timeoutMs: 400 });
+    const result = await runToEscalation(p.request, join(p.dir, "term-handled"));
     expect(result.succeeded).toBe(false);
     expect(result.exit).toMatchObject({ code: 0, signal: null });
     expect(result.close).toMatchObject({ code: 0, signal: null });
@@ -254,14 +297,14 @@ child.unref(); process.exit(0);`);
     expect(result.termination.attempts.map((attempt) => [attempt.signal, attempt.status])).toEqual([["SIGTERM", "sent"], ["SIGKILL", "sent"]]);
     expect(result.stderr.head).toBe("DESCENDANT-TERM\n");
     expect(result.stderr.complete).toBe(true);
-    assertNoProcess(Number(await readFile(join(p.dir, "descendant.pid"), "utf8")));
+    expect(await goneWithin(Number(await readFile(join(p.dir, "descendant.pid"), "utf8")))).toBe(true);
   });
 
   it("terminates background descendants even when they have closed all inherited output fds", async () => {
     const p = await fixture(`const {spawn}=require('node:child_process'); const fs=require('node:fs');
-const child=spawn(process.execPath,['-e',"require('node:fs').writeFileSync('descendant.pid',String(process.pid)); setInterval(()=>{},1000);"],{stdio:'ignore'});
+const child=spawn(process.execPath,['-e',"require('node:fs').writeFileSync('descendant.pid',String(process.pid)); setTimeout(()=>{},40000);"],{stdio:'ignore'});
 const wait=setInterval(()=>{if(fs.existsSync('descendant.pid')){clearInterval(wait);child.unref();process.exit(0);}},10);`);
-    const result = await run(p.request);
+    const result = await run(p.request, { closeGraceMs: ORPHAN_REAP_BOUND_MS });
     expect(result).toMatchObject({ state: "descendant-cleanup", succeeded: false, exit: { code: 0 }, close: { code: 0 }, termination: { reason: "descendants", tree: "absent" } });
     expect(result.termination.attempts[0]).toMatchObject({ signal: "SIGTERM", status: "sent" });
     assertNoProcess(Number(await readFile(join(p.dir, "descendant.pid"), "utf8")));
@@ -269,13 +312,19 @@ const wait=setInterval(()=>{if(fs.existsSync('descendant.pid')){clearInterval(wa
 
   it("bounds an escaped fd holder without fabricating close or complete stream evidence", async () => {
     const p = await fixture(`const {spawn}=require('node:child_process');
-const child=spawn(process.execPath,['-e',"require('node:fs').writeFileSync('escaped.pid',String(process.pid)); console.log('ESCAPED-READY'); setInterval(()=>{},1000);"],{detached:true,stdio:['ignore','inherit','inherit']});
+const child=spawn(process.execPath,['-e',${JSON.stringify(lateHolder(900, "escaped.pid", "", "ESCAPED-READY"))},String(process.pid)],{detached:true,stdio:['ignore','inherit','inherit']});
 child.unref(); process.exit(0);`);
-    const result = await run(p.request, { timeoutMs: 300, closeGraceMs: 150 });
-    expect(result).toMatchObject({ state: "termination-unconfirmed", succeeded: false, exit: { code: 0 }, close: null, termination: { reason: "timeout", stdioForcedClosed: true }, stdout: { complete: false }, stderr: { complete: false } });
-    expect(result.errors).toContainEqual({ phase: "termination", code: "TERMINATION_UNCONFIRMED" });
-    expect(result.durationMs).toBeLessThan(1_500);
-    pids.add(Number(await readFile(join(p.dir, "escaped.pid"), "utf8")));
+    let ready = false;
+    const deadline = holdDeadline(300);
+    try {
+      const pending = run(p.request, { timeoutMs: 300, closeGraceMs: 150, onFirstByte: () => { ready = true; } });
+      const expired = await deadline.expire(() => ready);
+      const result = await pending;
+      expect(performance.now() - expired).toBeLessThan(1_500);
+      expect(result).toMatchObject({ state: "termination-unconfirmed", succeeded: false, exit: { code: 0 }, close: null, termination: { reason: "timeout", stdioForcedClosed: true }, stdout: { complete: false }, stderr: { complete: false } });
+      expect(result.errors).toContainEqual({ phase: "termination", code: "TERMINATION_UNCONFIRMED" });
+      pids.add(Number(await readFile(join(p.dir, "escaped.pid"), "utf8")));
+    } finally { deadline.restore(); }
   });
 
   it("discloses that original-group absence cannot establish detached descendant ownership", async () => {

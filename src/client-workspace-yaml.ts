@@ -77,11 +77,11 @@ function compose(text: string): { contents: Node | null; syntax: (message: strin
   return { contents: document!.contents, syntax };
 }
 
-function readEntries(text: string, wanted: readonly string[], merge: boolean): WorkspaceYaml {
+function readEntries(text: string, wanted: readonly string[]): WorkspaceYaml {
   const { contents, syntax } = compose(text);
   const anchors = new Map<string, Node>();
   const targets = new Map<Alias, Node>();
-  const isMergeKey = (key: unknown): boolean => merge && isScalar(key) && key.type === "PLAIN" && key.value === MERGE_KEY;
+  const isMergeKey = (key: unknown): boolean => isScalar(key) && key.type === "PLAIN" && key.value === MERGE_KEY;
 
   // In document order, so an alias takes the last anchor of its name before it.
   const survey = (node: unknown): void => {
@@ -162,15 +162,16 @@ function readEntries(text: string, wanted: readonly string[], merge: boolean): W
 /**
  * The `wanted` top-level entries of a client's pnpm-workspace.yaml as plain values, or why the file was refused. The time
  * grows with the length of `text` and with nothing else in it, and it never throws. What stands outside the wanted
- * entries is checked as YAML and otherwise ignored. `merge` also takes entries a `<<` key brings in, as pnpm does.
+ * entries is checked as YAML and otherwise ignored. Entries a `<<` key brings in are taken, as pnpm does (GitLab#3901): a
+ * reader that left them out would take a declaration pnpm follows for settings only.
  */
-export function readWorkspaceYaml(text: string, wanted: readonly string[], { merge = false }: { merge?: boolean } = {}): WorkspaceYaml {
+export function readWorkspaceYaml(text: string, wanted: readonly string[]): WorkspaceYaml {
   if (text.length > WORKSPACE_YAML_MAX_CHARS) return { refused: "size" };
   // The library makes one Error per mistake or odd tag, up to one per character, and most of that time is stack traces.
   const { stackTraceLimit } = Error;
   Error.stackTraceLimit = 0;
   try {
-    return readEntries(text, wanted, merge);
+    return readEntries(text, wanted);
   } catch (error) {
     if (!(error instanceof Refusal)) return { refused: "syntax", cause: error instanceof Error ? error.message : String(error) };
     return { refused: error.refused, ...(error.message ? { cause: error.message } : {}) };
