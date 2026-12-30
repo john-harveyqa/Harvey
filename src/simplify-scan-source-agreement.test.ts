@@ -75,7 +75,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
   const EXAMINED = ["build/z.ts", "coverage/v.ts", "dist/w.mjs", "src/a.ts", "src/b.ts", "src/c.cjs", "src/d.mts", "src/e.cts", "src/user.spec.helpers.ts"];
 
   // Records the sidecar's verdict and runs the real M6 row over `repo` as it stands now.
-  async function recordedVerdictRow(repo: string, omissions: PacketOmissions) {
+  async function recordedVerdictRow(repo: string, omissions: PacketOmissions, preload: string[] = []) {
     const artifactsDir = temporary();
     writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: repo, pass: "verdict", generatedAt: new Date().toISOString(), findings: [], packetOmissions: omissions }));
     let indicatorOutput = "";
@@ -85,7 +85,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
       readArtifact: (path) => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
       exec: async (_command, argv) => {
         expect(argv[0]).toBe("detect-static");
-        const run = await tsx(["src/cli/static-detect.ts", ...argv.slice(1)]);
+        const run = await tsx([...preload, "src/cli/static-detect.ts", ...argv.slice(1)]);
         indicatorOutput = run.stdout;
         return { ok: run.status === 0, output: run.stdout };
       },
@@ -140,6 +140,57 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     expect(row?.status).toBe("partial");
     expect(row?.reason).toContain("was built under an older file rule, or its record does not say which rule built it");
     expect(row?.reason).toContain("Rebuild the packet with simplify-scan --out");
+  });
+
+  // A macOS disk takes one file under either letter case and either Unicode form, and lists the one it stored. This
+  // preload gives a child that lookup below `repo`; on a disk that already does it, it changes nothing.
+  function insensitiveDisk(repo: string): string[] {
+    const shim = join(temporary(), "insensitive.mjs");
+    writeFileSync(shim, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+const root = ${JSON.stringify(repo)};
+const fold = (name) => name.normalize("NFC").toLowerCase();
+const list = fs.readdirSync, lstat = fs.lstatSync, native = fs.realpathSync.native;
+const stored = (path) => {
+  if (typeof path !== "string" || !path.startsWith(root + "/")) return path;
+  let at = root;
+  for (const name of path.slice(root.length + 1).split("/")) {
+    try { lstat(join(at, name)); at = join(at, name); continue; } catch {}
+    let names;
+    try { names = list(at); } catch { return path; }
+    at = join(at, names.find((entry) => fold(entry) === fold(name)) ?? name);
+  }
+  return at;
+};
+for (const call of ["lstatSync", "statSync", "copyFileSync", "existsSync", "openSync", "readFileSync", "accessSync", "readdirSync", "opendirSync", "realpathSync"]) {
+  const real = fs[call];
+  fs[call] = (path, ...rest) => real(stored(path), ...rest);
+}
+fs.realpathSync.native = (path, ...rest) => native(stored(path), ...rest);
+syncBuiltinESMExports();
+`);
+    return ["--import", shim];
+  }
+
+  it("matches a file git spells in another letter case or Unicode form than the disk (GitLab #3998)", async () => {
+    const composed = "src/caf\u00e9.ts";
+    const decomposed = "src/cafe\u0301.ts";
+    const indexed = ["dist/card.ts", "src/button.ts", composed];
+    const onDisk = ["dist/Card.ts", "src/Button.ts", decomposed];
+    const repo = tree({ "package.json": PACKAGE, ...Object.fromEntries(indexed.map((path, i) => [path, source(`v${i}`)])) });
+    git(repo, ["init", "-q"], ["-c", "core.precomposeunicode=false", "add", "."]);
+    indexed.forEach((path, i) => renameSync(join(repo, path), join(repo, onDisk[i]!)));
+    const preload = insensitiveDisk(repo);
+
+    const out = join(temporary(), "packet.md");
+    const run = await tsx([...preload, "src/cli/simplify-scan.ts", repo, "--out", out]);
+    expect(run.status, run.stderr).toBe(0);
+    expect(headings(readFileSync(out, "utf8"))).toEqual(onDisk);
+    const { row, indicatorOutput } = await recordedVerdictRow(repo, readPacketOmissions(`${out}.omissions.json`, repo), preload);
+    expect(indicatorOutput).toContain("(3 product source,");
+    expect(row?.reason).toBeUndefined();
+    expect(row?.status).toBe("ran");
   });
 
   it("leaves out of a build folder what the indicator layer does not read: configured output and generated files", async () => {

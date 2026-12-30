@@ -20,7 +20,7 @@
 import "./sync-stdio.js";
 import { existsSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { readNamesSafe } from "../fs-walk.js";
+import { listingSpeller, readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { scanAssetWeight } from "../detectors/asset-weight.js";
@@ -231,8 +231,9 @@ try {
     writeFileSync(outPath, `${JSON.stringify(findings, null, 2)}\n`);
     console.log(`\nwritten to ${outPath} — merge into the engagement findings.json and \`pnpm validate:findings\``);
   }
-  // GitLab #3998: the files detectHandrolledFindings read, for the comparison with a recorded verdict's packet.
-  if (m6ExaminedPath) writeFileSync(m6ExaminedPath, `${JSON.stringify(sources.filter((f) => SOURCE_FILE.test(f.path)).map((f) => f.path))}\n`);
+  // GitLab #3998: the files detectHandrolledFindings read, for the comparison with a recorded verdict's packet, spelled as
+  // simplify-scan spells them: the copy's names are git's.
+  if (m6ExaminedPath) writeFileSync(m6ExaminedPath, `${JSON.stringify(sources.filter((f) => SOURCE_FILE.test(f.path)).map((f) => f.path).map(listingSpeller(targetDir)))}\n`);
   writeCorpusScannerScope(scopeOutPath, "detect-static", {
     unitsExamined: allSources.length,
     description: `${allSources.length} source/config file(s) loaded and parsed by detect-static`,

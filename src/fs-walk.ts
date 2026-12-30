@@ -362,6 +362,55 @@ export function readNamesSafe(dir: string): string[] {
   return readEntriesSafe(dir).entries.map((e) => e.name);
 }
 
+// `path`, below `root`, as the folder listings spell it: git can spell a name in another letter case or Unicode form than the
+// listing does (macOS). Only the disk says the two are one file, so nothing is folded where it keeps them apart. A folder
+// is listed once, and its entries are stat-ed once, however many names it does not list.
+export function listingSpeller(root: string): (path: string) => string {
+  const folders = new Map<string, { names: Set<string>; byObject?: Map<string, string[]> }>();
+  const objectAt = (path: string): string | undefined => {
+    try {
+      const { dev, ino } = lstatSync(path, { bigint: true });
+      return `${dev}:${ino}`;
+    } catch {
+      return undefined;
+    }
+  };
+  const fold = (name: string): string => name.normalize("NFC").toLowerCase();
+  const listing = (dir: string): { names: Set<string>; byObject?: Map<string, string[]> } => {
+    let folder = folders.get(dir);
+    if (folder) return folder;
+    let names: string[] = [];
+    try {
+      names = readNamesSafe(dir);
+    } catch {
+      // Left unlisted, so each name here stays as asked.
+    }
+    folders.set(dir, (folder = { names: new Set(names) }));
+    return folder;
+  };
+  return (path) => {
+    const parts = path.split("/");
+    let dir = root;
+    for (const [i, asked] of parts.entries()) {
+      const folder = listing(dir);
+      if (!folder.names.has(asked)) {
+        const wanted = objectAt(join(dir, asked));
+        if (wanted === undefined) break;
+        if (!folder.byObject) {
+          folder.byObject = new Map();
+          for (const name of folder.names) {
+            const object = objectAt(join(dir, name));
+            if (object !== undefined) folder.byObject.set(object, [...(folder.byObject.get(object) ?? []), name]);
+          }
+        }
+        parts[i] = folder.byObject.get(wanted)?.find((name) => fold(name) === fold(asked)) ?? asked;
+      }
+      dir = join(dir, parts[i]!);
+    }
+    return parts.join("/");
+  };
+}
+
 // GitLab #2470: the lister above returns every entry it always did, because most callers only list a folder and must
 // see each of its links (a pnpm node_modules holds `app -> ..` on purpose). A link back to a folder the walk is already
 // inside of is the one thing that makes a WALK repeat itself without end: the folder behind it resolves, so it looks

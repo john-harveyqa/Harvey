@@ -43,7 +43,6 @@ import { detectOrm, mayHoldSupabase, ORM_LABELS, type TargetOrm } from "./scan/f
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parseUnreadableList, parseUnreadableSidecar, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
@@ -1981,7 +1980,11 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
 const M6_PATHS_NAMED = 10;
 // The M6 reason sentences name as many paths as their coverage rows do (GitLab #2942).
-const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(encodedTargetPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+function namedPaths(paths: readonly string[]): string {
+  const held = heldCredentials();
+  const shown = [...paths].sort().slice(0, M6_PATHS_NAMED).map((path) => printedTreeName(path, held)).join(", ");
+  return `${shown}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+}
 
 // The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
 // M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.
@@ -2012,9 +2015,10 @@ function unresolvedReason(paths: readonly string[]): string {
 
 // GitLab #2942: what the reviewed packet left out, as M6 reason sentences and coverage rows; the packet and verdict paths share it.
 function packetGaps(left: PacketOmissions): { reason: string; findings: Finding[] } {
+  const held = heldCredentials();
   return {
     reason: (left.unreadable.length ? unreadableReason(left.unreadable) : "") + (left.notRegular.length ? notRegularReason(left.notRegular) : "") + (left.outsideTarget.length ? outsideTargetReason(left.outsideTarget) : "") + (left.unresolved.length ? unresolvedReason(left.unresolved) : ""),
-    findings: [...checkUnreadablePaths(left.unreadable, "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(left.notRegular), ...outsideTargetLinkFinding(left.outsideTarget), ...unresolvedLinkFinding(left.unresolved)],
+    findings: [...checkUnreadablePaths(left.unreadable, "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(left.notRegular, held), ...outsideTargetLinkFinding(left.outsideTarget, held), ...unresolvedLinkFinding(left.unresolved, held)],
   };
 }
 

@@ -13,7 +13,7 @@
 import "./sync-stdio.js";
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isUnreadablePathError, readEntriesSafe, readFileInside, realPathUnanswered, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, listingSpeller, readEntriesSafe, readFileInside, realPathUnanswered, statSafe, type SafeDirEntry, WalkedFolders } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { realFolder } from "../audit-pass-artifact.js";
 import { runClientGit } from "../client-git.js";
@@ -122,7 +122,9 @@ function listing(folder: string): Listing {
   const dir = join(targetRoot, folder);
   // Without a repository of its own, git would answer for the one above.
   if (folder !== "" && !(holdsGit(dir) && gitRepoRootStatus(dir).state === "root")) unlisted(`git lists no files of its own for ${encodedTargetPath(folder)}/, a submodule or nested repository`);
-  const tracked = trackedEntries(dir);
+  const indexed = trackedEntries(dir);
+  // Compared with names from folder listings, so spelled as those are (GitLab #3998).
+  const tracked = indexed && new Set([...indexed].map(listingSpeller(dir)));
   const folders = new Set<string>();
   for (const path of tracked ?? []) {
     for (let end = path.lastIndexOf("/"); end > 0 && !folders.has(path.slice(0, end)); end = path.lastIndexOf("/", end - 1)) folders.add(path.slice(0, end));

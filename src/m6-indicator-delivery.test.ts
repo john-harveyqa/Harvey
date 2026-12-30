@@ -284,6 +284,21 @@ describe("a recorded M6 verdict is compared with what the indicator layer examin
     expect(m6).toContain("gave no readable list of the files it examined");
   });
 
+  // Made-up values, joined here so that the file holds no credential-shaped literal.
+  it.each([
+    ["an assignment", ["pass", "word=", "Zq8vLm2RtK9xWp4n"]],
+    ["a provider access key", ["AKIA", "QWERTYUIOPASDFGH"]],
+  ])("prints a file name shaped like %s redacted, in the reason, the rows and the rendered report", async (_label, parts) => {
+    const value = parts.at(-1)!;
+    const name = `${parts.join("")}.ts`;
+    const left = { ...NOTHING_LEFT_OUT, notRegular: [`src/pipe/${name}`], outsideTarget: [`src/out/${name}`], unresolved: [`src/gone/${name}`] };
+    const { document, html } = await examinedNow([...EXAMINED, `src/later/${name}`], [left]);
+    const reason = document.coverage?.find((row) => row.module === "M6")?.reason ?? "";
+    for (const folder of ["src/later/", "src/pipe/", "src/out/", "src/gone/"]) expect(reason).toContain(folder);
+    for (const id of ["M6-UNREAD-01", "M6-ALIAS-00", "M6-ALIAS-01"]) expect(document.findings.find((f) => f.id === id)?.evidence).toMatch(/src\/(pipe|out|gone)\//);
+    for (const delivered of [reason, JSON.stringify(document), html]) expect(delivered).not.toContain(value);
+  });
+
   it("reads each left-out name once, however many files were examined", () => {
     let reads = 0;
     const counted = (names: string[]) => new Proxy(names, { get: (target, key) => { if (typeof key === "string" && /^\d+$/.test(key)) reads++; return Reflect.get(target, key) as unknown; } });
