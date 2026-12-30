@@ -15,7 +15,9 @@ import type { Finding, FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
 import { targetRelativeName } from "./pentest/target-links.js";
-import { clientSurfaceFindings } from "./pentest/client-surface.js";
+import { clientSurfaceFindings, surveyClientSurface } from "./pentest/client-surface.js";
+import { detectCustomAuth } from "./pentest/custom-auth.js";
+import { discoverTargets } from "./pentest/targets.js";
 import { jscpdIgnoreScopeFinding, knipToFindings } from "./quality-scan.js";
 import { buildQuickScanReport } from "./quick-scan.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
@@ -32,6 +34,7 @@ import { outwardLinkRefusal, outwardReferenceSentence } from "./scan/knip-sandbo
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { withLeftOutDirectories } from "./scan/polyglot-quality.js";
+import { semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
 import { detectSsrSanitizerFindings } from "./scan/ssr-sanitizer.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
@@ -448,5 +451,127 @@ describe("the paid M5 rows for a file the audit could not read", () => {
     const html = buildHtml({ meta: META, findings: found });
     expect(html).toContain("could not read this file");
     expect(html).not.toContain(secret);
+  });
+});
+
+const htmlSection = (html: string, open: string): string => html.slice(html.indexOf(open)).split("</section>")[0]!;
+
+// Review findings 513-S1-3 and 513-R1-1: two client names that mask alike are still two files to every count and id.
+describe.each(CLIENT_SHAPES)("M2 names that mask alike, each holding %s", (_label, name, secret) => {
+  const other = `${secret.slice(0, -1)}Q`;
+  const twins = [name, name.replace(secret, other)];
+  const absent = (text: string): void => {
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain(other);
+  };
+
+  it("are two delivered rows for two client-only apps that ship a key", async () => {
+    const encode = (claims: object): string => Buffer.from(JSON.stringify(claims)).toString("base64url");
+    const jwt = `${encode({ alg: "HS256" })}.${encode({ role: "service_role" })}.signature000`;
+    const members = Object.fromEntries(twins.flatMap((twin) => [
+      [`apps/${twin}/manifest.json`, `{"manifest_version":3,"name":"x","version":"1"}`],
+      [`apps/${twin}/package.json`, `{"name":"x"}`],
+      [`apps/${twin}/bg.js`, `const k = "${jwt}";\n`],
+    ]));
+    const root = tree({ "package.json": `{"name":"x","workspaces":["apps/*"]}`, ...members });
+    const apps = (await discoverTargets(root)).apps.filter((app) => app.kind === "client");
+    expect(apps).toHaveLength(2);
+    const rows = apps.map((app) => surveyClientSurface(app, root)).flatMap(clientSurfaceFindings);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+    expect(new Set(rows.map((row) => row.title)).size).toBe(2);
+    expect(new Set(rows.map((row) => row.location)).size).toBe(2);
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, rows, META);
+    expect(document.findings.filter((row) => row.id.startsWith("M2-SURFACE"))).toHaveLength(2);
+    expect(document.conservation!.deduped).toBe(0);
+    const html = buildHtml(document);
+    for (const row of rows) expect(html).toContain(row.location);
+    absent(html);
+  });
+
+  it("are counted as two refused links by the client-surface survey and by custom-auth detection", () => {
+    const outside = tree({ "o.ts": "export const o = 1;\n" });
+    const root = tree({ "app/src/a.ts": "export const a = 1;\n" });
+    for (const twin of twins) symlinkSync(join(outside, "o.ts"), join(root, "app", "src", `${twin}.ts`));
+    const report = surveyClientSurface({ name: "app", path: join(root, "app"), kind: "client" } as Parameters<typeof surveyClientSurface>[0], root);
+    expect(report.outsideLinks).toHaveLength(2);
+    const [row] = clientSurfaceFindings(report);
+    expect(row!.evidence).toContain("2 link(s)");
+    const auth = detectCustomAuth(join(root, "app"), root);
+    expect(auth.outsideLinks).toHaveLength(2);
+    expect(auth.reason).toContain("2 link(s)");
+    absent(`${JSON.stringify(row)}\n${auth.reason}`);
+  });
+});
+
+// Review findings 513-S1-1 and 513-R1-2: the scorecard and the dependency section are printed beside the report body.
+describe.each(CLIENT_SHAPES)("the free report on a folder holding %s", (_label, name, secret) => {
+  const other = `${secret.slice(0, -1)}Q`;
+  const absent = (text: string): void => {
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain(other);
+  };
+
+  it("is masked in the whole output of the real quick-scan command, as text and as JSON", () => {
+    const page = `"use client";\nimport { useEffect, useState } from "react";\nexport default function Page() {\n  const [rows, setRows] = useState([]);\n  useEffect(() => { fetch("/api/rows").then((r) => r.json()).then(setRows); }, []);\n  const width = window.innerWidth;\n  return <ul style={{ width }}>{rows.length}</ul>;\n}\nexport async function loadAll(ids: string[]) {\n  const out = [];\n  for (const id of ids) {\n    out.push(await fetch(\`/api/rows/\${id}\`));\n  }\n  return out;\n}\n`;
+    const root = tree({ "package.json": `{"name":"x"}`, [`app/${name}/page.tsx`]: page, [`app/${name.replace(secret, other)}/page.tsx`]: page });
+    const [command, ...args] = tsxArgs("quick-scan.ts", ["--dir", root]);
+    const text = execFileSync(command!, args, { cwd: REPO, encoding: "utf8", stdio: "pipe" });
+    absent(text);
+    expect(text).toContain("REDACTED");
+    const json = execFileSync(command!, [...args, "--json"], { cwd: REPO, encoding: "utf8", stdio: "pipe" });
+    const parsed = JSON.parse(json.slice(json.indexOf("{"))) as { scorecard: { dimensions: { evidence?: { examples: { location: string }[] } }[] } };
+    expect(parsed.scorecard.dimensions.flatMap((d) => d.evidence?.examples ?? []).some((e) => e.location.includes("REDACTED"))).toBe(true);
+    // A finding's title and sentences that name its file are GitLab #4065; every other field is checked here.
+    absent(JSON.stringify(parsed, (key, value: unknown) => (["title", "risk", "evidence", "fix"].includes(key) && typeof value === "string" ? undefined : value)));
+  });
+
+  it("prints a location the same way, number included, in the report body, the scorecard and the dependency section", () => {
+    const [unused] = knipToFindings({ files: ["src/a.ts"], issues: [] });
+    const at = (folder: string, id: string): Finding => ({ ...unused!, id, category: "Security", taxonomy: `M1 — ${id}`, title: id, precisionTier: "high", location: `svc/${folder}/a.ts:3` });
+    const rows = [at(name, "A"), at(name.replace(secret, other), "B")];
+    const lockfile = `svc/${name}/package-lock.json`;
+    const advisory: Finding = { ...unused!, id: "DEP-1", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", title: "p@1.0.0: x", dependency: "p", severity: "High", precisionTier: "high", location: lockfile, evidence: "OSV match." };
+    const report = buildQuickScanReport([...rows, advisory]);
+    const body = report.findings.map((row) => row.location);
+    expect(new Set(body).size).toBe(2);
+    const card = buildHealthScorecard({
+      m1: { grade: "B", score: 80, gradedCount: 2, indicatorCount: 0, findings: rows, coverageRows: rows.map((row) => ({ ...row, confidence: "N/A" as const, coverageClass: "core-not-run" as const })) },
+      sources: [{ path: "a.ts", text: "export const a = 1;\n" }], kloc: 10, handrolledClasses: 0, handrolledTotal: 0, nonNextWorkspaces: [{ rel: `svc/${name}`, framework: "vite" }],
+    } as ScorecardInput);
+    const m1 = card.dimensions[0]!;
+    expect(m1.evidence!.examples.map((e) => e.location).sort()).toEqual([...body].sort());
+    for (const place of body) expect(m1.reason).toContain(`${place}: `);
+    expect(report.dependencyRollups.map((rollup) => rollup.source)).toEqual(printedLocations([{ location: lockfile }]).map((row) => row.location));
+    for (const out of [renderQuickScan({ ...report, dataSent: [] }, card), JSON.stringify({ report, card: card.dimensions.map(({ reason, scope, evidence }) => ({ reason, scope, locations: evidence?.examples.map((e) => e.location) })) })]) {
+      expect(out).toContain("REDACTED");
+      absent(out);
+    }
+  });
+});
+
+// Review finding 513-S1-2: the accounting section quotes the locations of folded and withheld results.
+describe.each(CLIENT_SHAPES)("the raw occurrence accounting for a folder holding %s", (_label, name, secret) => {
+  const other = `${secret.slice(0, -1)}Q`;
+
+  it("prints each location as the finding cards do", () => {
+    const places = [`acc/${name}/a.ts:4`, `acc/${name.replace(secret, other)}/a.ts:9`];
+    const [unused] = knipToFindings({ files: ["src/a.ts"], issues: [] });
+    const rows: Finding[] = places.map((location, i) => ({
+      ...unused!, id: `FOLD-${i}`, title: `t${i}`, location, evidence: "e", impact: "i", fix: "f",
+      absorbed: [{ ruleId: "r.two", location, disposition: "deduped", reason: `Rule r.two matched at ${location} and was folded.`, by: "foldSubsumedResults" }],
+    }));
+    const withheld = semgrepSuppressionFinding([{ check_id: "r.one", path: `/x/${places[0]!.slice(0, -2)}`, start: { line: 7 } } as Parameters<typeof semgrepSuppressionFinding>[0][number]], "/x");
+    const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [...rows, ...withheld], META));
+    const accounting = htmlSection(html, '<section class="conservation">');
+    expect(accounting).not.toContain(secret);
+    expect(accounting).not.toContain(other);
+    const [first, second] = printedLocations(rows).map((row) => row.location);
+    expect(first).not.toBe(second!.replace(/:9$/, ":4"));
+    for (const place of [first!, second!]) {
+      expect(accounting).toContain(`r.two@${place}</b>`);
+      expect(accounting).toContain(`matched at ${place} and was folded. Declared on`);
+      expect(accounting).toContain(`at ${place} — by foldSubsumedResults`);
+    }
+    expect(accounting).toContain(`r.one@${first!.replace(/:4$/, ":7")}</b>`);
   });
 });

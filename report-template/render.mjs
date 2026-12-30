@@ -30,7 +30,7 @@ import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservation
 const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
-const { printedLocations } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
+const { printedLocation, printedLocations, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
 const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -376,6 +376,29 @@ export function conservationSection(ledger, { publicSample = false } = {}) {
     <div>Produced ${ledger.produced} = delivered ${ledger.deliveredFromProduced} + deduplicated ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not applicable ${ledger.notApplicable} + within budget ${ledgerWithinBudget(ledger)}. Synthesized disclosures: ${ledger.synthesized}.</div>
     ${ledger.rows.map((row) => `<div class="accounted-occurrence"><b>${esc(row.id)}</b> — ${esc(row.disposition)} (${row.count ?? 1}): ${esc(row.reason || "Unaccounted occurrence — delivery is incomplete")}${row.contentKey ? ` <code>${esc(row.contentKey)}</code>` : ""}</div>`).join("")}
   </section>`;
+}
+
+// GitLab #3970: the accounting rows quote locations inside their sentences. Each recorded one prints as its card does; the
+// rest of the sentence is masked around it, because a second pass over a masked name would take its number and line. A row is
+// matched to its own locations by id, so the work grows with the rows and never with rows times locations.
+function printedLedger(ledger, findings) {
+  if (!ledger) return ledger;
+  const quoted = new Map();
+  for (const f of findings) {
+    for (const a of f.absorbed ?? []) {
+      const id = `${a.ruleId}@${a.location}`;
+      quoted.set(id, (quoted.get(id) ?? new Set()).add(a.location).add(f.location));
+    }
+  }
+  const shown = (text, places) => places
+    .reduce((parts, place) => parts.flatMap((part) => (part.done ? [part] : part.text.split(place).flatMap((piece, i) => [...(i ? [{ text: printedLocation(place), done: true }] : []), { text: piece }]))), [{ text }])
+    .map((part) => (part.done ? part.text : redactedPath(part.text)))
+    .join("");
+  const rows = ledger.rows.map((row) => {
+    const places = [...(quoted.get(row.id) ?? [])].filter((place) => typeof place === "string" && printedLocation(place) !== place).sort((a, b) => b.length - a.length);
+    return { ...row, id: shown(row.id, places), reason: shown(row.reason, places) };
+  });
+  return { ...ledger, rows };
 }
 
 // Per-module coverage badge palette (#349). "Not assessed" is deliberately alarming: a module that
@@ -878,7 +901,7 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
     ${readinessComparisonHtml}
     ${readinessHtml}
     ${bundleHtml}
-    ${conservationSection(data.conservation, { publicSample })}
+    ${conservationSection(printedLedger(data.conservation, recorded), { publicSample })}
     ${data.auditEvidence?.testQualityByScope?.length > 1
       ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(row.scope.workspace)} — ${esc(row.scope.tier)} / ${esc(row.scope.surface)}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
       : testQualityBlock(data)}

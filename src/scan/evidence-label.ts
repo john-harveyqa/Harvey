@@ -127,34 +127,49 @@ export function printedPath(path: string): string {
 
 // Two files whose names differ only inside the masked part print the same text. Where a list or an id has to keep them
 // apart, the later ones (in the order given) carry a number.
+const numbered = (shown: string, count: number): string =>
+  count === 1 ? shown : shown.endsWith("/") ? `${shown.slice(0, -1)}~${count}/` : `${shown}~${count}`;
+
 export function distinctPrinted(names: readonly string[], print: (name: string) => string): string[] {
   const seen = new Map<string, number>();
   return names.map((name) => {
     const shown = print(name);
     const count = (seen.get(shown) ?? 0) + 1;
     seen.set(shown, count);
-    return count === 1 ? shown : shown.endsWith("/") ? `${shown.slice(0, -1)}~${count}/` : `${shown}~${count}`;
+    return numbered(shown, count);
   });
+}
+
+// distinctPrinted's numbering kept for the whole run, for names printed by parts that never see one another's lists: a name
+// prints the same way everywhere, and two names never print alike, so counting and de-duplicating printed names is safe.
+const runNames = new Map<string, Map<string, number>>();
+export function runPrinted(name: string, print: (name: string) => string): string {
+  const shown = print(name);
+  if (shown === name) return shown;
+  let alike = runNames.get(shown);
+  if (!alike) runNames.set(shown, (alike = new Map()));
+  let count = alike.get(name);
+  if (count === undefined) alike.set(name, (count = alike.size + 1));
+  return numbered(shown, count);
 }
 
 // A line, range or column after a file name. Only after an extension, so digits that are a credential's value stay in the masked part.
 const LINE_SUFFIX = /(?<=\.[A-Za-z][A-Za-z0-9]{0,7})(?::\d+(?:-\d+)?){1,2}$/;
 
-// GitLab #3970: the rows as the report prints them. A stored row keeps the real location, which excerpts, SARIF and fix
+// GitLab #3970: a row's location as the report prints it. A stored row keeps the real location, which excerpts, SARIF and fix
 // execution read. The line is set aside first, because an assignment rule takes it with the value. A location that holds a
-// URL (an endpoint, or `GET /route at http://…`) is no path in the client's tree, so it prints as recorded. A malformed
-// row with no location passes through for the validator to judge.
+// URL (an endpoint, or `GET /route at http://…`) is no path in the client's tree, so it prints as recorded.
+export function printedLocation(location: string): string {
+  if (location.includes("://") || redactedPath(location) === location) return location;
+  const line = LINE_SUFFIX.exec(location)?.[0] ?? "";
+  return `${runPrinted(location.slice(0, location.length - line.length), redactedPath)}${line}`;
+}
+
+// A malformed row with no location passes through for the validator to judge.
 export function printedLocations<T extends { location: string }>(rows: readonly T[]): T[] {
-  const places = rows.map(({ location }) => {
-    if (typeof location !== "string" || location.includes("://") || redactedPath(location) === location) return undefined;
-    const line = LINE_SUFFIX.exec(location)?.[0] ?? "";
-    return { path: location.slice(0, location.length - line.length), line };
-  });
-  const paths = [...new Set(places.flatMap((place) => (place ? [place.path] : [])))];
-  const shown = new Map(distinctPrinted(paths, redactedPath).map((printed, i) => [paths[i]!, printed]));
-  return rows.map((row, i) => {
-    const place = places[i];
-    return place ? { ...row, location: `${shown.get(place.path)!}${place.line}` } : row;
+  return rows.map((row) => {
+    const shown = typeof row.location === "string" ? printedLocation(row.location) : row.location;
+    return shown === row.location ? row : { ...row, location: shown };
   });
 }
 
