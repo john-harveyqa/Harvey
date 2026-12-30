@@ -11,6 +11,10 @@ export interface TreeEntry {
   file?: string;
   /** It leads out of the tree, or nothing says where, and is not followed. */
   outside?: "folder" | "file";
+  /** The name it was opened by, where the name its folder is recorded at does not open it: its row is written there. */
+  at?: string;
+  /** A folder that is `outside` only because its own path is longer than the system allows. */
+  overlong?: true;
   /** A TypeScript configuration, kept for its place in the listing. */
   tsconfig?: true;
 }
@@ -118,7 +122,7 @@ export function linkLookup(root: TreeFolder, records: Records): { next(step: Ste
       if (stops) {
         route.walked = false;
         if (!route.dependency) {
-          const reason = aliasReason(stops, route.spelled).join("");
+          const reason = aliasReason(stops, entry?.at ?? route.spelled).join("");
           if (entry!.outside === "file") file ??= reason;
           else directory ??= reason;
           if (index === 0) alias = stops;
@@ -179,21 +183,29 @@ export function spellings(root: TreeFolder, path: string): string[] {
   return found.reverse();
 }
 
-type Visit = (folder: TreeFolder, name: string, entry?: TreeEntry) => void;
+/** Answers `false` to end the walk. */
+type Visit = (folder: TreeFolder, name: string, entry?: TreeEntry) => boolean | void;
 
-/** The names links give folders. `tooLong` says whether the system refuses a name for its length, so no walk gets there. */
+/**
+ * The names links give folders. `refused` says whether the system opens nothing by a name that passes `links` links: it
+ * is too long, or passes more links than the system follows. Every walk here stops there, as one on disk does, so none
+ * meets more names than that one would (504-S1-2).
+ */
 export class FolderNames {
   private components: Map<TreeFolder, number> | undefined;
+  private nearestNames: Map<TreeFolder, { name: string; links: number }> | undefined;
 
-  constructor(private readonly root: TreeFolder, private readonly folders: readonly TreeFolder[], private readonly tooLong: (name: string) => boolean) {}
+  constructor(private readonly root: TreeFolder, private readonly folders: readonly TreeFolder[], private readonly refused: (name: string, links: number) => boolean) {}
 
   /**
    * Calls `visit` for every name of each wanted folder, and then for each of its entries, in the order a walk that
    * follows links meets them. Only folders that lead to a wanted one are entered, so this costs at most such a walk; the
-   * number of names is the product GitLab #3908 leaves to the readers that ask for one row per name.
+   * number of names is the product GitLab #3908 leaves to the readers that ask for one row per name. Answers how many
+   * folders it entered; past `most` it ends early.
    */
-  each(wanted: ReadonlySet<TreeFolder>, visit: Visit): void {
-    if (wanted.size === 0) return;
+  each(wanted: ReadonlySet<TreeFolder>, visit: Visit, most = Infinity): number {
+    let entered = 0;
+    if (wanted.size === 0) return entered;
     const from = new Map<TreeFolder, TreeFolder[]>();
     for (const folder of this.folders) {
       for (const { folder: to } of folder.entries.values()) {
@@ -206,18 +218,23 @@ export class FolderNames {
     const leading = new Set(wanted);
     for (const folder of leading) for (const parent of from.get(folder) ?? []) leading.add(parent);
     const passed = new Set<TreeFolder>();
-    const walk = (folder: TreeFolder, name: string): void => {
+    // Answers whether to go on.
+    const walk = (folder: TreeFolder, name: string, links: number): boolean => {
+      if (++entered > most) return false;
       passed.add(folder);
       const asked = wanted.has(folder);
-      if (asked) visit(folder, name);
+      if (asked && visit(folder, name) === false) return false;
       for (const entry of folder.entries.values()) {
         const at = childName(name, entry.name);
-        if (asked) visit(folder, at, entry);
-        if (entry.folder && leading.has(entry.folder) && !passed.has(entry.folder) && !this.tooLong(at)) walk(entry.folder, at);
+        const through = links + (entry.link ? 1 : 0);
+        if (asked && visit(folder, at, entry) === false) return false;
+        if (entry.folder && leading.has(entry.folder) && !passed.has(entry.folder) && !this.refused(at, through) && !walk(entry.folder, at, through)) return false;
       }
       passed.delete(folder);
+      return true;
     };
-    walk(this.root, ".");
+    walk(this.root, ".", 0);
+    return entered;
   }
 
   /** The names that are too long of folders that are there, each met in a folder whose own name is not. `room`: the shortest that may be, in bytes. */
@@ -225,35 +242,41 @@ export class FolderNames {
     const found: string[] = [];
     const longest = this.longestBelow();
     const passed = new Set<TreeFolder>();
-    const walk = (folder: TreeFolder, name: string): void => {
+    const walk = (folder: TreeFolder, name: string, links: number): void => {
       if (Buffer.byteLength(name) + longest.get(folder)! < room) return;
       passed.add(folder);
       for (const entry of folder.entries.values()) {
-        if (!entry.folder || passed.has(entry.folder)) continue;
+        if ((!entry.folder && !entry.overlong) || (entry.folder && passed.has(entry.folder))) continue;
         const at = childName(name, entry.name);
-        if (!this.tooLong(at)) walk(entry.folder, at);
-        // A link with too long a name is taken for one to nothing, by this walk and every other (src/fs-walk.ts).
-        else if (!entry.link) found.push(at);
+        const through = links + (entry.link ? 1 : 0);
+        // A link the system does not follow is taken for one to nothing, by this walk and every other (src/fs-walk.ts).
+        if (!this.refused(at, through)) {
+          if (entry.folder) walk(entry.folder, at, through);
+        } else if (!entry.link) found.push(at);
       }
       passed.delete(folder);
     };
-    walk(this.root, ".");
+    walk(this.root, ".", 0);
     return found;
   }
 
   /**
-   * One name for each link that closes a cycle: the shortest route from the folder it leads to back to the link. Work: at
-   * most one pass over the folders and links for each folder such a link leads to, where a walk of every route is
-   * exponential in them.
+   * One name for each link that closes a cycle: a route from the folder it leads to back to the link, through as few
+   * links as any. Work: at most one pass over the folders and links for each folder such a link leads to, where a walk of
+   * every route is exponential in them.
    */
   cycles(): string[] {
     const found: string[] = [];
+    const nearest = this.nearest();
     const back = new Map<TreeFolder, Array<{ from: TreeFolder; name: string }>>();
     for (const from of this.folders) {
       for (const { name, link, folder: to } of from.entries.values()) {
-        if (!link || !to) continue;
-        if (leadsUp(from, to)) found.push(childName(from.home, name));
-        else if (this.component(from) === this.component(to)) {
+        if (!link || !to || !nearest.has(from)) continue;
+        if (leadsUp(from, to)) {
+          const at = nearest.get(from)!;
+          if (!this.refused(childName(at.name, name), at.links + 1)) found.push(childName(at.name, name));
+        }
+        else if (this.loops(from, to)) {
           const known = back.get(to);
           if (known) known.push({ from, name });
           else back.set(to, [{ from, name }]);
@@ -261,29 +284,59 @@ export class FolderNames {
       }
     }
     for (const [start, links] of back) {
+      const first = nearest.get(start);
+      if (!first) continue;
       // A route through a folder above the start would close its cycle there, on another link.
-      const above = new Set(this.route(start.home));
-      const names = new Map<TreeFolder, string>([[start, start.home]]);
-      let missing = links.length;
+      const above = new Set(this.route(first.name));
       const wanted = new Set(links.map(({ from }) => from));
-      if (wanted.has(start)) missing--;
-      for (const [folder, name] of names) {
-        if (missing === 0) break;
-        for (const entry of folder.entries.values()) {
-          const to = entry.folder;
-          if (!to || names.has(to) || above.has(to) || this.component(to) !== this.component(start) || (entry.link && leadsUp(folder, to))) continue;
-          const at = childName(name, entry.name);
-          if (this.tooLong(at)) continue;
-          names.set(to, at);
-          if (wanted.has(to)) missing--;
-        }
-      }
+      const names = this.fewestLinks([start, first], {
+        enters: (folder, entry) => !above.has(entry.folder!) && this.loops(entry.folder!, start) && !(entry.link && leadsUp(folder, entry.folder!)),
+        reached: (folder) => wanted.delete(folder) && wanted.size === 0,
+      });
       for (const { from, name } of links) {
         const at = names.get(from);
-        if (at !== undefined && !this.tooLong(childName(at, name))) found.push(childName(at, name));
+        if (at && !this.refused(childName(at.name, name), at.links + 1)) found.push(childName(at.name, name));
       }
     }
     return found;
+  }
+
+  /** Whether each of two folders leads to the other. */
+  loops(one: TreeFolder, other: TreeFolder): boolean {
+    return this.component(one) === this.component(other);
+  }
+
+  /** For each folder a walk opens, a name that passes as few links as any. */
+  private nearest(): ReadonlyMap<TreeFolder, { name: string; links: number }> {
+    return this.nearestNames ??= this.fewestLinks([this.root, { name: ".", links: 0 }]);
+  }
+
+  // Names in rounds, each round one link further, so a folder is first met at a name that passes as few links as any.
+  private fewestLinks(
+    [start, first]: readonly [TreeFolder, { name: string; links: number }],
+    { enters = () => true, reached = () => false }: { enters?: (folder: TreeFolder, entry: TreeEntry) => boolean; reached?: (folder: TreeFolder) => boolean } = {},
+  ): Map<TreeFolder, { name: string; links: number }> {
+    const names = new Map([[start, first]]);
+    if (reached(start)) return names;
+    for (let round = [start]; round.length > 0;) {
+      const linked: TreeFolder[] = [];
+      for (const pass of [false, true]) {
+        for (const folder of round) {
+          const { name, links } = names.get(folder)!;
+          for (const entry of folder.entries.values()) {
+            const to = entry.folder;
+            if (!to || entry.link !== pass || names.has(to) || !enters(folder, entry)) continue;
+            const at = { name: childName(name, entry.name), links: links + (pass ? 1 : 0) };
+            if (this.refused(at.name, at.links)) continue;
+            names.set(to, at);
+            if (reached(to)) return names;
+            (pass ? linked : round).push(to);
+          }
+        }
+      }
+      round = linked;
+    }
+    return names;
   }
 
   /** The folders a name passes before the one it opens. */

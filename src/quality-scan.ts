@@ -8,6 +8,7 @@ import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
+import type { ProductSourceInventory } from "./source-inventory.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -866,6 +867,23 @@ export function comparedFilesByFormat(report: JscpdReport): Record<string, numbe
     .map(([format, { sources }]) => [format, Object.keys(sources ?? {}).length] as const)
     .filter(([, count]) => count > 0)
     .sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/**
+ * What an inventory of a folder above the audit target could not resolve: each row in the target, and those elsewhere. A
+ * link the target leads to has its one row wherever it lies, so it is looked for by its name in the target (GitLab #3908).
+ */
+export function gapsInTarget(
+  inventory: Pick<ProductSourceInventory, "unresolvedConfigurations" | "unfollowedLinks">, prefix: string | undefined,
+): { named: ReadonlyArray<{ path: string; reason: string }>; elsewhere: ReadonlyArray<{ path: string; reason: string }> } {
+  const gaps = inventory.unresolvedConfigurations;
+  if (prefix === undefined) return { named: gaps, elsewhere: [] };
+  const linkOf = (gap: { kind?: string; path: string }): string | undefined => gap.kind === "source-alias" ? inventory.unfollowedLinks.at(gap.path)?.links.at(-1) : undefined;
+  const inside = gaps.filter((gap) => `${gap.path}/`.startsWith(prefix));
+  const known = new Set(inside.map(linkOf));
+  const linked = inventory.unfollowedLinks.below(prefix, () => true).filter((link) => !known.has(link.links.at(-1)));
+  const reached = new Set(linked.map((link) => link.links.at(-1)));
+  return { named: [...inside, ...linked], elsewhere: gaps.filter((gap) => !inside.includes(gap) && !reached.has(linkOf(gap) ?? "")) };
 }
 
 // #223/#505: knip throws (rather than reporting) when it can't resolve a target's config/plugin

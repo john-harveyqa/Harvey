@@ -2,12 +2,12 @@
 // dependency stores and configured build output. Directory names such as `reports`, `dist`, and
 // `vendor` are not evidence by themselves: a product can legitimately author code below each.
 
-import { accessSync, constants as fsConstants, existsSync, lstatSync, realpathSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
 import { errorCause, foreignText, renderClientText, reportFrame, type ClientText, type ReportFrame } from "./client-path-text.js";
-import { isUnreadablePathError, pathIsTooLong, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, realPathUnanswered, RefusedTargetFileError } from "./fs-walk.js";
+import { isUnreadablePathError, pathIsTooLong, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, realPathUnanswered, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
 import { lineRest } from "./line-rest.js";
 import { aliasReason, childName, FolderNames, leadsUp, linkLookup, spellings, type Step, type TreeEntry, type TreeFolder } from "./source-links.js";
@@ -46,6 +46,28 @@ interface RawGap {
   cause: ClientText;
 }
 
+/** A link a walk stops at, because it leads out of the tree or back, at one of its names. */
+export interface UnfollowedLink {
+  path: string;
+  reason: string;
+  /** The path of every link on that name where it lies on disk, this one last: the paths Git may track. */
+  links: readonly string[];
+}
+
+/**
+ * Asks about the links that are not followed by any name. `unresolvedConfigurations` has a row for each at one name only,
+ * so a reader that looks for a path of its own among the rows misses a link that another link leads to (504-R1-1).
+ */
+export interface UnfollowedLinks {
+  /** The first such link on a name, the name itself included. */
+  at(path: string): UnfollowedLink | undefined;
+  /**
+   * Each such link that a walk from `folder` meets, at one name. `enters` says which folder names the walk goes into. A
+   * link that closes a cycle only by a longer way round is among them at the shorter name.
+   */
+  below(folder: string, enters: (name: string) => boolean): readonly UnfollowedLink[];
+}
+
 export interface ProductSourceInventory {
   /**
    * What is left out, each entry once, at one name. A folder that links inside the tree reach has other names too, and
@@ -58,6 +80,7 @@ export interface ProductSourceInventory {
    */
   exclusionsByName(): readonly SourceExclusion[];
   unresolvedConfigurations: readonly SourceInventoryGap[];
+  unfollowedLinks: UnfollowedLinks;
   compilerInputs: readonly string[];
   exclusionsFor(path: string): readonly SourceExclusion[];
   excludedDirectoryFor(path: string): SourceExclusion | undefined;
@@ -875,13 +898,22 @@ interface InventoryAnswers {
   unfollowedFolders(): readonly string[];
   /** The other spellings of a path through links, the last link first. */
   spellingsOf(path: string): readonly string[];
+  links: UnfollowedLinks;
 }
+
+// The names tried for entries that are too long at their folder's own path before what is left is taken for a link out
+// of the tree. A chain of links can give a folder more names than can be tried.
+const UNTOLD_NAMES = 10_000;
 
 interface StaticCopyStep {
   source: string;
   destination: string;
   order: number;
 }
+
+// What a link's one row says of its other names. Each has to hold at every name: src/source-inventory-superset.ts asks.
+export const LEFT_OUT_NAMES = "Where links inside the tree give it other names, those are left out in the same way and are not listed";
+export const CYCLE_NAMES = "Links inside the tree can lead to it by other names, which are not listed. It is left out under every name that comes back to a folder already on it; under any other it may be followed";
 
 const TSCONFIG_NAME = /^tsconfig(?:\.[\w.-]+)?\.json$/;
 
@@ -1254,6 +1286,14 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const openedByLink: Array<{ entry: TreeEntry; target: string; home: string; from: TreeFolder }> = [];
   let anyLink = false;
   const packages: Array<{ path: string; folder: TreeFolder }> = [];
+  // Entries the system opens nothing by at their folder's own path, because it is too long. A link can give the folder a
+  // shorter name that opens them, so what each one is stays open until the folder's other names are known (504-S1-1).
+  const untold = new Map<TreeFolder, Map<string, "folder" | "file" | "link">>();
+  const leaveOpen = (folder: TreeFolder, name: string, kind: "folder" | "file" | "link"): void => {
+    const open = untold.get(folder) ?? new Map<string, "folder" | "file" | "link">();
+    untold.set(folder, open.set(name, kind));
+  };
+  let longestLink = 0;
   const collectConfigs = (path: string, home: string, base: string): TreeFolder => {
     const folder: TreeFolder = { path, home, base, entries: new Map() };
     folders.set(path, folder);
@@ -1262,16 +1302,21 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     // it, with EACCES. It is recorded as unreadable and the walk goes on; scan-scope names it in M1-UNREAD-00.
     let listing: ReturnType<typeof readEntriesSafe>;
     try {
-      listing = readEntriesSafe(join(root, home));
+      // By its real path, which passes no link, so no link before it uses up what the system allows.
+      listing = readEntriesSafe(join(root, path));
     } catch (error) {
       if (!isUnreadablePathError(error)) throw error;
       unlisted.add(folder);
       return folder;
     }
     // A link to nothing is not among the entries, so a tsconfig that is one would be taken for none.
-    for (const name of listing.dangling) if (TSCONFIG_NAME.test(name)) appendTo(unheld, folder, name);
-    for (const entry of listing.entries) {
+    for (const name of listing.dangling) {
+      if (TSCONFIG_NAME.test(name)) appendTo(unheld, folder, name);
+      if (pathIsTooLong(join(root, childName(path, name)))) leaveOpen(folder, name, "link");
+    }
+    for (const entry of home === path ? listing.entries : listing.entries.map((found) => ({ ...found, path: join(root, childName(home, found.name)) }))) {
       const { name, isDirectory } = entry;
+      const own = join(root, childName(path, name));
       const rel = childName(home, name);
       if (Object.hasOwn(alwaysExcluded, name)
         || exclusions[rel]?.kind === "dependency"
@@ -1279,9 +1324,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       let identity: string | undefined;
       let unanswered = false;
       try {
-        identity = realpathSync.native(entry.path);
+        identity = realpathSync.native(own);
       } catch (error) {
-        unanswered = realPathUnanswered(error, entry.path);
+        unanswered = realPathUnanswered(error, own);
+        if (!unanswered && pathIsTooLong(own)) leaveOpen(folder, name, isDirectory ? "folder" : "file");
       }
       const outside = identity === undefined ? unanswered : !canonicalPathIsInside(canonicalRoot, identity);
       const held: TreeEntry = { name, link: false };
@@ -1292,7 +1338,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         continue;
       }
       const target = identity === undefined ? childName(path, name) : posix(relative(canonicalRoot, identity));
-      held.link = identity !== undefined && lstatSync(entry.path).isSymbolicLink();
+      held.link = identity !== undefined && lstatSync(own).isSymbolicLink();
+      if (held.link) longestLink = Math.max(longestLink, Buffer.byteLength(readlinkSync(own)));
       anyLink ||= held.link;
       if (isDirectory) {
         folder.entries.set(name, held);
@@ -1321,18 +1368,99 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   };
   const tree = collectConfigs(".", ".", ".");
   // Last, so a folder has its own path for a name unless only links reach it (one under a nested package store).
-  for (const { entry, target, home } of openedByLink) {
-    entry.folder = folders.get(target) ?? collectConfigs(target, home, target);
-  }
-  // Links to a folder from outside it, which give it and all it holds another name. One from inside only closes a cycle.
-  const renaming = openedByLink.filter(({ entry, from }) => !leadsUp(from, entry.folder!));
-  const allFolders = [...folders.values()];
+  let opened = 0;
+  const openLinks = (): void => {
+    for (; opened < openedByLink.length; opened++) {
+      const { entry, target, home } = openedByLink[opened]!;
+      entry.folder = folders.get(target) ?? collectConfigs(target, home, target);
+    }
+  };
+  openLinks();
   const rootBytes = Buffer.byteLength(resolve(root)) + 1;
   // The shortest path, in bytes, the system may refuse: macOS takes 1,024 and Linux 4,096. Asked of the system, since a
   // path is refused for its length before anything on it is looked up.
   const pathRoom = openedByLink.length > 0 && pathIsTooLong(`${resolve(root)}/${"./".repeat(700)}`) ? 1000 : 4000;
-  const tooLong = (name: string): boolean => rootBytes + Buffer.byteLength(name) >= pathRoom && pathIsTooLong(join(root, name));
-  const names = new FolderNames(tree, allFolders, tooLong);
+  // Only the system knows where a name ends: macOS counts what a link says it leads to with the rest of the name, and
+  // what one link leads to can pass others. It is asked wherever a name could be refused.
+  const refused = (name: string, links: number): boolean => {
+    if (links < 2 && Math.max(rootBytes, longestLink) + Buffer.byteLength(name) < pathRoom) return false;
+    try {
+      return statSafe(join(root, name)) === undefined;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENAMETOOLONG";
+    }
+  };
+  let namesLeft = UNTOLD_NAMES;
+  const settle = (): boolean => {
+    let any = false;
+    const leaveOut = (folder: TreeFolder, name: string, kind: "folder" | "file" | "link", at: string, outside: "folder" | "file"): void => {
+      const held = folder.entries.get(name);
+      if (held?.folder) {
+        folders.delete(held.folder.path);
+        unlisted.delete(held.folder);
+      }
+      const entry: TreeEntry = { name, link: false, outside, at, ...(held?.tsconfig ? { tsconfig: true as const } : {}), ...(kind === "folder" ? { overlong: true as const } : {}) };
+      folder.entries.set(name, entry);
+      if (outside === "file" && TSCONFIG_NAME.test(name)) appendTo(unheld, folder, name);
+    };
+    // Each name a walk gives the folder, as a walk on disk would try them, until one opens it.
+    const ask = (folder: TreeFolder, name: string, kind: "folder" | "file" | "link", at: string): boolean => {
+      const path = join(root, at);
+      const isFolder = statSafe(path)?.isDirectory();
+      if (isFolder === undefined) return false;
+      let identity: string | undefined;
+      try {
+        identity = realpathSync.native(path);
+      } catch {
+        // Something is there and nothing says where, so it is not followed.
+      }
+      if (kind !== "link" || identity === undefined || !canonicalPathIsInside(canonicalRoot, identity)) {
+        leaveOut(folder, name, kind, at, isFolder ? "folder" : "file");
+        // As in the walk above: a folder the system gave no answer for may hold a tsconfig of this tree.
+        if (isFolder && identity === undefined) appendTo(unheld, folder, name);
+        return true;
+      }
+      const target = posix(relative(canonicalRoot, identity));
+      longestLink = Math.max(longestLink, Buffer.byteLength(readlinkSync(path)));
+      const entry: TreeEntry = { name, link: true, ...(isFolder ? {} : { file: target }) };
+      folder.entries.set(name, entry);
+      anyLink = true;
+      if (isFolder) openedByLink.push({ entry, target, home: at, from: folder });
+      return true;
+    };
+    const names = new FolderNames(tree, [...folders.values()], refused);
+    const wanted = new Set(untold.keys());
+    if (openedByLink.length > 0) namesLeft -= names.each(wanted, (folder, at, entry) => {
+      if (entry) return;
+      const open = untold.get(folder);
+      for (const [name, kind] of open ?? []) {
+        namesLeft--;
+        try {
+          if (!ask(folder, name, kind, childName(at, name))) continue;
+        } catch (error) {
+          if (!isUnreadablePathError(error)) throw error;
+          continue;
+        }
+        any = true;
+        open!.delete(name);
+      }
+      if (open?.size === 0) untold.delete(folder);
+      return untold.size > 0 && namesLeft > 0;
+    }, namesLeft);
+    if (namesLeft > 0) return any;
+    // The search stopped before it tried every name, so what is left is taken for a link out of the tree.
+    for (const [folder, open] of untold) for (const [name, kind] of open) {
+      leaveOut(folder, name, kind, childName(folder.home, name), kind === "file" ? "file" : "folder");
+      if (kind !== "file") appendTo(unheld, folder, name);
+    }
+    untold.clear();
+    return false;
+  };
+  while (untold.size > 0 && settle()) openLinks();
+  // Links to a folder from outside it, which give it and all it holds another name. One from inside only closes a cycle.
+  const renaming = openedByLink.filter(({ entry, from }) => !leadsUp(from, entry.folder!));
+  const allFolders = [...folders.values()];
+  const names = new FolderNames(tree, allFolders, refused);
   // A tsconfig is still planned, and a folder the audit may not list still named, under every name (GitLab #3908 leaves
   // both to later changes).
   const tsconfigs: string[] = [];
@@ -1345,7 +1473,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (unlisted.has(folder)) unreadableDirectories.push(`${name}/`);
     for (const held of unheld.get(folder) ?? []) unheldConfigs.push(join(root, childName(name, held)));
   });
-  if (openedByLink.length > 0) unreadableDirectories.push(...names.overlong(pathRoom - rootBytes).map((name) => `${name}/`));
+  if (openedByLink.length > 0) unreadableDirectories.push(...names.overlong(pathRoom - Math.max(rootBytes, longestLink)).map((name) => `${name}/`));
   // What is said of a folder's configuration is said again under each other name of the folder.
   const perName = new Map<TreeFolder, Array<(name: string) => void>>();
   const alsoUnder = (folder: TreeFolder | undefined, path: string, say: (path: string, name: string) => void): void => {
@@ -1641,14 +1769,16 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (step.file !== undefined) compact.files[step.name] = step.file;
     if (!step.alias) return;
     const [lead, name, rest] = aliasReason(step.alias, step.name);
-    gaps.push({ kind: "source-alias", path: step.name, cause: [lead, at(name), otherwiseNamed(step) ? `${rest}. Where links inside the tree give it other names, those are left out in the same way and are not listed` : rest] });
+    gaps.push({ kind: "source-alias", path: step.name, cause: [lead, at(name), rest + otherNamesNote(step)] });
   };
   const linkedTo = new Map<string, number>();
   for (const { entry } of renaming) linkedTo.set(entry.folder!.path, (linkedTo.get(entry.folder!.path) ?? 0) + 1);
-  const otherwiseNamed = (step: Step): boolean => {
-    const holder = step.up!.folder!;
-    // A cycle between folders has a name from each of them.
-    if (step.alias === "cycle" && !leadsUp(holder, step.folder!)) return true;
+  const otherNamesNote = (step: Step): string => {
+    // A cycle between folders is cut at the name that comes back; by another name the same link is followed (504-R1-2).
+    if (step.alias === "cycle" && !leadsUp(step.up!.folder!, step.folder!)) return `. ${CYCLE_NAMES}`;
+    return otherwiseNamed(step.up!.folder!) ? `. ${LEFT_OUT_NAMES}` : "";
+  };
+  const otherwiseNamed = (holder: TreeFolder): boolean => {
     // The first link to a folder only links reach gave it the name it is recorded at.
     for (let path = holder.path; path !== "."; path = posix(dirname(path))) {
       if (path === holder.base) return linkedTo.get(path)! > 1;
@@ -1657,9 +1787,16 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     return false;
   };
   for (const folder of allFolders) {
+    // A folder only links reach can be recorded at a name too long for what it holds, where another name opens it.
+    const unseen = folder.home === folder.path ? [] : [...folder.entries.values()].filter((entry) => entry.outside && !entry.at && refused(childName(folder.home, entry.name), 2));
+    if (unseen.length > 0) namesLeft -= names.each(new Set([folder]), (_, name, entry) => {
+      if (entry) return true;
+      for (const each of unseen) if (!each.at && !refused(childName(name, each.name), 2)) each.at = childName(name, each.name);
+      return unseen.some((each) => !each.at);
+    }, Math.max(0, namesLeft));
     for (const entry of folder.entries.values()) {
       if (!entry.link && !entry.outside) continue;
-      const step = lookup.at(childName(folder.home, entry.name));
+      const step = lookup.at(entry.at ?? childName(folder.home, entry.name));
       if (step.alias !== "cycle") record(step);
     }
   }
@@ -1694,6 +1831,9 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       for (const entry of step.folder!.entries.values()) {
         if (entry.tsconfig && !entry.link) continue;
         const reached = lookup.next(step, entry.name);
+        // Each link a followed name passes has added a route to it. A name the system opens nothing by is not listed: knip
+        // stops with an error on a pattern that is too long for a path.
+        if (refused(reached.name, reached.routes.length - (entry.outside ? 0 : 1))) continue;
         if (entry.link || entry.outside || reached.alias) {
           if (reached.directory !== undefined) directories[reached.name] = reached.directory;
           if (reached.file !== undefined) files[reached.name] = reached.file;
@@ -1703,7 +1843,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         if (entry.link) for (const { path, reason, match } of beneath.get(entry.folder.home) ?? []) {
           (match === "exact" ? files : directories)[reached.name + path.slice(entry.folder.home.length)] = reason;
         }
-        if (!tooLong(reached.name)) walk(reached);
+        walk(reached);
       }
     };
     if (openedByLink.length > 0) walk(lookup.start);
@@ -1716,8 +1856,44 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     return everyName = { entries: listed(directories, files), unfollowed };
   };
+  const unfollowedAt = (step: Step, alias = step.alias!): UnfollowedLink => {
+    const links: string[] = [];
+    for (let part = step; part.up; part = part.up) {
+      const name = basename(part.name);
+      const entry = part.up.folder?.entries.get(name);
+      if (part === step || entry?.link) links.unshift(childName(part.up.folder!.path, name));
+    }
+    return { path: step.name, reason: aliasReason(alias, step.name).join(""), links };
+  };
+  const links: UnfollowedLinks = {
+    at: (path) => {
+      let first: Step | undefined;
+      for (let step: Step | undefined = lookup.at(posix(path)); step; step = step.up) if (step.alias) first = step;
+      return first && unfollowedAt(first);
+    },
+    below: (folder, enters) => {
+      const from = lookup.at(posix(folder));
+      if (!from.folder || !from.routes[0]!.walked) return [];
+      const found: UnfollowedLink[] = [];
+      const met = new Set<TreeFolder>([from.folder]);
+      const steps = [from];
+      for (const step of steps) {
+        for (const entry of step.folder!.entries.values()) {
+          if (!entry.folder && !entry.outside) continue;
+          const reached = lookup.next(step, entry.name);
+          if (reached.alias) found.push(unfollowedAt(reached));
+          else if (!entry.folder || !reached.routes[0]!.walked || !enters(entry.name)) continue;
+          else if (!met.has(entry.folder)) {
+            met.add(entry.folder);
+            steps.push(reached);
+          } else if (entry.link && names.loops(step.folder!, entry.folder)) found.push(unfollowedAt(reached, "cycle"));
+        }
+      }
+      return found;
+    },
+  };
   return {
-    entries: listed(compact.directories, compact.files), exclusionsFor,
+    entries: listed(compact.directories, compact.files), exclusionsFor, links,
     byName: () => underEveryName().entries, unfollowedFolders: () => underEveryName().unfollowed,
     spellingsOf: (path) => spellings(tree, posix(path)),
     otherNames: (files) => {
@@ -1883,6 +2059,7 @@ function inventoryFrom(
     exclusionsByName: answers.byName,
     unresolvedConfigurations,
     compilerInputs,
+    unfollowedLinks: answers.links,
     exclusionsFor,
     excludedDirectoryFor: (path: string) => exclusionsFor(path)[0],
     get jscpdIgnoreGlobs() {
@@ -1983,6 +2160,11 @@ function inventoryForScope(
     ...rootInventory.exclusionsFor(scopePath),
   ];
   let everyName: readonly SourceExclusion[] | undefined;
+  const ofScope = (link: UnfollowedLink | undefined): UnfollowedLink | undefined => {
+    if (!link?.path.startsWith(`${scopePath}/`)) return undefined;
+    const path = link.path.slice(scopePath.length + 1);
+    return { path, reason: link.reason.replace(link.path, () => path), links: link.links.map((at) => posix(relative(absoluteScope, under(absoluteRoot, at)))) };
+  };
   const answers: InventoryAnswers = {
     entries: inScope(local.excludedDirectories, rootEntries),
     exclusionsFor: (path) => {
@@ -1997,6 +2179,16 @@ function inventoryForScope(
       ...origin.unfollowedFolders().flatMap((path) => path.startsWith(`${scopePath}/`) ? [path.slice(scopePath.length + 1)] : []),
     ],
     spellingsOf: built.spellingsOf,
+    // The member's own answer first: a link out of the member is one, wherever in the root it leads.
+    links: {
+      at: (path) => local.unfollowedLinks.at(path) ?? ofScope(rootInventory.unfollowedLinks.at(childName(scopePath, posix(path)))),
+      below: (folder, enters) => {
+        const own = local.unfollowedLinks.below(folder, enters);
+        const known = new Set(own.map((link) => link.links.at(-1)));
+        return [...own, ...rootInventory.unfollowedLinks.below(posix(folder) === "." ? scopePath : childName(scopePath, posix(folder)), enters)
+          .flatMap((link) => ofScope(link) ?? []).filter((link) => !known.has(link.links.at(-1)))];
+      },
+    },
   };
 
   const rootGaps = origin.gaps.flatMap((gap): RawGap[] => {

@@ -1,7 +1,7 @@
 // GitLab #3908: the inventory's work grows with the folders, files and links a tree holds, and not with the number of
 // names links give them. Counted, never timed: the entries written, and the real-path calls.
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQuickScanTestHarness } from "./cli/quick-scan-test-support.js";
 import { doublingChain, flatProduct, linkMesh, writeShape, type TreeShape } from "./source-inventory-shapes.js";
 import { productSourceInventory, type ProductSourceInventory } from "./source-inventory.js";
+import { FolderNames, type TreeFolder } from "./source-links.js";
 
 const calls = vi.hoisted(() => ({ realpath: 0 }));
 
@@ -98,6 +99,38 @@ describe("growth with links (GitLab #3908)", () => {
     const { stdout } = await bounded.run(["--max-old-space-size=512", script, root]);
 
     expect(Number(stdout)).toBe(6 + 30 + 2);
+  });
+
+  // 504-S1-1: a folder's names are tried until one opens what its own path is too long for. On this chain the last folder
+  // has over a million, so the walk that tries them ends at the number it is given and says it did.
+  it("stops trying the names of a folder at the bound it is given", () => {
+    const folders = Array.from({ length: 21 }, (_, index): TreeFolder => ({ path: index === 0 ? "." : `d${index}`, home: index === 0 ? "." : `d${index}`, base: ".", entries: new Map() }));
+    for (const [index, folder] of folders.slice(0, -1).entries()) for (const name of ["a", "b"]) folder.entries.set(name, { name, link: true, folder: folders[index + 1]! });
+    let tried = 0;
+    const walk = (most: number): number => new FolderNames(folders[0]!, folders, () => false).each(new Set([folders.at(-1)!]), () => { tried++; }, most);
+
+    expect(walk(1_000)).toBe(1_001);
+    expect(tried).toBeLessThan(1_000);
+  });
+
+  // What such a search leaves unsettled is left out and named, not dropped. macOS alone counts a link's text with the
+  // rest of the name, which is what makes every name here too long.
+  it.runIf(process.platform === "darwin")("leaves out what it did not get to try, and names it", () => {
+    const long = `out${"k".repeat(60)}`;
+    const deep = Array.from({ length: 9 }, () => "a".repeat(98)).join("/");
+    const chain = doublingChain(15);
+    const root = write({
+      files: { ...chain.files, "../outside/lib.ts": "", [`${deep}/z.ts`]: "" },
+      links: [...chain.links!, ["short", deep], [`short/${long}`, `${"../".repeat(9)}../outside`], ["d14/end", `../${"./".repeat(40)}${deep}`]],
+    });
+    // The one name that opens the link is gone while the inventory looks, and back to remove the tree by.
+    rmSync(join(root, "short"));
+    const inventory = productSourceInventory(root);
+    symlinkSync(deep, join(root, "short"));
+    rmSync(join(root, "short", long));
+
+    expect(leftOut(inventory, `d14/end/${long}/lib.ts`)).toContain("resolves outside");
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(long)).map((gap) => gap.kind)).toEqual(["source-alias"]);
   });
 
   it("does not double its work with each level of a doubling chain", () => {

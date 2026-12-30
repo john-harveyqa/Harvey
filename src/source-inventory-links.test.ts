@@ -2,8 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { readRecursiveSafe } from "./fs-walk.js";
-import { linkedDirectoryGlobs, productSourceInventory, productSourceInventoryForScope } from "./source-inventory.js";
+import { pathIsTooLong, readRecursiveSafe } from "./fs-walk.js";
+import { CYCLE_NAMES, LEFT_OUT_NAMES, linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventory, productSourceInventoryForScope } from "./source-inventory.js";
+import { deepFolder, firstNameTooLong, generatedShapes, linkedLine, linkMesh, writeShape, type TreeShape } from "./source-inventory-shapes.js";
+import { logicalPaths } from "./source-inventory-superset.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -180,7 +182,7 @@ describe("what is excluded and named with links leaving the root, links inside i
 });
 
 describe("one row for a link that several names lead to (GitLab #3908)", () => {
-  const others = "Where links inside the tree give it other names, those are left out in the same way and are not listed";
+  const others = LEFT_OUT_NAMES;
   const rows = (root: string) => productSourceInventory(root).unresolvedConfigurations.filter((gap) => gap.kind === "source-alias");
 
   it("says so at the link's own path, and still leaves every name out and keeps knip's walk out of it", () => {
@@ -210,6 +212,114 @@ describe("one row for a link that several names lead to (GitLab #3908)", () => {
     expect(rows(root).map((gap) => gap.path)).toEqual(["a/toB/d/toC/toA", "b/d/toC/toA/toB", "c/toA/toB/d/toC"]);
     for (const { path } of rows(root)) expect(inventory.excludedDirectoryFor(path)?.path).toBe(path);
     expect(inventory.exclusionsFor("a/toB/d/toC/x.ts")).toEqual([]);
+  });
+
+  // 504-R1-2: two folders that link to each other. a/toB/toA is cut, and b/toA, the same link, is followed and read.
+  it("does not say a cycle between folders is left out by the names it is read by", () => {
+    const root = tree({ "a/x.ts": "", "b/y.ts": "" }, [["a/toB", "../b"], ["b/toA", "../a"]]);
+    const inventory = productSourceInventory(root);
+
+    expect(rows(root).map((gap) => [gap.path, gap.reason.endsWith(CYCLE_NAMES)])).toEqual([["a/toB/toA", true], ["b/toA/toB", true]]);
+    expect(inventory.exclusionsFor("b/toA/x.ts")).toEqual([]);
+    expect(inventory.exclusionsFor("a/toB/toA/x.ts")).not.toEqual([]);
+  });
+
+  // What each row says of the link's other names, held to what the inventory answers for every one of them.
+  it("says only what holds at every other name, over generated trees of links and loops", () => {
+    const said = { leftOut: 0, cycle: 0, readElsewhere: 0 };
+    const wrong: string[] = [];
+    // The meshes are nothing but loops; the seeds mix loops with links out, links to files and links to nothing.
+    const shapes: ReadonlyArray<readonly [string, TreeShape]> = [["mesh of 3", linkMesh(3)], ["mesh of 4", linkMesh(4)], ...generatedShapes(25).filter(([name]) => name.startsWith("random"))];
+    for (const [shape, written] of shapes) {
+      const base = mkdtempSync(join(tmpdir(), "harvey-inventory-said-"));
+      dirs.push(base);
+      const { root } = writeShape(base, written);
+      const inventory = productSourceInventory(root);
+      const names = logicalPaths(root);
+      for (const { kind, path, reason } of inventory.unresolvedConfigurations) {
+        if (kind !== "source-alias") continue;
+        const others = names.paths.filter((name) => name !== path && names.entryAt.get(name) === names.entryAt.get(path));
+        const read = others.filter((name) => inventory.exclusionsFor(name).length === 0);
+        const comesBack = (name: string): boolean => names.insideOf.get(dirname(name))!.includes(names.folderAt(name)!);
+        if (reason.endsWith(LEFT_OUT_NAMES)) {
+          said.leftOut++;
+          if (read.length > 0) wrong.push(`${shape}: ${path} is read as ${read[0]}`);
+        } else if (reason.endsWith(CYCLE_NAMES)) {
+          said.cycle++;
+          said.readElsewhere += read.length > 0 ? 1 : 0;
+          if (read.some(comesBack)) wrong.push(`${shape}: ${path} is read as ${read.find(comesBack)}`);
+        } else {
+          // A name beneath a link that is left out needs no word of its own: that link has its row.
+          const also = others.find((name) => inventory.exclusionsFor(dirname(name)).length === 0);
+          if (also !== undefined) wrong.push(`${shape}: ${path} does not say it is also ${also}`);
+        }
+      }
+    }
+
+    expect(wrong).toEqual([]);
+    // Each sentence was written, and the loops are read by other names, which is what the first one denied.
+    for (const count of Object.values(said)) expect(count).toBeGreaterThan(10);
+  });
+});
+
+// 504-S1-1: a folder is listed once, at its own path. Near the longest path the system allows, nothing with a long name
+// in it opens there, while a short link to the folder opens the same entries, so a link out of the tree went unseen.
+describe("a folder whose own path is too long for what it holds", () => {
+  const unlocks: Array<() => void> = [];
+  afterEach(() => {
+    for (const unlock of unlocks.splice(0)) unlock();
+  });
+  const at = (shape: TreeShape): string => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-deep-"));
+    dirs.push(base);
+    const { root, unlock } = writeShape(base, shape);
+    unlocks.push(unlock);
+    return root;
+  };
+
+  it.each([
+    ["an ordinary folder", deepFolder("")],
+    ["a folder in a nested package store, which only links reach", deepFolder("x/.pnpm-store/")],
+    ["a folder first linked at a very long name", firstNameTooLong],
+  ])("leaves out and names a link out of the tree by the name that opens it, in %s", (_name, shape) => {
+    const root = at(shape);
+    const inventory = productSourceInventory(root);
+    const out = `b/l/out${"k".repeat(60)}`;
+
+    // The link is really there, and opens the file outside the root.
+    expect(readRecursiveSafe(join(root, out))).toEqual(["lib.ts"]);
+    expect(inventory.exclusionsFor(`${out}/lib.ts`)).not.toEqual([]);
+    expect(inventory.jscpdIgnoreGlobs).toContain(`${out}/**`);
+    expect(productInventoryKnipIgnore(inventory)).toContain(`${out}/**`);
+    expect(linkedDirectoryGlobs(inventory)).toContain(`${out}/**`);
+    // Knip ends with an error on a pattern longer than a path may be.
+    for (const glob of [...inventory.jscpdIgnoreGlobs, ...linkedDirectoryGlobs(inventory)]) expect(pathIsTooLong(join(root, glob)), glob).toBe(false);
+    expect(inventory.unfollowedLinks.at(`${out}/lib.ts`)?.path).toBe(out);
+    expect(inventory.unresolvedConfigurations).toContainEqual(expect.objectContaining({ kind: "source-alias", path: out, reason: expect.stringContaining(`Source alias ${out} resolves outside`) }));
+  });
+
+  it("leaves out nothing for a folder no other name leads to", () => {
+    const shape = deepFolder("");
+    const root = at({ files: shape.files });
+
+    expect(productSourceInventory(root).unresolvedConfigurations).toEqual([]);
+  });
+});
+
+// 504-S1-2: the system follows 32 links in one path on macOS and 40 on Linux, so every walk on disk ends there. The names
+// a list is written for have to end there too, or their number doubles with each pair of links on a line.
+describe("names through more links than the system follows", () => {
+  it("are not written: as many names as a walk on disk meets, on a line of folders longer than that", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-line-"));
+    dirs.push(base);
+    const { root } = writeShape(base, linkedLine(48));
+    const inventory = productSourceInventory(root);
+    const walked = new Set<string>();
+    // The walk's own names for the last folder, which holds the one declaration.
+    for (const name of logicalPaths(root).paths) if (name.endsWith("/composer.json")) walked.add(name.replace(/composer\.json$/, "vendor"));
+
+    expect(walked.size).toBeGreaterThan(20);
+    expect(inventory.exclusionsByName().filter((entry) => entry.path.endsWith("/vendor")).map((entry) => entry.path).sort()).toEqual([...walked].sort());
   });
 });
 

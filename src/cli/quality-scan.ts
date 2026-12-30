@@ -85,6 +85,7 @@ import {
   touchesSecurityPath,
   touchesTenantSupabasePath,
   unlistedImportNeedsResolvedConfig,
+  gapsInTarget,
   type JscpdGlobMatch,
   type JscpdReport,
   type KnipReport,
@@ -1272,9 +1273,8 @@ for (const run of knipRuns) {
     : productSourceInventoryForTarget(run.dir);
   // !367 367-S2-1: a run from a graph root above the target reads that repository's inventory; a gap elsewhere in it is
   // counted, not named, because its path and reason belong to folders outside the audit target.
-  const elsewhere = run.stripPrefix ? runInventory.unresolvedConfigurations.filter((gap) => !`${gap.path}/`.startsWith(run.stripPrefix!)) : [];
-  for (const gap of runInventory.unresolvedConfigurations) {
-    if (elsewhere.includes(gap)) continue;
+  const { named, elsewhere } = gapsInTarget(runInventory, run.stripPrefix);
+  for (const gap of named) {
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${gap.path}: ${gap.reason}` });
   }
   if (elsewhere.length > 0) {
