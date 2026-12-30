@@ -6136,5 +6136,21 @@
     "approvedAt": "2026-12-29",
     "appliedAt": "2026-12-29",
     "appliedHash": "0b840c69e71e2a15c9214540219b5f4050e0a2e646179582843196e83c7a3968"
+  },
+  {
+    "id": "DD-0387",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "That packet holds every `.ts`, `.tsx`, `.js`,\n`.jsx` and `.mjs` file that is not a test, outside `node_modules`, `dist`, `build`, `.next` and\n`coverage`. Other source, such as `.cjs`, `.mts` and `.cts` files, is neither put before the\nreviewers nor listed, and M6 can still read `ran` (GitLab #3876).",
+    "recommended": "That packet holds every source file the free\nM6 indicator layer examines (GitLab #3876): `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`\nand `.cts` files that are not tests, outside `node_modules` and `.git`. A file counts as a test\nonly when its name ends in `.test.` or `.spec.` plus a source extension. From folders named `dist`,\n`build`, `.next` and `coverage` the packet takes what the indicator layer reads: no configured\nbuild output, no minified or generated files, and in a git work tree only what git lists. When such\na folder is present and git will not list the tracked files of the target, or of a submodule or\nrepository kept below it, the command builds no packet, prints the reason (`NOT ASSESSED`), and M6\nreads `partial`. Name the repository in `HARVEY_REVIEWED_REPOSITORY` (a linked worktree's\nrepository, or the target itself for its submodules), or audit a clean clone, and run the command\nagain. A healthy target can meet this stop too (GitLab #3984, #3991).",
+    "claim": "The full M6 packet leaves out .cjs, .mts and .cts files and everything under dist, build, .next and coverage, and M6 can still read ran",
+    "provenance": "MEASURED 2026-12-30: GitHub PR 472 merged as d3747529; its acceptance verifier ran the real simplify-scan on 10 targets and no file the indicator layer reads was missing from the packet; the stop and its advice are the text src/cli/simplify-scan.ts prints. Wording approved by the operator (Jenny, 2026-12-30)",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-30",
+    "status": "applied",
+    "approvedWording": "That packet holds every source file the free\nM6 indicator layer examines (GitLab #3876): `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.mts`\nand `.cts` files that are not tests, outside `node_modules` and `.git`. A file counts as a test\nonly when its name ends in `.test.` or `.spec.` plus a source extension. From folders named `dist`,\n`build`, `.next` and `coverage` the packet takes what the indicator layer reads: no configured\nbuild output, no minified or generated files, and in a git work tree only what git lists. When such\na folder is present and git will not list the tracked files of the target, or of a submodule or\nrepository kept below it, the command builds no packet, prints the reason (`NOT ASSESSED`), and M6\nreads `partial`. Name the repository in `HARVEY_REVIEWED_REPOSITORY` (a linked worktree's\nrepository, or the target itself for its submodules), or audit a clean clone, and run the command\nagain. A healthy target can meet this stop too (GitLab #3984, #3991).",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-30",
+    "appliedAt": "2026-12-30",
+    "appliedHash": "c0c04900249763e328be4fd6d9eded5ad331e098c227deb6167b83d9f37e19be"
   }
 ]
