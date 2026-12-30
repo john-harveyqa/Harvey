@@ -342,6 +342,44 @@ export function dotenvValues(text: string, below = true): { from: number; core: 
 const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>
   spans.reduce((out, [from, to]) => out.slice(0, from) + filler.repeat(to - from) + out.slice(to), text);
 
+// GitLab #3976: the redactor reads a `#fragment` as it reads a query, so a link to a section of a page was
+// refused. A fragment is excused only when it is spelled like a section or a line anchor: words of one case
+// pattern, short numbers that are not side by side, or a comment id of this host. Anything with `=`, `&`, `%`,
+// `@`, a slash, mixed case inside a word or letters joined to digits stays with the redactor. Still sent: a
+// secret written as hyphen-joined plain words, as it already is in a URL path.
+const SECTION_WORD = "(?:[a-z]{1,24}|[A-Z][a-z]{1,23}|L\\d{1,6})";
+const SECTION_PART = `(?:${SECTION_WORD}|\\d{1,4}(?![-_]\\d))`;
+const SECTION = new RegExp(`^(?:(?:issuecomment-|pullrequestreview-|discussion_r|note_)\\d{1,12}|${SECTION_WORD}(?:[-_]${SECTION_PART})*)[)\\]}>"'\`.,;:!?*_]*$`);
+const LONGEST_SECTION = 100;
+// 487-S1-1: a link may itself be the name in a name and value (`"…#auth": <value>`), and no rule reads a name that
+// stands behind a `#` and in front of a closing quote. So a link is not excused when a colon or an equals sign follows
+// its words with no letter or digit in between: past any closing quote or bracket, punctuation, spaces and line
+// breaks. That covers every operator ending or opening in one, and their full-width forms.
+const SIGN = ":=\\uFF1A\\uFF1D\\uFE13\\uFE55\\uFE66\\u2236\\u2254\\uA789";
+const ASSIGNED_AFTER = new RegExp(`[^\\p{L}\\p{N}${SIGN}]*[${SIGN}]`, "uy");
+
+/**
+ * `text` with the `#` of each such link written as a space, at the same length. Only the redactor reads this, so it
+ * still reads the section's words, as ordinary words and not as part of a path. Each unbroken run is read once: its first
+ * URL, that URL's first `?` or `#`, and at most LONGEST_SECTION characters after it; a longer one is not excused.
+ * What follows a section's words is read up to the next letter or digit, which every later link starts with.
+ */
+export function sectionLinksAsWords(text: string): string {
+  return text.replace(/\S+/g, (run: string, at: number) => {
+    const scheme = /https?:\/\//i.exec(run);
+    if (!scheme) return run;
+    const separator = /[?#]/g;
+    separator.lastIndex = scheme.index + scheme[0].length + 1;
+    const found = separator.exec(run);
+    if (found?.[0] !== "#" || run.length - found.index - 1 > LONGEST_SECTION) return run;
+    const section = run.slice(found.index + 1);
+    if (!SECTION.test(section)) return run;
+    ASSIGNED_AFTER.lastIndex = at + found.index + 1 + section.replace(/[^A-Za-z0-9]+$/, "").length;
+    if (ASSIGNED_AFTER.test(text)) return run;
+    return `${run.slice(0, found.index)} ${run.slice(found.index + 1)}`;
+  });
+}
+
 /**
  * `text` with each provably valueless construct blanked, at the same length so offsets still line up.
  * Only the rules that judge text by the words around it read this; the rules that judge a run by its

@@ -848,8 +848,9 @@ process.stdout.write('-- CreateTable\\nCREATE TABLE "MarkerOnly" (\\n    "id" TE
 
 // GitLab #2449: an install's lifecycle script under the registry network. A real `npm install` in a run copy whose
 // package has no dependency (so no registry is needed and the case runs offline) runs the package's postinstall script,
-// which tries what an install was not admitted for. Port 443 on this machine has no listener, so a connection the
-// profile admits there is refused by the kernel (ECONNREFUSED) and one it does not admit by the sandbox (EPERM).
+// which tries what an install was not admitted for. Port 443 is probed on the IPv6 loopback: client-install.test.ts
+// listens on `0.0.0.0:443` in the same job, and that bind does not cover `::1` (GitLab#2566). Nothing listens there, so a
+// connection the profile admits is refused by the kernel (ECONNREFUSED) and one it does not admit by the sandbox (EPERM).
 describe.runIf(SEATBELT)("an install's lifecycle script under the registry network (GitLab #2449)", () => {
   let server: Server | undefined;
   afterEach(() => new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; }));
@@ -871,7 +872,7 @@ const out = {
   writeCopy: attempt(() => fs.writeFileSync("written.txt", "x")),
 };
 const report = () => fs.writeFileSync(path.join(process.env.ZQ_REPORT_DIR || os.tmpdir(), "report.json"), JSON.stringify(out));
-const connects = [["port 443 here", "127.0.0.1", 443], ["another local port", "127.0.0.1", ${port}], ["another host and port", "192.0.2.1", 9]];
+const connects = [["port 443 here", "::1", 443], ["another local port", "127.0.0.1", ${port}], ["another host and port", "192.0.2.1", 9]];
 function connect() {
   const next = connects.shift();
   if (!next) return listen();

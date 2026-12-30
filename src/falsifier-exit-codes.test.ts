@@ -30,9 +30,9 @@
 //     structural arm still holds them to.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { DEFAULT_ROOTS, collectReasons, reasonKind } from "./recorded-reasons.js";
@@ -165,5 +165,59 @@ describe("a falsifier reads node_modules only for a package Harvey installs (Git
     expect(undeclaredNodeModules("test -d node_modules/cypress/dist || exit 127; grep -rqiE -- '--(repeat|shuffle)' node_modules/cypress/dist", declared)).toEqual(["cypress", "cypress"]);
     expect(undeclaredNodeModules("test -f node_modules/@wdio/cli/build/index.js || exit 127", declared)).toEqual(["@wdio/cli"]);
     expect(undeclaredNodeModules("test -x node_modules/.bin/vitest || exit 127; test -f node_modules/vitest/package.json", declared)).toEqual([]);
+  });
+});
+
+// GitLab #1421: a falsifier runs unattended with its caller's environment, so a reply that reaches
+// the next command's arguments can add curl options. `curl` and `jq` are stand-ins that answer every
+// lookup with the same hostile text; nothing here touches the network.
+const POISON = "HARVEYPOISON";
+const HOSTILE_REPLY = `1.0.0 http://poison.invalid/${POISON}`;
+
+function argumentsUnderHostileReplies(command: string): { calls: string[]; status: number } {
+  const dir = mkdtempSync(resolve(tmpdir(), "harvey-hostile-reply-"));
+  const log = resolve(dir, "argv.log");
+  try {
+    writeFileSync(log, "");
+    for (const [tool, drain] of [["curl", ""], ["jq", "cat >/dev/null\n"]] as const) {
+      writeFileSync(resolve(dir, tool), `#!/bin/sh\nprintf '%s\\n' "$@" >> "$HARVEY_ARGV_LOG"\n${drain}printf '%s\\n' "$HARVEY_HOSTILE_REPLY"\n`);
+      chmodSync(resolve(dir, tool), 0o700);
+    }
+    let status = 0;
+    try {
+      execFileSync("sh", ["-c", command], {
+        cwd: REPO_ROOT,
+        stdio: "ignore",
+        timeout: 30_000,
+        env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}`, HARVEY_ARGV_LOG: log, HARVEY_HOSTILE_REPLY: HOSTILE_REPLY },
+      });
+    } catch (e) {
+      status = (e as { status?: number }).status ?? -1;
+    }
+    return { calls: readFileSync(log, "utf8").split("\n").filter(Boolean), status };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("text a falsifier fetched does not reach a later command unchecked (GitLab #1421)", () => {
+  let lookups: Falsifier[];
+  beforeAll(() => { lookups = offlineFalsifiers().filter((f) => /\bcurl\s+-/.test(f.command)); });
+
+  it("keeps a hostile reply out of every curl and jq argument", () => {
+    expect(lookups.length).toBeGreaterThan(5);
+    const runs = lookups.map((f) => ({ at: f.at, ...argumentsUnderHostileReplies(f.command) }));
+    expect(runs.filter((r) => r.calls.length === 0).map((r) => r.at)).toEqual([]);
+    expect(runs.filter((r) => r.calls.some((a) => a.includes(POISON))).map((r) => r.at)).toEqual([]);
+  });
+
+  it("catches a fetched value used unquoted, or quoted and unchecked, and passes a checked one", () => {
+    const fetch = "v=$(curl -fsS https://example.test/v) || exit 127; ";
+    const reaches = (rest: string) => argumentsUnderHostileReplies(fetch + rest).calls.some((a) => a.includes(POISON));
+    expect(reaches("curl -fsS https://example.test/$v")).toBe(true);
+    expect(reaches('curl -fsS "https://example.test/$v"')).toBe(true);
+    const checked = 'case "$v" in ""|*[!0-9A-Za-z.+-]*) exit 127;; esac; curl -fsS "https://example.test/$v"';
+    expect(reaches(checked)).toBe(false);
+    expect(argumentsUnderHostileReplies(fetch + checked).status).toBe(127);
   });
 });
