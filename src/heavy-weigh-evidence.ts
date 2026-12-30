@@ -2,8 +2,8 @@
 // heavy:cli job list and the jobs' vitest reports. Every job that ended success or failed stays in the
 // output: a killed or failed run is never a timing sample, so this record is the only trace of it
 // (operator ruling 2026-12-07 on the job that was killed).
-import { stripVTControlCharacters } from "node:util";
-import { redactTerminalLine } from "./terminal-controls.js";
+import { heldCredentials, redactSecrets } from "./secret-redact.js";
+import { heldRedactor, NODE_REMOVED, redactTerminalLine, redactTerminalText } from "./terminal-controls.js";
 import type { HeavyExcludedSample, HeavyFailureCause, HeavyKilledJob, HeavyOtherFailedJob, HeavyRegistry } from "./heavy-test-plan.mjs";
 
 export interface SavedJob {
@@ -100,11 +100,14 @@ const WRITTEN_COLOUR = /\\(?:u001b|x1b|033|e)\[[\d;]*m/gi;
  * because one ends in a letter, which the rules would read as part of the next word. A host name or a secret in a form
  * no rule knows can still be there, so the cause texts are read before they are committed.
  */
-const publicText = (line: string): string =>
-  redactTerminalLine(stripVTControlCharacters(line).replace(WRITTEN_COLOUR, "")).replace(ABSOLUTE_PATH, (path: string, quote?: string) => {
+function publicText(line: string): string {
+  const uncoloured = redactTerminalText(line.replace(WRITTEN_COLOUR, ""), heldRedactor(heldCredentials(), redactSecrets), { removes: NODE_REMOVED });
+  // redactTerminalLine turns any control left over into a space.
+  return redactTerminalLine(uncoloured).replace(ABSOLUTE_PATH, (path: string, quote?: string) => {
     const label = /^["'`]?\/tmp\//.test(path) ? "<tmp>" : "<path>";
     return quote ? `${quote}${label}${quote}` : label;
   });
+}
 
 /** Both halves of the `cat-file blob` operand came from GitLab: anything but a full commit id and a repository path is refused. */
 function checkOperands(sha: string, file: string): void {
