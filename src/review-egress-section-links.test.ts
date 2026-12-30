@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { sectionLinksAsWords } from "./review-egress-prose.js";
-import { publishable } from "./review-threads-github.js";
-import { fetchVerdict, postVerdict, type CommentsApi, type PrComment } from "./review-verdicts.js";
+import { postFindingsGithub, publishable, resolveFindingGithub, type GhApi } from "./review-threads-github.js";
+import { parseVerdict } from "./review-threads.js";
+import { fetchVerdict, postGate, postHandoff, postVerdict, type CommentsApi, type PrComment } from "./review-verdicts.js";
 
 // GitLab #3976. A link to a section of a page was refused with no rule named: the shared redactor writes the `#` it
 // redacts after as `?`, and the publish check could not line its output up. Every value here is made up and built
@@ -77,13 +78,13 @@ describe("a fragment or a query that holds a value (criterion 3)", () => {
     }
   });
 
-  // The section's words are still read as the words they are: nothing after a link is sent that the same words refuse.
+  // A section's words are read as ordinary words: each of these plain spellings is refused, and so is the linked one.
   it.each([
-    `#password ${MIXED}`, `#pwd: ${WORD_PASSWORD}`, `#pwd = ${WORD_PASSWORD}`, `#token: ${WORD_PASSWORD}`, `#history password = ${WORD_PASSWORD}`, `#history:\n${MIXED}`,
-  ])("judges the words after %j as it judges them without the link", (tail) => {
-    const plain = tail.slice(1);
+    `#password ${MIXED}`, `#pwd: ${WORD_PASSWORD}`, `#pwd = ${WORD_PASSWORD}`, `#token: ${WORD_PASSWORD}`, `#history password = ${WORD_PASSWORD}`, `#history token:\n${MIXED}`,
+  ])("refuses the words after %j as it refuses them without the link", (tail) => {
     const refused = (body: string): boolean => { try { publishable([{ id: "p", body }], []); return false; } catch { return true; } };
-    if (refused(`see ${plain}`)) expect(refused(`see ${PAGE}${tail}`), tail).toBe(true);
+    expect(refused(`see ${tail.slice(1)}`), "the plain spelling").toBe(true);
+    expect(refused(`see ${PAGE}${tail}`), "the linked spelling").toBe(true);
   });
 
   it("refuses a held value spelled like a section name, and one that holds the number sign", () => {
@@ -92,6 +93,71 @@ describe("a fragment or a query that holds a value (criterion 3)", () => {
       expect(said, held).toMatch(/refusing to publish/);
       expect(said, held).not.toContain(held);
     }
+  });
+});
+
+// 487-S1-1: the link is itself the name in a name and value, so its section is not excused.
+const NAMES = ["credentials", "auth", "service_role", "authorization", "private_key"];
+const LETTERS_ONLY = "hunter" + "horse";
+const SIGNS = [":", "=", "+=", "?=", "||=", "??=", "&&=", "=>", ":=", "\uFF1A", "\uFF1D", "\u2236"];
+// What may stand between the section and the sign: the closing mark of the link, with its opening mark.
+const AROUND: [string, string][] = [['"', '"'], ["'", "'"], ["`", "`"], ['config["', '"]'], ["(", ")"], ["[", "]"], ['\\"', '\\"'], ["\u201C", "\u201D"], ["", ""], ["**", "**"], ['"', '",']];
+
+describe("a link followed by a colon or an equals sign (487-S1-1)", () => {
+  it.each(NAMES)("refuses a value after a link whose section is %s, in a summary and in a finding", (name) => {
+    for (const [open, close] of AROUND) for (const sign of [":", "="]) for (const gap of ["", " ", "\n"]) {
+      const text = `${open}${PAGE}#${name}${close}${gap}${sign} ${LETTERS_ONLY}`;
+      for (const value of [verdict({ summary: text }), verdict({ findings: [{ why: text }] })]) {
+        const said = refusalOf(value);
+        expect(said, text).toMatch(/refusing to publish/);
+        expect(said, text).not.toContain(LETTERS_ONLY);
+      }
+    }
+  });
+
+  it.each(SIGNS)("refuses it for %j, whatever the section is called, alone or after an ordinary link", (sign) => {
+    for (const name of ["auth", "history", "L12"]) for (const quote of ['"', "'"]) {
+      const hit = `${quote}${PAGE}#${name}${quote} ${sign} ${quote}${LETTERS_ONLY}${quote}`;
+      for (const text of [hit, `see ${PAGE}#history and ${hit}`, `${hit} and see ${PAGE}#history`]) {
+        expect(() => publishable([{ id: "p", body: text }], []), text).toThrow(/refusing to publish/);
+      }
+    }
+  });
+
+  it("still posts a link followed by words, a comma or a value with no sign, and one quoted as a field value", () => {
+    const summary = `"${PAGE}#auth", then (${PAGE}#credentials) says so; see ${PAGE}#history - it is short.`;
+    expect(refusalOf(verdict({ summary, where: `${PAGE}#authorization`, links: [`${PAGE}#auth`, `${PAGE}#history`] }))).toBe("");
+  });
+});
+
+describe("a link to a section of a page on the other post paths", () => {
+  const link = `the rule is at ${PAGE}#adding-a-test for this`;
+
+  it("posts it in a gate summary and in a handoff", () => {
+    const gate = memory();
+    postGate(gate.api, REPO, 7, { head_sha: HEAD, ok: false, missing: [link] }, []);
+    expect(gate.comments[0]!.body).toContain(link);
+    const handoff = memory();
+    postHandoff(handoff.api, REPO, 7, `HANDOFF 2026-12-29 A\n${link}`, []);
+    expect(handoff.comments[0]!.body).toBe(`HANDOFF 2026-12-29 A\n${link}`);
+  });
+
+  it("posts it in a review thread and in the reply that resolves it", () => {
+    const sent: string[] = [];
+    let threads: unknown[] = [];
+    const api: GhApi = {
+      graphql(document, variables) {
+        if (document === "threads") return { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: threads } } } };
+        if (document === "files") return { repository: { pullRequest: { id: "PR", reviews: { totalCount: 0 }, files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: "a.ts" }] } } } };
+        if (typeof variables.body === "string") sent.push(variables.body);
+        return document === "openReview" ? { addPullRequestReview: { pullRequestReview: { id: "R" } } } : {};
+      },
+    };
+    postFindingsGithub(api, REPO, 9, parseVerdict({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why: link }] }), false, []);
+    expect(sent[0]).toContain(link);
+    threads = [{ id: "T", isResolved: false, comments: { totalCount: 1, nodes: [{ body: sent[0], createdAt: "2026-12-29T00:00:00Z", viewerDidAuthor: true, authorAssociation: "OWNER", pullRequestReview: { state: "COMMENTED" } }] } }];
+    resolveFindingGithub(api, REPO, 9, "9-R1-1", "wrong", link, []);
+    expect(sent[1]).toBe(`Resolution: wrong ${link}`);
   });
 });
 
