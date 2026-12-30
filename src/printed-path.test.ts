@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildHtml } from "../report-template/render.mjs";
+import { buildHtml, conservationSection } from "../report-template/render.mjs";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { assembleEngagementDocument } from "./audit-report.js";
@@ -21,6 +21,7 @@ import { discoverTargets } from "./pentest/targets.js";
 import { jscpdIgnoreScopeFinding, knipToFindings } from "./quality-scan.js";
 import { buildQuickScanReport } from "./quick-scan.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
+import { pdfProblems } from "./sample-report.js";
 import { toSarif } from "./sarif.js";
 import { distinctPrinted, printedLocations, printedPath, redactedPath } from "./scan/evidence-label.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
@@ -432,7 +433,7 @@ function refusedLauncher(): string[] | undefined {
     if (refuses([])) return [];
     return refuses(drop) ? drop : undefined;
   } finally {
-    // A user other than root cannot remove a folder it cannot list.
+    // Node 24 lists a folder while removing it, so a user other than root needs it open again.
     chmodSync(closed, 0o700);
     rmSync(closed, { recursive: true });
   }
@@ -563,7 +564,9 @@ describe.each(CLIENT_SHAPES)("the raw occurrence accounting for a folder holding
       absorbed: [{ ruleId: "r.two", location, disposition: "deduped", reason: `Rule r.two matched at ${location} and was folded.`, by: "foldSubsumedResults" }],
     }));
     const withheld = semgrepSuppressionFinding([{ check_id: "r.one", path: `/x/${places[0]!.slice(0, -2)}`, start: { line: 7 } } as Parameters<typeof semgrepSuppressionFinding>[0][number]], "/x");
-    const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [...rows, ...withheld], META));
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [...rows, ...withheld], { ...META, client: "Fixture client" });
+    expect(new Set(document.conservation!.rows.map((row) => row.disposition))).toEqual(new Set(["deduped", "suppressed"]));
+    const html = buildHtml(document);
     const accounting = htmlSection(html, '<section class="conservation">');
     expect(accounting).not.toContain(secret);
     expect(accounting).not.toContain(other);
@@ -575,5 +578,15 @@ describe.each(CLIENT_SHAPES)("the raw occurrence accounting for a folder holding
       expect(accounting).toContain(`at ${place} — by foldSubsumedResults`);
     }
     expect(accounting).toContain(`r.one@${first!.replace(/:4$/, ":7")}</b>`);
+
+    // Review findings 513-S2-1 and 513-R2-1: the checks of a render read the ledger the render prints.
+    const unmasked = html.replace(accounting, htmlSection(conservationSection(document.conservation), '<section class="conservation">'));
+    expect(unmasked).toContain(secret);
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    expect(renderFidelityBreaches(document, unmasked).map((breach) => breach.id)).toEqual(["raw-occurrences"]);
+    const sampleProblems = (page: string): string[] => pdfProblems(page.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&"), document).filter((problem) => problem.includes("raw occurrence accounting"));
+    const sample = buildHtml(document, {}, { publicSample: true });
+    expect(sampleProblems(sample)).toEqual([]);
+    expect(sampleProblems(sample.replace(htmlSection(sample, '<section class="conservation">'), htmlSection(conservationSection(document.conservation, { publicSample: true }), '<section class="conservation">')))).toHaveLength(1);
   });
 });

@@ -380,8 +380,8 @@ export function conservationSection(ledger, { publicSample = false } = {}) {
 
 // GitLab #3970: the accounting rows quote locations inside their sentences. Each recorded one prints as its card does; the
 // rest of the sentence is masked around it, because a second pass over a masked name would take its number and line. A row is
-// matched to its own locations by id, so the work grows with the rows and never with rows times locations.
-function printedLedger(ledger, findings) {
+// compared only with the locations recorded under its own id. The render checks read the ledger this returns.
+export function printedLedger(ledger, findings) {
   if (!ledger) return ledger;
   const quoted = new Map();
   for (const f of findings) {
