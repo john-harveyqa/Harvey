@@ -20,6 +20,7 @@
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
 import { recordDeclaredNoOp, recordMeasured } from "../ci-liveness.js";
+import { cliDeadlineSeconds, deadlineOptions, killedByDeadline, noAnswer } from "../host-deadline.js";
 import {
   findSupervisedDeclines,
   judgeDecline,
@@ -45,7 +46,9 @@ const gh = (ghArgs: string[]): { status: number; stdout: string; stderr: string 
   // default and spawnSync returned ENOBUFS (MEASURED 2026-07-31 over a 4-day window). It exited 2
   // rather than 0, which is the three-valued design doing its job — but a scan that cannot read is
   // a scan that must not report a clean window.
-  const r = spawnSync("gh", ghArgs, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const seconds = cliDeadlineSeconds();
+  const r = spawnSync("gh", ghArgs, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(seconds) });
+  if (killedByDeadline(r.error)) die(`nothing is reported: ${noAnswer(`gh ${ghArgs.slice(0, ghArgs[0] === "api" ? 2 : 3).join(" ")}`, seconds)}`);
   if (r.error) die(`\`gh ${ghArgs.join(" ")}\` could not be run (${r.error.message}). Reporting "no unrelayed declines" without having read anything is the silent omission this check exists to find.`);
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 };

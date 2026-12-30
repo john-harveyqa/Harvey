@@ -95,6 +95,7 @@ import {
 } from "../acceptance-conservation.js";
 import { dispositionedIssues, gateRetryBudget, GitLabReadError, gitLabTracker, resolveProject, retryingGitLabRead, retryingGlabApi, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
 import { blockingSleep, glabReader } from "../rate-limit-retry.js";
+import { cliDeadlineSeconds, deadlineOptions, killedByDeadline, noAnswer } from "../host-deadline.js";
 import { asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, testTitles, withGitHubVenues } from "../acceptance-github-pr.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -168,9 +169,16 @@ function evidenceWorld(): EvidenceWorld & { titlesByFile: Map<string, string[]> 
   };
 }
 
+const hostSeconds = cliDeadlineSeconds();
+/** A gh killed at its deadline ends the run with no verdict; a write killed there may have landed. */
+function silentGh(request: string, write: boolean): never {
+  die(`${write ? "outcome UNKNOWN, the write may have landed and nothing was retried: " : "there is no acceptance verdict: "}${noAnswer(request, hostSeconds)}`);
+}
+
 const gh = (ghArgs: string[], input?: string): { status: number; stdout: string; stderr: string } => {
   assertNoSecretInArgv("validate-acceptance gh", ghArgs, [input]);
-  const r = spawnSync("gh", ghArgs, { encoding: "utf8", input });
+  const r = spawnSync("gh", ghArgs, { encoding: "utf8", input, ...deadlineOptions(hostSeconds) });
+  if (killedByDeadline(r.error)) silentGh(`gh ${ghArgs.slice(0, 3).join(" ")}`, /^(label create|issue (edit|comment|reopen)) /.test(ghArgs.join(" ")));
   if (r.error) die(`\`gh ${ghArgs.slice(0, 2).join(" ")}\` could not be run (${(r.error as NodeJS.ErrnoException).code ?? "spawn error"}). This gate needs an authenticated gh; reporting a pass here would be the silent omission it exists to prevent.`);
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 };
@@ -187,7 +195,8 @@ const repoArgs = repoFlag ? ["--repo", repoFlag] : [];
  */
 function currentRepo(): string | undefined {
   if (repoFlag) return repoFlag;
-  const r = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { encoding: "utf8" });
+  const r = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { encoding: "utf8", ...deadlineOptions(hostSeconds) });
+  if (killedByDeadline(r.error)) silentGh("gh repo view", false);
   return r.status === 0 ? (r.stdout ?? "").trim() || undefined : undefined;
 }
 
@@ -345,6 +354,7 @@ if (closedIssueFlag) {
   if (!/^\d+$/.test(closedIssueFlag)) die("--closed-issue needs an issue number");
   const issue = Number(closedIssueFlag);
   let authorIsBot = false;
+  let newest: { body?: unknown; viewerDidAuthor?: unknown; includesCreatedEdit?: unknown } | undefined;
   if (tracker) {
     // GitLab: the lookup reads the issue's venues (its non-system notes and the merged MRs that
     // disposition it). Its author is not read, so a bot-opened issue is assessed like any other, the
@@ -369,6 +379,7 @@ if (closedIssueFlag) {
       linkedPrs: linkedPrBodies(raw.closedByPullRequestsReferences ?? []),
     });
     authorIsBot = raw.author?.is_bot === true;
+    newest = raw.comments?.at(-1);
   }
 
   const closeReport = checkClosedIssue({ issue, authorIsBot }, readIssue, self, evidenceWorld());
@@ -388,10 +399,26 @@ if (closedIssueFlag) {
       gh(["label", "create", CLOSE_LABEL, ...repoArgs, "--color", "B60205", "--description", "Closed with an acceptance criterion nothing accounted for (#1341)", "--force"]);
       gh(["issue", "edit", String(issue), ...repoArgs, "--add-label", CLOSE_LABEL]);
     }
-    if (act.comment) gh(["issue", "comment", String(issue), ...repoArgs, "--body-file", "-"], closeFailureComment(closeReport));
+    // GitLab #3912: a comment killed at its deadline may have landed. It is not repeated only when the newest
+    // comment is provably that notice: ours, never edited, and word for word what this run would send with that
+    // comment not yet there (the notice counts the surfaces read, so this run's own report differs from it).
+    const standing = (): boolean => {
+      if (newest?.viewerDidAuthor !== true || newest.includesCreatedEdit !== false || typeof newest.body !== "string") return false;
+      const without: IssueLookup = (n, repo) => {
+        const record = readIssue(n, repo);
+        return record && record === readIssue(issue) ? { ...record, comments: record.comments.slice(0, -1) } : record;
+      };
+      return newest.body.replaceAll("\r\n", "\n").trimEnd() === closeFailureComment(checkClosedIssue({ issue, authorIsBot }, without, self, evidenceWorld()));
+    };
+    let noticed = "commented,";
+    if (act.comment && standing()) noticed = "notice already present, not repeated;";
+    else if (act.comment) {
+      const sent = gh(["issue", "comment", String(issue), ...repoArgs, "--body-file", "-"], closeFailureComment(closeReport));
+      if (sent.status !== 0) noticed = `comment NOT posted (${sent.stderr.trim()});`;
+    }
     if (act.reopen) {
       const reopen = gh(["issue", "reopen", String(issue), ...repoArgs]);
-      console.log(reopen.status === 0 ? "\nℹ ACTED: commented, labelled and RE-OPENED — the one terminal state of a failed close (#1696). The gate holds the issue open until a disposition exists." : `\n✗ could not re-open #${issue}: ${reopen.stderr.trim()}`);
+      console.log(reopen.status === 0 ? `\nℹ ACTED: ${noticed} labelled and RE-OPENED — the one terminal state of a failed close (#1696). The gate holds the issue open until a disposition exists.` : `\n✗ could not re-open #${issue}: ${reopen.stderr.trim()}`);
     }
     if (act.removeLabel) {
       gh(["issue", "edit", String(issue), ...repoArgs, "--remove-label", CLOSE_LABEL]);
