@@ -74,6 +74,8 @@ describe("the names compared", () => {
 
 describe("the comparison", () => {
   const root = () => tree(linked);
+  // A scope inside the root asks the root's inventory, so an edit to one shows in both (GitLab #3908).
+  const plain = (lines: readonly string[]) => lines.filter((line) => line.startsWith("[plain]"));
 
   it("finds nothing between a module and itself, over every way an inventory is asked for", () => {
     const found = compareInventories(real, real, root());
@@ -86,7 +88,7 @@ describe("the comparison", () => {
   it("refuses a name that is now left out", () => {
     const head = edited("productSourceInventory", answersAt("near/index.ts", () => [{ path: "near", match: "anchored", reason: "new" }]));
 
-    expect(compareInventories(real, head, root()).readsLess).toEqual(["[plain] near/index.ts: now left out: new"]);
+    expect(compareInventories(real, head, root()).readsLess).toEqual(["[plain] near/index.ts: now left out: new", "[member near] index.ts: now left out: new"]);
   });
 
   it("allows a name that is no longer left out, and says which", () => {
@@ -95,12 +97,13 @@ describe("the comparison", () => {
     const found = compareInventories(real, head, root());
 
     expect(found.readsMore).toEqual(["[plain] near/dist/out.js: no longer left out: Vite build output declared by web/package.json"]);
-    expect([found.readsLess, found.reasonChanged]).toEqual([[], []]);
+    expect([plain(found.readsLess), plain(found.reasonChanged)]).toEqual([[], []]);
   });
 
   it("sees what knip's ignore list newly covers", () => {
     const head = edited("productSourceInventory", (inventory) => {
-      inventory.excludedDirectories = [...inventory.excludedDirectories, { path: "web/index.ts", match: "exact", reason: "new" }];
+      const written = inventory.exclusionsByName();
+      inventory.exclusionsByName = () => [...written, { path: "web/index.ts", match: "exact", reason: "new" }];
     });
 
     expect(compareInventories(real, head, root()).readsLess).toContain("[plain] web/index.ts: knipIgnored by the tools' globs false -> true");
@@ -139,12 +142,15 @@ describe("the comparison", () => {
   it("refuses another reason for the same answer", () => {
     const head = edited("productSourceInventory", answersAt("near/dist/out.js", () => [{ path: "near/dist", match: "anchored", reason: "other" }]));
 
-    expect(compareInventories(real, head, root()).reasonChanged).toEqual(["[plain] near/dist/out.js: Vite build output declared by web/package.json -> other"]);
+    expect(plain(compareInventories(real, head, root()).reasonChanged)).toEqual(["[plain] near/dist/out.js: Vite build output declared by web/package.json -> other"]);
   });
 
   it("sees what the tools' ignore globs stop covering, and what they newly cover", () => {
-    const fewer = edited("productSourceInventory", (inventory) => { inventory.jscpdIgnoreGlobs = inventory.jscpdIgnoreGlobs.filter((glob) => glob !== "near/dist/**"); });
-    const more = edited("productSourceInventory", (inventory) => { inventory.jscpdIgnoreGlobs = [...inventory.jscpdIgnoreGlobs, "web/**/*.ts"]; });
+    const withGlobs = (edit: (globs: readonly string[]) => readonly string[]) => edited("productSourceInventory", (inventory) => {
+      Object.defineProperty(inventory, "jscpdIgnoreGlobs", { value: edit(inventory.jscpdIgnoreGlobs) });
+    });
+    const fewer = withGlobs((globs) => globs.filter((glob) => glob !== "near/dist/**"));
+    const more = withGlobs((globs) => [...globs, "web/**/*.ts"]);
 
     expect(compareInventories(real, fewer, root()).readsMore).toContain("[plain] near/dist/out.js: ignored by the tools' globs true -> false");
     expect(compareInventories(real, more, root()).readsLess).toContain("[plain] web/index.ts: ignored by the tools' globs false -> true");

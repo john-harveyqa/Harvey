@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { productSourceInventory } from "./source-inventory.js";
+import { readRecursiveSafe } from "./fs-walk.js";
+import { linkedDirectoryGlobs, productSourceInventory, productSourceInventoryForScope } from "./source-inventory.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -90,7 +91,8 @@ function indexingWorkOf(root: string): { writes: number; slices: number; exclusi
     return slice.call(this, start, end);
   };
   try {
-    const exclusions = productSourceInventory(root).excludedDirectories.length;
+    // Under every name, so the work of writing that list is counted too.
+    const exclusions = productSourceInventory(root).exclusionsByName().length;
     return { writes, slices, exclusions };
   } finally {
     Map.prototype.set = set;
@@ -149,7 +151,9 @@ describe("what is excluded and named with links leaving the root, links inside i
     const vite = "Vite build output declared by pkg/package.json";
     const stryker = "Stryker temporary directory declared by stryker.config.json";
 
-    expect(inventory.excludedDirectories.map((entry) => `${entry.match} ${entry.path}: ${entry.reason}`)).toEqual([
+    const written = (entries: typeof inventory.excludedDirectories) => entries.map((entry) => `${entry.match} ${entry.path}: ${entry.reason}`);
+
+    expect(written(inventory.exclusionsByName())).toEqual([
       "any-depth .git: Git metadata is repository history, not product source",
       `anchored links/away: ${left("links/away")}`,
       `exact links/away.ts: ${left("links/away.ts")}`,
@@ -164,10 +168,114 @@ describe("what is excluded and named with links leaving the root, links inside i
       `anchored pkg/dist/tmp: ${stryker}`,
       `anchored pkg/vendor: ${composer("pkg")}`,
     ]);
+    // Once each: what links/pkg leads to is recorded at pkg, and links/pkg asks for it there (GitLab #3908).
+    expect(written(inventory.excludedDirectories)).toEqual(written(inventory.exclusionsByName()).filter((entry) => !entry.includes(" links/pkg/")));
+    expect(inventory.exclusionsFor("links/pkg/dist/tmp/t.ts").map((entry) => `${entry.path}: ${entry.reason}`)).toEqual([`links/pkg/dist: ${vite}`, `links/pkg/dist/tmp: ${stryker}`]);
     // Neither link under a dependency folder is named: other/vendor, and pkg/vendor/escape.
     expect(inventory.unresolvedConfigurations.map((gap) => `${gap.kind} ${gap.path}: ${gap.reason}`)).toEqual([
       `source-alias links/away: ${left("links/away")}`,
       `source-alias links/away.ts: ${left("links/away.ts")}`,
     ]);
+  });
+});
+
+describe("one row for a link that several names lead to (GitLab #3908)", () => {
+  const others = "Where links inside the tree give it other names, those are left out in the same way and are not listed";
+  const rows = (root: string) => productSourceInventory(root).unresolvedConfigurations.filter((gap) => gap.kind === "source-alias");
+
+  it("says so at the link's own path, and still leaves every name out and keeps knip's walk out of it", () => {
+    const root = tree({ "web/a.ts": "" }, [["web/away", "../../outside"], ["web/self", "."], ["near", "web"], ["far", "near"]]);
+    const inventory = productSourceInventory(root);
+
+    expect(rows(root).map((gap) => [gap.path, gap.reason.endsWith(`. ${others}`)])).toEqual([["web/away", true], ["web/self", true]]);
+    for (const name of ["web", "near", "far"]) {
+      expect(inventory.excludedDirectoryFor(`${name}/away`)?.reason, name).toContain("Source alias web/away resolves outside");
+      expect(inventory.excludedDirectoryFor(`${name}/self`)?.reason, name).toContain("Source directory alias web/self forms a cycle");
+      expect(linkedDirectoryGlobs(inventory)).toEqual(expect.arrayContaining([`${name}/away/**`, `${name}/self/**`]));
+      expect(inventory.exclusionsFor(`${name}/a.ts`), name).toEqual([]);
+    }
+  });
+
+  it("does not say it of a link with one name", () => {
+    const gaps = rows(tree({ "web/a.ts": "" }, [["web/away", "../../outside"], ["web/self", "."]]));
+
+    expect(gaps.map((gap) => gap.path)).toEqual(["web/away", "web/self"]);
+    expect(gaps.filter((gap) => gap.reason.includes(others))).toEqual([]);
+  });
+
+  it("names every link of a cycle between folders, each at a name a walk stops at", () => {
+    const root = tree({ "a/x.ts": "", "b/d/x.ts": "", "c/x.ts": "" }, [["a/toB", "../b"], ["b/d/toC", "../../c"], ["c/toA", "../a"]]);
+    const inventory = productSourceInventory(root);
+
+    expect(rows(root).map((gap) => gap.path)).toEqual(["a/toB/d/toC/toA", "b/d/toC/toA/toB", "c/toA/toB/d/toC"]);
+    for (const { path } of rows(root)) expect(inventory.excludedDirectoryFor(path)?.path).toBe(path);
+    expect(inventory.exclusionsFor("a/toB/d/toC/x.ts")).toEqual([]);
+  });
+});
+
+describe("what a link leads to is read where the tree is in doubt (GitLab #3908)", () => {
+  const vite = JSON.stringify({ devDependencies: { vite: "1" } });
+
+  it("leaves out what a folder only links reach declares, under each of their names", () => {
+    const root = tree(
+      { "package.json": "{}", "pnpm-lock.yaml": "", "x/.pnpm-store/real/package.json": vite, "x/.pnpm-store/real/dist/o.js": "", "x/.pnpm-store/real/a.ts": "" },
+      [["app", "x/.pnpm-store/real"], ["zed", "x/.pnpm-store/real"]],
+    );
+    const inventory = productSourceInventory(root);
+
+    for (const name of ["app", "zed"]) {
+      expect(inventory.exclusionsFor(`${name}/a.ts`)).toEqual([]);
+      expect(inventory.excludedDirectoryFor(`${name}/dist/o.js`)).toMatchObject({ path: `${name}/dist`, reason: "Vite build output declared by app/package.json" });
+    }
+  });
+
+  it("takes an output that climbs out of the package from the package's own folder, not from the link's", () => {
+    const root = tree(
+      { "package.json": "{}", "deep/web/package.json": "{}", "deep/web/vite.config.js": "export default { build: { outDir: '../out' } };\n", "deep/out/o.js": "", "out/authored.ts": "" },
+      [["near", "deep/web"]],
+    );
+    const inventory = productSourceInventory(root);
+
+    expect(inventory.excludedDirectoryFor("deep/out/o.js")?.path).toBe("deep/out");
+    expect(inventory.exclusionsFor("out/authored.ts")).toEqual([]);
+  });
+
+  it("keeps a staged overlay folder that holds a link to a folder, whose files no copy line names", () => {
+    const script = [
+      'ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      ...["a", "b"].flatMap((name) => [`cp $ROOT/live/${name}.ts $ROOT/bak/${name}.ts`, `cp $ROOT/staged/${name}.ts $ROOT/live/${name}.ts`]),
+    ].join("\n");
+    const files = { "install.sh": script, ...Object.fromEntries(["live/a.ts", "live/b.ts", "staged/a.ts", "staged/b.ts", "src/pay.ts"].map((path) => [path, ""])) };
+
+    expect(productSourceInventory(tree(files, [])).excludedDirectoryFor("staged/a.ts")?.path).toBe("staged");
+    expect(productSourceInventory(tree(files, [["staged/more", "../src"]])).exclusionsFor("staged/more/pay.ts")).toEqual([]);
+  });
+
+  it("scopes to a package named through a link as to the package itself", () => {
+    const root = tree(
+      { "package.json": "{}", "stryker.config.json": JSON.stringify({ tempDirName: "web/tmp" }), "web/package.json": vite, "web/tmp/t.ts": "", "web/a.ts": "" },
+      [["near", "web"]],
+    );
+    const paths = (name: string) => productSourceInventoryForScope(root, join(root, name)).excludedDirectories.map((entry) => entry.path);
+
+    expect(paths("web")).toEqual([".git", "dist", "node_modules", "tmp"]);
+    expect(paths("near")).toEqual(paths("web"));
+  });
+
+  // A walk through links can reach a folder by a name the system refuses for its length, where the folder's own path is
+  // well inside it. The readers of the tree fail on such a folder unless the inventory names it, so the walk they share is
+  // asked which those are.
+  it("names each folder whose name through links is longer than the system allows", () => {
+    const each = Array.from({ length: 24 }, (_, index) => index);
+    const hop = "h".repeat(200);
+    const root = tree(
+      Object.fromEntries(each.map((index) => [`f${index}/${"d".repeat(200)}/a.ts`, ""])),
+      each.slice(1).map((index) => [`f${index - 1}/${hop}`, `../f${index}`] as const),
+    );
+    const refused: string[] = [];
+    readRecursiveSafe(root, (path) => refused.push(path));
+
+    expect(refused).not.toEqual([]);
+    expect(productSourceInventory(root).unresolvedConfigurations.map((gap) => `${gap.kind} ${gap.path}`).sort()).toEqual(refused.map((path) => `unreadable ${path}`).sort());
   });
 });

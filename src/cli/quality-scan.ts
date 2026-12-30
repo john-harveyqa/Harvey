@@ -1101,7 +1101,7 @@ function sourceFilePaths(dir: string, inventory: ProductSourceInventory, rel = "
 // outside dependency stores and git metadata, generated or not, so M5-00's method note is said only of a tree with none.
 let javaScriptFilesInTree = 0;
 function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
-  const configured = sourceInventory.excludedDirectories
+  const configured = sourceInventory.exclusionsByName()
     .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
     .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason, path: entry.path, match: entry.match }));
   // Configured directories are the primary allocation. A generated filename inside a package store
