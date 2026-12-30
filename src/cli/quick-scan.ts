@@ -748,10 +748,17 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
           : "deliberately left out of your grade — triaged in the deep scan, never counted here.)"),
     );
   }
+  if (r.reviewTierRepeatsOfCounted > 0) {
+    lines.push("");
+    lines.push(
+      `  (${r.reviewTierRepeatsOfCounted} more lower-confidence row${r.reviewTierRepeatsOfCounted === 1 ? " repeats" : "s each repeat"} a credential already counted in the signals above, ` +
+        `so ${r.reviewTierRepeatsOfCounted === 1 ? "it is" : "they are"} not counted again. One credential at one place is one signal.)`,
+    );
+  }
   if (r.reviewTierRepeats > 0) {
     lines.push("");
     lines.push(
-      `  (${r.reviewTierRepeats} more lower-confidence row${r.reviewTierRepeats === 1 ? " is a second scanner's report" : "s are a second scanner's reports"} of a credential ` +
+      `  (${r.reviewTierRepeats} more lower-confidence row${r.reviewTierRepeats === 1 ? " reports" : "s report"} a credential ` +
         "listed above. One credential is reported once, so it is not counted again.)",
     );
   }

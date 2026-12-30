@@ -21,6 +21,8 @@ interface SecretsInput {
   secretVerificationTier?: SecretVerificationTier;
   /** GitLab#3921: filled with the listed values, for the Semgrep engine. Held in memory only. */
   listedCredentials?: ListedCredentials;
+  /** GitLab#4003: filled with the values review-tier gitleaks rows count, for the Semgrep engine. Held in memory only. */
+  countedCredentials?: ListedCredentials;
   unitsExamined: number;
   context: MechanicalScanContext;
 }
@@ -54,6 +56,7 @@ function runSecretsEngine(input: SecretsInput): Finding[] {
     ...(bundle.bundleLabel !== undefined ? { bundleLabel: bundle.bundleLabel } : {}),
     placeInAuditedFolder: true,
     ...(input.listedCredentials ? { listedCredentials: input.listedCredentials } : {}),
+    ...(input.countedCredentials ? { countedCredentials: input.countedCredentials } : {}),
     // GitLab #1993: framework configuration for route trees, read through the context's admitted files once per scan.
     routeTrees: routeTreeFramework(input.context),
   }));

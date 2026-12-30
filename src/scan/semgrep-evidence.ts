@@ -55,7 +55,7 @@ function isSecretClassResult(result: SemgrepResult): boolean {
   return SECRET_RULE.test(result.check_id) || (Array.isArray(cwe) ? cwe : cwe ? [cwe] : []).some((entry) => SECRET_CWE.test(entry));
 }
 
-/** GitLab#3921: whether a result is a credential-class match on a value the secret scan lists (listedCredentialMatcher). */
+/** GitLab#3921: whether a result is a credential-class match on one of the secret scan's values in `listed` (listedCredentialMatcher). */
 export function listedCredentialResult(listed: ReadonlyMap<string, ReadonlySet<string>>, dir: string): (result: SemgrepResult) => boolean {
   const listedAt = listedCredentialMatcher(listed);
   return (result) => {
