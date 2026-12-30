@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -369,27 +369,64 @@ export function readNamesSafe(dir: string): string[] {
 
 // `path`, below `root`, as the folder listings spell it: git can spell a name in another letter case or Unicode form than the
 // listing does (macOS). Only the disk says the two are one file, so nothing is folded where it keeps them apart. A folder
-// is listed, and its entries stat-ed, once under its real path, so a link back into the tree adds no listing however a path
-// spells it. A folder whose real path leaves `root` is not listed, and the rest of the name stays as asked.
-// Each folder remembers what each name asked of it came to, so a step down a path is one lookup of that name: the full
-// folder path is worked on once per folder, however many names lie beneath it.
+// is listed, and its entries stat-ed, once, known by its device and inode, so a link back into the tree adds no listing
+// however a path spells it. A folder whose real path leaves `root` is not listed, and the rest of the name stays as asked.
+// Each folder remembers what each name asked of it came to, so a step down a path is one lookup of that name.
+// GitLab #3998 (489-S4-1): no step asks the system for a real path, which costs about the square of the depth. A child that
+// is not a link has its parent's real path joined with its name; a link leads to a folder already known by device and
+// inode, or its target is followed one name at a time through the same memory.
 export function listingSpeller(root: string, list: (folder: string) => string[] = (folder) => readdirSync(folder)): (path: string) => string {
-  type Step = { name: string; held: boolean; below?: Folder };
-  type Folder = { path: string; inside: boolean; steps: Map<string, Step>; names?: Set<string>; byObject?: Map<string, string[]> };
+  type Step = { name: string; held: boolean };
+  type Folder = { path: string; inside: boolean; steps: Map<string, Step>; below: Map<string, Folder | undefined>; names?: Set<string>; byObject?: Map<string, string[]> };
   const realRoot = realOrSelfPath(resolve(root));
   const folders = new Map<string, Folder>();
-  const folderAt = (path: string): Folder => {
-    let folder = folders.get(path);
-    if (!folder) folders.set(path, (folder = { path, inside: !leavesRoot(realRoot, path), steps: new Map() }));
-    return folder;
-  };
+  const objectOf = ({ dev, ino }: { dev: bigint; ino: bigint }): string => `${dev}:${ino}`;
   const objectAt = (path: string): string | undefined => {
     try {
-      const { dev, ino } = lstatSync(path, { bigint: true });
-      return `${dev}:${ino}`;
+      return objectOf(lstatSync(path, { bigint: true }));
     } catch {
       return undefined;
     }
+  };
+  // `path` must be a real path: it says whether the folder is inside the root.
+  const folderFor = (object: string, path: string): Folder => {
+    let folder = folders.get(object);
+    if (!folder) folders.set(object, (folder = { path, inside: !leavesRoot(realRoot, path), steps: new Map(), below: new Map() }));
+    return folder;
+  };
+  // The root and the folders above it, so that a link naming one of them in another spelling is known as it.
+  let rootFolder: Folder | undefined;
+  for (let path = realRoot; ; path = dirname(path)) {
+    const object = objectAt(path);
+    if (object !== undefined) {
+      const folder = folderFor(object, path);
+      if (path === realRoot) rootFolder = folder;
+    }
+    if (dirname(path) === path) break;
+  }
+  // What `name` in `folder` leads to, or undefined when the system cannot say. Following a link recurses only after the
+  // system has resolved it, which bounds the links it passes through at the system's own limit and refuses a loop.
+  const under = (folder: Folder, name: string): Folder | undefined => {
+    if (folder.below.has(name)) return folder.below.get(name);
+    const path = join(folder.path, name);
+    let below: Folder | undefined;
+    try {
+      const entry = lstatSync(path, { bigint: true });
+      if (!entry.isSymbolicLink()) below = folderFor(objectOf(entry), path);
+      else {
+        below = folders.get(objectOf(statSync(path, { bigint: true })));
+        if (!below) {
+          const target = readlinkSync(path);
+          const top = resolve(sep);
+          below = isAbsolute(target) ? folderFor(objectOf(lstatSync(top, { bigint: true })), top) : folder;
+          for (const part of target.split(sep)) if (below && part !== "" && part !== ".") below = under(below, part);
+        }
+      }
+    } catch {
+      below = undefined;
+    }
+    folder.below.set(name, below);
+    return below;
   };
   const fold = (name: string): string => name.normalize("NFC").toLowerCase();
   const namesIn = (folder: Folder): Set<string> => {
@@ -418,14 +455,14 @@ export function listingSpeller(root: string, list: (folder: string) => string[] 
   };
   return (path) => {
     const parts = path.split("/");
-    let folder = folderAt(realRoot);
+    let folder = rootFolder;
     for (const [i, asked] of parts.entries()) {
-      if (!folder.inside) break;
+      if (!folder?.inside) break;
       let step = folder.steps.get(asked);
       if (!step) folder.steps.set(asked, (step = stepTo(folder, asked)));
       if (!step.held) break;
       parts[i] = step.name;
-      if (i < parts.length - 1) folder = step.below ??= folderAt(realOrSelfPath(join(folder.path, step.name)));
+      if (i < parts.length - 1) folder = under(folder, step.name);
     }
     return parts.join("/");
   };

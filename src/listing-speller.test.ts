@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { listingSpeller, readNamesSafe } from "./fs-walk.js";
 
 // `folds` gives lstat the lookup of a disk that takes a name under either letter case, for a tree written all lower case.
-const disk = vi.hoisted(() => ({ stats: 0, folds: false, pathWork: 0 }));
+const disk = vi.hoisted(() => ({ stats: 0, folds: false, pathWork: 0, realPaths: 0 }));
 // The characters of folder path handed to the path functions: what a step down a path would cost again if it were redone.
 vi.mock("node:path", async (original) => {
   const path = await original<typeof Path>();
@@ -21,8 +21,15 @@ vi.mock("node:fs", async (original) => {
   const fs = await original<typeof Fs>();
   return {
     ...fs,
+    realpathSync: Object.assign((path: string) => fs.realpathSync(path), {
+      native: (path: string) => {
+        disk.realPaths++;
+        return fs.realpathSync.native(path);
+      },
+    }),
     lstatSync: ((path: string, options: { bigint: true }) => {
-      disk.stats++;
+      // Below a test's tree only: the folders above it are stat-ed once each, and their number is the machine's.
+      if (/harvey-speller-[^/]+\//.test(path)) disk.stats++;
       return fs.lstatSync(disk.folds && !fs.existsSync(path) ? path.replace(/(?<=harvey-speller-[^/]+\/).*/, (rest) => rest.toLowerCase()) : path, options);
     }) as typeof fs.lstatSync,
   };
@@ -60,8 +67,9 @@ describe("listingSpeller (GitLab #3998)", () => {
     } finally {
       disk.folds = false;
     }
-    // One stat for each missed name asked of a folder (SRC, DEEP and the 50 files), and one for each entry of the three folders.
-    expect(disk.stats).toBe(1 + 1 + 50 + 1 + 1 + 50);
+    // One stat for each missed name asked of a folder (SRC, DEEP and the 50 files), one for each entry of the three folders,
+    // and one for each of the two folders stepped into.
+    expect(disk.stats).toBe(1 + 1 + 50 + 1 + 1 + 50 + 2);
   });
 
   // Each listing the speller takes, by the folder it asked for.
@@ -102,8 +110,9 @@ describe("listingSpeller (GitLab #3998)", () => {
       for (const loop of loops) for (const name of names) expect(spell(`${loop}/${name.toUpperCase()}`)).toBe(`${loop}/${name}`);
     });
     expect(listed).toEqual([root]);
-    // One stat for each name the listing lacks, however many links ask for it, and one for each of the folder's 22 entries.
-    expect(disk.stats).toBe(names.length + names.length + 2);
+    // One stat for each name the listing lacks, however many links ask for it, one for each of the folder's 22 entries, and
+    // one for each of the two links stepped into.
+    expect(disk.stats).toBe(names.length + names.length + 2 + 2);
   });
 
   // GitLab #3998 (489-S3-1): many index entries under one deep chain of folders.
@@ -127,5 +136,50 @@ describe("listingSpeller (GitLab #3998)", () => {
     };
     const one = work(1);
     expect(work(200)).toEqual(one);
+  });
+
+  // GitLab #3998 (489-S4-1): a real-path call costs about the square of the depth, so none may be made for a step.
+  const chain = Array.from({ length: 60 }, () => "d").join("/");
+  const many = Array.from({ length: 100 }, (_, i) => i);
+  it.each([
+    ["many sibling folders", () => ({ files: many.map((i) => `${chain}/f${i}/x.ts`), links: [], asked: many.map((i) => `${chain}/f${i}/x.ts`) })],
+    ["many links to one folder", () => ({ files: [`${chain}/one/x.ts`], links: many.map((i) => [`${chain}/l${i}`, "one"]), asked: many.map((i) => `${chain}/l${i}/x.ts`) })],
+    ["many links, each to its own folder", () => ({ files: many.map((i) => `${chain}/f${i}/x.ts`), links: many.map((i) => [`l${i}`, `${chain}/f${i}`]), asked: many.map((i) => `l${i}/x.ts`) })],
+  ])("asks for one real path, the root's, under a deep folder chain: %s", (_label, shape) => {
+    const { files, links, asked } = shape();
+    const root = tree(files);
+    for (const [path, target] of links) symlinkSync(target!, join(root, path!));
+    disk.realPaths = 0;
+    const spell = listingSpeller(root);
+    folded(() => {
+      for (const path of asked) expect(spell(path.replace("x.ts", "X.TS"))).toBe(path);
+    });
+    expect(disk.realPaths).toBe(1);
+  });
+
+  it("follows relative, absolute, chained and `..` link targets to the folder they lead to, and stops at a loop", () => {
+    const outer = tree(["outside/a.ts", "target/src/deep/b.ts"]);
+    const root = join(outer, "target");
+    const links: [string, string][] = [
+      ["relative", "src/deep"],
+      ["absolute", join(root, "src/deep")],
+      ["chained", "relative"],
+      ["up", "src/deep/../deep"],
+      ["out-and-back", "../outside/../target/src/deep"],
+      ["out", "../outside"],
+      ["through-out", "out/../target/src"],
+      ["self", "self"],
+      ["ping", "pong"],
+      ["pong", "ping"],
+      ["gone", "no-such"],
+    ];
+    for (const [name, to] of links) symlinkSync(to, join(root, name));
+    const { listed, spell } = counted(root);
+    let spelled: string[] = [];
+    folded(() => {
+      spelled = ["relative", "absolute", "chained", "up", "out-and-back", "through-out/deep", "out", "self", "ping", "gone"].map((folder) => spell(`${folder}/B.ts`));
+    });
+    expect(spelled).toEqual(["relative/b.ts", "absolute/b.ts", "chained/b.ts", "up/b.ts", "out-and-back/b.ts", "through-out/deep/b.ts", "out/B.ts", "self/B.ts", "ping/B.ts", "gone/B.ts"]);
+    expect(listed).toEqual([root, join(root, "src/deep"), join(root, "src")]);
   });
 });
