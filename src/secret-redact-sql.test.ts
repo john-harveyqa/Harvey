@@ -1,7 +1,5 @@
 // GitLab #3849: the SQL spellings of a credential the shared step printed, and the SQL it hid that is no credential. The
-// quotes a finding makes of SQL pass redactedSqlText, so every hidden value goes through it. What prints as written is read
-// with the `sql` option, which redactedSqlText does not set yet (GitLab #3893): without it the shared step hides, beside the
-// value, what main hid beside it (`'api_key'[REDACTED] = '[REDACTED]'`). All values are made up.
+// quotes a finding makes of SQL pass redactedSqlText, so every row goes through it (GitLab #3893). All values are made up.
 import { describe, expect, it } from "vitest";
 import { redactedSqlText } from "./scan/evidence-label.js";
 import { redactSecrets, redactSecretsTail, safeNativeDiagnostic } from "./secret-redact.js";
@@ -11,7 +9,7 @@ const W = "Hu7tR4eW8yQ1sD6f";
 const HIDDEN = "[REDACTED]";
 
 // Each row is written with its hidden parts as <V> and <W>: the text holds the values there and must print the marker.
-const sqlRedacted = (text: string): string => redactSecrets(text, [], { sql: true });
+const sqlRedacted = redactedSqlText;
 const written = (row: string): string => row.replaceAll("<V>", V).replaceAll("<W>", W);
 const printed = (row: string): string => row.replaceAll(/<[VW]>/g, HIDDEN);
 
@@ -105,12 +103,50 @@ const PLACED = [
   "hmac(payload, coalesce(current_setting('a.b', true), '<V>'), 'digest')",
 ];
 
+// GitLab #3893: the spellings that issue lists, and those the reviews of GitHub PR 471 found.
+const MORE = [
+  "select extensions.sign(payload, '<V>')",
+  "sign(json_build_object('role', 'anon'), '<V>', 'HS256')",
+  "extensions.verify(p_jwt, '<V>', 'HS256')",
+  "insert into api_keys select '<V>'",
+  "insert into private.api_keys (id, name, key) select id, 'main site', '<V>' from sites where name = 'the main site'",
+  "insert into api_keys (id, key) select 1, '<V>' from a union all select 2, '<W>'",
+  "insert into users (name, password) select 'ann of the hill', '<V>'",
+  "v_key text := '<V>'",
+  "where key = '<V>'",
+  "where \"key\" in ('theme_color', '<V>')",
+  "('<V>'::text = k.key)",
+  "'<V>' = (select key from site_settings limit 1)",
+  "token like '<V>'",
+  "token not ilike '<V>'",
+  "(token ~~ '<V>'::text)",
+  "(token !~~* '<V>'::text)",
+  "'<V>' like p_token",
+  "digest('<V>', 'sha256') = token",
+  "encode(digest('<V>'::text, 'sha256'::text), 'hex'::text) = token",
+  "token /* as sent */ = '<V>'",
+  "token = /* as sent */ '<V>'",
+  "token -- as sent\n = -- by the client\n '<V>'",
+  "(token /* a) */)::text /* b */ = any /* c */ (array[/* d */ '<V>', /* e */ '<W>'])",
+  "body->>'api_key' /* as sent */ = '<V>'",
+  "'<V>' /* as sent */ = token",
+  "'<V>' = /* as sent */ token",
+  "('<V>' -- a)\n)::text /* b */ <> -- c\n token",
+  "'<V>' = any (array[/* old */ token])",
+  "'<V>' = any (array[code /* (one */, -- two\n token])",
+  "'<V>' = (select token from invites limit 1)",
+  "('<V>'::text = ( SELECT i.token\n   FROM invites i\n LIMIT 1))",
+  "'<V>' in (select distinct (i.token)::text from invites i)",
+  "'<V>' = any (select /* old */ token from invites)",
+  "insert into app.private.api_keys values (1, '<V>')",
+  "insert into \"app\".\"private\".\"users\" (name, password) values ('ann', '<V>')",
+  "token = any (string_to_array('<V>', ','))",
+  "(token = ANY (string_to_array('<V>'::text, ','::text)))",
+];
+
 describe("a credential in the spellings SQL gives it is hidden (GitLab #3849)", () => {
-  it.each([...LISTED, ...DEPLOYED, ...MIGRATION, ...NOTED, ...PLACED])("%s", (row) => {
-    expect(sqlRedacted(written(row))).toBe(printed(row));
-    const quoted = redactedSqlText(written(row));
-    expect(quoted).not.toContain(V);
-    expect(quoted).not.toContain(W);
+  it.each([...LISTED, ...DEPLOYED, ...MIGRATION, ...NOTED, ...PLACED, ...MORE])("%s", (row) => {
+    expect(redactedSqlText(written(row))).toBe(printed(row));
   });
 
   // An argument or a value whose place is in doubt is hidden (review 471-R1-2).
@@ -124,7 +160,6 @@ describe("a credential in the spellings SQL gives it is hidden (GitLab #3849)", 
     ["arguments given by name", "vault.create_secret(new_name => 'n', new_secret => '<V>')"],
     ["a list longer than is read", `'<V>' = any (array[${"a, ".repeat(80)}token])`],
   ])("hides the value: %s", (_name, row) => {
-    expect(sqlRedacted(written(row))).not.toContain(V);
     expect(redactedSqlText(written(row))).not.toContain(V);
   });
 
@@ -140,18 +175,15 @@ describe("a credential in the spellings SQL gives it is hidden (GitLab #3849)", 
   });
 
   // A pass that carries state from one literal, call or line to the next goes wrong only when shapes meet in one text.
-  const units = [...LISTED, ...DEPLOYED, ...MIGRATION, ...NOTED, ...PLACED];
+  const units = [...LISTED, ...DEPLOYED, ...MIGRATION, ...NOTED, ...PLACED, ...MORE];
   it.each([
-    ["in order, a line each", units, "\n"],
-    ["in reverse, a line each", [...units].reverse(), "\n"],
-    ["every second one first, a line each", [...units.filter((_, i) => i % 2 === 1), ...units.filter((_, i) => i % 2 === 0)], "\n"],
+    ["in order, a line each", units, "\n;\n"],
+    ["in reverse, a line each", [...units].reverse(), "\n;\n"],
+    ["every second one first, a line each", [...units.filter((_, i) => i % 2 === 1), ...units.filter((_, i) => i % 2 === 0)], "\n;\n"],
     // A comment ends only at a line break, so on one line the shapes stand without the one written with `--`.
     ["in order, on one line", units.filter((unit) => !unit.includes("--")), "; "],
     ["in reverse, on one line", units.filter((unit) => !unit.includes("--")).reverse(), "; "],
   ])("hides every value when all shapes share one text: %s", (_name, order, between) => {
-    const quoted = redactedSqlText(written(order.join(between)));
-    expect(quoted).not.toContain(V);
-    expect(quoted).not.toContain(W);
     const shown = sqlRedacted(written(order.join(between)));
     expect(shown).not.toContain(V);
     expect(shown).not.toContain(W);
@@ -163,8 +195,40 @@ describe("a credential in the spellings SQL gives it is hidden (GitLab #3849)", 
   });
 });
 
-describe("SQL that is compared with no literal, or is no credential, prints as written (GitLab #3849)", () => {
+describe("SQL that is compared with no literal, or is no credential, prints as written (GitLab #3849, #3893)", () => {
   it.each([
+    "(token = invite_code)",
+    "(token = api_key)",
+    "token = inviteCode",
+    "token = v1_b2_c3_code",
+    "token = \"inviteCode\"",
+    "i.\"inviteToken\" = r.\"invite code\"",
+    "token = \"invite table\".\"invite code\"",
+    "token = p_invite_token",
+    "token=inviteCode;",
+    "(token = $1::text)",
+    "token = md5(p_raw_value)",
+    "token = public.current_invite()",
+    "token = gen_random_uuid()",
+    "(token = lower(invite_code))",
+    "password_hash = crypt(p_password, password_hash)",
+    "(token = (select code_value from requests limit 1))",
+    "body->>'api_key' = expected_value",
+    "v_token := md5(p_raw_value);",
+    "update invites set token = new_invite_code where id = 1",
+    "insert into t (id) values (1) on conflict (id) do update set token = excluded.invite_code",
+    "perform check_it(p_token => invite_code_value)",
+    "-- the row's own token\nwhere token = invite_code",
+    "coalesce(p_name, '') <> '' and token = invite_code",
+    "do $$ begin if token = invite_code then null; end if; end $$",
+    "create function f() returns boolean as $b$ select token = invite_code from invites $b$ language sql",
+    "where key = 'theme_color' or key in ('maxUploadSize', 'smtp.host', 'MAINTENANCE_MODE')",
+    "primary key (id), foreign key (site_id) references sites (id)",
+    "insert into api_keys select id, name from sites where name = 'the main site'",
+    "token like 'inv_%'",
+    "sign(balance), verify(p_code, 'email')",
+    "where password = correcthorse",
+    "password = alice.smith",
     "token = auth.uid()",
     "(token = auth.uid())",
     "(token = (auth.uid())::text)",
@@ -195,10 +259,60 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     "hmac(payload, current_setting('app.signing_name'), 'sha256')",
     "hmac(array['not the key', 'nor this'], p_key, 'sha256')",
   ])("%s", (sql) => {
-    expect(sqlRedacted(sql)).toBe(sql);
+    expect(redactedSqlText(sql)).toBe(sql);
   });
 
-  // What a reviewer judges in the quote as it prints today, without the `sql` option.
+  it("prints a comparison beside an address whose hidden query took a quote with it, and hides the same word in a string", () => {
+    const call = `net.http_get('https://example.com/x?token=${V}')`;
+    expect(redactedSqlText(`select ${call} where token = invite_code`)).toMatch(/ where token = invite_code$/);
+    expect(redactedSqlText(`select ${call} where token = invite_code and f('password=invite_code')`)).not.toMatch(/password=invite/);
+  });
+
+  // GitLab #3893, row 3: a string, a comment and a dollar-quoted string hold text of any kind, so a word there is hidden
+  // however much it looks like a column. The last word of each row is the made-up value.
+  it.each([
+    ["a dblink connection string", "perform dblink('host=db1 password=<X>', 'select 1')", "p_winterfell"],
+    ["a dblink connection string, spaced", "perform dblink('host = db1 password = <X>', 'select 1')", "invite_code"],
+    ["a notice", "raise notice 'token = <X>';", "l_winterfell"],
+    ["a notice shaped like a column", "raise notice 'token = <X>';", "invites.token"],
+    ["a setting assigned in a string", "execute 'set app.api_token = <X>';", "p_winterfell"],
+    ["a dotted setting name assigned in a string", "perform apply_setting('app.api_token = <X>')", "p_winterfell"],
+    ["a line comment", "select 1; -- token = <X>", "p_winterfell"],
+    ["a line comment before the statement", "-- token = <X>\nselect token = invite_code", "invites.password"],
+    ["a block comment", "/* token = /* */ password = <X> */ select 1", "p_winterfell"],
+    ["a comment glued to a name", "where token = code/*<X>*/", "winterfell9"],
+    ["a dollar-quoted string", "perform dblink($$ password = <X> $$, 'select 1')", "p_winterfell"],
+    ["a dollar-quoted string in a function's body", "do $a$ begin execute $b$ token = <X> $b$; end $a$", "p_winterfell"],
+    ["a string in a function's body", "create function f() returns void as $$ select dblink('password = <X> ') $$ language sql", "p_winterfell"],
+    ["a body in a shell's language", "create function f() returns text as $$ PASSWORD=<X> $$ language plsh", "p_winterfell"],
+    ["a shell body alone", "#!/bin/sh\nPASSWORD=<X>", "p_winterfell"],
+    ["a dollar-quoted value", "token = $$<X>$$", "p_winterfell"],
+    ["a string in a body whose quotes are doubled", "begin perform dblink(''password = <X>''); end", "p_winterfell"],
+    ["the same behind a blank", "begin perform dblink('' password = <X> ''); end", "p_winterfell"],
+    ["a string with a backslash before its quote", "f('a\\' , ' token = <X> ')", "p_winterfell"],
+    ["text whose comment opened before it", "token = <X> */ select 1", "p_winterfell"],
+    ["text whose quote never closes", "token = <X> and name = 'open", "p_winterfell"],
+    ["a setting, which takes a bare word", "set local app.api_token = <X>", "winterfell"],
+    ["a role's setting", "alter role app_worker set app.api_token = <X>", "winterfell"],
+    ["a number", "token = <X>", "12345678"],
+    ["a number in a call", "token = abs(<X>)", "12345678"],
+    ["a cookie header", "Cookie: session=<X>; theme=dark", "winterfell"],
+    ["a word no SQL name holds", "token = <X>", "win!ter#fell"],
+  ])("hides a word in %s", (_name, row, value) => {
+    const shown = redactedSqlText(row.replace("<X>", value));
+    expect(shown).not.toContain(value);
+    expect(shown).toContain(HIDDEN);
+  });
+
+  it("hides, beside a bare key, what is not made of words", () => {
+    for (const value of [V, "3f2a77c1-aaaa", "abcdefghijklmnopqrst", "ab1cd2ef3"]) expect(redactedSqlText(`key = '${value}'`)).toBe(`key = '${HIDDEN}'`);
+    // The other name in the call is a credential's, so words are no exception.
+    expect(redactedSqlText("coalesce(key, token) = 'correct_horse'")).toBe(`coalesce(key, token) = '${HIDDEN}'`);
+    // Read only in SQL: other code compares a map's `key` with every kind of string.
+    expect(redactSecrets(`if (key == '${V}') sign(a, '${V}')`)).toContain(V);
+  });
+
+  // What a reviewer judges in the quote.
   it.each([
     "set role = 'admin'",
     "((auth.jwt() ->> 'role'::text) = 'service_role'::text)",
@@ -230,20 +344,23 @@ describe("SQL that is compared with no literal, or is no credential, prints as w
     ["[mysqld]\npassword = old.smithy1", `[mysqld]\npassword = ${HIDDEN}`],
     ["(password = winterfell9)", `(password = ${HIDDEN}`],
     ["token = auth.uid()", `token = ${HIDDEN}`],
+    ["password = correct_horse", `password = ${HIDDEN}`],
+    ["db.password=correct_horse", `db.password=${HIDDEN}`],
+    ["login from alice: password = alice.smith", `login from alice: password = ${HIDDEN}`],
+    ["PASSWORD=my.own.token.value", `PASSWORD=${HIDDEN}`],
+    ["where password = correcthorse", `where password = ${HIDDEN}`],
+    ["token = inviteCode", `token = ${HIDDEN}`],
+    ["token = \"inviteCode\"", `token = "${HIDDEN}"`],
   ])("still hides %s where the text is not said to be SQL", (text, expected) => {
     // A SQL reading just before must not carry over.
     sqlRedacted("token = p_invite_token");
     expect(redactSecrets(text)).toBe(expected);
-    expect(safeNativeDiagnostic(text)).not.toMatch(/smith|mydog|winterfell/);
-    expect(redactSecretsTail(text, 5)).not.toMatch(/smith|mydog|winterfell/);
+    expect(safeNativeDiagnostic(text)).not.toMatch(/smith|mydog|winterfell|horse|own|invite/);
+    expect(redactSecretsTail(text, 5)).not.toMatch(/smith|mydog|winterfell|horse|own|invite/);
   });
 
-  // Even in SQL, what is not provably a reference stays hidden.
+  // Even in SQL, a name that looks generated stays hidden.
   it.each([
-    ["password = alice.smith", `password = ${HIDDEN}`],
-    ["login from alice: password = alice.smith", `login from alice: password = ${HIDDEN}`],
-    ["PASSWORD=my.own.token.value", `PASSWORD=${HIDDEN}`],
-    ["where password = correcthorse", `where password = ${HIDDEN}`],
     [`token = p_token${V}`, `token = ${HIDDEN}`],
     [`token = auth.uid()${V}`, `token = ${HIDDEN}`],
     [`token = current_setting(${V}`, `token = ${HIDDEN}`],

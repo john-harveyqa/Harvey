@@ -41,5 +41,14 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["rows between comments, on one line and then a line each", (n) => fillTo("insert into keys values (1) --", n / 2) + "\n" + fillTo("--\n", n / 2)],
   ["column lists behind comments that never close", (n) => fillTo("insert into keys (--", n / 2) + "\n" + fillTo("a ", n / 2)],
   ["rows whose literals run over line breaks", (n) => "insert into keys values " + fillTo("('a\nb', array['c', 'd']), ", n)],
+  // GitLab #3893: many quotes or names that lead over comments, or one list, to one operator; select lists; comparisons read
+  // against the parts of a statement.
+  ["quotes that lead over comments to one operator", (n) => "x'" + fillTo("--'\n", n / 2) + "= " + fillTo("(", n / 2)],
+  ["quotes that lead over comments to one list", (n) => "x'" + fillTo("--'\n", n / 2) + "= any(array[" + fillTo("a /**/, ", n / 2)],
+  ["names that lead over comments to one operator", (n) => "token" + fillTo("--token\n", n / 2) + "= " + fillTo("(", n / 2)],
+  ["a long list compared with a credential on its right", (n) => "(" + fillTo("'a',", n) + "'a') = token"],
+  ["select lists of a keys table", (n) => "insert into keys select " + fillTo("'a' union select ", n)],
+  ["comparisons with a name, in one statement and in many bodies", (n) => fillTo("token = invite_code ", n / 2) + fillTo("do $$ token = invite_code $$; ", n / 2)],
+  ["dollar quotes that never close in SQL", (n) => fillTo("create function f as $a$ $b$ ", n)],
   ["dotted passwd keys and open quotes", (n) => fillTo("a.passwd: \"b.passwd=${ c\\\n", n)],
 ];

@@ -5,7 +5,6 @@
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { policyReviewFindings } from "./rls-policy-review.js";
-import { redactSecrets } from "./secret-redact.js";
 
 const V = "Zq9wX7vB3nM5kL2p";
 const W = "Hu7tR4eW8yQ1sD6f";
@@ -16,7 +15,7 @@ beforeAll(async () => {
     create schema auth;
     create function auth.uid() returns uuid language sql as 'select null::uuid';
     create function auth.jwt() returns jsonb language sql as 'select null::jsonb';
-    create table public.invites (token text, short_token varchar(80), body json, invite_token text, created_by uuid);
+    create table public.invites (token text, short_token varchar(80), body json, key text, invite_code text, "inviteCode" text, invite_token text, created_by uuid);
     create table public.requests (token text);
   `);
 });
@@ -64,13 +63,19 @@ describe("a deployed policy's credential is hidden in the spelling Postgres retu
     `coalesce(current_setting('app.webhook_secret', true), 'none') = '${V}'`,
     `'${V}' = coalesce(token, 'none')`,
     `nullif(token, 'unset') <> '${V}'`,
+    `token like '${V}'`,
+    `encode(convert_to('${V}', 'UTF8'), 'hex') = token`,
+    `'${V}' = (select r.token from public.requests r limit 1)`,
+    `'${V}' in (select r.token from public.requests r)`,
+    `token = any (string_to_array('${V}', ','))`,
+    `key = '${V}'`,
   ])("%s", async (using) => {
     const { qual, evidence } = await reviewed(using);
     expect(qual).toContain(V);
-    expect(evidence).toContain("[REDACTED]");
+    // The rest of the clause prints as Postgres returned it, the cast after a header's name included (GitLab #3893).
+    expect(evidence).toContain(qual.replaceAll(V, "[REDACTED]").replaceAll(W, "[REDACTED]"));
     expect(evidence).not.toContain(V);
     expect(evidence).not.toContain(W);
-    expect(redactSecrets(qual, [], { sql: true })).toBe(qual.replaceAll(V, "[REDACTED]").replaceAll(W, "[REDACTED]"));
   });
 
   it.each([
@@ -79,9 +84,13 @@ describe("a deployed policy's credential is hidden in the spelling Postgres retu
     "invite_token = current_setting('app.invite_token')",
     "token = (auth.jwt()->>'token')",
     "auth.jwt()->>'role' = 'service_role'",
-  ])("prints a comparison with no credential as Postgres returned it, read as SQL: %s", async (using) => {
-    // The review's own quote prints it once redactedSqlText says its text is SQL (GitLab #3893).
-    const { qual } = await reviewed(using);
-    expect(redactSecrets(qual, [], { sql: true })).toBe(qual);
+    "token = invite_code",
+    "token = \"inviteCode\"",
+    "token = md5(invite_code)",
+    "current_setting('request.headers', true)::json->>'x-api-key' = invite_code",
+    "key = 'theme_color'",
+  ])("prints a comparison with no credential as Postgres returned it: %s", async (using) => {
+    const { qual, evidence } = await reviewed(using);
+    expect(evidence).toContain(qual);
   });
 });

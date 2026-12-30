@@ -27,7 +27,7 @@ import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js
 // read 30 to 900 ms), which no ceiling 50 times above the readings can separate, so that class is charged in the counted rows
 // instead (string copies by length, src/secret-redact-work-growth.test.ts).
 const SIZE = 100_000;
-const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 1_000, 1_000, 1_000, 1_000, 1_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000];
+const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 1_000, 1_000, 1_000, 1_000, 1_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000];
 
 describe("a 100 kB text of each growth shape is read within a coarse CPU-time ceiling (GitLab #2394)", () => {
   it("has a ceiling for each shape", () => {
@@ -38,9 +38,11 @@ describe("a 100 kB text of each growth shape is read within a coarse CPU-time ce
     const readings = {
       redactSecrets: cpuMsPerPass(() => void redactSecrets(text)),
       redactedLines: cpuMsPerPass(() => void redactedLines(text)),
+      asSql: cpuMsPerPass(() => void redactSecrets(text, [], { sql: true })),
     };
-    console.info(`cpu-ceiling ${_name}: redactSecrets ${readings.redactSecrets.toFixed(2)} ms, redactedLines ${readings.redactedLines.toFixed(2)} ms, ceiling ${ceiling} ms`);
+    console.info(`cpu-ceiling ${_name}: redactSecrets ${readings.redactSecrets.toFixed(2)} ms, redactedLines ${readings.redactedLines.toFixed(2)} ms, as SQL ${readings.asSql.toFixed(2)} ms, ceiling ${ceiling} ms`);
     expect(readings.redactSecrets, `redactSecrets read ${readings.redactSecrets.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(ceiling);
+    expect(readings.asSql, `redactSecrets as SQL read ${readings.asSql.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(ceiling);
     expect(readings.redactedLines, `redactedLines read ${readings.redactedLines.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(ceiling);
   });
 });

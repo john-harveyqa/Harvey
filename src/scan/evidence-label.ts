@@ -120,7 +120,8 @@ export function redactedPath(path: string): string {
 // GitLab #3845: the shared step for SQL a finding quotes whole, which has no syntax tree here. Only the shared
 // credential patterns are hidden, so the statements and role names a reviewer has to judge print as written.
 export function redactedSqlText(sql: string): string {
-  return redactSecrets(sql);
+  // GitLab #3893: a comparison with a column, a parameter or a call holds no value, so it prints.
+  return redactSecrets(sql, [], { sql: true });
 }
 
 // The printable names of a property/element-access chain rooted at an identifier, outermost last,
