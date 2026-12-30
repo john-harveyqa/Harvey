@@ -2,6 +2,7 @@
 // server that answers as GitHub's REST API and GitLab's, so the flag parse, both reads, the host rule, the event
 // binding, the public-log form and the exit codes are watched, not only the library (src/acceptance-github-pr.test.ts).
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +10,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { gitBlobId } from "../acceptance-github-pr.js";
 import { cleanCiEnv } from "./ci-context-test-support.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -41,7 +41,11 @@ const HEAD_FILES: Record<string, string> = {
   // This checkout's copy of this file differs: the head's is what `met` evidence is checked against (GitLab #3963).
   "src/cli/validate-acceptance-github-pr.test.ts": 'it("the head copy of an unchanged file", () => {});',
 };
-const headBlob = (path: string): string => gitBlobId(Buffer.from(HEAD_FILES[path] ?? path));
+/** git's blob id of what the stub head serves at `path`. */
+const headBlob = (path: string): string => {
+  const s = HEAD_FILES[path] ?? path;
+  return createHash("sha1").update(`blob ${Buffer.byteLength(s)}\0${s}`).digest("hex");
+};
 const calls: string[] = [];
 /** The GitLab URLs `once` has already failed. */
 const failed = new Set<string>();

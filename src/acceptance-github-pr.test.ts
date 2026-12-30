@@ -1,5 +1,6 @@
 // GitLab #2724: the acceptance gate for a GitHub pull request whose issues are on GitLab, driven through the
 // production checkAcceptance and the unchanged GitLab tracker, with both hosts served over a stubbed HTTP GET.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkAcceptance, formatAcceptance } from "./acceptance-conservation.js";
@@ -293,7 +294,8 @@ describe("the pull_request event binds the verdict to its source head (GitLab #2
 
 describe("met evidence is checked against the pull request's head, read from GitHub as data (GitLab #2724)", () => {
   const b64 = (s: string): string => JSON.stringify({ encoding: "base64", content: Buffer.from(s).toString("base64") });
-  const blobOf = (s: string): string => gitBlobId(Buffer.from(s));
+  /** git's blob id, computed here so that building a fixture calls no production code. */
+  const blobOf = (s: string): string => createHash("sha1").update(`blob ${Buffer.byteLength(s)}\0${s}`).digest("hex");
   const titled = (title: string): string => `it("${title}", () => {});`;
   interface HeadOpts { tree?: string[]; truncated?: boolean; contents?: Record<string, string>; noContent?: string; noBlobId?: string }
   /** The head tree and the blob of each file in it, as GitHub serves them. */
@@ -361,6 +363,10 @@ describe("met evidence is checked against the pull request's head, read from Git
     // GitLab #3963: the head's copy of a file the pull request does not change, not the checkout's.
     expect(await score('"a title the checkout alone holds" passes')).toBe(false);
     expect(await score('"a title the head still carries" passes')).toBe(true);
+  });
+
+  it("gives a file the id git gives it", () => {
+    expect(gitBlobId(Buffer.from("hello\n"))).toBe("ce013625030ba8dba906f756967f9e9ca394464a");
   });
 
   it("requests only the test files whose head bytes the checkout does not hold", async () => {
