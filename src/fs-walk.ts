@@ -371,11 +371,18 @@ export function readNamesSafe(dir: string): string[] {
 // listing does (macOS). Only the disk says the two are one file, so nothing is folded where it keeps them apart. A folder
 // is listed, and its entries stat-ed, once under its real path, so a link back into the tree adds no listing however a path
 // spells it. A folder whose real path leaves `root` is not listed, and the rest of the name stays as asked.
+// Each folder remembers what each name asked of it came to, so a step down a path is one lookup of that name: the full
+// folder path is worked on once per folder, however many names lie beneath it.
 export function listingSpeller(root: string, list: (folder: string) => string[] = (folder) => readdirSync(folder)): (path: string) => string {
-  type Folder = { names: Set<string>; byObject?: Map<string, string[]> };
+  type Step = { name: string; held: boolean; below?: Folder };
+  type Folder = { path: string; inside: boolean; steps: Map<string, Step>; names?: Set<string>; byObject?: Map<string, string[]> };
   const realRoot = realOrSelfPath(resolve(root));
   const folders = new Map<string, Folder>();
-  const realPaths = new Map<string, string>();
+  const folderAt = (path: string): Folder => {
+    let folder = folders.get(path);
+    if (!folder) folders.set(path, (folder = { path, inside: !leavesRoot(realRoot, path), steps: new Map() }));
+    return folder;
+  };
   const objectAt = (path: string): string | undefined => {
     try {
       const { dev, ino } = lstatSync(path, { bigint: true });
@@ -385,43 +392,40 @@ export function listingSpeller(root: string, list: (folder: string) => string[] 
     }
   };
   const fold = (name: string): string => name.normalize("NFC").toLowerCase();
-  const listing = (dir: string): Folder => {
-    let folder = folders.get(dir);
-    if (folder) return folder;
+  const namesIn = (folder: Folder): Set<string> => {
+    if (folder.names) return folder.names;
     let names: string[] = [];
     try {
-      names = list(dir);
+      names = list(folder.path);
     } catch {
       // Left unlisted, so each name here stays as asked.
     }
-    folders.set(dir, (folder = { names: new Set(names) }));
-    return folder;
+    return (folder.names = new Set(names));
   };
-  const realChild = (dir: string, name: string): string => {
-    const child = join(dir, name);
-    let real = realPaths.get(child);
-    if (real === undefined) realPaths.set(child, (real = realOrSelfPath(child)));
-    return real;
+  const stepTo = (folder: Folder, asked: string): Step => {
+    const names = namesIn(folder);
+    if (names.has(asked)) return { name: asked, held: true };
+    const wanted = objectAt(join(folder.path, asked));
+    if (wanted === undefined) return { name: asked, held: false };
+    if (!folder.byObject) {
+      folder.byObject = new Map();
+      for (const name of names) {
+        const object = objectAt(join(folder.path, name));
+        if (object !== undefined) folder.byObject.set(object, [...(folder.byObject.get(object) ?? []), name]);
+      }
+    }
+    return { name: folder.byObject.get(wanted)?.find((name) => fold(name) === fold(asked)) ?? asked, held: true };
   };
   return (path) => {
     const parts = path.split("/");
-    let dir = realRoot;
+    let folder = folderAt(realRoot);
     for (const [i, asked] of parts.entries()) {
-      if (leavesRoot(realRoot, dir)) break;
-      const folder = listing(dir);
-      if (!folder.names.has(asked)) {
-        const wanted = objectAt(join(dir, asked));
-        if (wanted === undefined) break;
-        if (!folder.byObject) {
-          folder.byObject = new Map();
-          for (const name of folder.names) {
-            const object = objectAt(join(dir, name));
-            if (object !== undefined) folder.byObject.set(object, [...(folder.byObject.get(object) ?? []), name]);
-          }
-        }
-        parts[i] = folder.byObject.get(wanted)?.find((name) => fold(name) === fold(asked)) ?? asked;
-      }
-      if (i < parts.length - 1) dir = realChild(dir, parts[i]!);
+      if (!folder.inside) break;
+      let step = folder.steps.get(asked);
+      if (!step) folder.steps.set(asked, (step = stepTo(folder, asked)));
+      if (!step.held) break;
+      parts[i] = step.name;
+      if (i < parts.length - 1) folder = step.below ??= folderAt(realOrSelfPath(join(folder.path, step.name)));
     }
     return parts.join("/");
   };

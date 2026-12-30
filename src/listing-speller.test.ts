@@ -2,11 +2,21 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, 
 import type * as Fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type * as Path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listingSpeller, readNamesSafe } from "./fs-walk.js";
 
 // `folds` gives lstat the lookup of a disk that takes a name under either letter case, for a tree written all lower case.
-const disk = vi.hoisted(() => ({ stats: 0, folds: false }));
+const disk = vi.hoisted(() => ({ stats: 0, folds: false, pathWork: 0 }));
+// The characters of folder path handed to the path functions: what a step down a path would cost again if it were redone.
+vi.mock("node:path", async (original) => {
+  const path = await original<typeof Path>();
+  const charged = <A extends string[]>(call: (...args: A) => string) => (...args: A): string => {
+    disk.pathWork += args.reduce((sum, arg) => sum + arg.length, 0);
+    return call(...args);
+  };
+  return { ...path, join: charged(path.join), relative: charged(path.relative), resolve: charged(path.resolve) };
+});
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof Fs>();
   return {
@@ -50,8 +60,8 @@ describe("listingSpeller (GitLab #3998)", () => {
     } finally {
       disk.folds = false;
     }
-    // One stat for each missed segment of each asked name (3 x 50), and one for each entry of the three folders, listed once.
-    expect(disk.stats).toBe(3 * 50 + 1 + 1 + 50);
+    // One stat for each missed name asked of a folder (SRC, DEEP and the 50 files), and one for each entry of the three folders.
+    expect(disk.stats).toBe(1 + 1 + 50 + 1 + 1 + 50);
   });
 
   // Each listing the speller takes, by the folder it asked for.
@@ -92,7 +102,30 @@ describe("listingSpeller (GitLab #3998)", () => {
       for (const loop of loops) for (const name of names) expect(spell(`${loop}/${name.toUpperCase()}`)).toBe(`${loop}/${name}`);
     });
     expect(listed).toEqual([root]);
-    // One stat for each name the listing lacks, and one for each of the folder's 22 entries.
-    expect(disk.stats).toBe(loops.length * names.length + names.length + 2);
+    // One stat for each name the listing lacks, however many links ask for it, and one for each of the folder's 22 entries.
+    expect(disk.stats).toBe(names.length + names.length + 2);
+  });
+
+  // GitLab #3998 (489-S3-1): many index entries under one deep chain of folders.
+  it.each([
+    ["names as the folders spell them", (name: string) => name],
+    ["folder names in another case", (name: string) => name.toUpperCase()],
+  ])("works on a deep folder chain once, however many names lie beneath it: %s", (_label, asked) => {
+    const chain = Array.from({ length: 60 }, () => "d").join("/");
+    const names = Array.from({ length: 200 }, (_, i) => `f${i}.ts`);
+    const root = tree(names.map((name) => `${chain}/${name}`));
+    const work = (count: number): { path: number; stats: number } => {
+      const { listed, spell } = counted(root);
+      let spent = { path: 0, stats: 0 };
+      folded(() => {
+        disk.pathWork = 0;
+        for (const name of names.slice(0, count)) expect(spell(`${asked(chain)}/${name}`)).toBe(`${chain}/${name}`);
+        spent = { path: disk.pathWork, stats: disk.stats };
+      });
+      expect(listed).toHaveLength(61);
+      return spent;
+    };
+    const one = work(1);
+    expect(work(200)).toEqual(one);
   });
 });
