@@ -1,7 +1,7 @@
 // GitLab #3908: the inventory's work grows with the folders, files and links a tree holds, and not with the number of
 // names links give them. Counted, never timed: the entries written, and the real-path calls.
 
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -178,6 +178,65 @@ describe("growth with links (GitLab #3908)", () => {
     // Thousands of names were tried, and no more than the search may try.
     expect(calls.tried).toBeGreaterThan(1_000);
     expect(calls.tried).toBeLessThan(10_000);
+  });
+
+  // 504-S3-1: the entries tried were not taken off the limit, so a search it stopped was taken for one that tried every
+  // name, and what was left was neither left out nor named. Both rows are built to the macOS limit on a path.
+  it.runIf(process.platform === "darwin")("counts each entry it tries, and leaves out a link beside many files", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const levels = 5;
+    const wide = Math.floor((1023 - Buffer.byteLength(join(base, "root")) - 41) / levels) - 4;
+    const mesh = Array.from({ length: levels }, (_, index) => ["a", "b"].map((name) => [`c${index}/${name.repeat(wide)}`, index === levels - 1 ? "../<deep>" : `../c${index + 1}`] as const)).flat();
+    const outward = `out${"k".repeat(60)}`;
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "../outside/lib.ts": "", "<deep>/z.ts": "" },
+      links: [...mesh, ["y/l", "../<deep>"], [`y/l/${outward}`, "<up>../outside"]],
+    });
+    const files = Array.from({ length: 400 }, (_, index) => `${"n".repeat(60)}${index}`);
+    for (const name of files) writeFileSync(join(root, "y/l", name), "");
+    Object.assign(calls, { tried: 0, trying: `/${outward}` });
+    let inventory: ProductSourceInventory;
+    try {
+      inventory = productSourceInventory(root);
+    } finally {
+      calls.trying = "";
+      for (const name of [outward, ...files]) rmSync(join(root, "y/l", name));
+    }
+
+    expect(inventory.exclusionsFor(`y/l/${outward}/lib.ts`)).not.toEqual([]);
+    expect(leftOut(inventory, `y/l/${outward}/lib.ts`)).toContain("resolves outside");
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(outward)).map((gap) => gap.kind)).toEqual(["source-alias"]);
+    // 401 entries are tried by each name, so 25 names use up the 10,000.
+    expect(calls.tried).toBeLessThan(30);
+  });
+
+  it.runIf(process.platform === "darwin")("leaves out a folder it found and did not get to open", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    // By a root 42 bytes longer the deep folder is listed and neither the files in it nor `inner` open. By the link they do,
+    // and its name comes first, so the files use up the 10,000 before `inner` is listed by it.
+    const inner = "s".repeat(40);
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "../outside/lib.ts": "", "<deep>/z.ts": "" }, longerRoot: 42,
+      links: [["0/l", "../<deep>"]],
+    });
+    const files = Array.from({ length: 10_050 }, (_, index) => `${"f".repeat(20)}${String(index).padStart(6, "0")}`);
+    mkdirSync(join(root, "0/l", inner));
+    symlinkSync(join(base, "outside"), join(root, "0/l", inner, "out"));
+    for (const name of files) writeFileSync(join(root, "0/l", name), "");
+    let inventory: ProductSourceInventory;
+    let ignored: readonly string[];
+    try {
+      inventory = productSourceInventory(root);
+      ignored = inventory.jscpdIgnoreGlobs;
+    } finally {
+      for (const name of [inner, ...files]) rmSync(join(root, "0/l", name), { recursive: true });
+    }
+
+    expect(inventory.exclusionsFor(`0/l/${inner}/out/lib.ts`)).not.toEqual([]);
+    expect(ignored).toContain(`0/l/${inner}/**`);
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.includes(inner)).map((gap) => gap.kind)).toContain("source-alias");
   });
 
   it("does not double its work with each level of a doubling chain", () => {

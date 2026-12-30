@@ -1474,7 +1474,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     };
     const names = new FolderNames(tree, [...folders.values()], refused);
     const wanted = new Set([...untold.keys(), ...closed]);
-    if (openedByLink.length > 0) namesLeft -= names.each(wanted, (folder, at, entry) => {
+    let stopped = false;
+    const allowed = namesLeft;
+    // Kept apart from `namesLeft`, which each entry tried takes from while this counts the folders (504-S3-1).
+    const entered = openedByLink.length === 0 ? 0 : names.each(wanted, (folder, at, entry) => {
       if (entry) return;
       if (closed.has(folder) && opens(at)) {
         reopen(folder, at, baseOf(at));
@@ -1493,9 +1496,12 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         open!.delete(name);
       }
       if (open?.size === 0) untold.delete(folder);
-      return untold.size + closed.size > 0 && namesLeft > 0;
-    }, namesLeft);
-    if (namesLeft > 0) return any;
+      if (untold.size + closed.size === 0) return false;
+      stopped = namesLeft <= 0;
+      return !stopped;
+    }, allowed);
+    namesLeft -= entered;
+    if (!stopped && entered <= allowed) return any;
     // The search stopped before it tried every name. The links it found are opened, each folder once (504-S2-2), and what
     // is left is taken for a link out of the tree.
     openLinks();
@@ -1507,6 +1513,12 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       if (kind !== "file") appendTo(unheld, folder, name);
     }
     untold.clear();
+    // Another name may open a folder that is still closed, so it is left out where it lies too, not only at each link to it.
+    for (const folder of folders.values()) for (const { name, link, folder: held } of folder.entries.values()) {
+      if (link || !held || !closed.has(held)) continue;
+      leaveOut(folder, name, "folder", childName(folder.home, name), "folder");
+      appendTo(unheld, folder, name);
+    }
     return false;
   };
   while (untold.size + closed.size > 0 && settle()) openLinks();
