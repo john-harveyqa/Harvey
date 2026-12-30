@@ -162,6 +162,15 @@ describe("the comparison", () => {
     expect(compareInventories(real, head, root()).disclosures).toEqual([expect.stringContaining("[plain] gap gone: source-alias away:")]);
   });
 
+  it("refuses a name outside the tree that is no longer left out", () => {
+    const head = edited("productSourceInventory", answersAt("away/lib.ts", () => []));
+
+    const found = compareInventories(real, head, root());
+
+    expect(plain(found.readsOutside)).toEqual([expect.stringContaining("[plain] away/lib.ts: no longer left out: Source alias away resolves outside")]);
+    expect(found.readsMore).toEqual([]);
+  });
+
   it("compares the inventory scoped to each package", () => {
     const head = edited("productSourceInventoryForScope", answersAt("index.ts", () => [{ path: "index.ts", match: "exact", reason: "scoped" }]));
 
@@ -180,6 +189,78 @@ describe("the comparison", () => {
   });
 });
 
+// 504 round 1: one row for a link where main wrote one for each name. Expected differences hid two defects among 574, so
+// each such row is held to what the inventory answers, and what the rule does not cover is still refused.
+describe("a link's rows that became one", () => {
+  const plain = (lines: readonly string[]) => lines.filter((line) => line.startsWith("[plain]"));
+  type Row = Inventory["unresolvedConfigurations"][number];
+  const bare = (path: string, link: string): Row => ({ kind: "source-alias", path, reason: real.productSourceInventory(tree(linked)).unfollowedLinks.at(link)!.reason.replace(link, path) });
+  /** The base as main was: `rows` in place of this version's rows for links. */
+  const wrote = (rows: readonly Row[]): InventoryModule => edited("productSourceInventory", (inventory) => {
+    inventory.unresolvedConfigurations = [...inventory.unresolvedConfigurations.filter((gap) => gap.kind !== "source-alias"), ...rows];
+  });
+  const main = () => wrote([bare("away", "away"), bare("web/self", "web/self"), bare("near/self", "near/self")]);
+
+  it("are accepted where every name still answers and the row says so of each", () => {
+    const found = compareInventories(main(), real, tree(linked));
+
+    expect(plain(found.disclosures)).toEqual([]);
+    expect(plain(found.linkRows).map((line) => line.split(":")[0] + line.split(":")[1]!)).toEqual(["[plain] link row gone source-alias web/self", "[plain] link row gone source-alias near/self", "[plain] link row new source-alias web/self"]);
+  });
+
+  it("are refused from a version that does not answer for a link by its name", () => {
+    const without = edited("productSourceInventory", (inventory) => { (inventory as { unfollowedLinks?: unknown }).unfollowedLinks = undefined; });
+
+    expect(plain(compareInventories(main(), without, tree(linked)).disclosures)).toHaveLength(3);
+  });
+
+  it("are refused where one name no longer answers", () => {
+    const head = edited("productSourceInventory", (inventory) => {
+      const { at, below } = inventory.unfollowedLinks;
+      inventory.unfollowedLinks = { below, at: (path) => path === "near/self" ? undefined : at(path) };
+    });
+
+    expect(plain(compareInventories(main(), head, tree(linked)).disclosures)).toEqual([expect.stringMatching(/gap gone: source-alias near\/self: .*\(asked by this name, the link is not one/)]);
+  });
+
+  it.each([
+    ["does not say the link has other names", "gap gone: source-alias near/self", (reason: string) => reason.replace(`. ${real.LEFT_OUT_NAMES}`, ""), "no link on this name has a row that says it has other names"],
+    ["says something the rule does not know", "gap new: source-alias web/self", (reason: string) => `${reason}. More`, "its reason is not the one the link has"],
+  ])("are refused where the one row %s", (_name, row, reword, why) => {
+    const head = edited("productSourceInventory", (inventory) => {
+      inventory.unresolvedConfigurations = inventory.unresolvedConfigurations.map((gap) => gap.path === "web/self" ? { ...gap, reason: reword(gap.reason) } : gap);
+    });
+
+    expect(plain(compareInventories(main(), head, tree(linked)).disclosures)).toEqual([expect.stringMatching(new RegExp(`${row}: .*\\(${why}\\)$`))]);
+  });
+
+  // Two folders that link to each other: a/toB/toA is cut, and the same link is read as b/toA.
+  const loop: TreeShape = { files: { "a/x.ts": "", "b/y.ts": "" }, links: [["a/toB", "../b"], ["b/toA", "../a"]] };
+  const asMain = () => edited("productSourceInventory", (inventory) => {
+    inventory.unresolvedConfigurations = inventory.unresolvedConfigurations.map((gap) => ({ ...gap, reason: gap.reason.replace(`. ${real.CYCLE_NAMES}`, "") }));
+  });
+
+  it("are accepted on a loop, and refused there when they say every other name is left out", () => {
+    const claims = edited("productSourceInventory", (inventory) => {
+      inventory.unresolvedConfigurations = inventory.unresolvedConfigurations.map((gap) => ({ ...gap, reason: gap.reason.replace(real.CYCLE_NAMES, real.LEFT_OUT_NAMES) }));
+    });
+
+    expect(plain(compareInventories(asMain(), real, tree(loop)).disclosures)).toEqual([]);
+    expect(plain(compareInventories(asMain(), claims, tree(loop)).disclosures)).toEqual([
+      expect.stringContaining("(it says every other name is left out, and b/toA is not)"),
+      expect.stringContaining("(it says every other name is left out, and a/toB is not)"),
+    ]);
+  });
+
+  it("are refused on a loop where a name that comes back is read", () => {
+    const three: TreeShape = { files: { "a/x.ts": "", "b/y.ts": "", "c/z.ts": "" }, links: [["a/toB", "../b"], ["b/toA", "../a"], ["c/toA", "../a"]] };
+    const head = edited("productSourceInventory", answersAt("c/toA/toB/toA", () => []));
+
+    expect(plain(compareInventories(asMain(), real, tree(three)).disclosures)).toEqual([]);
+    expect(plain(compareInventories(asMain(), head, tree(three)).disclosures)).toEqual([expect.stringContaining("(it says a name that comes back is left out, and c/toA/toB/toA is not)")]);
+  });
+});
+
 describe("src/cli/inventory-superset.ts", () => {
   // A base checkout that is this inventory, or one that leaves nothing out, so this one reads less than it.
   function base(body: string): string {
@@ -191,7 +272,7 @@ describe("src/cli/inventory-superset.ts", () => {
     return checkout;
   }
 
-  const run = (checkout: string) => spawnSync(process.execPath, ["--import", "tsx", join(REPO, "src", "cli", "inventory-superset.ts"), "--base", checkout, "--root", tree(linked)], {
+  const run = (checkout: string, ...rest: string[]) => spawnSync(process.execPath, ["--import", "tsx", join(REPO, "src", "cli", "inventory-superset.ts"), "--base", checkout, "--root", tree(linked), ...rest], {
     cwd: REPO, encoding: "utf8", timeout: 25_000,
   });
 
@@ -213,6 +294,13 @@ describe("src/cli/inventory-superset.ts", () => {
 
     expect(result.status, result.stderr).toBe(1);
     expect(result.stdout).toContain("[plain] near/dist/out.js: now left out");
+  });
+
+  it("judges the checkout --head names", () => {
+    const result = run(base(""), "--head", base("export function productSourceInventory(root) {\n  const inventory = real.productSourceInventory(root);\n  inventory.unresolvedConfigurations = [];\n  return inventory;\n}\n"));
+
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain("[plain] gap gone: source-alias away");
   });
 
   it("exits 2 rather than compare this checkout with itself", () => {
