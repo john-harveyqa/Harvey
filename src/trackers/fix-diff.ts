@@ -92,7 +92,7 @@ export async function verifySuggestedFix(diff: string, opts: VerifyOptions): Pro
 
 // GitLab #3846: what a finding's note says, in the report and the ticket, when its verified diff is not attached.
 export const FIX_WITHHELD_NOTE =
-  "Suggested fix withheld: a fix was written and verified, but its patch carries text that looks like a credential, on a line it changes or on a line beside one. The patch is not printed, because a patch with that text hidden would no longer apply. The written fix above still applies.";
+  "Suggested fix withheld: a fix was written and verified, but its patch carries text that looks like a credential, on a line it changes or on a line beside one. The patch is not printed, because a patch with that text hidden would no longer apply. The written fix for this finding still applies.";
 
 // Pure markdown for the ticket body: the verified diff in a ```diff fence, under the prose fix. Only
 // ever called with a verified fix (findings-to-tickets gates on suggestedFix.verified).
