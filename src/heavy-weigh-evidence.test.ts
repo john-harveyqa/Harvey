@@ -120,6 +120,21 @@ describe("heavy re-weigh evidence", () => {
     expect(causeDetail(message)).not.toContain(secret);
   });
 
+  // 495-S2-1: a colour code ends in a letter, which hid what followed it from the rules and the path pattern.
+  const gitlabToken = ["glpat", "-", "zqMadeUp0123456789ab"].join("");
+  const esc = String.fromCharCode(27);
+  it.each([
+    ["a token after a colour code", `Error: ${esc}[31m${gitlabToken}${esc}[39m`, gitlabToken],
+    ["an assignment with a coloured key", `Error: ${esc}[33mAPI_KEY${esc}[39m=${password}`, password],
+    ["a coloured /builds path", `Error: ${esc}[36m/builds/zq-private/p${esc}[39m`, "zq-private"],
+    ["a coloured /Users path", `Error: at ${esc}[90m/Users/zq-private/x${esc}[39m`, "zq-private"],
+    ["a path after an 8-bit colour code", `Error: ${String.fromCharCode(0x9b)}31m/builds/zq-private/p`, "zq-private"],
+    ["a path after a written colour code", "Error: expected '\\u001b[31m/builds/zq-private/p'", "zq-private"],
+  ])("keeps %s out of the cause, in the message and in a title", (_shape, text, secret) => {
+    expect(causeDetail(text)).not.toContain(secret);
+    expect(causeDetail("boom", text)).not.toContain(secret);
+  });
+
   it("keeps a path and a credential in a test title out of the cause, and leaves a relative path readable", () => {
     expect(causeDetail("boom", "reads /Users/zq-operator/notes")).not.toContain("zq-operator");
     expect(causeDetail("boom", `rejects https://zq-user:${password}@git.invalid`)).not.toContain(password);

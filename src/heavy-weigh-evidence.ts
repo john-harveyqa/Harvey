@@ -2,7 +2,8 @@
 // heavy:cli job list and the jobs' vitest reports. Every job that ended success or failed stays in the
 // output: a killed or failed run is never a timing sample, so this record is the only trace of it
 // (operator ruling 2026-12-07 on the job that was killed).
-import { redactSecrets } from "./secret-redact.js";
+import { stripVTControlCharacters } from "node:util";
+import { redactTerminalLine } from "./terminal-controls.js";
 import type { HeavyExcludedSample, HeavyFailureCause, HeavyKilledJob, HeavyOtherFailedJob, HeavyRegistry } from "./heavy-test-plan.mjs";
 
 export interface SavedJob {
@@ -90,13 +91,17 @@ const relativeFile = (name: string): string => {
 // The lookbehind keeps a relative path (src/x, ./x) and takes one glued to a short flag (-I/x) or to a written \n.
 const ABSOLUTE_PATH = /(["'`])~?\/(?:(?!\1)[^\n])*\1|(?:(?<![\w.@+~/-])|(?<=(?<![\w-])-[A-Za-z])|(?<=\\[nrt]))~?\/+(?=[^\s"'`/])(?:[^\s"'`]|[ \t](?=[^\s"'`/]*\/))*/g;
 
+// A colour code written out as text, as a printed string escapes it.
+const WRITTEN_COLOUR = /\\(?:u001b|x1b|033|e)\[[\d;]*m/gi;
+
 /**
- * Text of a private job's report, made fit for the public registry: credentials the shared rules know are hidden and
- * every absolute path is replaced. It runs on the whole text, before any cut. A host name or a secret in a form no rule
- * knows can still be there, so the cause texts are read before they are committed.
+ * One line of a private job's report, made fit for the public registry: colour codes are removed, credentials the shared
+ * rules know are hidden and each absolute path that starts a word is replaced, all before any cut. The codes go first
+ * because one ends in a letter, which the rules would read as part of the next word. A host name or a secret in a form
+ * no rule knows can still be there, so the cause texts are read before they are committed.
  */
-const publicText = (text: string): string =>
-  redactSecrets(text).replace(ABSOLUTE_PATH, (path: string, quote?: string) => {
+const publicText = (line: string): string =>
+  redactTerminalLine(stripVTControlCharacters(line).replace(WRITTEN_COLOUR, "")).replace(ABSOLUTE_PATH, (path: string, quote?: string) => {
     const label = /^["'`]?\/tmp\//.test(path) ? "<tmp>" : "<path>";
     return quote ? `${quote}${label}${quote}` : label;
   });
@@ -135,7 +140,7 @@ function causeOf(result: VitestReport["testResults"][number], file: string, sha:
     if (limit !== undefined && ran >= limit) return { kind: "test-timeout", detail: `vitest test timeout of ${limit} ms (read from ${file} at ${at}); the test ran ${Math.round(ran)} ms: "${shortTitle(first.title)}"`, failedTests };
     return { kind: "unknown", detail: `vitest reported STACK_TRACE_ERROR after ${Math.round(ran)} ms but the test's timeout at ${at} could not be read from the source`, failedTests };
   }
-  const line = publicText(message).split("\n")[0]!.slice(0, 140);
+  const line = publicText(message.split("\n")[0]!).slice(0, 140);
   return { kind: "test-failure", detail: `the test failed without a timeout: "${shortTitle(first.title)}": ${line}`, failedTests };
 }
 
@@ -148,7 +153,7 @@ const median = (values: readonly number[]): number => {
 /** `reports` holds each job's parsed artifact; a job that left none has no entry. */
 export function buildEvidence(allJobs: readonly SavedJob[], reports: ReadonlyMap<number, VitestReport>, options: EvidenceOptions): GeneratedEvidence {
   const window = jobsInWindow(allJobs, options.window);
-  if (window.length === 0) throw new Error(`no heavy:cli job ended in the window ${options.window.since} to ${options.window.until}`);
+  if (window.length === 0) throw new Error(`no heavy:cli job started in the window ${options.window.since} to ${options.window.until}`);
   interface Sample { file: string; sec: number; job: SavedJob; result: VitestReport["testResults"][number] }
   const samples: Sample[] = [];
   const jobs: JobFact[] = [];
