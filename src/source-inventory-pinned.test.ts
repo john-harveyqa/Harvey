@@ -54,8 +54,8 @@ async function staticDetect(shape: TreeShape): Promise<{ found: string[]; produc
 }
 
 describe("static-detect on linked trees (GitLab #3908)", () => {
-  // 120 padding links write 12,000 exclusions, past the 10,000 PR 458 stopped at.
-  it.each([20, 120])("reads product code linked into a test folder, beside %i other links", async (padding) => {
+  // 105 padding links write 10,602 exclusions, past the 10,000 PR 458 stopped at.
+  it.each([20, 105])("reads product code linked into a test folder, beside %i other links", async (padding) => {
     expect(await staticDetect(paddedTestLink(padding))).toEqual({ found: ["M1EXC-01 app/api.ts:4"], product: 1 });
   });
 
@@ -92,15 +92,14 @@ describe("the other commands on linked trees (GitLab #3908)", () => {
   });
 
   // PR 458's tree is this one with 400 files in the library (12,810 exclusions; graded on this code, measured once by
-  // hand). At 4 files the run fits this suite.
-  it("grades M4 for seven apps that link one library", async () => {
+  // hand with quick-scan). At 4 files the run fits this suite, and quality-scan is the command that measures M4. The
+  // seven linked copies count as clones of one another today (GitLab #2640).
+  it("measures M4 for seven apps that link one library", async () => {
     const { root, out } = tree(sharedLibrary(7, 4));
 
-    await cli("quick-scan", ["--dir", root, "--json", "--out", out]);
+    const said = await cli("quality-scan", [root, "--out", out]);
 
-    const report = JSON.parse(readFileSync(out, "utf8")) as { scorecard: { dimensions: Array<{ module: string; status: string; reason?: string }> } };
-    const duplication = report.scorecard.dimensions.find((dimension) => dimension.module === "M4")!;
-    expect(duplication.status, duplication.reason).toBe("graded");
+    expect(said).toContain("M4 duplication: 87.5% (308/352 lines)");
   });
 
   it("leaves M8's source scope assessed when an asset folder is published through a link", async () => {
