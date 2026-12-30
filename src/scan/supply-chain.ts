@@ -1192,9 +1192,9 @@ function keptCommands(text: string, quoted: readonly QuotedText[], nested: reado
   };
   // Where each `)`, backtick or quote mark that ends something in a substitution was opened, read as its shell reads it: by
   // those, quote marks pair inside a substitution that itself stands in quotes, and a backtick ends its substitution whatever
-  // quote is open. An operator or line break outside quotes there is acted on. Every one is where this reading cannot be
-  // trusted (an escaped mark, a comment), where the substitution is itself what a shell is handed, and, from a quote left open
-  // to the end of the script, where nothing pairs as it looks.
+  // quote is open. An operator or line break outside quotes there is acted on. Every one is acted on where this reading is in
+  // doubt (an escaped mark, a comment), where the substitution is itself what a shell is handed, and, from a quote left open to
+  // the end of the script, where the marks pair otherwise than they look.
   const closed = new Map<number, number>();
   const open: { mark: string; at: number; start: number; operators: number[] }[] = [];
   const substituted = new Int32Array(text.length + 1);
