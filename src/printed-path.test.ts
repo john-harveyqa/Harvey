@@ -432,6 +432,8 @@ function refusedLauncher(): string[] | undefined {
     if (refuses([])) return [];
     return refuses(drop) ? drop : undefined;
   } finally {
+    // A user other than root cannot remove a folder it cannot list.
+    chmodSync(closed, 0o700);
     rmSync(closed, { recursive: true });
   }
 }
