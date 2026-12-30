@@ -13,7 +13,7 @@
 // it is moved rather than reimplemented so M2 target discovery and the supply-chain scope can never
 // disagree about what a workspace member is.
 
-import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
@@ -309,7 +309,8 @@ function unreadWhy(error: unknown): string {
 function presentButUnread(path: string): string | undefined {
   try {
     lstatSync(path);
-    statSync(path);
+    // The system's own resolution throws for a link that leads nowhere, loops or passes through a folder not searched.
+    realpathSync.native(path);
     return undefined;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
