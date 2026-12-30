@@ -29,6 +29,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
+import { deadlineOptions, killedWrite } from "./host-deadline.js";
 import { blankProse, dotenvValues, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
@@ -71,13 +72,14 @@ export function createGhApi(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEOUT_SEC
       try {
         const file = join(dir, "body.json");
         writeFileSync(file, JSON.stringify({ query: DOCUMENTS[document], variables }));
-        // Only a query has a deadline: a mutation killed there may have landed.
-        const deadline = DOCUMENTS[document].startsWith("query") ? { timeout: timeoutSeconds * 1000, killSignal: "SIGKILL" as const } : {};
+        // A mutation killed at the deadline may have landed, so it is reported as unknown and not as a failed read.
+        const query = DOCUMENTS[document].startsWith("query");
         let out: string;
         try {
-          out = execFileSync(bin, ["api", "--hostname", "github.com", "--method", "POST", "graphql", "--input", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadline });
+          out = execFileSync(bin, ["api", "--hostname", "github.com", "--method", "POST", "graphql", "--input", file], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(timeoutSeconds) });
         } catch (e) {
-          throw killedRead(e, `gh api graphql (${document})`, timeoutSeconds);
+          const request = `gh api graphql (${document})`;
+          throw query ? killedRead(e, request, timeoutSeconds) : killedWrite(e, request, timeoutSeconds, "Run the same command again: it reads the pull request's threads first, does not send a thread or reply that is already there, and post refuses while a pending review of yours is open.");
         }
         const parsed = JSON.parse(out) as { data?: unknown; errors?: { message?: string }[] };
         if (parsed.errors?.length) throw new Error(`GitHub GraphQL ${document}: ${parsed.errors.map((e) => e.message).join("; ")}`);
@@ -588,7 +590,7 @@ const withRecord = (body: string, override: EgressOverride | undefined, lifted: 
 
 interface CommentNode { body: string; createdAt: string; viewerDidAuthor: boolean; authorAssociation: string; pullRequestReview: { state: string } | null }
 interface ThreadNode { id: string; isResolved: boolean; comments: { totalCount: number; nodes: CommentNode[] } }
-interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[] }
+interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[]; ownAnswer?: string }
 
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const RESOLUTION_LINE = /^\s*Resolution:/im;
@@ -601,12 +603,14 @@ function listThreads(api: GhApi, repo: GhRepo, pr: number): Thread[] {
     // misclassified; fail rather than count it.
     if (t.comments.totalCount > t.comments.nodes.length) throw new Error(`review thread ${t.id} on #${pr} has ${t.comments.totalCount} comments; only ${t.comments.nodes.length} are read`);
     const [head, ...replies] = t.comments.nodes;
+    const answer = replies.filter((c) => trusted(c) && RESOLUTION_LINE.test(c.body)).at(-1);
     return {
       d: { id: t.id, notes: [head, ...replies.filter(trusted)].filter((c): c is CommentNode => c !== undefined).map((c) => ({ body: c.body, created_at: c.createdAt })) },
       resolved: t.isResolved,
       pending: head?.pullRequestReview?.state === "PENDING",
       ours: head?.viewerDidAuthor === true,
       foreignAnswers: replies.filter((c) => !trusted(c) && RESOLUTION_LINE.test(c.body)).map((c) => c.authorAssociation),
+      ...(answer?.viewerDidAuthor === true && answer.pullRequestReview?.state !== "PENDING" ? { ownAnswer: answer.body } : {}),
     };
   });
 }
@@ -627,6 +631,8 @@ function anchorPath(f: ReviewFinding, changed: string[]): string {
   if (path === undefined) throw new Error(`the pull request changes no file, so finding ${f.id} has nothing to hang a review thread on`);
   return path;
 }
+
+const asRead = (body: string): string => body.replaceAll("\r\n", "\n").trim();
 
 const why = (x: unknown): string => (x instanceof Error ? x.message : String(x));
 
@@ -655,7 +661,7 @@ export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, finding
     }
     api.graphql("submitReview", { review });
   } catch (e) {
-    try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding this run's threads was not discarded either, so a later post refuses until it is submitted or discarded: ${why(d)}`); }
+    try { api.graphql("discardReview", { review }); } catch (d) { throw new Error(`${why(e)}; the pending review ${review} holding this run's threads was not discarded either; if it is still pending, a later post refuses until it is submitted or discarded: ${why(d)}`); }
     throw e;
   }
   return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
@@ -666,8 +672,9 @@ export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: s
   const body = withRecord(checked!, override, lifted?.[0]);
   const hit = listThreads(api, repo, pr).find((t) => t.ours && !t.pending && findingIdOf(t.d) === id);
   if (!hit) throw new Error(`no thread of yours for finding ${id} on pull request #${pr}`);
-  api.graphql("reply", { thread: hit.d.id, body });
-  api.graphql("resolve", { thread: hit.d.id });
+  // A run killed after its reply or its resolve landed is run again (GitLab #3912), so neither is sent a second time.
+  if (hit.ownAnswer === undefined || asRead(hit.ownAnswer) !== asRead(body)) api.graphql("reply", { thread: hit.d.id, body });
+  if (!hit.resolved) api.graphql("resolve", { thread: hit.d.id });
   return { rewritten };
 }
 

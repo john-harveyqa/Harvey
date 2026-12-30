@@ -21,5 +21,25 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   // GitLab #2100: dotted keys that are each other's values: one the rule declines (a path after `pwd`), one it hides.
   ["dotted pwd keys that are each other's paths", (n) => fillTo("a.pwd=/", n)],
   ["dotted passwd keys before quotes of every depth, each followed by a comma", (n) => fillTo("a.passwd=\", a.passwd=\\\", a.passwd=\\\\\", a.passwd=', ", n)],
+  // GitLab #3849: SQL comparisons with their lists and casts, values written on the left, nested keyed calls, rows of a keys
+  // table, dollar quotes that never close, and references with the look-back that judges them.
+  ["credential comparisons with casts and open lists", (n) => fillTo("token::text in ('a', ", n)],
+  ["values compared with a credential on their right", (n) => fillTo("'x'=token::text", n)],
+  ["nested keyed calls that never close", (n) => fillTo("hmac(crypt('a',", n)],
+  ["rows of a keys table", (n) => "insert into keys values " + fillTo("('a', b(c)), ", n)],
+  ["declarations with a dollar quote that never closes", (n) => fillTo("v_token text := $a$\n", n)],
+  ["comparisons with a column, bracket after bracket", (n) => fillTo("(from t where token = t.x) (token = ab123456))) token = ab123456) ", n)],
+  // A quote, then a blank run no comparison follows, with and without a cast and a bracket. A run of blanks is read inside
+  // expressions, which the counted rows do not see, so the last quarter of each text is work they count. Then the walks' steps.
+  ["a quoted value and a run of blanks", (n) => "'x'" + " ".repeat(n * 0.75) + fillTo("x token = 'a' ", n / 4)],
+  ["a quoted value and a run of line breaks", (n) => "'x'" + "\n".repeat(n * 0.75) + fillTo("x token = 'a' ", n / 4)],
+  ["a quoted value with a cast and a run of blanks", (n) => "'x'::text" + " ".repeat(n * 0.75) + fillTo("x token = 'a' ", n / 4)],
+  ["a quoted value with a cast and a run of line breaks", (n) => "'x'::text" + "\n".repeat(n * 0.75) + fillTo("x token = 'a' ", n / 4)],
+  ["a quoted value, a bracket and a run of blanks", (n) => "('x')" + " ".repeat(n * 0.75) + fillTo("x token = 'a' ", n / 4)],
+  ["values compared with lists that name no credential", (n) => fillTo("'x'=any(array[a,b,c,", n)],
+  ["keyed calls with comments that never close", (n) => fillTo("hmac(/*;", n)],
+  ["rows between comments, on one line and then a line each", (n) => fillTo("insert into keys values (1) --", n / 2) + "\n" + fillTo("--\n", n / 2)],
+  ["column lists behind comments that never close", (n) => fillTo("insert into keys (--", n / 2) + "\n" + fillTo("a ", n / 2)],
+  ["rows whose literals run over line breaks", (n) => "insert into keys values " + fillTo("('a\nb', array['c', 'd']), ", n)],
   ["dotted passwd keys and open quotes", (n) => fillTo("a.passwd: \"b.passwd=${ c\\\n", n)],
 ];

@@ -501,17 +501,6 @@ describe("a gh read that never answers (GitLab #3906)", () => {
     expect(() => ghRest(stub.bin, 1)("GET", "repos/o/n/pulls/7")).toThrow("no answer to gh api repos/o/n/pulls/7 within 1 s");
     expect({ calls: stub.calls().length, survived: stub.survived() }).toEqual({ calls: 4, survived: false });
   });
-
-  it("leaves a write without a deadline", () => {
-    const dir = mkdtempSync(join(scratch, "slow-"));
-    const bin = join(dir, "gh");
-    writeFileSync(bin, `#!/bin/sh\nsleep 2\necho . >> "${dir}/done"\necho '{"data":{}}'\n`);
-    chmodSync(bin, 0o755);
-    createCommentsApi(bin, 1).post(repo, 7, "body");
-    createGhApi(bin, 1).graphql("resolve", { thread: "T" });
-    ghRest(bin, 1)("POST", "repos/o/n/pulls/7/comments", { body: "b" });
-    expect(readFileSync(join(dir, "done"), "utf8")).toBe(".\n.\n.\n");
-  });
 });
 
 // GitLab #3906, criterion 3: every other caller of the shared reader reports a glab that gave no answer. The stand-in
