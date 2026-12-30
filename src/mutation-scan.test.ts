@@ -2153,6 +2153,44 @@ describe("test settings that choose files (#3612)", () => {
     ["a script naming files", vitest("mocha 'checks/*.js'"), []],
     ["a script naming a configuration", vitest("jest --config ./e2e.json"), []],
     ["node's runner given files", vitest("node --import tsx --test checks/*.ts"), []],
+    ["a jest pattern over uncounted names (#3995)", vitest("jest --testMatch '**/*Test.js'"), []],
+    ["a jest regex over uncounted names", vitest("jest --testRegex '.*Spec\\.js$'"), []],
+    ["a jest pattern over a .e2e-spec ending", vitest("jest --testRegex '.*\\.e2e-spec\\.ts$'"), []],
+    ["a jest alternation with one uncounted branch", vitest("jest --testRegex 'checks/.*\\.js$|\\.test\\.js$'"), []],
+    ["a jest folder group with one uncounted folder", vitest("jest --testMatch '**/(checks|test)/*.js'"), []],
+    ["a second jest pattern over other names", vitest("jest --testMatch '**/*.test.js' --testMatch '**/*Test.js'"), []],
+    ["an inline jest regex with an end anchor", vitest("jest --testRegex=Test\\.js$"), []],
+    ["a configuration after a usual pattern", vitest("jest --testMatch '**/*.test.js' --config other.json"), []],
+    ["npx (#3996)", vitest("npx vitest run --config config/unit.mts"), []],
+    ["npx with a pinned version", vitest("cross-env CI=1 npx -y jest@29 --config cfg/unit.js"), []],
+    ["npx with a named package", vitest("npx -p jest jest --config cfg/unit.js"), []],
+    ["pnpm exec", vitest("pnpm exec vitest run --config config/unit.mts"), []],
+    ["pnpm with a bare program", vitest("pnpm vitest run --dir checks"), []],
+    ["yarn", vitest("yarn jest --testMatch '**/checks/*.js'"), []],
+    ["npm exec", vitest("npm exec -- jest --config cfg/unit.js"), []],
+    ["node on the runner's path", vitest("node node_modules/.bin/jest --config cfg/unit.js"), []],
+    ["npm run", { scripts: { test: "npm run unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["yarn on a script", { scripts: { test: "yarn unit", unit: "mocha 'checks/*.js'" } }, []],
+    ["pnpm run with appended arguments", { scripts: { test: "pnpm run unit --config cfg/unit.js", unit: "jest" } }, []],
+    ["a chain of scripts longer than Harvey follows", { scripts: { test: "npm run test" } }, []],
+    ["a runner after &&", vitest("tsc --noEmit && jest --config cfg/unit.js"), []],
+    ["npx after &&", vitest("npx tsc && npx jest --config cfg/unit.js"), []],
+    ["two script runs joined by &&", { scripts: { test: "npm run lint && npm run unit", lint: "eslint src/", unit: "jest --config cfg/unit.js" } }, []],
+    ["a runner after a redirect and &&", vitest("tsc 2>&1&&jest --config cfg/unit.js"), []],
+    ["more script runs than Harvey follows, joined by &&", { scripts: { test: Array(17).fill("npm run unit").join(" && "), unit: "jest" } }, []],
+    ["a bracketed alternative, the uncounted one first", vitest("jest --testRegex '(checks/.*|/__tests__/.*)\\.js$'"), []],
+    ["a bracketed alternative, the uncounted one last", vitest("jest --testRegex '(/__tests__/.*|/checks/.*)\\.js$'"), []],
+    ["an uncounted ending beside a usual one in a group", vitest("jest --testRegex '(/checks/.*\\.js|\\.test\\.js)$'"), []],
+    ["a nested bracketed alternative", vitest("jest --testRegex '((checks|/__tests__)/.*|\\.test)\\.js$'"), []],
+    ["jest's default regex with one more ending", vitest("jest --testRegex '(/__tests__/.*|(\\.|/)(test|spec|e2e))\\.[jt]sx?$'"), []],
+    ["a brace list, the uncounted one last", vitest("jest --testMatch '{**/__tests__/**/*.js,checks/*.js}'"), []],
+    ["a brace list, the uncounted one first", vitest("jest --testMatch '{checks/*.js,**/*.test.js}'"), []],
+    ["an optional usual ending", vitest("jest --testRegex 'checks/.*(\\.test|\\.spec)?\\.js$'"), []],
+    ["more spellings than Harvey expands", vitest(`jest --testMatch '**/*${"{a,b}".repeat(7)}.test.js'`), []],
+    ["a pattern with a bracket left open", vitest("jest --testRegex '(\\.test\\.js'"), []],
+    ["a quoted environment value with a space", vitest("NODE_OPTIONS=\"--experimental-vm-modules --no-warnings\" jest --config cfg/unit.js"), []],
+    ["a command list inside sh -c (#3995)", vitest('sh -c "cd . && mocha checks/*.js"'), []],
+    ["a command list inside a wrapper's quoted argument", vitest('concurrently "tsc -w | mocha checks/*.js"'), []],
   ] as const)("cannot say a suite is absent beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toContain("not assessed, not absent");
   });
@@ -2182,8 +2220,67 @@ describe("test settings that choose files (#3612)", () => {
     ["a --spec naming the usual folder", vitest("mocha --spec ./test"), []],
     ["a jest pattern over test files", vitest("jest --testMatch \"**/test/**/*.js\""), []],
     ["the project folder itself", vitest("mocha ./"), []],
+    ["jest's own default patterns", vitest("jest --testMatch '**/__tests__/**/*.[jt]s?(x)' '**/?(*.)+(spec|test).[jt]s?(x)'"), []],
+    ["an extglob over both endings", vitest("jest --testMatch '**/*.(test|spec).js'"), []],
+    ["jest's own default regex", vitest("jest --testRegex '(/__tests__/.*|(\\.|/)(test|spec))\\.[jt]sx?$'"), []],
+    ["a regex over a usual ending", vitest("jest --testRegex='\\.test\\.tsx?$'"), []],
+    ["a pattern over a usual folder, output redirected", vitest("jest --testMatch '<rootDir>/test/**/*.js' > out.txt"), []],
+    ["npx with a bare runner", vitest("npx jest"), []],
+    ["pnpm with a bare runner", vitest("pnpm exec vitest run"), []],
+    ["a script run that chooses nothing", { scripts: { test: "npm run unit && yarn lint", unit: "vitest run", lint: "eslint src/" } }, []],
+    ["a script run that does not exist", vitest("npm run missing"), []],
+    ["npm run without its -- before an option", { scripts: { test: "npm run unit --silent", unit: "jest" } }, []],
+    ["a launcher on a program Harvey does not know", vitest("npx tsc -p tsconfig.json"), []],
+    ["a run over other packages' test scripts", { scripts: { test: "pnpm -r test" } }, []],
+    ["an npm run over the workspaces", { scripts: { test: "npm run test --workspaces" } }, []],
+    ["a filtered run of the same script", { scripts: { test: "pnpm --filter web run test" } }, []],
+    ["usual endings in a brace list", vitest("jest --testMatch '**/*.{test,spec}.{js,jsx,ts,tsx}'"), []],
+    ["usual folders in a brace list", vitest("jest --testMatch '**/{test,__tests__}/**/*.{js,ts}'"), []],
+    ["usual endings in a bracketed list", vitest("jest --testRegex '(\\.test|\\.spec)\\.(js|ts)$'"), []],
+    ["a non-capturing list of usual endings", vitest("jest --testRegex '\\.(?:test|spec)\\.ts$'"), []],
+    ["an extglob list after ?(*.)", vitest("jest --testMatch '**/?(*.)@(spec|test).js'"), []],
+    ["commands joined by && that choose nothing", vitest("tsc --noEmit && eslint src/ && vitest run"), []],
+    ["a quoted environment value before a bare runner", vitest("NODE_OPTIONS=\"--a --b\" jest"), []],
   ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toBeUndefined();
+  });
+
+  it("reads a long or deeply bracketed jest pattern as choosing files", () => {
+    for (const pattern of ["(a|b)".repeat(800), "(".repeat(4000), "|".repeat(4000)]) expect(testSelection(vitest(`jest --testRegex '${pattern}'`), []).choosesFiles).toBe(true);
+  });
+
+  // GitLab #3995, #3996: reading more spellings may only move a project from M8-00 to not assessed. Every script here
+  // read not assessed before launchers, jest patterns and quotes were read; each one still has to.
+  const READ_BEFORE = [
+    "tsc --noEmit && jest --config cfg/unit.js",
+    "a && b && ava checks/a.js",
+    "standard && tape tests.js",
+    'sh -c "cd . && mocha checks/*.js"',
+    "bash -c 'tsc; jest --config cfg/unit.js'",
+    'concurrently "tsc -w | mocha checks/*.js"',
+    'start-server-and-test start http://localhost:3000 "cd e2e && mocha checks/*.js"',
+    "jest --testRegex '(\\.|/)(test|spec)\\.ts$'",
+  ];
+  const CHOOSING = ["mocha 'checks/*.js'", "jest --config cfg/unit.js", "node --test checks/*.ts", "jest --testMatch checks/*.js"];
+  const AROUND: ((command: string) => string)[] = [
+    (c) => c,
+    ...["&&", "||", ";", "|"].flatMap((s) => [(c: string) => `tsc ${s} ${c}`, (c: string) => `${c} ${s} eslint src/`, (c: string) => `tsc 2>&1${s}${c} 2>&1`]),
+    (c) => `CI=1 ${c}`,
+    (c) => `NODE_OPTIONS="--a --b" true && ${c}`,
+    (c) => `cross-env CI=1 ${c}`,
+    (c) => `sh -c "cd . && ${c.replaceAll("'", "")}"`,
+  ];
+
+  it("never takes back a not assessed reading", () => {
+    const scripts = [...READ_BEFORE, ...CHOOSING.flatMap((command) => AROUND.map((around) => around(command)))];
+    expect(scripts.filter((test) => !testSelection(vitest(test), []).choosesFiles)).toEqual([]);
+  });
+
+  it("follows a bounded number of script runs, each reading one script", () => {
+    let reads = 0;
+    const scripts = new Proxy({ test: "npm run a && npm run a", a: "npm run a && npm run a" } as Record<string, string>, { get: (target, key: string) => (reads++, target[key]) });
+    expect(gap({ scripts })).toContain("not assessed, not absent");
+    expect(reads).toBeLessThanOrEqual(20);
   });
 
   it("keeps the placeholder verdict unless the settings choose files", () => {
