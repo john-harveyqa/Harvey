@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, type BigIntStats } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { REVIEWED_REPOSITORY_VARIABLE, runClientGit } from "../client-git.js";
 import { runGuardCommand, type GuardCommandResult } from "../guard-mutation-process.js";
@@ -37,13 +37,16 @@ import { linkedWorkspaceMembers, outOfWork, printedSearchGap, type WorkBudget } 
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { encodedTargetPath } from "./target-path-identity.js";
-import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
+import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap, unreadConfigurations } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
 // Also read by the M6 packet (src/cli/simplify-scan.ts), which has to know what this copy holds.
 export const WORKTREE_DIR = /worktrees?$/i;
 
 interface ScanScope {
+  // Configurations the original tree's inventory did not read in full, relative to it. The copy may not hold them, so an
+  // inventory built on the copy is told (GitLab #3941).
+  unreadConfigurations: readonly string[];
   scanDir: string; // scratch dir to point filesystem-walking tools at
   cleanup: () => void;
   // Set when git refused to answer (e.g. dubious ownership): the scope fell back to the working
@@ -392,7 +395,8 @@ export function resolveScanScope(
     .concat(specialFiles)
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
-  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()),
+  const unread = unreadConfigurations(inventory).map((path) => relative(resolve(dir), path).split(sep).join("/"));
+  return { scanDir: scratch, unreadConfigurations: Object.freeze(unread), cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()),
     wideDirectories: Object.freeze(wideDirectories.map((row) => Object.freeze(row))), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 
