@@ -480,8 +480,8 @@ export function listingSpeller(root: string, list: (folder: string) => string[] 
     }
     if (dirname(path) === path) break;
   }
-  // What `name` in `folder` leads to, or undefined when the system cannot say. Following a link recurses only after the
-  // system has resolved it, which bounds the links it passes through at the system's own limit and refuses a loop.
+  // The folder `name` in `folder` leads to; an error gives undefined. A link is followed one name at a time after the
+  // system's stat of it succeeded, so the system's own link limit bounds the recursion.
   const under = (folder: Folder, name: string): Folder | undefined => {
     if (folder.below.has(name)) return folder.below.get(name);
     const path = join(folder.path, name);
