@@ -209,7 +209,7 @@ describe("text a falsifier fetched does not reach a later command unchecked (Git
     const runs = lookups.map((f) => ({ at: f.at, ...argumentsUnderHostileReplies(f.command) }));
     expect(runs.filter((r) => r.calls.length === 0).map((r) => r.at)).toEqual([]);
     expect(runs.filter((r) => r.calls.some((a) => a.includes(POISON))).map((r) => r.at)).toEqual([]);
-  }, 30_000);
+  });
 
   it("catches a fetched value used unquoted, or quoted and unchecked, and passes a checked one", () => {
     const fetch = "v=$(curl -fsS https://example.test/v) || exit 127; ";
