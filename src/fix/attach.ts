@@ -26,6 +26,9 @@
 // checkable rather than merely intended.
 
 import type { Confidence, Finding, Severity } from "../findings.js";
+import { stripTerminalControls, redactTerminalLine } from "../terminal-controls.js";
+import { FIX_WITHHELD_NOTE } from "../trackers/fix-diff.js";
+import { redactClientText } from "./result.js";
 import type { VerificationEvidence } from "./verify.js";
 
 // Mirrors findings-to-tickets.ts's filing floor. Kept as its own list rather than imported so a
@@ -60,11 +63,24 @@ export function verificationSentence(evidence: VerificationEvidence): string {
   const skipped = evidence.clientChecks.filter((c) => c.skipped !== undefined);
   const parts = [
     "applies cleanly to the pinned baseline",
-    `the detector that found it (${evidence.detectorAfter.detectorId}) no longer fires`,
-    ran.length === 1 ? `your own check \`${ran[0]!.command}\` passes` : `${ran.length} of your own checks pass (${ran.map((c) => `\`${c.command}\``).join(", ")})`,
+    `the detector that found it (${redactTerminalLine(evidence.detectorAfter.detectorId)}) no longer fires`,
+    ran.length === 1 ? `your own check \`${redactClientText(ran[0]!.command)}\` passes` : `${ran.length} of your own checks pass (${ran.map((c) => `\`${redactClientText(c.command)}\``).join(", ")})`,
   ];
-  const tail = skipped.length ? ` ${skipped.length} check(s) were skipped: ${skipped.map((c) => `\`${c.command}\` (${c.skipped})`).join(", ")}.` : "";
+  const tail = skipped.length ? ` ${skipped.length} check(s) were skipped: ${skipped.map((c) => `\`${redactClientText(c.command)}\` (${c.skipped})`).join(", ")}.` : "";
   return `${parts.join("; ")}.${tail}`;
+}
+
+// GitLab #3846: each side of the hunks is read without its +/-/space column too, where a value on the line after its label
+// is hidden. Three reads whatever the number of hunks.
+function redactionWouldChange(diff: string): boolean {
+  const side = (column: "-" | "+"): string =>
+    diff
+      .split("\n")
+      .filter((line) => !line.startsWith("\\"))
+      .map((line) => (line.startsWith(" ") || line.startsWith(column) ? line.slice(1) : line.startsWith("-") || line.startsWith("+") ? undefined : ""))
+      .filter((line) => line !== undefined)
+      .join("\n");
+  return [diff, side("-"), side("+")].some((text) => redactClientText(text) !== stripTerminalControls(text));
 }
 
 export function attachSuggestedFix(input: AttachInput, opts: AttachOptions): AttachOutcome {
@@ -90,6 +106,16 @@ export function attachSuggestedFix(input: AttachInput, opts: AttachOptions): Att
     // Reachable only if an upstream scored an empty diff green. It would render an empty ```diff
     // fence in a client's ticket, which reads as "we produced a fix" — the exact false-clean shape.
     return { finding, attached: false, reason: "the verification pass reported green but the diff is empty — refusing to file an empty patch" };
+  }
+
+  if (redactionWouldChange(diff)) {
+    const rest = { ...finding };
+    delete rest.suggestedFix;
+    return {
+      finding: { ...rest, note: rest.note?.includes(FIX_WITHHELD_NOTE) ? rest.note : [rest.note, FIX_WITHHELD_NOTE].filter(Boolean).join(" ") },
+      attached: false,
+      reason: FIX_WITHHELD_NOTE,
+    };
   }
 
   const verification = verificationSentence(input.evidence);
