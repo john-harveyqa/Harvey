@@ -6184,5 +6184,21 @@
     "approvedAt": "2026-12-30",
     "appliedAt": "2026-12-30",
     "appliedHash": "297f57955fb758cd6b1b5479a9bdbfc8b877d46967523247aca0cc1098d0b054"
+  },
+  {
+    "id": "DD-0390",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "its 75-minute limit",
+    "recommended": "its 100-minute limit",
+    "claim": "The hosted verify job limit is raised to 100 minutes in this change (GitLab#4048), so the quoted 75 would be stale",
+    "provenance": "MEASURED 2026-12-30 — grep -n timeout-minutes .github/workflows/ci.yml",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-30",
+    "status": "applied",
+    "approvedWording": "its 100-minute limit",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-30",
+    "appliedAt": "2026-12-30",
+    "appliedHash": "ddd365ad8d170fb95e30bc8bf7c74c497205adfaa7832696e740427884021426"
   }
 ]
