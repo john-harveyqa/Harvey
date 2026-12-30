@@ -3,6 +3,8 @@
 // docs/design/fix-implementation.md §5 (FixResult) and §7 (PR conventions).
 
 import type { Finding } from "../findings.js";
+import { heldCredentials, redactSecrets } from "../secret-redact.js";
+import { heldRedactor, redactTerminalLine, redactTerminalText } from "../terminal-controls.js";
 import type { EscalationTier, FixPlan } from "./plan.js";
 import type { CommandRun, VerificationEvidence } from "./verify.js";
 
@@ -27,17 +29,24 @@ export function fixBranch(findingId: string): string {
 
 /** The fix commit's message (GitLab #2442): fixed by the finding, so the live push rebuilds the commit the evidence names. */
 export function fixCommitMessage(findingId: string): string {
-  return `Fix Harvey finding ${findingId}\n`;
+  return `Fix Harvey finding ${redactTerminalLine(findingId)}\n`;
 }
 
+// GitLab #3846: these leave for the client's repository host. redactTerminalLine also keeps each field on one line.
 export function prTitle(finding: Finding, summary: string): string {
-  return `[${finding.id}] ${summary}`;
+  return `[${redactTerminalLine(finding.id)}] ${redactTerminalLine(summary)}`;
+}
+
+/** Client text for a document: the shared credential redaction with held values, terminal controls out, lines kept. */
+export function redactClientText(text: string): string {
+  return redactTerminalText(text, heldRedactor(heldCredentials(), redactSecrets));
 }
 
 function clientCheckRow(c: CommandRun): string {
-  if (c.skipped) return `| \`${c.command}\` | skipped — ${c.skipped} |`;
+  const command = redactClientText(c.command);
+  if (c.skipped) return `| \`${command}\` | skipped — ${c.skipped} |`;
   const status = c.exitCode === 0 ? "exit 0" : `exit ${c.exitCode}`;
-  return `| \`${c.command}\` | ${status}, ${Math.round(c.durationMs / 1000)}s |`;
+  return `| \`${command}\` | ${status}, ${Math.round(c.durationMs / 1000)}s |`;
 }
 
 // §7 PR body template, filled from the result. The rollback paragraph is
@@ -45,37 +54,37 @@ function clientCheckRow(c: CommandRun): string {
 export function renderPrBody(result: FixResult, finding: Finding, operator: string): string {
   const ev = result.evidence;
   const { plan } = result;
-  const filesTouched = [...plan.blastRadius.files, ...plan.blastRadius.createdFiles].join(", ") || "(none recorded)";
+  const filesTouched = [...plan.blastRadius.files, ...plan.blastRadius.createdFiles].map((file) => redactTerminalLine(file)).join(", ") || "(none recorded)";
 
   const preExisting = ev?.clientChecks
     .filter((c) => c.skipped === "pre-existing-failure-on-baseline")
-    .map((c) => `\`${c.command}\``);
+    .map((c) => `\`${redactClientText(c.command)}\``);
 
   const verificationTable = ev
     ? [
         "| Check | Result |",
         "|---|---|",
-        `| Detector \`${ev.detectorBefore.detectorId}\` before | FIRED |`,
-        `| Detector \`${ev.detectorAfter.detectorId}\` after | ${ev.detectorAfter.fired ? "STILL FIRING" : "clean"} |`,
+        `| Detector \`${redactTerminalLine(ev.detectorBefore.detectorId)}\` before | FIRED |`,
+        `| Detector \`${redactTerminalLine(ev.detectorAfter.detectorId)}\` after | ${ev.detectorAfter.fired ? "STILL FIRING" : "clean"} |`,
         ...ev.clientChecks.map(clientCheckRow),
       ].join("\n")
     : "_No verification evidence (fix not implemented)._";
 
-  return `## Fixes finding ${finding.id} — ${finding.title}
-Severity: ${finding.severity} · Category: ${finding.category} · Confidence: ${finding.confidence}
+  return `## Fixes finding ${redactTerminalLine(finding.id)} — ${redactTerminalLine(finding.title)}
+Severity: ${finding.severity} · Category: ${redactTerminalLine(finding.category)} · Confidence: ${finding.confidence}
 Engagement commit: ${ev?.baselineCommit ?? "(unpinned)"}${ev?.fixCommitDate !== undefined ? `\nFix commit: ${ev.worktreeCommit}` : ""}
 
 ### What was wrong
-${finding.evidence.trim()} — ${finding.impact.trim()}
+${redactClientText(finding.evidence).trim()} — ${redactClientText(finding.impact).trim()}
 
 ### What this PR does
-${plan.approach}
+${redactClientText(plan.approach)}
 Files touched: ${filesTouched}
 
 ### Verification
 ${verificationTable}
 Pre-existing failures on baseline (not caused here): ${preExisting && preExisting.length ? preExisting.join(", ") : "none"}
-New regression test: ${ev?.newTestAdded ?? "n/a"}
+New regression test: ${ev?.newTestAdded === undefined ? "n/a" : redactTerminalLine(ev.newTestAdded)}
 
 ### Rollback
 Close this PR / revert this single commit. No migrations, no dependency changes,

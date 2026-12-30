@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
-import { fixBranch, prTitle, renderPrBody, type FixResult } from "./result.js";
+import { fixBranch, fixCommitMessage, prTitle, renderPrBody, type FixResult } from "./result.js";
 import type { VerificationEvidence } from "./verify.js";
 
 const finding: Finding = {
@@ -106,5 +106,54 @@ describe("renderPrBody", () => {
 
   it("always includes the mandatory, true rollback paragraph", () => {
     expect(renderPrBody(result(), finding, "jane")).toContain("Close this PR / revert this single commit");
+  });
+});
+
+// GitLab #3846: these three leave for the client's repository host. Every value here is made up.
+describe("finding text sent to the repository host", () => {
+  const PASSWORD = "made-up-fake-password";
+  const HELD = "madeupheldvalue-zzqq-not-real";
+  const quoting = (label: string): string => `${label}\r\nDATABASE_URL=postgres://app:${PASSWORD}@db.example.test/app\x1b[2K\u2028${HELD}`;
+  const leaky: Finding = { ...finding, id: quoting("F-1"), title: quoting("Title"), category: quoting("Category"), evidence: quoting("Evidence"), impact: quoting("Impact") };
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  const withheld = (text: string): void => {
+    expect(text).toContain("[REDACTED]");
+    expect(text).not.toContain(PASSWORD);
+    expect(text).not.toContain(HELD);
+    expect(text).not.toContain("\x1b");
+  };
+
+  it("redacts the title and the commit subject and keeps each on one line", () => {
+    vi.stubEnv("MADE_UP_SERVICE_TOKEN", HELD);
+    const title = prTitle(leaky, leaky.title);
+    const message = fixCommitMessage(leaky.id);
+    for (const line of [title, message.replace(/\n$/, "")]) {
+      withheld(line);
+      expect(line).not.toMatch(/[\r\n\u2028]/);
+    }
+  });
+
+  it("redacts every client field of the draft PR body", () => {
+    vi.stubEnv("MADE_UP_SERVICE_TOKEN", HELD);
+    const secretCheck = { ...evidence.clientChecks[0]!, command: quoting("run") };
+    const body = renderPrBody(
+      result({
+        plan: { ...plan, approach: quoting("Approach"), blastRadius: { ...plan.blastRadius, files: [quoting("src/a.ts")], createdFiles: [] } },
+        evidence: {
+          ...evidence,
+          detectorBefore: { ...evidence.detectorBefore, detectorId: quoting("before") },
+          detectorAfter: { ...evidence.detectorAfter, detectorId: quoting("after") },
+          clientChecks: [secretCheck, { ...secretCheck, skipped: "pre-existing-failure-on-baseline" }],
+          newTestAdded: quoting("src/a.test.ts"),
+        },
+      }),
+      leaky,
+      "jane",
+    );
+    withheld(body);
+    expect(body.split("\n")[0]).toContain("## Fixes finding F-1");
+    expect(body.split("\n")[0]).toContain("— Title");
   });
 });
