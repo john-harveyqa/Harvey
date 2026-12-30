@@ -290,7 +290,7 @@ interface DeclaredGlobs {
 }
 
 /** GitLab#3813: `why` never quotes the file or an error message, so a row can print it. */
-export interface UnreadDeclaration {
+interface UnreadDeclaration {
   file: "pnpm-workspace.yaml" | "package.json";
   why: string;
 }
@@ -304,8 +304,8 @@ function unreadWhy(error: unknown): string {
   return code ? `the audit could not read it, ${code}` : "it could not be parsed";
 }
 
-// GitLab#3813: asked where existsSync answered no, which it does for a link that leads nowhere, loops or cannot be
-// followed. Such a file is there and was not read; only a path with no entry is absent.
+// GitLab#3813: existsSync also answers no for a link that leads nowhere or loops, and such a file is there, so it is
+// reported. Only a path with no entry counts as absent.
 function presentButUnread(path: string): string | undefined {
   try {
     lstatSync(path);

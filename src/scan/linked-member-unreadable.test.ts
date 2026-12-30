@@ -237,7 +237,7 @@ describe("a root workspace declaration that was not read (GitLab#3813)", () => {
     expect(reasons["apps/linked"]).toBeUndefined();
   });
 
-  // GitLab#3901: a member declared through a merge key that cannot be applied is not read as no members.
+  // GitLab#3901: a merge value that is not a mapping is reported.
   it("names the linked member on the page when a << key holds something that cannot be merged", () => {
     put("package.json", { name: "root", private: true });
     linkedMember("");
