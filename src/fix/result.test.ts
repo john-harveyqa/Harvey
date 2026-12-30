@@ -72,8 +72,8 @@ function result(overrides: Partial<FixResult> = {}): FixResult {
 }
 
 describe("branch and title conventions", () => {
-  it("names a plain id's branch harvey/fix/<id> and titles PRs [<id>] <summary>", () => {
-    expect(fixBranch("F-PAY-01")).toBe("harvey/fix/F-PAY-01");
+  it("names branches harvey/fix/<id> and titles PRs [<id>] <summary>", () => {
+    expect(fixBranch("F-pay-01")).toBe("harvey/fix/F-pay-01");
     expect(prTitle(finding, "Assert affected-row count on payout transition")).toBe(
       "[F-pay-01] Assert affected-row count on payout transition",
     );

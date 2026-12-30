@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import type { Finding } from "../findings.js";
 import { redactTerminalLine } from "../terminal-controls.js";
 import type { EscalationTier, FixPlan } from "./plan.js";
+import { checkPushRef } from "./rails.js";
 import type { CommandRun, VerificationEvidence } from "./verify.js";
 
 export type FixOutcome = "pr-opened" | "recommend-only" | "aborted";
@@ -36,10 +37,19 @@ export function fixArtifactStem(id: string): string {
   return `${readable}~${createHash("sha256").update(Buffer.from(id, "utf16le")).digest("hex").slice(0, 32)}`;
 }
 
-// GitLab #3923: the file name's rule, so two ids never share a branch, also where refs are files on a file system that
-// ignores case, and none is a folder of another. git refuses `~` and `..`: the hash follows `+`, which no plain id
-// holds, and a run of dots in the readable part becomes `_`.
+// GitLab #3923: by operator ruling an id keeps `harvey/fix/<id>` wherever git and the push rail take that name, so two
+// such ids differing only by letter case are one branch on a file system that ignores case. Every other id is hashed:
+// one holding `/` (its branch and another id's could not both exist), one already written as a hashed name ends (it
+// would take another id's branch), one that is not well-formed text, and one too long to be a ref's file name.
+const HASHED_TAIL = /\+[0-9a-f]{32}$/i;
+// A ref is a file, and git writes `<name>.lock` beside it: a file name's 255 bytes, less the suffix.
+const MAX_REF_NAME_BYTES = 250;
 export function fixBranch(findingId: string): string {
+  const written = `harvey/fix/${findingId}`;
+  const bytes = Buffer.from(findingId);
+  // A lone surrogate reaches git as U+FFFD, which is another id's branch.
+  const reachesGit = bytes.length <= MAX_REF_NAME_BYTES && bytes.toString() === findingId;
+  if (reachesGit && !findingId.includes("/") && !HASHED_TAIL.test(findingId) && checkPushRef(written).ok) return written;
   return `harvey/fix/${fixArtifactStem(findingId).replace("~", "+").replace(/\.{2,}/g, "_")}`;
 }
 
