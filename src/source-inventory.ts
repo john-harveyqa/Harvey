@@ -7,7 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
 import { errorCause, foreignText, renderClientText, reportFrame, type ClientText, type ReportFrame } from "./client-path-text.js";
-import { isUnreadablePathError, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, realPathUnanswered, RefusedTargetFileError } from "./fs-walk.js";
+import { COSTLY_LINK_REASON, isCostlyLink, isSpecialFile, isUnreadablePathError, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, realPathUnanswered, RefusedTargetFileError } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
 import { lineRest } from "./line-rest.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
@@ -227,7 +227,7 @@ function targetReads(boundary: string): TargetReads {
       if (leaves === undefined) {
         leaves = false;
         try {
-          if (lstatSync(current).isSymbolicLink()) leaves = !pathIsInside(realRoot, realpathSync.native(current));
+          if (lstatSync(current).isSymbolicLink()) leaves = isCostlyLink(current) || !pathIsInside(realRoot, realpathSync.native(current));
         } catch (error) {
           leaves = realPathUnanswered(error, current) || "absent";
         }
@@ -420,7 +420,7 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
       if ((keptIncludes?.length ?? 0) < (includes?.length ?? 0) || (keptExcludes?.length ?? 0) < (excludes?.length ?? 0)) unapplied?.({ holder: undefined });
       if (keptIncludes?.length === 0 && includes!.length > 0) return [];
       try {
-        return sys.readDirectory(directory, extensions, keptExcludes, keptIncludes, depth).filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
+        return listedByPattern(directory, extensions, keptExcludes, keptIncludes, depth).filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
       } catch (error) {
         // Many patterns together can pass what a regular expression holds; the error quotes every one, under the
         // operator's absolute path (GitLab #3941).
@@ -434,6 +434,31 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
       return reads.classify(path) !== "dependency" && reads.inside(path) && !reads.inside(real) ? path : real;
     },
   };
+}
+
+// GitLab#4079: TypeScript's own `readDirectory` follows every link its patterns reach, whatever following it costs. This is
+// the same matcher (`matchFiles`, which `sys.readDirectory` calls; not in the public types) over listings that leave a
+// costly link out.
+function listedByPattern(directory: string, extensions: readonly string[] | undefined, excludes: readonly string[] | undefined, includes: readonly string[] | undefined, depth: number | undefined): string[] {
+  const compiler = typescript() as typeof TS & {
+    matchFiles: (path: string, extensions: readonly string[] | undefined, excludes: readonly string[] | undefined, includes: readonly string[] | undefined, useCaseSensitiveFileNames: boolean, currentDirectory: string, depth: number | undefined, entries: (path: string) => { files: string[]; directories: string[] }, realpath: (path: string) => string) => string[];
+  };
+  const entries = (path: string): { files: string[]; directories: string[] } => {
+    const found = { files: [] as string[], directories: [] as string[] };
+    try {
+      for (const entry of readEntriesSafe(path || ".").entries) {
+        if (entry.isDirectory) found.directories.push(entry.name);
+        else if (!isSpecialFile(entry.path)) found.files.push(entry.name);
+      }
+    } catch {
+      return { files: [], directories: [] };
+    }
+    found.files.sort();
+    found.directories.sort();
+    return found;
+  };
+  const sys = compiler.sys;
+  return compiler.matchFiles(directory, extensions, excludes, includes, sys.useCaseSensitiveFileNames, process.cwd(), depth, entries, (path) => sys.realpath?.(path) ?? path);
 }
 
 function readJsonc(path: string, read: (path: string) => string): { value?: Record<string, unknown>; cause?: ClientText } {
@@ -1238,6 +1263,12 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     // A link to nothing is not among the entries, so a tsconfig that is one would be taken for none.
     for (const name of listing.dangling) if (TSCONFIG_NAME.test(name)) unheldConfigs.push(join(dir, name));
+    // GitLab#4079: not followed, so what it names is not known and no walk below reads through it.
+    for (const name of listing.costly) {
+      const rel = posix(relative(root, join(dir, name)));
+      const [lead, rest] = ["Source alias ", ` was not followed: ${COSTLY_LINK_REASON}`];
+      sourceAliases.push({ path: rel, directory: true, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
+    }
     for (const entry of listing.entries) {
       const rel = posix(relative(root, entry.path));
       if (Object.hasOwn(alwaysExcluded, entry.name)
@@ -1317,7 +1348,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (plan.cause) gaps.push({ path: configLabel, cause: ["TypeScript effective configuration is incomplete: ", ...plan.cause] });
     for (const link of plan.refusedLinks ?? []) {
       const linkLabel = posix(relative(root, link));
-      gaps.push({ kind: "source-alias", path: linkLabel, cause: ["Source alias ", at(linkLabel), " resolves outside the selected source tree; its external population is not assessed"] });
+      const why = isCostlyLink(link) ? ` was not followed: ${COSTLY_LINK_REASON}` : " resolves outside the selected source tree; its external population is not assessed";
+      gaps.push({ kind: "source-alias", path: linkLabel, cause: ["Source alias ", at(linkLabel), why] });
     }
     const declaredAt = plan.outputDeclaredAt ? posix(relative(root, plan.outputDeclaredAt)) : configLabel;
     const reason = `TypeScript compiler output declared by ${declaredAt}`;

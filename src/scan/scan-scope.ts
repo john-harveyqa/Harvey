@@ -32,7 +32,7 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
-import { findEntriesNamed, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
+import { COSTLY_LINK_REASON, findEntriesNamed, isCostlyLink, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
 import { linkedWorkspaceMembers, outOfWork, printedSearchGap, type WorkBudget } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
@@ -170,6 +170,7 @@ function stageLinkedMemberManifests(
   const resolved = (path: string): string | undefined => {
     let real: string;
     try {
+      if (isCostlyLink(join(root, path))) return undefined;
       real = realpathSync.native(join(root, path));
     } catch {
       return undefined;
@@ -335,6 +336,10 @@ function stageManifest(
   onUnreadable: ((path: string) => void) | undefined, refused: UnassessedAlias[],
 ): void {
   try {
+    if (isCostlyLink(join(root, manifest))) {
+      refused.push({ path: manifest, reason: `Source alias ${manifest} was not followed: ${COSTLY_LINK_REASON}` });
+      return;
+    }
     const real = realpathSync.native(join(root, manifest));
     const rel = relative(root, real).split(sep).join("/");
     const inside = rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
@@ -401,7 +406,7 @@ export function resolveScanScope(
   const root = realpathSync.native(dir);
   const intoInstalled = (path: string): boolean => {
     try {
-      return relative(root, realpathSync.native(join(dir, path))).split(sep).includes("node_modules");
+      return !isCostlyLink(join(dir, path)) && relative(root, realpathSync.native(join(dir, path))).split(sep).includes("node_modules");
     } catch {
       return false;
     }

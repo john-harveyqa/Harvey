@@ -262,9 +262,9 @@ export function unresolvedLinkFinding(paths: readonly string[], held: readonly s
     taxonomy: "Coverage — symbolic link that could not be resolved not assessed",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `simplify-scan reads the target in place. ${many ? "These source or package.json links" : "This source or package.json link"} could not be resolved (${many ? "they point" : "it points"} at nothing, or somewhere the audit may not search), so ${many ? "they were" : "it was"} not read and ${many ? "are" : "is"} not in the review packet: ${shown}. Where ${many ? "they lead" : "it leads"} is not known.`,
+    evidence: `simplify-scan reads the target in place. ${many ? "These source or package.json links" : "This source or package.json link"} could not be resolved (${many ? "they point" : "it points"} at nothing, somewhere the audit may not search, or through a link chain longer than the audit follows), so ${many ? "they were" : "it was"} not read and ${many ? "are" : "is"} not in the review packet: ${shown}. Where ${many ? "they lead" : "it leads"} is not known.`,
     impact: "No content behind these links was put before the M6 reviewers, so an absence of M6 flags there is not assessed, not clean.",
-    fix: "Repair each link so it points at a file inside the repository (or remove it if the file is gone), grant search access to any folder it passes through, and rerun the audit.",
+    fix: "Repair or shorten each link so it points straight at a file inside the repository (or remove it if the file is gone), grant search access to any folder it passes through, and rerun the audit.",
     value: 1,
     ease: 4,
     safety: 5,
@@ -345,7 +345,7 @@ export function renderPacket(packet: SimplifyPacket): string {
     ? `\n**NOT REVIEWED**: ${plural(packet.outsideTarget.length, "link")} under the target (${packet.outsideTarget.map(printedPath).join(", ")}) ${one ? "resolves" : "resolve"} outside the scanned target (a name ending in / links to a folder), so the audit did not follow ${one ? "it" : "them"} and what ${one ? "it points" : "they point"} to is left out of this packet and not reviewed by this pass: not assessed, not clean. No permission was refused; bring the linked content inside the repository, or audit it as a target of its own, and rerun.\n`
     : "";
   const unresolvedNote = packet.unresolved.length
-    ? `\n**NOT REVIEWED**: ${plural(packet.unresolved.length, "link")} under the target (${packet.unresolved.map(printedPath).join(", ")}) could not be resolved (${packet.unresolved.length === 1 ? "it points" : "they point"} at nothing, or somewhere the audit may not search), so the audit did not read ${packet.unresolved.length === 1 ? "it" : "them"} and ${packet.unresolved.length === 1 ? "it is" : "they are"} left out of this packet and not reviewed by this pass: not assessed, not clean. Where ${packet.unresolved.length === 1 ? "it leads" : "they lead"} is not known; repair ${packet.unresolved.length === 1 ? "it" : "each"} and rerun.\n`
+    ? `\n**NOT REVIEWED**: ${plural(packet.unresolved.length, "link")} under the target (${packet.unresolved.map(printedPath).join(", ")}) could not be resolved (${packet.unresolved.length === 1 ? "it points" : "they point"} at nothing, somewhere the audit may not search, or through a link chain longer than the audit follows), so the audit did not read ${packet.unresolved.length === 1 ? "it" : "them"} and ${packet.unresolved.length === 1 ? "it is" : "they are"} left out of this packet and not reviewed by this pass: not assessed, not clean. Where ${packet.unresolved.length === 1 ? "it leads" : "they lead"} is not known; repair ${packet.unresolved.length === 1 ? "it" : "each"} and rerun.\n`
     : "";
   const loopNote = packet.loops.length
     ? `\n${plural(packet.loops.length, "folder link")} under the target (${packet.loops.map(printedPath).join(", ")}) ${packet.loops.length === 1 ? "leads" : "lead"} back to a folder the audit was already inside, so ${packet.loops.length === 1 ? "it was" : "they were"} not followed again; the files there are in this packet under their own path.\n`

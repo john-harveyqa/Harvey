@@ -139,11 +139,74 @@ export function readByteEntriesSafe(dir: Buffer): { name: Buffer; isDirectory: b
 // that would turn a permissions problem into a silently unscanned file, which is the inversion the
 // disclosure-row family exists to prevent.
 export function statSafe(path: string | Buffer): Stats | undefined {
+  return isCostlyLink(path) ? undefined : statFollowing(path);
+}
+
+function statFollowing(path: string | Buffer): Stats | undefined {
   try {
     return statSync(path, { throwIfNoEntry: false });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ELOOP") return undefined;
     throw err;
+  }
+}
+
+// GitLab#4079: a repository under 1 MB can hold links whose targets are chains of thousands of path steps, and every system
+// call that follows one walks the whole chain again (Node's realpath, about the square of it). A link is followed only when
+// the whole chain is short; a longer one is left unfollowed by every walk, and named. A real link takes a handful of steps.
+export const LINK_STEP_LIMIT = 256;
+// The kernel's own limit on the links in one resolution: past it the stat fails with ELOOP, so the chain names nothing.
+const LINK_HOP_LIMIT = 40;
+export const COSTLY_LINK_REASON = `its link chain is longer than ${LINK_STEP_LIMIT} path steps, the most Harvey follows, so nothing was read through it`;
+
+/**
+ * Whether `path` is a symbolic link whose chain takes more than LINK_STEP_LIMIT path steps to follow: every step of every
+ * target on the way, links inside a target included. Answered with lstat and readlink alone, at most that many of each, and
+ * a first target longer than the limit answers after one read. A chain that fails part-way is as short as it got. Only the
+ * last name of `path` is judged: a walk never goes below a link it did not follow. Names are held as bytes (latin1).
+ */
+export function isCostlyLink(path: string | Buffer): boolean {
+  const call = (name: string): Buffer => Buffer.from(name, "latin1");
+  const at = Buffer.from(path).toString("latin1");
+  let link = at;
+  let folder = dirname(at);
+  let folderIsReal = false;
+  let steps = 0;
+  const pending: string[] = [];
+  try {
+    if (!lstatSync(call(at)).isSymbolicLink()) return false;
+    for (let hops = 1; hops <= LINK_HOP_LIMIT; hops++) {
+      const target = readlinkSync(call(link), { encoding: "buffer" }).toString("latin1");
+      const parts = target.split("/");
+      steps += parts.length;
+      if (steps > LINK_STEP_LIMIT) return true;
+      pending.push(...parts.reverse());
+      if (isAbsolute(target)) {
+        folder = sep;
+        folderIsReal = true;
+      }
+      let next: string | undefined;
+      while (next === undefined) {
+        const part = pending.pop();
+        if (part === undefined) return false;
+        if (part === "" || part === ".") continue;
+        if (part === "..") {
+          // `..` leaves the real folder, not the spelling the caller reached it by.
+          if (!folderIsReal) folder = realpathSync.native(call(folder), { encoding: "buffer" }).toString("latin1");
+          folderIsReal = true;
+          folder = dirname(folder);
+          continue;
+        }
+        const child = join(folder, part);
+        if (lstatSync(call(child)).isSymbolicLink()) next = child;
+        else folder = child;
+      }
+      link = next;
+    }
+    return false;
+  } catch (error) {
+    // Anything else fails the same way for the call that follows, which reports it.
+    return (error as NodeJS.ErrnoException).code === "ENAMETOOLONG" && steps > 0;
   }
 }
 
@@ -271,6 +334,7 @@ function leavesRoot(realRoot: string, real: string): boolean {
 export function readBytesInside(root: string, path: string, maxBytes = settingsBound(path)): Buffer {
   const realRoot = realpathSync.native(root);
   const outside = (): RefusedTargetFileError => new RefusedTargetFileError("not read: it resolves outside the scanned target");
+  if (isCostlyLink(path)) throw new RefusedTargetFileError(`not read: ${COSTLY_LINK_REASON}`);
   let real: string;
   try {
     real = realpathSync.native(path);
@@ -412,26 +476,34 @@ export function isDirectorySafe(path: string): boolean {
 // M1-EXT-00 counts them so the omission is stated instead of chosen silently. A link whose target the audit may not
 // reach (EACCES through a directory it may not search) is one too (GitLab #2218): before, that one link's error failed
 // the listing of the whole directory, and every readable sibling went unread under it.
+// `costly` (GitLab#4079): the names among `dangling` that were not followed because their chain is over LINK_STEP_LIMIT,
+// for a caller that says why.
 // `undecodable`: see listEntries.
-export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[] } {
+export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[]; costly: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
+  const costly: string[] = [];
   for (const e of listEntries(dir, undecodable)) {
     const path = join(dir, e.name);
     if (!e.isSymbolicLink()) {
       entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
       continue;
     }
+    if (isCostlyLink(path)) {
+      dangling.push(e.name);
+      costly.push(e.name);
+      continue;
+    }
     let st: Stats | undefined;
     try {
-      st = statSafe(path);
+      st = statFollowing(path);
     } catch (error) {
       if (!isUnreadablePathError(error)) throw error;
     }
     if (st) entries.push({ name: e.name, path, isDirectory: st.isDirectory(), ...(st.isDirectory() ? { isLink: true as const } : {}) });
     else dangling.push(e.name);
   }
-  return { entries, dangling };
+  return { entries, dangling, costly };
 }
 
 // The names-only form, for the call sites that filter by extension and then read. Those are just as
@@ -489,7 +561,7 @@ export function listingSpeller(root: string, list: (folder: string) => string[] 
     try {
       const entry = lstatSync(path, { bigint: true });
       if (!entry.isSymbolicLink()) below = folderFor(objectOf(entry), path);
-      else {
+      else if (!isCostlyLink(path)) {
         below = folders.get(objectOf(statSync(path, { bigint: true })));
         if (!below) {
           const target = readlinkSync(path);

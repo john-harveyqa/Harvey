@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isCostlyLink, isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
 import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
@@ -55,7 +55,7 @@ import { specialFileRow } from "../special-file-row.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { childNotApplied, childRefusalSentence, KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings, UNCONFIRMED_WORKSPACES_REFUSAL } from "../scan/knip-settings.js";
 import { createCitedFileReader, createInstallCheck, normalizeKnipReportPaths } from "../scan/knip-cited-files.js";
-import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, knipReportShapeProblem, machineValueMatcher, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, UNCONFIRMED_CONFIGURATION_REASON, KNIP_SEARCH_LIMIT, droppedKnipResultsReason, readChildFile, redactedExcerpt, verifiedKnipReport, type DroppedKnipResults } from "../scan/knip-sandbox.js";
+import { clientReadRoot, detectKnipSandbox, harveyReadAccess, knipChildEnv, knipEntryScript, knipFailureKind, knipFailureSentence, knipReportShapeProblem, machineValueMatcher, costlyLinkRefusal, outwardKnipLinks, outwardKnipReferences, outwardLinkRefusal, outwardReferenceSentence, UNCONFIRMED_CONFIGURATION_REASON, KNIP_SEARCH_LIMIT, droppedKnipResultsReason, readChildFile, redactedExcerpt, verifiedKnipReport, type DroppedKnipResults } from "../scan/knip-sandbox.js";
 import { realOrSelf, seatbeltCommand, seatbeltProfile } from "../client-sandbox.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -1304,9 +1304,11 @@ for (const run of knipRuns) {
     if (run.graph?.refusal) throw new KnipConfigRefusal(run.graph.refusal);
     // GitLab #2352: a link out of the boundary is refused before knip starts, in every tier, whatever setting or default
     // would lead knip through it. Only a place inside the target is named, never where the link leads.
-    const outwardLinks = outwardKnipLinks(run.dir, readRootFor(boundary), await knipGitIgnored(run.dir)).map((link) => join(run.dir, link))
-      .map((link) => withinDirectory(link, targetDir) ? relative(targetDir, link) : undefined);
-    if (outwardLinks.length > 0) throw new KnipConfigRefusal(outwardLinkRefusal(outwardLinks));
+    const refused = outwardKnipLinks(run.dir, readRootFor(boundary), await knipGitIgnored(run.dir)).map((link) => join(run.dir, link));
+    const named = (link: string): string | undefined => withinDirectory(link, targetDir) ? relative(targetDir, link) : undefined;
+    const costly = refused.filter((link) => isCostlyLink(link));
+    if (costly.length > 0) throw new KnipConfigRefusal(costlyLinkRefusal(costly.map(named)));
+    if (refused.length > 0) throw new KnipConfigRefusal(outwardLinkRefusal(refused.map(named)));
     const reducedRunReason = degradedKnipReason ?? unsandboxedReason
       ?? (knipSandbox.kind === "none" && !configurationConfirmed(readRootFor(boundary)) ? UNCONFIRMED_CONFIGURATION_REASON : undefined);
     const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied, unverifiedResults } = reducedRunReason
