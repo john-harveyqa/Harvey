@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Finding } from "../findings.js";
 import {
   checkEdgeFunctionVerifyJwt,
   checkMigrationDefinerAnonGrant,
