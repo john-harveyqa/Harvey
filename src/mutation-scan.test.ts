@@ -33,6 +33,7 @@ import {
   testSelection,
   testSelectionGapModuleRecord,
   testSelectionGapReason,
+  helperCheckGapReason,
   mutationNotRunModuleRecord,
   mutationCommandFailureReason,
   mutationExecutionFailureReason,
@@ -2191,6 +2192,42 @@ describe("test settings that choose files (#3612)", () => {
     ["a quoted environment value with a space", vitest("NODE_OPTIONS=\"--experimental-vm-modules --no-warnings\" jest --config cfg/unit.js"), []],
     ["a command list inside sh -c (#3995)", vitest('sh -c "cd . && mocha checks/*.js"'), []],
     ["a command list inside a wrapper's quoted argument", vitest('concurrently "tsc -w | mocha checks/*.js"'), []],
+    // GitLab #4010: wrappers, script runners, shell files and more launcher spellings.
+    ["c8", vitest("c8 mocha 'checks/*.js'"), []],
+    ["nyc with its own option", vitest("nyc --reporter=html mocha 'checks/*.js'"), []],
+    ["dotenv", vitest("dotenv -- jest --config cfg/unit.js"), []],
+    ["env-cmd with a file", vitest("env-cmd -f .env jest --config cfg/unit.js"), []],
+    ["bunx", vitest("bunx vitest run --config config/unit.mts"), []],
+    ["npx on a wrapper", vitest("npx c8 mocha 'checks/*.js'"), []],
+    ["a wrapper on npx", vitest("c8 npx jest --config cfg/unit.js"), []],
+    ["run-s", { scripts: { test: "run-s unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["npm-run-all", { scripts: { test: "npm-run-all unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["run-p over a starred name", { scripts: { test: "run-p 'unit:*'", "unit:api": "jest --config cfg/unit.js" } }, []],
+    ["more names than run-s is followed through", { scripts: { test: `run-s ${"a ".repeat(17)}`, a: "jest" } }, []],
+    ["a shell file", vitest("sh scripts/test.sh"), [{ path: "scripts/test.sh", text: "#!/bin/sh\nset -e\nexec jest --config cfg/unit.js\n" }]],
+    ["a shell file started by its path", vitest("./scripts/test.sh"), [{ path: "scripts/test.sh", text: "if true; then jest --config cfg/unit.js; fi\n" }]],
+    ["a shell file Harvey does not read", vitest("bash scripts/test.sh"), []],
+    ["the dashed jest option", vitest("jest --test-match '**/*Test.js'"), []],
+    ["the dashed jest regex option", vitest("jest --test-regex 'Test\\.js$'"), []],
+    ["a launcher option with a separate value", vitest("pnpm --reporter silent exec jest --config c.json"), []],
+    ["the package's own folder named", vitest("pnpm -C . exec jest --config c.json"), []],
+    ["npm --prefix . run", { scripts: { test: "npm --prefix . run unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["a single ampersand", vitest("tsc & jest --config c.json"), []],
+    ["round brackets", vitest("(jest --config c.json)"), []],
+    ["a launcher inside sh -c", vitest('sh -c "npx jest --config c.json"'), []],
+    ["npx with a command string", vitest('npx -c "jest --config c.json"'), []],
+    ["npm exec with a command string", vitest('npm exec --call="jest --config c.json"'), []],
+    ["node with an option value before the runner", vitest("node --max-old-space-size 4096 node_modules/.bin/jest --config c.json"), []],
+    ["node on a runner outside node_modules", vitest("node bin/jest.js --config c.json"), []],
+    ["node on vitest's own entry", vitest("node node_modules/vitest/dist/cli.js run --dir checks"), []],
+    ["yarn node on a runner", vitest("yarn node node_modules/.bin/jest --config c.json"), []],
+    ["a one-item negated group", vitest("jest --testMatch '**/!(*.test.js)'"), []],
+    ["a one-item optional group", vitest("jest --testMatch '**/checks/?(*.test.)*.js'"), []],
+    ["a negative lookahead", vitest("jest --testRegex '^(?!.*\\.test\\.).*\\.js$'"), []],
+    ["a negative lookbehind", vitest("jest --testRegex '(?<!\\.test\\.js)$'"), []],
+    ["an unescaped dot before test", vitest("jest --testRegex '.test.js$'"), []],
+    ["only negated globs", vitest("jest --testMatch '!**/*.test.js'"), []],
+    ["an optional slash after a usual folder", vitest("jest --testRegex '/test/?.*\\.js$'"), []],
   ] as const)("cannot say a suite is absent beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toContain("not assessed, not absent");
   });
@@ -2241,6 +2278,20 @@ describe("test settings that choose files (#3612)", () => {
     ["an extglob list after ?(*.)", vitest("jest --testMatch '**/?(*.)@(spec|test).js'"), []],
     ["commands joined by && that choose nothing", vitest("tsc --noEmit && eslint src/ && vitest run"), []],
     ["a quoted environment value before a bare runner", vitest("NODE_OPTIONS=\"--a --b\" jest"), []],
+    // GitLab #4010: the same starts with nothing that chooses a file.
+    ...["c8", "nyc", "dotenv --", "env-cmd", "bunx", "npx", "pnpm --reporter silent exec", "pnpm -C . exec"].map((start) => [`${start} with a bare runner`, vitest(`${start} jest`), []] as const),
+    ["run-s of a bare script", { scripts: { test: "run-s unit", unit: "jest --coverage" } }, []],
+    ["npm-run-all of a bare script", { scripts: { test: "npm-run-all unit", unit: "jest" } }, []],
+    ["npm --prefix . run of a bare script", { scripts: { test: "npm --prefix . run unit", unit: "jest" } }, []],
+    ["another folder's script", { scripts: { test: "npm --prefix web run unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["a shell file with a bare runner", vitest("sh scripts/test.sh"), [{ path: "scripts/test.sh", text: "set -e\n# jest --config x\nexec jest --coverage\n" }]],
+    ["sh -c over a bare runner", vitest('sh -c "npx jest"'), []],
+    ["npx with a bare command string", vitest('npx -c "jest"'), []],
+    ["a bare runner behind an ampersand, in brackets", vitest("(tsc & jest) 2>&1"), []],
+    ["node on a runner outside node_modules, bare", vitest("node bin/jest.js"), []],
+    ["a negated glob beside a usual one", vitest("jest --testMatch '**/*.test.js' '!**/fixtures/**'"), []],
+    ["a one-item negated folder group", vitest("jest --testMatch '**/!(node_modules)/*.test.js'"), []],
+    ["an optional group before a usual ending", vitest("jest --testRegex '(\\.unit)?\\.spec\\.js$'"), []],
   ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toBeUndefined();
   });
@@ -2283,6 +2334,14 @@ describe("test settings that choose files (#3612)", () => {
     expect(reads).toBeLessThanOrEqual(20);
   });
 
+  // Bound: names past the follow limit are not matched, and a starred name is matched with no regex of its own.
+  it("reads the package's scripts a bounded number of times for run-s", () => {
+    let listed = 0;
+    const scripts = new Proxy({ test: "run-s 'a*'", a1: "run-s 'a*'", a2: "run-s 'a*'" } as Record<string, string>, { ownKeys: (target) => (listed++, Reflect.ownKeys(target)) });
+    expect(gap({ scripts })).toContain("not assessed, not absent");
+    expect(listed).toBeLessThanOrEqual(20);
+  });
+
   it("keeps the placeholder verdict unless the settings choose files", () => {
     const counted = [{ path: "test/setup.js", text: "globalThis.x = 1;\n" }];
     const real = [{ path: "a.test.js", text: "it('a', () => { expect(add(1, 2)).toBe(3); });\n" }];
@@ -2291,6 +2350,44 @@ describe("test settings that choose files (#3612)", () => {
     expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: 'export default { test: { include: ["checks/**"] } };' }], counted)).toContain("test/setup.js");
   });
 
+});
+
+describe("a lone test that checks through a local helper (GitLab #3985)", () => {
+  const CALLS = "const { check } = require('./check');\nit('adds', () => { check(add(1, 2), 3); });\n";
+  const reason = (test: string, files: Record<string, string>, path = "test/pay.test.js") => helperCheckGapReason([{ path, text: test }], (name) => files[name]);
+
+  it.each([
+    ["a destructured assertion", CALLS, { "test/check.js": "const { strictEqual } = require('node:assert');\nexports.check = (a, b) => strictEqual(a, b);\n" }],
+    ["a throwing helper named as a test", CALLS, { "test/check.js": "exports.check = (a, b) => { if (a !== b) throw new Error('no'); };\n" }],
+    ["a default import in TypeScript", "import check from './check.js';\nit('adds', () => check(1));\n", { "test/check.ts": "export default (a) => expect(a).toBe(1);\n" }],
+    ["a call on the require itself", "require('../support').check(1);\n", { "support/index.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
+    ["a helper behind a re-export", CALLS, { "test/check.js": "module.exports = require('./deeper');\n", "test/deeper.js": "const assert = require('assert');\n" }],
+    ["a helper Harvey does not read", CALLS, {}],
+    ["a helper outside the scanned folder", "const { check } = require('../../shared/check');\ncheck(1);\n", {}],
+  ] as const)("is not assessed with %s", (_name, test, files) => {
+    expect(reason(test, files)).toContain("not assessed, not absent");
+  });
+
+  it.each([
+    ["no import", "it('x', () => { add(1, 2); });\n", {}],
+    ["a call to the source under test, which throws", "const { add } = require('../src/pay');\nit('x', () => { add(1, 2); });\n", { "src/pay.js": "exports.add = (a, b) => { if (!a) throw new Error('a'); return a + b; };\n" }],
+    ["a helper with no check", CALLS, { "test/check.js": "exports.check = () => {};\n" }],
+    ["an import that is never used", "const { check } = require('./check');\nit('x', () => {});\n", { "test/check.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
+  ] as const)("is still a placeholder with %s", (_name, test, files) => {
+    expect(reason(test, files)).toBeUndefined();
+  });
+
+  it("follows a bounded number of local files", () => {
+    let reads = 0;
+    const chain = (path: string): string => (reads++, `require('./n${Number(/n(\d+)/.exec(path)?.[1] ?? 0) + 1}');\n`);
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('./n0').go();\n" }], chain)).toContain("loads more local files");
+    expect(reads).toBeLessThanOrEqual(17);
+    // Many spellings of one file are bounded too.
+    reads = 0;
+    const many = Array.from({ length: 500 }, (_, i) => `require('${"./x/../".repeat(i % 30)}./n${"/.".repeat(i)}');`).join("\n");
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('./m').go();\n" }], (path) => (reads++, path === "test/m" ? undefined : path === "test/m.js" ? many : "1;\n"))).toContain("loads more local files");
+    expect(reads).toBeLessThanOrEqual(70);
+  });
 });
 
 // The command itself, for what only it prints: its stderr, its record and the falsifier it hands the reader.
@@ -2337,6 +2434,28 @@ describe("the not-assessed record of the command (#3612)", () => {
       expect(exit()).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #3985: mocha in the package, and mocha at the repository root, which used to draw M8-04.
+  it.each(["own", "root"] as const)("reports a gap for a lone test that checks through a helper, the runner in the %s manifest", (where) => {
+    const mocha = { devDependencies: { mocha: "^11.0.0" } };
+    const root = project({
+      "package.json": JSON.stringify({ name: "shop", private: true, ...(where === "root" ? { workspaces: ["packages/*"], scripts: { test: "mocha" }, ...mocha } : {}) }),
+      "packages/a/package.json": JSON.stringify({ name: "a", scripts: { test: "mocha" }, ...mocha }),
+      "packages/a/test/pay.test.js": "const check = require('./check');\nit('adds', () => { check(add(1, 2), 3); });\n",
+      "packages/a/test/check.js": "const { strictEqual } = require('assert');\nmodule.exports = (a, b) => strictEqual(a, b);\n",
+    });
+    try {
+      mkdirSync(join(root, ".git"));
+      const out = join(root, "m8.json");
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", join(root, "packages/a"), "--detect-only", "--out", out], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: unknown; moduleRecord: { note: string } };
+      expect(artifact.finding).toBeUndefined();
+      expect(artifact.moduleRecord.note).toMatch(/^Not assessed, not absent: the only test file \(test\/pay\.test\.js\).*test\/check\.js/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

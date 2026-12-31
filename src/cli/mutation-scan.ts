@@ -167,6 +167,7 @@ import {
   projectPath,
   projectPaths,
   projectText,
+  helperCheckGapReason,
   isCensusTestFile,
   isSuiteTestFile,
   testSelection,
@@ -1416,6 +1417,9 @@ if (!reportPath) {
     });
     process.exit(0);
   }
+  // GitLab #3985: read ahead of the suite-at-the-root row below, which also says this folder has no test of its own.
+  const listed = missing && !reportPath && !args.includes("--single-workspace") ? new Set(walkRelPaths(targetDir)) : undefined;
+  const helperGap = listed && helperCheckGapReason(detectOnlyTestFiles, (path) => (listed.has(path) ? readRel(targetDir, path)?.text : undefined));
   if (missing) {
     // #623: before declaring suite-absent, check whether the target is an app whose tests live at
     // a monorepo root — a false "no test suite" on a well-tested app reads as zero coverage.
@@ -1433,7 +1437,7 @@ if (!reportPath) {
         reportPath = attempt.reportPath;
         configPath = attempt.refConfigPath;
         coverageCwd = rootSuite.root; // #819: the runnable suite lives at the root, not this app
-      } else {
+      } else if (!helperGap) {
         const why = attempt ? ` — attempted a root-scoped run but could not complete it (${attempt.degradeReason})` : refused ? ` — ${refused}` : "";
         console.error(`✗ ${targetDir}: no per-app test suite, but a workspace-ROOT suite exists at ${folderAbove(rootSuite.levels)} from the scanned folder (${rootSuite.reason}) — measurement gap, not 'no test suite' (#623)${why}.`);
         console.error(`M8 coverage: partial (root-workspace suite not reachable per-app, #623) — emitting the measurement-gap finding instead of M8-00.`);
@@ -1479,8 +1483,9 @@ if (!reportPath) {
       }
     }
   }
+  // A root-scoped run that did measure the folder set reportPath.
   const selectionGap = missing && !reportPath && !args.includes("--single-workspace")
-    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
+    ? helperGap ?? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
     : undefined;
   if (selectionGap) {
     console.error(`✗ ${targetDir}: ${selectionGap} — measurement gap, not 'no test suite' (#3612).`);
