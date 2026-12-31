@@ -6267,6 +6267,22 @@
   },
   {
     "id": "DD-0395",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "; `src/fix/verify.test.ts` (one elapsed-time ceiling of 1 s on scrubbing 2,000 distinct Bearer lines); and `src/url-token-mask.test.ts` (one elapsed-time ceiling of 10 s on a deep nest of URLs). A new growth row",
+    "recommended": "; and `src/fix/verify.test.ts` (one elapsed-time ceiling of 1 s on scrubbing 2,000 distinct Bearer lines). A new growth row",
+    "claim": "After GitHub PR 529 the deep-nest test of src/url-token-mask.test.ts counts work and reads no clock, so it leaves the list of clock rows that remain.",
+    "provenance": "MEASURED 2026-12-31: merged PR 529 (6a90882c94bb); defect and security reviews of PR 529 both read the test; main run 52986239267",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-31",
+    "status": "applied",
+    "approvedWording": "; and `src/fix/verify.test.ts` (one elapsed-time ceiling of 1 s on scrubbing 2,000 distinct Bearer lines). A new growth row",
+    "approvedBy": "John (2026-12-31, 'Approve as shown')",
+    "approvedAt": "2026-12-31",
+    "appliedAt": "2026-12-31",
+    "appliedHash": "fa1c233703d7e474e5b8dac16c004a778e0dd0be4d903f64d8be0fa2ea476697"
+  },
+  {
+    "id": "DD-0396",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "### Defect escapes",
     "recommended": "### Dependabot pull requests\n\nList the open ones: `gh pr list -R john-harveyqa/Harvey --author app/dependabot --state open --json number,title,createdAt,autoMergeRequest,statusCheckRollup` (in a cloud session: `gh api \"repos/john-harveyqa/Harvey/pulls?state=open&per_page=100\" --jq '.[] | select(.user.login == \"dependabot[bot]\") | \"\\(.number) \\(.created_at) auto-merge=\\(.auto_merge != null) \\(.title)\"'`). A semver minor or patch update outside the ajv group normally gets auto-merge from `.github/workflows/dependabot-automerge.yml` and merges itself once main's required checks pass (operator ruling 2026-12-12, GitLab #2876); when that workflow leaves one for review, its run prints why. Decide every other one in the same sweep:\n\n- A major, the ajv group, or an epic-builder-web update while main does not require the `epic-builder-web` check: review it like any pull request, then merge it through the gate (`review-scope.ts gate`) or close it with a comment naming why.\n- Red checks: read the failed job. A failure the update caused gets a comment and stays open for Dependabot's next version or a fix by hand; one main shows too is red main.\n- A merge conflict, or a base the gate refuses because review-scope's rule code changed on main: comment `@dependabot rebase` on the pull request. Never push to a Dependabot branch: Dependabot stops updating a branch someone else pushed to.\n- Auto-merge on but not merged a day later: read why (a required check pending, missing or red) and fix the cause.\n\nRead `gh run list -R john-harveyqa/Harvey --workflow main-ci-watch --limit 3` too: an automerged merge starts no push run, so that workflow starts main's ci run, and its failure names a red main.\n\n### Defect escapes",
@@ -6278,7 +6294,7 @@
     "rejectedReason": "Supervisor's own provenance line was false: the runbook has one Dependabot mention (line 103, batch merges). Re-proposed with the measured statement."
   },
   {
-    "id": "DD-0396",
+    "id": "DD-0397",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "### Defect escapes",
     "recommended": "### Dependabot pull requests\n\nList the open ones: `gh pr list -R john-harveyqa/Harvey --author app/dependabot --state open --json number,title,createdAt,autoMergeRequest,statusCheckRollup` (in a cloud session: `gh api \"repos/john-harveyqa/Harvey/pulls?state=open&per_page=100\" --jq '.[] | select(.user.login == \"dependabot[bot]\") | \"\\(.number) \\(.created_at) auto-merge=\\(.auto_merge != null) \\(.title)\"'`). A semver minor or patch update outside the ajv group normally gets auto-merge from `.github/workflows/dependabot-automerge.yml` and merges itself once main's required checks pass (operator ruling 2026-12-12, GitLab #2876); when that workflow leaves one for review, its run prints why. Decide every other one in the same sweep:\n\n- A major, the ajv group, or an epic-builder-web update while main does not require the `epic-builder-web` check: review it like any pull request, then merge it through the gate (`review-scope.ts gate`) or close it with a comment naming why.\n- Red checks: read the failed job. A failure the update caused gets a comment and stays open for Dependabot's next version or a fix by hand; one main shows too is red main.\n- A merge conflict, or a base the gate refuses because review-scope's rule code changed on main: comment `@dependabot rebase` on the pull request. Never push to a Dependabot branch: Dependabot stops updating a branch someone else pushed to.\n- Auto-merge on but not merged a day later: read why (a required check pending, missing or red) and fix the cause.\n\nRead `gh run list -R john-harveyqa/Harvey --workflow main-ci-watch --limit 3` too: an automerged merge starts no push run, so that workflow starts main's ci run, and its failure names a red main.\n\n### Defect escapes",
