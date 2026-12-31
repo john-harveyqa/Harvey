@@ -43,7 +43,7 @@ import { detectOrm, detectTargetFramework, isViteTooling, nonNextWorkspaces } fr
 import { scanPrismaAppPerf } from "../scan/prisma-app-perf.js";
 import { scanPrismaSchemaPerf } from "../scan/prisma-schema-perf.js";
 import { checkUnreadablePaths, checkWideDirectories } from "../scan/path-identity-coverage.js";
-import { resolveScanScope } from "../scan/scan-scope.js";
+import { resolveScanScope, unheldByCopy } from "../scan/scan-scope.js";
 import { checkUnreadSourceExtensions } from "../scan/ext-coverage.js";
 import { importGraphNotAssessedRows } from "../scan/import-graph-scope.js";
 import {
@@ -77,12 +77,12 @@ const targetDir = resolve(targetArg);
 // collector takes every unowned detect-static row, so reusing that id would deliver the same row twice.
 // GitLab #1440 (39-R1-1): a directory wider than the per-directory bound is left out of this copy too, so every detector
 // below misses it; this run names it in M1-WIDE-STATIC-00 and the population receipts count it as left out.
-const { scanDir, cleanup, unassessedAliases, unreadablePaths, wideDirectories, unreadConfigurations } = resolveScanScope(targetDir, { skipUnreadable: true, leaveOutWideDirectories: true });
+const staged = resolveScanScope(targetDir, { skipUnreadable: true, leaveOutWideDirectories: true });
+const { scanDir, cleanup, unreadablePaths, wideDirectories, unreadConfigurations } = staged;
 try {
   // The scratch tree has its own compiler inputs; reuse its inventory only across these
   // synchronous readers, after the original-target scope has been copied and filtered.
-  const unheldPaths = new Set([...unreadablePaths, ...unassessedAliases.map((alias) => alias.path)]);
-  const sourceScope = { root: scanDir, inventory: productSourceInventoryForTarget(scanDir, unreadConfigurations), unheldPaths };
+  const sourceScope = { root: scanDir, inventory: productSourceInventoryForTarget(scanDir, unreadConfigurations), unheldPaths: unheldByCopy(staged) };
   // GitLab !324 324-R1-1: a file too deeply nested for the tree walks is left out of the population and
   // named in its own coverage row below, so no M5-M9 detector here counts it as examined.
   const { sources: allSources, unwalkable } = loadSourcesScreened(scanDir, sourceScope);

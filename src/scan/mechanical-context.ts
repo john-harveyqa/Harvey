@@ -32,7 +32,7 @@ import { isSettingsFile, isUnreadablePathError, readFileInside, readRecursiveSaf
 import { collectWorkspaceManifests, type SearchGaps } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
-import { productSourceInventory } from "../source-inventory.js";
+import { productSourceInventory, type UnfollowedLinks } from "../source-inventory.js";
 import { detectOrm, detectTargetFramework, supabaseSigns, type ScannedSupabaseSign, type SupabaseSign, type TargetFramework, type TargetOrm } from "./framework-detect.js";
 import type { UnassessedAlias, WideDirectory } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
@@ -195,7 +195,7 @@ function migrationOrder(path: string): number {
 export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
 
 /** The context's record of what it left out of `paths`, for a producer that concludes something from what it did not find (GitLab #2117). */
-export type LeftOutEntries = Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "wideDirectories">;
+export type LeftOutEntries = Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "unfollowedLinks" | "wideDirectories">;
 
 /** An entry the scan did not follow or open; `special-file` marks a FIFO or device, which M1-ALIAS-00 must not call a link (GitLab #2129). */
 export type ContextAlias = UnassessedAlias;
@@ -264,6 +264,8 @@ export class MechanicalScanContext {
   readonly unadmittedPaths: readonly string[];
   /** Links the scan scope could not copy (outside the target, or a directory loop), named by M1-ALIAS-00 (#1829). */
   readonly unassessedAliases: readonly ContextAlias[];
+  /** The scope's links again, answering by any name: `unassessedAliases` holds each at one (GitLab #3908). Absent without a scope, whose own listing names each. */
+  readonly unfollowedLinks?: UnfollowedLinks;
   /** Paths the scan scope could not read and so did not copy, named by M1-UNREAD-00 (#1800). */
   readonly unreadablePaths: readonly string[];
   /** Directories wider than the per-directory bound, which the scan scope left out, named by M1-WIDE-00 (GitLab #1440). */
@@ -294,7 +296,7 @@ export class MechanicalScanContext {
   readonly #producerScopes: string[] = [];
   #disposed = false;
 
-  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[]; readonly targetSearchGaps?: SearchGaps; readonly unreadConfigurations?: readonly string[] } = {}) {
+  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unfollowedLinks?: UnfollowedLinks; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[]; readonly targetSearchGaps?: SearchGaps; readonly unreadConfigurations?: readonly string[] } = {}) {
     const started = performance.now();
     this.#supabaseSigns = options.supabaseSigns;
     // GitLab #2152: on a directory the scan scope did not copy first, a file or directory the process may not read
@@ -363,6 +365,7 @@ export class MechanicalScanContext {
       else if (classProbe && carriesClassAttribute(text)) unreadClassBearing.push(path);
     }
     this.unassessedAliases = Object.freeze([...(options.unassessedAliases ?? []), ...refused].map((alias) => Object.freeze({ ...alias })));
+    this.unfollowedLinks = options.unfollowedLinks && Object.freeze({ ...options.unfollowedLinks });
     this.unreadablePaths = Object.freeze([...new Set([...(options.unreadablePaths ?? []), ...unreadable])].sort());
     this.wideDirectories = Object.freeze((options.wideDirectories ?? []).map((row) => Object.freeze({ ...row })));
     this.targetSearchGaps = options.targetSearchGaps;

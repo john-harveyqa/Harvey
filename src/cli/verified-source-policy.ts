@@ -61,7 +61,7 @@ function main(): void {
   if (JSON.stringify(tracked) !== JSON.stringify(trackedFiles(sourceRoot))) throw new SourceCopyError("Git membership changed during observation");
   process.stdout.write(`${JSON.stringify({
     schemaVersion: 1, status: "observed", sourceRoot, selection,
-    exclusions: inventory.excludedDirectories, unresolvedConfigurations: inventory.unresolvedConfigurations,
+    exclusions: inventory.exclusionsByName(), unresolvedConfigurations: inventory.unresolvedConfigurations,
     compilerInputs: [...inventory.compilerInputs].sort(),
   })}\n`);
 }
