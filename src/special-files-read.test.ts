@@ -206,7 +206,9 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     inside: ["rev-parse", "--is-inside-work-tree"], common: ["rev-parse", "--git-common-dir"], gitdir: ["rev-parse", "--absolute-git-dir", "--is-inside-git-dir"],
     shallow: ["rev-parse", "--is-shallow-repository"], head: ["rev-parse", "HEAD"], verify: ["rev-parse", "--verify", "--quiet", "HEAD"],
     count: ["rev-list", "--count", "HEAD"], countHere: ["rev-list", "--count", "HEAD", "--", "."],
-    files: ["ls-files", "-z"], ignored: ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ":(literal)ignored.txt"],
+    files: ["ls-files", "-z"],
+    // The second path is inside the folder the sparse layout collapses.
+    ignored: ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ":(literal)ignored.txt", ":(literal)out/ignored.txt"],
     logSince: ["log", "--since=90 days ago", "--name-only", "--pretty=format:"],
     logCommits: ["log", "-n5", COMMIT_FORMAT, "HEAD"], logCommitsHere: ["log", "-n5", COMMIT_FORMAT, "HEAD", "--", "."],
     logLast: ["log", "-1", "--format=%H"], logWindow: WINDOW, logWindowHere: [...WINDOW, "--", "."],
@@ -220,14 +222,14 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
   const PLACE = ["toplevel", "cdup", "prefix", "inside", "common", "gitdir"];
   const IDS = ["head", "verify"];
   const COUNTS = ["count", "countHere"];
-  const LOGS = ["logSince", "logCommits", "logCommitsHere", "logLast", "logWindow", "logWindowHere"];
-  const CLONES = ["clone", "scannerClone"];
+  const NAME_LOGS = ["logSince", "logWindow", "logWindowHere"];
+  const COMMIT_LOGS = ["logCommits", "logCommitsHere", "logLast"];
   const STARTED: [string, string[]][] = [
     ["HEAD", []], ["commondir", []], ["config", []], ["objects/info/alternates", []],
-    ["index", [...PLACE, "shallow", ...IDS, ...COUNTS, ...LOGS, ...CLONES]],
-    ["packed-refs", [...PLACE, "shallow", "files", "ignored"]],
+    ["packed-refs", []],
+    ["index", [...PLACE, "shallow", ...IDS, ...COUNTS, ...COMMIT_LOGS, "clone"]],
     ["shallow", [...PLACE, ...IDS, "files", "ignored"]],
-    ["info/exclude", [...PLACE, "shallow", ...IDS, ...COUNTS, "files", ...LOGS, ...CLONES]],
+    ["info/exclude", [...PLACE, "shallow", ...IDS, ...COUNTS, "files", ...NAME_LOGS, ...COMMIT_LOGS, "clone", "scannerClone"]],
     ["info/attributes", [...PLACE, "shallow", ...IDS, ...COUNTS, "files", "ignored"]],
     ["info/grafts", [...PLACE, "shallow", ...IDS, "files", "ignored"]],
   ];
@@ -254,20 +256,43 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     `).result;
   }
 
-  /** A history holding a merge, a tag and a file renamed and edited in one commit, under configuration that makes git read more. */
-  function rich(): { root: string; head: string } {
-    const root = history(mkdtempSync(join(work, "rich-")));
-    for (const [key, value] of [["attr.tree", "HEAD"], ["log.decorate", "full"], ["diff.renames", "copies"], ["core.commitGraph", "true"]]) execFileSync("git", ["-C", root, "config", key!, value!], { timeout: 10_000 });
-    return { root, head: execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000 }).trim() };
+  const at = (root: string) => (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8", timeout: 10_000 }).trim();
+
+  /** Settings that make git read more; the conditional include makes it resolve the branch, here held only in packed-refs. */
+  function configured(root: string): { root: string; head: string } {
+    const git = at(root);
+    for (const [key, value] of [["attr.tree", "HEAD"], ["log.decorate", "full"], ["diff.renames", "copies"], ["core.commitGraph", "true"], ["includeIf.onbranch:nowhere.path", "extra"]]) git("config", key!, value!);
+    git("pack-refs", "--all", "--prune");
+    return { root, head: git("rev-parse", "HEAD") };
   }
 
-  it("runs every shape where nothing is a pipe", () => {
-    const result = runShapes(rich());
+  /** The layouts every shape is run on. */
+  const LAYOUTS: Record<string, () => { root: string; head: string }> = {
+    // A merge, a tag, a file renamed and edited in one commit, and a submodule added inside the logs' window.
+    "history with a submodule": () => {
+      const root = history(mkdtempSync(join(work, "rich-")));
+      at(root)("-c", "protocol.file.allow=always", "submodule", "add", "-q", repository(mkdtempSync(join(work, "sub-"))), "sub");
+      at(root)("commit", "-q", "-m", "add a submodule");
+      return configured(root);
+    },
+    "sparse index": () => {
+      const root = history(mkdtempSync(join(work, "sparse-")));
+      tree({ "out/deep/c.ts": "export const c = 1;\n" }, [], [], root);
+      at(root)("add", "-A");
+      at(root)("commit", "-q", "-m", "a folder to leave out");
+      at(root)("sparse-checkout", "set", "--cone", "--sparse-index", "src");
+      expect(at(root)("ls-files", "--sparse")).toContain("out/\n");
+      return configured(root);
+    },
+  };
+
+  it.each(Object.keys(LAYOUTS))("runs every shape where nothing is a pipe: %s", (layout) => {
+    const result = runShapes(LAYOUTS[layout]!());
     for (const name of Object.keys(SHAPES)) expect(result[name], name).not.toContain("is not a regular file");
   });
 
-  it.each(STARTED)("where .git/%s is a pipe, starts only the shapes listed for it, and each of them returns", (name, started) => {
-    const repo = rich();
+  it.each(Object.keys(LAYOUTS).flatMap((layout) => STARTED.map(([name, started]) => [name, layout, started] as const)))("where .git/%s is a pipe (%s), starts only the shapes listed for it, and each of them returns", (name, layout, started) => {
+    const repo = LAYOUTS[layout]!();
     plantPipe(join(repo.root, ".git"), name);
     const result = runShapes(repo);
     for (const shape of Object.keys(SHAPES)) {
@@ -277,7 +302,7 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
   });
 
   it("starts nothing for a caller that names no command", () => {
-    const { root } = rich();
+    const { root } = LAYOUTS["history with a submodule"]!();
     plantPipe(join(root, ".git"), "info/exclude");
     expect(evaluate<string>(`
       import { gitMetadataRefusal } from "./src/client-git.ts";
@@ -286,15 +311,15 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
   });
 
   it("asks for each command of the stored-objects runner, not once", () => {
-    const { root } = rich();
-    plantPipe(join(root, ".git"), "packed-refs");
+    const { root } = LAYOUTS["history with a submodule"]!();
+    plantPipe(join(root, ".git"), "shallow");
     const { result } = evaluate<string[]>(`
       import { storedObjectsGit } from "./src/client-git.ts";
       const git = storedObjectsGit(${JSON.stringify(root)});
-      send([["rev-parse", "--show-toplevel"], ["rev-parse", "HEAD"]].map((args) => { try { git(args); return "ran"; } catch (error) { return error.message; } }));
+      send([["rev-parse", "--show-toplevel"], ["rev-parse", "--is-shallow-repository"]].map((args) => { try { git(args); return "ran"; } catch (error) { return error.message; } }));
     `);
     expect(result[0]).toBe("ran");
-    expect(result[1]).toContain(".git/packed-refs is not a regular file");
+    expect(result[1]).toContain(".git/shallow is not a regular file");
   });
 
   // A new or changed call fails here until CALL_SITES names its shape among SHAPES above,
@@ -401,7 +426,7 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     }));
   `).result;
 
-  it.each(["index", "info/exclude"])("M3 reads a history with a rename where .git/%s is a pipe", (name) => {
+  it.each(["info/exclude"])("M3 reads a history with a rename where .git/%s is a pipe", (name) => {
     const root = history(mkdtempSync(join(work, "m3-")));
     plantPipe(join(root, ".git"), name);
     const row = m3Row(root);
@@ -409,7 +434,7 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     expect(row.unitsExamined).toBeGreaterThan(0);
   });
 
-  it.each(["packed-refs", "shallow", "info/attributes", "info/grafts"])("M3 is not assessed, naming .git/%s, where that is a pipe", (name) => {
+  it.each(["index", "packed-refs", "shallow", "info/attributes", "info/grafts"])("M3 is not assessed, naming .git/%s, where that is a pipe", (name) => {
     const root = history(mkdtempSync(join(work, "m3-")));
     plantPipe(join(root, ".git"), name);
     const row = m3Row(root);
@@ -420,7 +445,7 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
   });
 
   // The pass starts TruffleHog, which clones the target itself: a stand-in that does only that.
-  it.each(["packed-refs", "shallow", "info/attributes", "info/grafts"])("starts no scanner clone where .git/%s is a pipe, and SEC-TH-GH-00 names it", (name) => {
+  it.each(["index", "packed-refs", "shallow", "info/attributes", "info/grafts"])("starts no scanner clone where .git/%s is a pipe, and SEC-TH-GH-00 names it", (name) => {
     const root = history(mkdtempSync(join(work, "th-")));
     plantPipe(join(root, ".git"), name);
     const bin = mkdtempSync(join(work, "bin-"));

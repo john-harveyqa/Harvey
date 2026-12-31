@@ -560,29 +560,30 @@ const TRACKED: Shape = ["ls-files", "-z"];
 const IGNORED: Shape = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", PATHS];
 const COMMIT_FORMAT = "--format=tformat:%H%x00%ct%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x00";
 const WINDOW: Shape = ["log", "--no-walk", "--stdin", "--name-only", "--format=tformat:%x00%H"];
-const HISTORY: readonly Shape[] = [
-  ["log", "--since=90 days ago", "--name-only", "--pretty=format:"],
-  ["log", COUNT, COMMIT_FORMAT, "HEAD"], ["log", COUNT, COMMIT_FORMAT, "HEAD", "--", "."],
-  ["log", "-1", "--format=%H"],
-  WINDOW, [...WINDOW, "--", "."],
-];
+// The logs that list each commit's files, and those that do not.
+const NAME_LOGS: readonly Shape[] = [["log", "--since=90 days ago", "--name-only", "--pretty=format:"], WINDOW, [...WINDOW, "--", "."]];
+const COMMIT_LOGS: readonly Shape[] = [["log", COUNT, COMMIT_FORMAT, "HEAD"], ["log", COUNT, COMMIT_FORMAT, "HEAD", "--", "."], ["log", "-1", "--format=%H"]];
 // `clone` is cloneClientRepository's copy of a path; `clone file://` is the question asked for a scanner's own clone.
-const CLONES: readonly Shape[] = [["clone"], ["clone", "file://"]];
+const CLONE: Shape = ["clone"];
+const SCANNER_CLONE: Shape = ["clone", "file://"];
 
 // GitLab #4029: git opens each of these by name and waits for ever on a FIFO. Beside each are the only commands started
-// while it is one; every other command, and a caller that names none, is refused. A shape is added only once it has been
-// measured to return with the entry a FIFO, which src/special-files-read.test.ts does for every shape listed here.
-// Loose refs and the work tree's .gitignore and .gitattributes files can make git wait too and are not checked here:
-// finding them takes a walk of the repository and the tree (GitLab #4089).
+// while it is one; every other command, and a caller that names none, is refused. A shape is listed only where it returned
+// with the entry a FIFO on the layouts of src/special-files-read.test.ts, which runs every listed shape on them: a history
+// with a merge, a tag, a renamed file and an added submodule, configuration with a conditional include and the branch held
+// only in packed-refs, and a sparse index. Other layouts and settings are covered only by the deadline proposed on
+// GitLab #4089, as are loose refs and the work tree's .gitignore and .gitattributes files, which are not checked here.
 const RETURNS: Readonly<Record<string, readonly Shape[]>> = {
   HEAD: [],
   commondir: [],
   config: [],
   "objects/info/alternates": [],
-  index: [...PLACE, IS_SHALLOW, ...HEAD_ID, ...COMMIT_COUNT, ...HISTORY, ...CLONES],
-  "packed-refs": [...PLACE, IS_SHALLOW, TRACKED, IGNORED],
+  // A conditional include makes git resolve the branch while it reads configuration, before any command.
+  "packed-refs": [],
+  // git loads .gitmodules through the index to list a changed submodule, and TruffleHog reads the index after its clone.
+  index: [...PLACE, IS_SHALLOW, ...HEAD_ID, ...COMMIT_COUNT, ...COMMIT_LOGS, CLONE],
   shallow: [...PLACE, ...HEAD_ID, TRACKED, IGNORED],
-  "info/exclude": [...PLACE, IS_SHALLOW, ...HEAD_ID, ...COMMIT_COUNT, TRACKED, ...HISTORY, ...CLONES],
+  "info/exclude": [...PLACE, IS_SHALLOW, ...HEAD_ID, ...COMMIT_COUNT, TRACKED, ...NAME_LOGS, ...COMMIT_LOGS, CLONE, SCANNER_CLONE],
   // No `log` here: git reads attributes to compare a file that was renamed and edited.
   "info/attributes": [...PLACE, IS_SHALLOW, ...HEAD_ID, ...COMMIT_COUNT, TRACKED, IGNORED],
   "info/grafts": [...PLACE, IS_SHALLOW, ...HEAD_ID, TRACKED, IGNORED],
