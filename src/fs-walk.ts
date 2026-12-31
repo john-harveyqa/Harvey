@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats, type BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -160,39 +160,45 @@ export const COSTLY_LINK_REASON = `its link chain is longer than ${LINK_STEP_LIM
  * target on the way, links inside a target included. Answered with lstat and readlink alone, at most that many of each, and
  * a first target longer than the limit answers after one read. A chain that fails part-way is as short as it got. Only the
  * last name of `path` is judged: a walk never goes below a link it did not follow. Names are held as bytes (latin1).
- * For a path that client text names, step by step, use costlyStepOf.
+ * For a path that client text names, step by step, use namedThroughCostlyLink.
  */
 export function isCostlyLink(path: string | Buffer, judge?: LinkJudge): boolean {
-  const call = (name: string): Buffer => Buffer.from(name, "latin1");
   const at = Buffer.from(path).toString("latin1");
+  try {
+    if (judge !== undefined) return judgedLink(at, lstatSync(Buffer.from(at, "latin1"), { bigint: true }), judge);
+    return lstatSync(Buffer.from(at, "latin1")).isSymbolicLink() && costlyChain(at);
+  } catch {
+    // The call that follows fails the same way, and reports it.
+    return false;
+  }
+}
+
+// `own` is the lstat of `at` (latin1). A link with one name is one link in one folder, so its verdict holds for as long as
+// the judge does.
+function judgedLink(at: string, own: BigIntStats, judge: LinkJudge): boolean {
+  if (!own.isSymbolicLink()) return false;
+  const key = own.nlink === 1n ? `${own.dev}:${own.ino}` : undefined;
+  const known = key === undefined ? undefined : judge.links.get(key);
+  if (known !== undefined) return known;
+  const costly = costlyChain(at);
+  if (key !== undefined) judge.links.set(key, costly);
+  return costly;
+}
+
+// Whether following the link `at` (latin1) passes the limit.
+function costlyChain(at: string): boolean {
+  const call = (name: string): Buffer => Buffer.from(name, "latin1");
   let link = at;
   let folder = dirname(at);
   let folderIsReal = false;
   let steps = 0;
   const pending: string[] = [];
-  // A link with one name is one link in one folder, so its verdict holds for as long as the judge does.
-  let key: string | undefined;
-  const answer = (costly: boolean): boolean => {
-    if (key !== undefined) judge!.links.set(key, costly);
-    return costly;
-  };
   try {
-    if (judge === undefined) {
-      if (!lstatSync(call(at)).isSymbolicLink()) return false;
-    } else {
-      const own = lstatSync(call(at), { bigint: true });
-      if (!own.isSymbolicLink()) return false;
-      if (own.nlink === 1n) {
-        key = `${own.dev}:${own.ino}`;
-        const known = judge.links.get(key);
-        if (known !== undefined) return known;
-      }
-    }
     for (let hops = 1; hops <= LINK_HOP_LIMIT; hops++) {
       const target = readlinkSync(call(link), { encoding: "buffer" }).toString("latin1");
       const parts = target.split("/");
       steps += parts.length;
-      if (steps > LINK_STEP_LIMIT) return answer(true);
+      if (steps > LINK_STEP_LIMIT) return true;
       pending.push(...parts.reverse());
       if (isAbsolute(target)) {
         folder = sep;
@@ -201,7 +207,7 @@ export function isCostlyLink(path: string | Buffer, judge?: LinkJudge): boolean 
       let next: string | undefined;
       while (next === undefined) {
         const part = pending.pop();
-        if (part === undefined) return answer(false);
+        if (part === undefined) return false;
         if (part === "" || part === ".") continue;
         if (part === "..") {
           // `..` leaves the real folder, not the spelling the caller reached it by.
@@ -212,16 +218,15 @@ export function isCostlyLink(path: string | Buffer, judge?: LinkJudge): boolean 
         }
         const child = join(folder, part);
         // Past PATH_MAX lstat answers nothing, and the system would still follow what is there.
-        if (child.length >= 4096) return answer(true);
+        if (child.length >= 4096) return true;
         if (lstatSync(call(child)).isSymbolicLink()) next = child;
         else folder = child;
       }
       link = next;
     }
-    return answer(false);
+    return false;
   } catch {
-    // The call that follows fails the same way, and reports it.
-    return answer(false);
+    return false;
   }
 }
 
@@ -245,7 +250,9 @@ function costlyStepOf(root: string, rel: string, judge: LinkJudge): string | und
     let known = judge.steps.get(prefix);
     if (known === undefined) {
       try {
-        known = lstatSync(prefix).isSymbolicLink() && isCostlyLink(prefix, judge) ? "costly" : "plain";
+        // Looked at as bytes, as every look of this judge is.
+        const at = Buffer.from(prefix);
+        known = judgedLink(at.toString("latin1"), lstatSync(at, { bigint: true }), judge) ? "costly" : "plain";
       } catch {
         known = "absent";
       }
