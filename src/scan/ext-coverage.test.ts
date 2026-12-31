@@ -138,9 +138,12 @@ describe("checkUnreadSourceExtensions names why a readable file was not loaded",
       "lib/l.ts": "export const l = 1;\n",
       "lib/m.mtsx": "export const m = 1;\n",
     });
-    for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) {
-      execFileSync("git", args, { cwd: dir, stdio: "ignore" });
-    }
+    const git = (...args: string[]): void => {
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "ignore" });
+    };
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
     const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
     const out = join(makeTarget({}), "static.json");
     const run = spawnSync(process.execPath, ["--import", "tsx", join(root, "src/cli/static-detect.ts"), dir, "--out", out], { cwd: root, encoding: "utf8", timeout: 60_000 });
@@ -155,5 +158,5 @@ describe("checkUnreadSourceExtensions names why a readable file was not loaded",
     };
     const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
     expect(buildHtml(document)).toContain("Vite build output declared by vite.config.ts");
-  }, 90_000);
+  });
 });
