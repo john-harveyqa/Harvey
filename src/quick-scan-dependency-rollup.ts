@@ -115,8 +115,9 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
         const count = kind === "yarn-berry-checksum-not-compared" && carrying > 0 ? members.length : carrying;
         return count > 0 ? [{ kind, label, rows: count, sentence }] : [];
       }),
-      ...(worst.reachability ? { reachability: worst.reachability } : {}),
-      mostSevere: advisorySummary(worst),
+      // The printed forms, from the caller's row projection.
+      ...(worst.reachability ? { reachability: toDiagnosis(worst).reachability! } : {}),
+      mostSevere: advisorySummary({ ...worst, title: toDiagnosis(worst).title }),
       advisories: ranked.map(toDiagnosis),
     };
     return { rollup, worst };

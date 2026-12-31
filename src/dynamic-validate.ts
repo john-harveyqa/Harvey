@@ -20,6 +20,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
+import { redactedPath, runPrinted } from "./scan/evidence-label.js";
 import { checkedTargetName, operatorFileName, targetRelativeName } from "./pentest/target-links.js";
 import { parseJsonObject } from "./workspaces.js";
 import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
@@ -1017,8 +1018,11 @@ export function splitLayoutByProject(targetDir: string, layout: RepoLayout): Pro
 
 // Prefix a rolled-up finding with its DB label so two projects that emit the same finding id (e.g. each
 // failing to provision → M2-PROVISION-MIGRATE) stay distinct and the location names which DB.
+// GitLab #4065: the label is the client's folder name, so the id takes the printed one (two that mask alike keep their number).
+const printedLabel = (label: string): string => runPrinted(label, redactedPath);
+
 function tagFindingWithProject(f: Finding, label: string, folder: string): Finding {
-  const slug = label.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "db";
+  const slug = printedLabel(label).replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "db";
   return { ...f, id: `${f.id}-${slug}`, location: `${folder}: ${f.location}` };
 }
 
@@ -1112,7 +1116,7 @@ export function runMultiProjectDynamicValidation(opts: {
     for (const finding of taggedFindings) findings.push(finding);
     const findingIdMapping = Object.fromEntries(r.findings.map((finding, index) => [finding.id, taggedFindings[index]!.id]));
     producerExecutionReceipts.push(...(r.producerExecutionReceipts ?? []).map((receipt) => remapProducerExecutionReceiptFindingIds(receipt, findingIdMapping)));
-    const prefix = projects.length > 1 ? `DB "${project.label}": ` : "";
+    const prefix = projects.length > 1 ? `DB "${printedLabel(project.label)}": ` : "";
     limitations.push(`${prefix}coverage=${r.coverage}${r.standUp ? "" : " (not stood up)"} — ${r.reason}`);
     for (const l of r.limitations) limitations.push(`${prefix}${l}`);
     for (const n of r.notes) notes.push(`${prefix}${n}`);
@@ -1127,9 +1131,9 @@ export function runMultiProjectDynamicValidation(opts: {
   let artifactPath: string | null = null;
   if (producedEvidence) {
     findings.splice(0, findings.length, ...redactFindingsByValue(findings, credentialValues));
-    const perDb = projects.map((p, i) => `${p.label}=${results[i]!.coverage}`).join(", ");
+    const perDb = projects.map((p, i) => `${printedLabel(p.label)}=${results[i]!.coverage}`).join(", ");
     // GitLab #2946: each project's own sentence, under its label when there is more than one.
-    const environmentNote = results.flatMap((r, i) => (r.sourcesNotRead ? [`${projects.length > 1 ? `DB "${projects[i]!.label}": ` : ""}${r.sourcesNotRead}`] : [])).join("; ") || undefined;
+    const environmentNote = results.flatMap((r, i) => (r.sourcesNotRead ? [`${projects.length > 1 ? `DB "${printedLabel(projects[i]!.label)}": ` : ""}${r.sourcesNotRead}`] : [])).join("; ") || undefined;
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
       summary: withRefusedNote(withRefusedNote(projects.length > 1
@@ -1150,8 +1154,8 @@ export function runMultiProjectDynamicValidation(opts: {
   }
 
   const reason = projects.length > 1
-    ? `dynamic validation across ${projects.length} Supabase project(s): ${projects.map((p, i) => `${p.label} (${results[i]!.coverage})`).join(", ")}`
+    ? `dynamic validation across ${projects.length} Supabase project(s): ${projects.map((p, i) => `${printedLabel(p.label)} (${results[i]!.coverage})`).join(", ")}`
     : results[0]!.reason;
-  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: withRefusedNote(projects.map((p, i) => `${p.label}: ${results[i]!.reason}`).join("; "), refusedNote), credentialValues });
+  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: withRefusedNote(projects.map((p, i) => `${printedLabel(p.label)}: ${results[i]!.reason}`).join("; "), refusedNote), credentialValues });
   return { target: targetDir, standUp, coverage, reason, limitations, notes, artifactPath, ...(notAssessedPath ? { notAssessedPath } : {}), findings, producerExecutionReceipts };
 }

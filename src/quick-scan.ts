@@ -390,14 +390,14 @@ export function pickSample(findings: Finding[]): Finding | null {
   return [...findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity) || a.id.localeCompare(b.id))[0]!;
 }
 
-function toDiagnosis(f: Finding, includeFix: boolean, shown: (location: string) => string): DiagnosisFinding {
+function toDiagnosis(f: Finding, includeFix: boolean): DiagnosisFinding {
   const d: DiagnosisFinding = {
     id: f.id,
     title: f.title,
     severity: f.severity,
     category: f.category,
     taxonomy: f.taxonomy,
-    location: shown(f.location), // never gated
+    location: f.location, // never gated
     risk: f.impact,
   };
   if (includeFix) d.fix = f.fix;
@@ -417,8 +417,8 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const unlocked = opts.unlocked ?? false;
   // GitLab #3970: rows are chosen and counted on the real location; only what the report prints is masked.
   const printed = printedLocations(findings);
-  const places = new Map(findings.map((f, i) => [f.location, printed[i]!.location]));
-  const shown = (location: string): string => places.get(location)!;
+  const printedOf = new Map(findings.map((f, i) => [f, printed[i]!]));
+  const diagnose = (f: Finding, includeFix: boolean): DiagnosisFinding => toDiagnosis(printedOf.get(f)!, includeFix);
   const free = selectFreeFindings(findings);
   const graded = free.filter((f) => !isNonGrading(f));
   // #874: the CVE list ships ordered — most-reachable first, severity as the tiebreak — so the row
@@ -427,7 +427,7 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const unconfirmed = findings.filter((f) => f.taxonomy === UNCONFIRMED_CREDENTIAL_TAXONOMY);
   const nonGrading = [...free.filter(isNonGrading), ...unconfirmed].sort(byReachabilityThenSeverity((f) => severityRank(f.severity)));
   const informational = nonGrading.filter((f) => !isDependencyAdvisoryRow(f));
-  const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => toDiagnosis(f, unlocked, shown));
+  const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => diagnose(f, unlocked));
   const indicators = selectIndicators(findings);
   const handrolled = rollupHandrolled(printed);
   // GitLab#3470 (operator decision 2026-12-28): a second tool's row for a credential the report already lists is shown
@@ -454,12 +454,12 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     total: graded.length,
     countsBySeverity: countBySeverity(graded),
     categories: categorize(graded),
-    findings: graded.map((f) => toDiagnosis(f, unlocked, shown)),
-    informational: informational.map((f) => ({ ...toDiagnosis(f, unlocked, shown), evidence: f.evidence })),
+    findings: graded.map((f) => diagnose(f, unlocked)),
+    informational: informational.map((f) => ({ ...diagnose(f, unlocked), evidence: printedOf.get(f)!.evidence })),
     dependencyRollups,
-    indicators: indicators.map((f) => toDiagnosis(f, unlocked, shown)),
+    indicators: indicators.map((f) => diagnose(f, unlocked)),
     handrolled,
-    sample: sample ? toDiagnosis(sample, true, shown) : null,
+    sample: sample ? diagnose(sample, true) : null,
     // A row the report shows elsewhere (indicators, untested matches and a second tool's row for one, the M5
     // section) is not part of this "excluded" tally.
     reviewTierExcluded: signals.filter((f) => !shownElsewhere.has(f)).length,

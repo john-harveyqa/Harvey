@@ -9,6 +9,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml, conservationSection } from "../report-template/render.mjs";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
+import { runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
+import { emitMergeOrder } from "./fix/schedule.js";
+import { testQualityFromArtifact } from "./mutation-scan.js";
+import { discoverRoutes, routeDiscoveryNotRoutedFinding } from "./pentest/discovery.js";
+import { detectHookDepFindings } from "./detectors/hook-deps.js";
+import { detectExpressPoweredByFindings } from "./scan/express-powered-by.js";
+import { setDeclaredCredentials } from "./secret-redact.js";
+import type { ModuleCoverage } from "./audit-coverage.js";
+import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { render as renderQuickScan } from "./cli/quick-scan.js";
 import type { Finding, FindingsDocument } from "./findings.js";
@@ -18,7 +27,7 @@ import { targetRelativeName } from "./pentest/target-links.js";
 import { clientSurfaceFindings, surveyClientSurface } from "./pentest/client-surface.js";
 import { detectCustomAuth } from "./pentest/custom-auth.js";
 import { discoverTargets } from "./pentest/targets.js";
-import { jscpdIgnoreScopeFinding, knipToFindings } from "./quality-scan.js";
+import { jscpdIgnoreScopeFinding, knipToFindings, jscpdToFindings } from "./quality-scan.js";
 import { buildQuickScanReport } from "./quick-scan.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
 import { pdfProblems } from "./sample-report.js";
@@ -524,8 +533,7 @@ describe.each(CLIENT_SHAPES)("the free report on a folder holding %s", (_label, 
     const json = execFileSync(command!, [...args, "--json"], { cwd: REPO, encoding: "utf8", stdio: "pipe" });
     const parsed = JSON.parse(json.slice(json.indexOf("{"))) as { scorecard: { dimensions: { evidence?: { examples: { location: string }[] } }[] } };
     expect(parsed.scorecard.dimensions.flatMap((d) => d.evidence?.examples ?? []).some((e) => e.location.includes("REDACTED"))).toBe(true);
-    // A finding's title and sentences that name its file are GitLab #4065; every other field is checked here.
-    absent(JSON.stringify(parsed, (key, value: unknown) => (["title", "risk", "evidence", "fix"].includes(key) && typeof value === "string" ? undefined : value)));
+    absent(json);
   });
 
   it("prints a location the same way, number included, in the report body, the scorecard and the dependency section", () => {
@@ -588,5 +596,225 @@ describe.each(CLIENT_SHAPES)("the raw occurrence accounting for a folder holding
     const sample = buildHtml(document, {}, { publicSample: true });
     expect(sampleProblems(sample)).toEqual([]);
     expect(sampleProblems(sample.replace(htmlSection(sample, '<section class="conservation">'), htmlSection(conservationSection(document.conservation, { publicSample: true }), '<section class="conservation">')))).toHaveLength(1);
+  });
+});
+
+const page = (rows: Finding[]): string => buildHtml({ meta: META, findings: rows });
+// Each shape's value and a second one that masks to the same text.
+const twinsOf = (name: string, secret: string): { names: [string, string]; absent: (text: string) => void } => {
+  const other = `${secret.slice(0, -1)}Q`;
+  return {
+    names: [name, name.replace(secret, other)],
+    absent: (text) => {
+      expect(text).not.toContain(secret);
+      expect(text).not.toContain(other);
+      // The spelling a row's id gives a name.
+      expect(text).not.toContain(secret.replace(/[^a-zA-Z0-9]+/g, "-"));
+    },
+  };
+};
+
+// GitLab #4065: a title, sentence or id that names a client path.
+describe.each(CLIENT_SHAPES)("a row that names a path holding %s", (_label, name, secret) => {
+  const { names, absent } = twinsOf(name, secret);
+
+  it("prints the M4-01 clone title and location masked, both halves apart with their lines, and stores the real path", () => {
+    const files = names.map((folder) => `src/${folder}/clone.ts`) as [string, string];
+    const at = (file: string, start: number) => ({ name: file, start, end: start + 40 });
+    const rows = jscpdToFindings({ statistics: { total: { percentage: 1, duplicatedLines: 41, lines: 400 } }, duplicates: [{ format: "typescript", lines: 41, tokens: 300, fragment: "", firstFile: at(files[0], 1), secondFile: at(files[1], 5) }] });
+    const clone = rows.find((row) => row.id.startsWith("M4-01"))!;
+    expect(clone.title).toContain(secret);
+    const [printed] = printedLocations([clone]);
+    const halves = printed!.location.split(" ↔ ");
+    expect(halves).toHaveLength(2);
+    expect(halves[0]).toMatch(/REDACTED.*:1-41$/);
+    expect(halves[1]).toMatch(/REDACTED.*~\d+:5-45$/);
+    expect(printed!.title).toContain("REDACTED");
+    const document: FindingsDocument = { meta: META, findings: rows };
+    const html = buildHtml(document);
+    absent(html);
+    expect(html).toContain(printed!.title);
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    expect(JSON.stringify(toSarif(rows, { coverageAbsent: "fixture" }))).toContain(secret.replace(" ", "%20"));
+    absent(JSON.stringify(buildQuickScanReport(rows.map((row) => ({ ...row, category: "Security", precisionTier: "high" as const })))));
+  });
+
+  it("masks a detector's id as printed, keeps two files two ids, and leaves the stored id", () => {
+    const code = 'import express from "express";\nconst app = express();\napp.listen(3000);\n';
+    const rows = detectExpressPoweredByFindings(names.map((folder) => ({ path: `src/${folder}/server.ts`, text: code })));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.id).toContain(secret.replace(/[^a-zA-Z0-9]+/g, "-"));
+    const printed = printedLocations(rows);
+    expect(new Set(printed.map((row) => row.id)).size).toBe(2);
+    const html = page(rows);
+    absent(html);
+    for (const row of printed) expect(html).toContain(row.id);
+    const report = buildQuickScanReport(rows.map((row) => ({ ...row, precisionTier: "high" as const })));
+    expect(report.findings).toHaveLength(2);
+    absent(`${JSON.stringify(report)}\n${renderQuickScan({ ...report, dataSent: [] })}`);
+  });
+
+  it("masks the files a dependency row says import the package", () => {
+    const [unused] = knipToFindings({ files: ["src/a.ts"], issues: [] });
+    const file = `src/${name}/use.ts`;
+    const advisory: Finding = { ...unused!, id: "DEP-1", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", title: "p@1.0.0: x", dependency: "p", severity: "High", precisionTier: "high", location: "package-lock.json", evidence: "OSV match.", reachability: { status: "imported", files: [file], justification: `p is imported in 1 source file(s): ${file}.` } as Finding["reachability"] };
+    const report = buildQuickScanReport([advisory]);
+    const text = `${JSON.stringify(report)}\n${renderQuickScan({ ...report, dataSent: [] })}`;
+    absent(text);
+    expect(text).toContain("REDACTED");
+  });
+
+  it("masks the file a merge-order note names", () => {
+    const file = `src/${name}/a.ts`;
+    const node = (findingId: string) => ({ findingId, severity: "High" as const, bftb: 1, files: [file] });
+    const { notes } = emitMergeOrder([{ findingIds: ["F-1", "F-2"], topSeverity: "High" }], [node("F-1"), node("F-2")]);
+    expect(notes).toHaveLength(1);
+    absent(notes[0]!);
+    expect(notes[0]).toContain("REDACTED");
+    absent(buildHtml({ meta: META, findings: [], fixHandoff: { rows: [], mergeOrder: { order: ["F-1", "F-2"], notes }, counts: {} } } as unknown as FindingsDocument));
+  });
+
+  it("masks a file that only a sentence names, and each file of a location that lists several", () => {
+    const files = names.map((folder) => `src/${folder}/a.tsx`);
+    const rows = detectHookDepFindings(files.map((path) => ({ path, text: "useEffect(() => {}, [);" })));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.location).toBe(files.join(", "));
+    const [printed] = printedLocations(rows);
+    expect(printed!.location.split(", ")).toHaveLength(2);
+    absent(page(rows));
+    // The same files named by a row that sits elsewhere. A sentence ends a path at a space, so a folder name that holds one is
+    // found only through a location.
+    if (!name.includes(" ")) absent(page([{ ...rows[0]!, location: "(repo-wide)" }]));
+  });
+
+  it("masks a private route folder before it is encoded (M2-ROUTE-DISCOVERY-01)", () => {
+    const root = tree({ [`app/api/_${name}/route.ts`]: "export async function GET() { return new Response(); }\n" });
+    const notRouted: string[] = [];
+    discoverRoutes([join(root, "app/api")], undefined, notRouted, root);
+    expect(notRouted).toHaveLength(1);
+    const html = page([routeDiscoveryNotRoutedFinding(notRouted)]);
+    absent(html);
+    expect(html).toContain("private folder");
+  });
+
+  it("masks a workspace folder throughout the Journey Coverage section", () => {
+    const root = tree({ "package.json": `{"name":"x","workspaces":["svc/*"]}`, [`svc/${name}/package.json`]: `{"name":"w"}` });
+    const out = tree({});
+    const [command, ...args] = tsxArgs("grade-journeys.ts", ["--target", root, "--run-out", join(out, "run"), "--out", join(out, "journeys.json")]);
+    execFileSync(command!, args, { cwd: REPO, stdio: "pipe" });
+    const journeyCoverage = JSON.parse(readFileSync(join(out, "journeys.json"), "utf8")) as FindingsDocument["journeyCoverage"];
+    expect(JSON.stringify(journeyCoverage)).toContain(secret);
+    const html = buildHtml({ meta: META, findings: [], journeyCoverage });
+    const section = htmlSection(html, '<section class="journey-coverage"');
+    absent(section);
+    expect(section).toContain("REDACTED");
+  });
+
+  it("masks the schema path in the M10 row's command", async () => {
+    const root = tree({ "package.json": `{"name":"x"}`, [`svc/${name}/schema.sql`]: "create table users (email text);\n" });
+    const schema = join(root, "svc", name, "schema.sql");
+    const context: RunContext = {
+      targetDir: root, env: { connected: false, dynamic: false, llm: false }, captureDir: tree({}), exists: existsSync, readFindings: () => [],
+      readArtifact: () => undefined, discoverSchemaFiles: () => ({ files: [schema], probed: [] }),
+      exec: async () => ({ ok: true, output: "20 columns" }),
+    };
+    const m10 = AUDIT_RUNNERS.find((runner) => runner.module === "M10")!;
+    const others = AUDIT_MODULES.filter((module) => module !== "M10").map((module) => ({ module, producers: [], run: () => ({ status: "ran" as const, detail: `ran ${module}` }) }));
+    const { recorded } = await runAudit([...others, m10], context);
+    const row = recorded.find((r) => r.module === "M10")!;
+    const text = JSON.stringify(row);
+    expect(text).toContain("pii-classify --schema");
+    absent(text);
+  });
+});
+
+// GitLab #4067: the M8 section's names come from the mutation artifact, not from a finding row.
+describe.each(CLIENT_SHAPES)("the M8 test-quality section for folders holding %s", (_label, name, secret) => {
+  const { names, absent } = twinsOf(name, secret);
+
+  it("masks the covered scope, the module table and the survivor list, and keeps two files apart", () => {
+    const files = names.map((folder) => `lib/${folder}/a.ts`) as [string, string];
+    const summary = { overall: { mutationScore: 50 }, coveredScope: files, survivingMutants: files.map((file) => ({ file, line: 3, mutatorName: "BooleanLiteral", hotspot: false })) };
+    const testQuality = testQualityFromArtifact({ summary, reportRows: names.map((folder) => ({ module: `lib/${folder}`, mutationScore: 50, survivingCount: 1, hotspotSurvivingCount: 0 })), scope: { verified: false, scoped: true, note: `mutate is ${files[0]}` } })!;
+    expect(testQuality.survivorTotal).toBe(2);
+    const html = buildHtml({ meta: META, findings: [], testQuality });
+    absent(html);
+    const scope = html.slice(html.indexOf("<b>Covered scope</b>")).split("</div>")[0]!;
+    const shown = [...scope.matchAll(/<code>([^<]*)<\/code>/g)].map((m) => m[1]!);
+    expect(new Set(shown).size).toBe(2);
+    for (const file of shown) {
+      expect(file).toContain("REDACTED");
+      expect(html).toContain(`<code>${file}</code>:3`);
+    }
+  });
+});
+
+// GitLab #4084: a value the engagement holds, of no credential shape, used as a folder name.
+describe("a folder named exactly like a held value", () => {
+  const HELD = "Zq9heldOpaque7xLm4";
+  const HELD_TOO = "Zq9heldOpaque7xLmQ";
+  afterEach(() => setDeclaredCredentials([]));
+
+  it("is masked in a finding's location and an unreadable-path row, and two such names stay two rows", () => {
+    setDeclaredCredentials([HELD, HELD_TOO]);
+    const rows = [...knipToFindings({ files: [`src/${HELD}/a.ts`, `src/${HELD_TOO}/a.ts`], issues: [] }), ...checkUnreadablePaths([`cfg/${HELD}`, `cfg/${HELD_TOO}`])];
+    expect(rows).toHaveLength(3);
+    const printed = printedLocations(rows);
+    expect(new Set(printed.map((row) => row.location)).size).toBe(3);
+    const html = page(rows);
+    expect(html).not.toContain(HELD);
+    expect(html).not.toContain(HELD_TOO);
+    for (const row of printed.slice(0, 2)) expect(html).toContain(row.location);
+    expect(printed[1]!.location).toMatch(/~\d+$/);
+    expect(html).toContain("cfg/%5BREDACTED%5D~2");
+    // The stored row keeps the real location.
+    expect(rows[0]!.location).toBe(`src/${HELD}/a.ts`);
+  });
+
+  it("leaves a held value shaped like an ordinary word in the client's own names", () => {
+    setDeclaredCredentials(["postgres"]);
+    expect(redactedPath("src/lib/postgres.ts")).toBe("src/lib/postgres.ts");
+  });
+});
+
+// GitLab #4085: the M2 scope receipt's labels, followed through the real M2 runner to the rendered coverage reason.
+describe.each(CLIENT_SHAPES)("two Supabase project folders holding %s", (_label, name, secret) => {
+  const { names, absent } = twinsOf(name, secret);
+  const probed: StandUpRunner = {
+    standUpDb: () => ({ ok: true, output: "" }),
+    runApp: () => ({ ok: true, output: "" }),
+    pentest: () => ({ ok: true, output: "", findings: [{ id: "M2-IDOR-1", severity: "High", confidence: "Confirmed", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 } as unknown as Finding] }),
+  };
+
+  it("are two entries in the M2 coverage reason and two finding ids, none of them readable", async () => {
+    const repo = tree({});
+    const migrations = names.map((folder) => join(repo, "apps", folder, "supabase", "migrations"));
+    for (const dir of migrations) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "001.sql"), "create table orders (id uuid primary key, tenant_id uuid);");
+    }
+    const artifacts = tree({});
+    const now = () => "2026-12-15T12:00:00.000Z";
+    const layout = { migrationDirs: migrations, schemaFiles: [], scripts: { build: "next build", start: "next start" }, externalSeamDeps: [] };
+    const result = runMultiProjectDynamicValidation({ targetDir: repo, layout, artifactsDir: artifacts, now, makeProject: () => ({ runner: probed, stop: () => undefined }) });
+    const context: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: true, llm: false }, exec: async () => ({ ok: true, output: "" }), exists: existsSync,
+      now: Date.parse(now()), artifactsDir: artifacts, readArtifact: (path) => JSON.parse(readFileSync(path, "utf8")),
+    };
+    const m2 = AUDIT_RUNNERS.find((runner) => runner.module === "M2")!;
+    const others: ModuleCoverage[] = [];
+    const delivered = await runAudit([...AUDIT_MODULES.filter((module) => module !== "M2").map((module) => ({ module, producers: [], run: () => ({ status: "ran" as const, detail: `ran ${module}` }) })), m2], context);
+    others.push(...delivered.recorded);
+    const reason = others.find((row) => row.module === "M2")!.reason!;
+    const projects = [...new Set([...reason.matchAll(/Project ([^:]*REDACTED[^:]*):/g)].map((m) => m[1]))];
+    expect(projects).toHaveLength(2);
+    absent(reason);
+    const html = buildHtml(assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, META));
+    for (const project of projects) expect(html).toContain(`Project ${project}:`);
+    absent(html);
+    const tagged = result.findings.filter((row) => row.id.startsWith("M2-IDOR-1"));
+    expect(new Set(tagged.map((row) => row.id)).size).toBe(2);
+    for (const row of tagged) absent(row.id);
+    absent(`${result.reason}\n${result.limitations.join("\n")}`);
   });
 });

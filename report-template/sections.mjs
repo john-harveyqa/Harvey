@@ -18,6 +18,7 @@ import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-pr
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
 // installed public loader API instead of maintaining another readiness validator.
+const { distinctPrinted, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 const { withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await loadTs("../src/audit-readiness-delivery.ts", import.meta.url);
 const { READINESS_POPULATIONS, readinessConservationLedger } = await loadTs("../src/readiness-conservation.ts", import.meta.url);
@@ -475,6 +476,26 @@ export function testQualityAction(row) {
   return `${gap}No surviving mutants — the suite disproved every injected fault in this module.`;
 }
 
+// GitLab #4067: the files and folders a mutation run names are client paths that no finding row carries, so no masking step
+// reads them. One pass over every name the section prints, so two that mask alike stay apart and a name prints the same way
+// in the scope line, the module table and the survivor list.
+function printedTestQuality(tq) {
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const scope = list(tq.coveredScope);
+  const rows = list(tq.rows);
+  const survivors = list(tq.survivors);
+  const names = [...new Set([...scope, ...rows.map((r) => r.module), ...survivors.map((s) => s.file)])];
+  const masked = distinctPrinted(names, redactedPath);
+  const shown = new Map(names.map((name, i) => [name, masked[i]]));
+  const sentences = printedNames(names.map((location) => ({ location })));
+  return sentences({
+    ...tq,
+    ...(Array.isArray(tq.coveredScope) ? { coveredScope: scope.map((s) => shown.get(s)) } : {}),
+    ...(Array.isArray(tq.rows) ? { rows: rows.map((r) => ({ ...r, module: shown.get(r.module) })) } : {}),
+    ...(tq.survivors ? { survivors: survivors.map((s) => ({ ...s, file: shown.get(s.file) })) } : {}),
+  });
+}
+
 function testQualityRows(rows) {
   return rows
     .map((r) => {
@@ -508,7 +529,8 @@ function survivorList(tq) {
     ${withheld > 0 ? `<div style="font-size:11px;color:var(--muted);margin-top:6px"><b>+ ${withheld} more surviving mutant(s)</b> beyond this ${shown.length}-row list — every one is in the machine-readable scan output.</div>` : ""}`;
 }
 
-export function testQualitySection(tq) {
+export function testQualitySection(input) {
+  const tq = printedTestQuality(input);
   const scope = Array.isArray(tq.coveredScope) ? tq.coveredScope : [];
   const scopeText = scope.length ? scope.map((s) => `<code>${esc(s)}</code>`).join(", ") : "(scope not stated)";
   // #319: a high score over a scoped `mutate` set ("100% over lib/pdf/launch.ts" on an otherwise-
@@ -574,11 +596,28 @@ export function testQualityBlock(data) {
 const JOURNEY_STATUS_LABEL = { absent: "Absent", "present-unrun": "Present, not run", passing: "Passing", failing: "Failing", flaky: "Flaky", "weakly-asserted": "Weakly asserted", "not-assessed": "Not assessed" };
 const JOURNEY_SUBJECT = "This section assesses the client's own existing end-to-end tests. It is not Functional Proof: a passing row says the client's test passed in this run, and does not say Harvey independently proved that the application journey works. Rows are statuses, not findings, and carry no severity. Criticality is the client's to confirm, so a test the client has not mapped to a journey is an unconfirmed candidate and is never called absent or critical.";
 
+const JOURNEY_PATH_FIELDS = new Set(["discoveryScope", "path", "sourcePath", "manifestPath"]);
+
+// GitLab #4065: the journey record names the client's workspaces and test files in its subjects, scopes and reasons. It is
+// masked after it is validated, since its ids are checked against the paths as recorded.
+export function printedJourneyCoverage(record) {
+  const places = [];
+  const collect = (value) => {
+    if (value === null || typeof value !== "object") return;
+    for (const [key, entry] of Object.entries(value)) {
+      if (JOURNEY_PATH_FIELDS.has(key) && typeof entry === "string") places.push({ location: entry });
+      else collect(entry);
+    }
+  };
+  collect(record);
+  return printedNames(places)(record);
+}
+
 function journeyCoverageInput(input, coverage) {
   if (input !== undefined) {
     const problems = validateJourneyCoverageV1(input);
     if (problems.length) throw new Error(`Invalid journey coverage: ${problems.join("; ")}`);
-    return input;
+    return printedJourneyCoverage(input);
   }
   // A document assembled before the journey tier existed has no record. Beside an M8 ledger row that
   // is a gap to state; a hand-authored document with no ledger makes no M8 claim to qualify.
@@ -647,7 +686,7 @@ export function reconcileJourneyCoverageHtml(input, coverage, html) {
   const body = sections[0]?.[1] ?? "";
   if (!body.includes(`<p data-journey-subject>${esc(JOURNEY_SUBJECT)}</p>`)) errors.push("journey coverage: the statement that this assesses the client's tests and is not an independent proof did not reach the section");
   if (record.state === "not-assessed") {
-    if (sections[0] && sections[0][0] !== journeyCoverageSection(record, coverage)) errors.push("journey coverage: the not-assessed reason, provenance or falsifier did not reach the section");
+    if (sections[0] && sections[0][0] !== journeyCoverageSection(input ?? record, coverage)) errors.push("journey coverage: the not-assessed reason, provenance or falsifier did not reach the section");
     if (/<[^>]*\bdata-journey-(?:population=|rollup=|accounting\b|summary\b)/.test(html)) errors.push("journey coverage: an unassessed tier cannot claim examined rows");
     return { ok: errors.length === 0, ledger: null, errors };
   }
