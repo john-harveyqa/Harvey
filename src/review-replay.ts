@@ -65,7 +65,7 @@ export function asReviewer(c: ReplayCase, reviewer: string | undefined): ReplayC
   if (c.kind !== "negative" || !(c.alsoNegativeFor ?? []).includes(reviewer as Reviewer)) throw new Error(`case ${c.id} is not recorded as clean for the ${reviewer} reviewer (its alsoNegativeFor)`);
   return { ...c, reviewer: reviewer as Reviewer };
 }
-interface CaseSet { escapesSince: string; escapeExclusions: { issue: number; reason: string; falsifier: string }[]; cases: ReplayCase[] }
+interface CaseSet { escapesSince: string; escapeExclusions: { issue: number; reason: string; falsifier: string }[]; cases: ReplayCase[]; about?: string; notReplayable?: unknown[] }
 
 const SHA = /^[0-9a-f]{40}$/;
 const OUTCOMES = ["caught", "missed", "clean", "false-report"];
@@ -195,7 +195,10 @@ export function parseCaseSet(text: string, git?: RangeGit): { set: CaseSet; erro
   const escapeExclusions = Array.isArray(raw.escapeExclusions) ? (raw.escapeExclusions as CaseSet["escapeExclusions"]) : [];
   for (const x of escapeExclusions) if (!Number.isInteger(x.issue) || typeof x.reason !== "string" || x.reason.length < 30 || typeof x.falsifier !== "string" || x.falsifier.length < 10) errors.push(`escapeExclusions: #${x.issue} needs a reason that says what was measured, and a falsifier that exits 0 once the exclusion no longer holds`);
   for (const x of escapeExclusions) if (positives.some((c) => c.issue === x.issue)) errors.push(`escapeExclusions: #${x.issue} has a positive case too; drop the exclusion, or the case stops being required`);
-  return { set: { escapesSince: String(raw.escapesSince), escapeExclusions, cases }, errors };
+  // The free text outside the cases travels with them, for the withheld check to read.
+  const about = typeof raw.about === "string" ? raw.about : undefined;
+  const notReplayable = Array.isArray(raw.notReplayable) ? raw.notReplayable : undefined;
+  return { set: { escapesSince: String(raw.escapesSince), escapeExclusions, cases, about, notReplayable }, errors };
 }
 
 /** The agent definition `claude --agents` takes, built from a profile file's frontmatter and body. */

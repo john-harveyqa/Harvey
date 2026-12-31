@@ -37,7 +37,7 @@ import { linkedWorkspaceMembers, outOfWork, printedSearchGap, type WorkBudget } 
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { printedPath } from "./evidence-label.js";
-import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap, unreadConfigurations } from "../source-inventory.js";
+import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap, type UnfollowedLink, type UnfollowedLinks, unreadConfigurations } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
 // Also read by the M6 packet (src/cli/simplify-scan.ts), which has to know what this copy holds.
@@ -56,6 +56,9 @@ interface ScanScope {
   // something absent, excluded or not copied). The copy omits them, so nothing downstream can see them: they travel
   // with the scope and the configuration phase names them in M1-ALIAS-00.
   unassessedAliases: readonly UnassessedAlias[];
+  // GitLab #3908: M1-ALIAS-00 names each such link once. A reader that looks for one path among them asks here, where a
+  // link answers by every name the target gives it. For a repository, only names whose links are all tracked.
+  unfollowedLinks: UnfollowedLinks;
   // GitLab #1800: target-relative paths the process could not read (EACCES/EPERM). The copy skips each one
   // instead of aborting, and the configuration phase names them in M1-UNREAD-00.
   unreadablePaths: readonly string[];
@@ -361,6 +364,12 @@ function stageManifest(
   }
 }
 
+/** The paths the target has and its copy does not hold. A link is one by every name, though its row has only one (GitLab #3908). */
+export function unheldByCopy(scope: Pick<ScanScope, "unreadablePaths" | "unassessedAliases" | "unfollowedLinks">): Pick<ReadonlySet<string>, "has"> {
+  const named = new Set([...scope.unreadablePaths, ...scope.unassessedAliases.map((alias) => alias.path)]);
+  return { has: (path) => named.has(path) || scope.unfollowedLinks.at(path) !== undefined };
+}
+
 // Builds the scratch copy and returns it plus a cleanup callback. Callers MUST call cleanup()
 // (e.g. in a finally block) once scanning is done. An unreadable file aborts the copy unless the caller passes
 // `skipUnreadable`: only a caller that carries `unreadablePaths` to a client-visible row may turn it on (#1800),
@@ -422,8 +431,16 @@ export function resolveScanScope(
     .concat(specialFiles, leftOutLinks.filter((alias) => !handledByStaging(alias.path)))
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
+  const inScope = (link: UnfollowedLink): boolean => link.links.every((path) => isPathInTarget(path) && (trackedPaths === undefined || trackedPaths.has(path)));
+  const unfollowedLinks: UnfollowedLinks = {
+    at: (path) => {
+      const link = inventory.unfollowedLinks.at(path);
+      return link && inScope(link) ? link : undefined;
+    },
+    below: (folder, enters) => inventory.unfollowedLinks.below(folder, enters).filter(inScope),
+  };
   const unread = unreadConfigurations(inventory).map((path) => relative(resolve(dir), path).split(sep).join("/"));
-  return { scanDir: scratch, unreadConfigurations: Object.freeze(unread), cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()),
+  return { scanDir: scratch, unreadConfigurations: Object.freeze(unread), cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unfollowedLinks, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()),
     wideDirectories: Object.freeze(wideDirectories.map((row) => Object.freeze(row))), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 
