@@ -929,10 +929,9 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
     const parsed = parseDefinerFunctions(sql).filter((fn) => !revoked(fn.name));
 
     // One finding for each writer, in order: overloads share a name, and each takes its own signature and line.
-    const writers = parsed.filter(needsAuthzReview);
-    const reviewable = writers.map((fn) => ({ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE }));
+    const writers = parsed.map((fn) => ({ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE })).filter(needsAuthzReview);
 
-    for (const [i, f] of definerReviewFindings(reviewable).entries()) {
+    for (const [i, f] of definerReviewFindings(writers).entries()) {
       const fn = writers[i]!;
       // Re-key off the function rather than definerReviewFindings' per-call index, and re-locate
       // to file:line: at source tier the migration file is the actionable address. The parameter
