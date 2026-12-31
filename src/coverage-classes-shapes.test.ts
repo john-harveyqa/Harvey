@@ -71,7 +71,7 @@ async function declaredRows(): Promise<Declared[]> {
   add("M4", jscpdIgnoreScopeFinding([{ glob: "**/.pnpm-store/**", count: 1 }])!, jscpdSettingsFinding(["output"])!, jscpdUnavailableFinding("x"));
   add("M5", knipUnavailableFinding("x"), knipSettingsFinding(["entry"])!, knipReachFinding(true, "r"), knipEntryUncertainFinding("x"), knipReducedTierFinding("x"));
   add("M4", ...tenantKeySchemaFinding([{ path: "a.prisma", reason: "it is not a regular file" }]), ...tenantKeySchemaFinding([{ path: "b.prisma", reason: "the audit could not read it" }]).map((f) => ({ ...f, id: "M4-TKEY-01" })));
-  add("M6", ...notRegularFileFinding(["p"]), ...outsideTargetLinkFinding(["../x"]));
+  add("M6", ...notRegularFileFinding(["p"], []), ...outsideTargetLinkFinding(["../x"], []));
   add("M8", mutationWorkspaceFinding(workspace, "bounded", "r"));
   add("M7", lighthouseUnavailableFinding("no build script"), ...parseLighthouseFindings([{ route: "/", result: { categories: { performance: { score: 0.4 } }, audits: { "largest-contentful-paint": { scoreDisplayMode: "error" } } } } as never]).filter((f) => f.taxonomy.includes("not measured")));
   inTree({ ".next/build-manifest.json": JSON.stringify({ pages: {}, rootMainFiles: [] }), ".next/app-path-routes-manifest.json": JSON.stringify({ "/page": "/" }) }, (root) => add("M7", ...parseBundleStats(join(root, ".next"))));

@@ -91,7 +91,7 @@ const MIRRORS: readonly Mirror[] = [
     hosted: "verify",
     gitlab: "light:verify",
     step: "pnpm verify",
-    timeout: 75,
+    timeout: 100,
     // GitLab #3296: without the memory, swap and process caps a runaway test takes the runner and the log with it.
     containerOptions: "--init --memory=14g --memory-swap=14g --pids-limit=8192",
     // GitLab #2722: the test selection lists and downloads main's manifest artifact, which takes `actions: read`.

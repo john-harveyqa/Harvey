@@ -109,7 +109,7 @@
 import "./sync-stdio.js";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -134,6 +134,8 @@ import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterrupt
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
 import { DescendantTree } from "../process-tree.js";
+import { leftoverNote, ownRunGroup } from "../client-run-group.js";
+import type { RunGroupEnd } from "../run-group-end.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecrets, safeNativeDiagnostic } from "../secret-redact.js";
 import { commandReceiptSucceeded, createCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import {
@@ -389,8 +391,12 @@ function startedSuiteChild(sandbox: ClientSandbox, network: ClientNetwork): void
   const granted: SuiteNetwork = network === "loopback" ? "loopback" : typeof network === "object" ? "logging-port" : "none";
   if (NETWORK_WIDTH[granted] > NETWORK_WIDTH[suiteNetworkUsed]) suiteNetworkUsed = granted;
 }
+// GitLab #2510: how the process group of each stub-check run ended, for the record's sentence.
+const suiteRunEnds: RunGroupEnd[] = [];
 function suiteSandbox(): ClientSandboxState | undefined {
-  return suiteSandboxKind === undefined ? undefined : clientSandboxState(suiteSandboxKind, suiteNetworkUsed);
+  const state = suiteSandboxKind === undefined ? undefined : clientSandboxState(suiteSandboxKind, suiteNetworkUsed);
+  const left = leftoverNote("the stub check's test runs", suiteRunEnds);
+  return state === undefined || left === undefined ? state : { ...state, note: `${state.note}. ${left}` };
 }
 // 438-S6-1: set when --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote); every
 // artifact this run writes after that carries it as `installCopy.note`.
@@ -870,7 +876,7 @@ function namedFolderInCopy(): string | undefined {
 function bypassTs7InRedirectedConfig(cfgPath: string | undefined): void {
   if (!cfgPath) return;
   const cfg = parseJsonObject(readRegularFileText(cfgPath));
-  if (cfg) writeFileSync(cfgPath, JSON.stringify(withTs7TsconfigBypass(cfg), null, 2) + "\n");
+  if (cfg) replaceChildFile(dirname(cfgPath), cfgPath, JSON.stringify(withTs7TsconfigBypass(cfg), null, 2) + "\n");
 }
 
 function tsconfigChainRewrites(dir: string): { path: string; text: string }[] {
@@ -1045,14 +1051,15 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
     recordRunFolder(root);
   }
   mkdirSync(dirname(stored), { recursive: true });
-  if (staged && existsSync(stored)) copyFileSync(stored, staged);
+  // GitLab #2510: a sandboxed child may have run in `root` before (the existing-folder branch), so no write follows a link.
+  if (staged && existsSync(stored)) replaceChildFile(root, staged, readFileSync(stored));
   const redirectedPath = join(root, "stryker.offtree-scratch.config.json");
   const redirected = withOffTreeScratch(cfg, paths);
   // GitLab #3312: the scaffold's node:test command and a client's own command-runner configuration alike.
   const command = usesCommandRunner(cfg);
-  if (command) writeFileSync(join(root, STRYKER_COMMAND_FILE), STRYKER_COMMAND_PROGRAM);
+  if (command) replaceChildFile(root, join(root, STRYKER_COMMAND_FILE), STRYKER_COMMAND_PROGRAM);
   if (command && (incremental || cfg.incremental === true)) console.error("⚠ M8: incremental mode is off for this run. Stryker's command test runner reports no coverage, so an incremental run would repeat old results whatever changed in the tests; every mutant runs again (GitLab #3312)");
-  writeFileSync(redirectedPath, JSON.stringify(command ? strykerCommandInGroup(redirected) : redirected, null, 2) + "\n");
+  replaceChildFile(root, redirectedPath, JSON.stringify(command ? strykerCommandInGroup(redirected) : redirected, null, 2) + "\n");
   return { cfgPath: redirectedPath, scratchRoot: root };
 }
 
@@ -1514,7 +1521,7 @@ if (!reportPath) {
 if (detectOnly) throw new Error("mutation detect-only reached a report-backed path without emitting its scanner-owned scope receipt");
 
 // The end of one suite child, in the shape spawnSync gives. At the limit, or past the output limit, the child and every
-// process it started are ended (src/process-tree.ts); the child stays in this process group, as under spawnSync.
+// process it started are ended by ancestry (src/process-tree.ts), those in a process group of their own included.
 function endedWithin(child: ReturnType<typeof spawn>, limitMs: number, outputLimit: number): Promise<{ status: number | null; signal: NodeJS.Signals | null; stderr: string; error?: NodeJS.ErrnoException }> {
   return new Promise((done) => {
     const chunks: Buffer[] = [];
@@ -1625,8 +1632,11 @@ if (stubCheck) {
         startedSuiteChild(sandbox, suiteNetwork());
         let child: Awaited<ReturnType<typeof endedWithin>>;
         try {
-          const started = spawn(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }) });
+          const started = spawn(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), detached: true });
+          const group = ownRunGroup(started);
           child = await endedWithin(started, limitMs, STUB_CHILD_OUTPUT_LIMIT);
+          // GitLab #2510: before the stub is taken back or the next one written, nothing of this run's group is left.
+          suiteRunEnds.push(await group.end());
         } catch (error) {
           // spawn throws what spawnSync answered with (an argument list too long, for one): this run did not start.
           child = { status: null, signal: null, stderr: "", error: error as NodeJS.ErrnoException };
@@ -1951,7 +1961,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
       if (strykerLoggingSocket === undefined || "refused" in strykerLoggingSocket) throw new ClientSandboxRefusal(STRYKER_PORT_REFUSAL);
       const preload = join(workFolder, "harvey-stryker-logging-port.cjs");
       if (preload.includes("\"")) throw new ClientSandboxRefusal(STRYKER_PORT_REFUSAL);
-      writeFileSync(preload, STRYKER_LOGGING_PRELOAD);
+      replaceChildFile(workFolder, preload, STRYKER_LOGGING_PRELOAD);
       const flag = `--require="${preload}"`;
       loggingGrants = { NODE_OPTIONS: [process.env.NODE_OPTIONS, flag].filter(Boolean).join(" "), HARVEY_STRYKER_PRELOAD_FLAG: flag, HARVEY_STRYKER_PRELOAD_TOKEN: preloadToken };
       network = { loopbackPort: strykerLoggingSocket.port };

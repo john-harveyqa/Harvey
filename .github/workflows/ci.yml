@@ -49,7 +49,7 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 100
     # actions: read lets the test selection list and download main's manifest artifact. A fork's pull
     # request gets the same scopes read-only, which is all the fetch needs.
     permissions:

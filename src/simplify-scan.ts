@@ -20,6 +20,7 @@ import { recordedFor } from "./audit-pass-artifact.js";
 import type { Finding } from "./findings.js";
 import { readFileInside } from "./fs-walk.js";
 import { printedPath } from "./scan/evidence-label.js";
+import { redactSecrets } from "./secret-redact.js";
 
 // The brief's M6 section only — the file also carries M5/M8 sections that would dilute the pass.
 // Delimited by the "## " headings in briefs/quality-extras.txt.
@@ -95,6 +96,18 @@ export interface PacketOmissions {
   // GitLab #3424: how many of the target's source files the packet held (fewer under --hotspots). Absent means that
   // was not recorded, not that the packet held them all.
   scope?: PacketScope;
+  // GitLab #3998: the source files the packet's builder found, before any hotspot scoping, and the file rule it used.
+  population?: PacketPopulation;
+}
+
+// The rule by which simplify-scan picks source files; raise it when a packet built under the old rule can lack a file the
+// new one takes. Packets built before GitLab #3876 (rule 1) recorded none.
+export const PACKET_FILE_RULE = 2;
+
+// Each file is a digest of its target-relative path, so the recorded verdict carries no list of the client's file names.
+export interface PacketPopulation {
+  rule: number;
+  files: string[];
 }
 
 export interface PacketScope {
@@ -109,6 +122,26 @@ function parseScope(value: unknown): PacketScope | undefined {
 }
 
 export const packetDigest = (packet: string | Buffer): string => createHash("sha256").update(packet).digest("hex");
+
+export const packetPopulation = (paths: readonly string[]): PacketPopulation => ({ rule: PACKET_FILE_RULE, files: paths.map(packetDigest).sort() });
+
+function parsePopulation(value: unknown): PacketPopulation | undefined {
+  const { rule, files } = (value ?? {}) as { rule?: unknown; files?: unknown };
+  const parsed = parseUnreadableList(files);
+  return typeof rule === "number" && parsed ? { rule, files: parsed } : undefined;
+}
+
+// GitLab #3998: the examined paths the packet neither held nor named. A name ending in / covers what is beneath it. One
+// lookup per path and one per folder above it, whatever the lengths of the lists.
+export function unheldByPacket(examined: readonly string[], left: PacketOmissions & { population: PacketPopulation }): string[] {
+  const held = new Set(left.population.files);
+  const named = new Set([...left.unreadable, ...left.notRegular, ...left.outsideTarget, ...left.unresolved]);
+  return examined.filter((path) => {
+    if (held.has(packetDigest(path)) || named.has(path)) return false;
+    for (let end = path.indexOf("/"); end >= 0; end = path.indexOf("/", end + 1)) if (named.has(path.slice(0, end + 1))) return false;
+    return true;
+  });
+}
 
 // GitLab #2942: the lists a verdict recorder stores with the verdict. The file must name the target it was written for and
 // match the packet beside it, so another engagement's file, or one a different run of simplify-scan wrote, is refused.
@@ -140,22 +173,32 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
   const old = parseUnreadableList(value);
   if (old) return { unreadable: old, notRegular: [], outsideTarget: [], unresolved: [] };
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { unreadable, notRegular, outsideTarget, unresolved, scope } = value as { unreadable?: unknown; notRegular?: unknown; outsideTarget?: unknown; unresolved?: unknown; scope?: unknown };
+  const { unreadable, notRegular, outsideTarget, unresolved, scope, population } = value as { unreadable?: unknown; notRegular?: unknown; outsideTarget?: unknown; unresolved?: unknown; scope?: unknown; population?: unknown };
   const parsedUnreadable = parseUnreadableList(unreadable);
   const parsedNotRegular = parseUnreadableList(notRegular);
   const parsedOutside = outsideTarget === undefined ? [] : parseUnreadableList(outsideTarget);
   const parsedUnresolved = unresolved === undefined ? [] : parseUnreadableList(unresolved);
   const parsedScope = parseScope(scope);
-  return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved && (scope === undefined || parsedScope)
-    ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved, ...(parsedScope ? { scope: parsedScope } : {}) }
+  const parsedPopulation = parsePopulation(population);
+  return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved && (scope === undefined || parsedScope) && (population === undefined || parsedPopulation)
+    ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved, ...(parsedScope ? { scope: parsedScope } : {}), ...(parsedPopulation ? { population: parsedPopulation } : {}) }
     : undefined;
+}
+
+// A file name is the audited repository's to choose, so a row masks the values the engagement holds, then prints it as every
+// path row does (printedPath). The round trip through bytes replaces half of a surrogate pair, which the encoder throws on.
+export function shownPath(path: string, held: readonly string[]): string {
+  return printedPath(redactSecrets(Buffer.from(path).toString(), held));
+}
+function shownPaths(paths: readonly string[], held: readonly string[]): string {
+  return [...paths].sort().slice(0, 10).map((path) => shownPath(path, held)).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
 }
 
 // The M6 row for files that are not regular files. A sibling of the unreadable-path row `M6-UNREAD-00` (which says a
 // permission was refused): this one says what the file is and that it was not opened, and gives no permission advice.
-export function notRegularFileFinding(paths: readonly string[]): Finding[] {
+export function notRegularFileFinding(paths: readonly string[], held: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
-  const shown = [...paths].sort().slice(0, 10).map(printedPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = shownPaths(paths, held);
   return [{
     id: "M6-UNREAD-01",
     // A named pipe, device or link to one holds no reviewable source and the audit never opens it by design: left out of the packet, listed (GitLab #3046).
@@ -179,10 +222,10 @@ export function notRegularFileFinding(paths: readonly string[]): Finding[] {
 
 // The M6 row for links whose real path leaves the target (GitLab #2920). simplify-scan reads the target in place, not a
 // scratch copy, so this does not reuse checkUnassessedAliases, whose wording says a scratch copy. A name ending in / is a folder.
-export function outsideTargetLinkFinding(paths: readonly string[]): Finding[] {
+export function outsideTargetLinkFinding(paths: readonly string[], held: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const many = paths.length !== 1;
-  const shown = [...paths].sort().slice(0, 10).map(printedPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = shownPaths(paths, held);
   return [{
     id: "M6-ALIAS-00",
     // A link whose real path leaves the target points outside the audited tree, which the audit never follows: scope left out, listed (GitLab #3046).
@@ -206,10 +249,10 @@ export function outsideTargetLinkFinding(paths: readonly string[]): Finding[] {
 
 // The M6 row for links the audit could not resolve (GitLab #2923): a link to nothing, or to a place it may not search.
 // Unlike M6-ALIAS-00 it does not say the link leaves the tree, because that is not known.
-export function unresolvedLinkFinding(paths: readonly string[]): Finding[] {
+export function unresolvedLinkFinding(paths: readonly string[], held: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const many = paths.length !== 1;
-  const shown = [...paths].sort().slice(0, 10).map(printedPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  const shown = shownPaths(paths, held);
   return [{
     id: "M6-ALIAS-01",
     title: many ? `${paths.length} symbolic links that could not be resolved not assessed` : "1 symbolic link that could not be resolved not assessed",

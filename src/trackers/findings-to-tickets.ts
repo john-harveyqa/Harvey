@@ -24,7 +24,7 @@ import { PartialTrackerWriteError } from "./recovery.js";
 import { createHash } from "node:crypto";
 import type { Confidence, Finding, Severity } from "../findings.js";
 import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
-import { renderFixSection } from "./fix-diff.js";
+import { FIX_WITHHELD_NOTE, renderFixSection } from "./fix-diff.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
 import { affectedRangeSentence } from "../affected-range.js";
 import type { CreatedRef, ItemInput, Tracker } from "./types.js";
@@ -180,6 +180,8 @@ function ticketBody(f: Finding, marker: string, paid: boolean): string {
   // #825: on a paid engagement, surface the applicable diff under the prose fix — but only if it was
   // mechanically verified (applies cleanly + effect confirmed). An unverified proposal is never filed.
   if (paid && f.suggestedFix?.verified && f.suggestedFix.diff.trim()) lines.push(...renderFixSection(f.suggestedFix));
+  // GitLab #3846: only this note goes in a ticket; the report prints every note.
+  if (f.note?.includes(FIX_WITHHELD_NOTE)) lines.push(FIX_WITHHELD_NOTE, "");
   const meta: string[] = [];
   if (f.taxonomy) meta.push(`taxonomy: ${f.taxonomy}`);
   if (f.category) meta.push(`category: ${f.category}`);

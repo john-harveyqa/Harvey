@@ -1130,6 +1130,16 @@ fs.writeFileSync(dir + "/coverage-summary.json", JSON.stringify({ total: { lines
     expect(parsed.findings).toEqual([]);
   });
 
+  // GitLab #2510: the suite starts a process that shares no pipe with it and exits; each of the two runs leaves one.
+  it("ends what each stub-check run leaves running, and says so in the record", async () => {
+    const repo = fixtureRepo({ ...SOURCES, "suite.cjs": "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); c.once('spawn', () => process.exit(0));\n" });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output & { clientSandbox: { note: string } };
+    expect(parsed.runs).toHaveLength(1);
+    expect(parsed.clientSandbox.note).toContain(". Harvey ended 2 processes the stub check's test runs left running. A process that moved to a process group of its own is not found or ended");
+  });
+
   it.runIf(SEATBELT)("measures a target named by a link, sandboxed: the stub check, Stryker and line coverage", async () => {
     const repo = fixtureRepo({ ...SOURCES, "node_modules/root-dep/index.js": "module.exports = 'root-dep';\n", "suite.cjs": "require('root-dep');\n" });
     strykerIn(repo, "node_modules", `require(path.resolve("node_modules/root-dep"))`);

@@ -310,7 +310,7 @@ Landed as of this PR — the **decision core** of the pipeline, fully unit-teste
 | File | What it provides | Design ref |
 |---|---|---|
 | `src/fix/execute.ts` | `executeFixDiff()` — rail-checks an implementer-produced unified diff against its REAL file set + line count, then proves it applies against a **detached, disposable worktree** cut at the pinned baseline in `os.tmpdir()`. Disposes the worktree in a `finally`. Refuses Harvey's own repository (`git rev-parse --git-common-dir` comparison, so a Harvey worktree is caught too). | §1.4, §3.1, §4 |
-| `src/cli/fix-execute.ts` | `tools/harvey-tsx src/cli/fix-execute.ts <findings.json> <manifest.json> --target <checkout> [--out <dir>]` — screens via `intake()`, executes each `auto` finding's `suggestedFix.diff`, writes inert `<id>.diff` + `fix-execution.json`, exits non-zero on any rail block or verification failure. | §1.4, §3.1 |
+| `src/cli/fix-execute.ts` | `tools/harvey-tsx src/cli/fix-execute.ts <findings.json> <manifest.json> --target <checkout> [--out <dir>]` — screens via `intake()`, executes each `auto` finding's `suggestedFix.diff`, writes inert `<name>.diff` + `fix-execution.json`, where `<name>` is the finding id when it is plain upper-case letters and digits with single `.`, `_` or `-` separators and at most 80 characters, and otherwise a readable form of the id followed by `~` and 32 hex digits of its SHA-256, exits non-zero on any rail block or verification failure. | §1.4, §3.1 |
 
 Deliberate limits of this slice, so nobody reads more capability into it than it has:
 
