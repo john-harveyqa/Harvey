@@ -1,4 +1,4 @@
-import { ownRepositoryRefusalKind, runClientGit } from "../client-git.js";
+import { gitMetadataRefusal, ownRepositoryRefusalKind, runClientGit } from "../client-git.js";
 import { findEntriesNamed, statSafe } from "../fs-walk.js";
 import { printedPath } from "./evidence-label.js";
 import { gitRefusalSummary } from "./git-refusal.js";
@@ -42,6 +42,9 @@ export type GitHistoryInput = Exclude<GitRepoRootStatus, { state: "not-root" }> 
 // A client path is printed through printedPath and then cut to 120 characters, so the cut never leaves part of a masked value.
 export function gitHistoryInput(dir: string): GitHistoryInput {
   const status = gitRepoRootStatus(dir);
+  // The history pass starts a scanner's own clone of the target, which this launcher does not run, so its question is asked here.
+  const unclonable = status.state === "root" ? gitMetadataRefusal(dir, ["clone", "file://"]) : undefined;
+  if (unclonable !== undefined) return { state: "refused", reason: unclonable };
   if (status.state !== "not-root") return status;
   const walk = findEntriesNamed(dir, [".git"]);
   if (!walk.complete) return { state: "unusable", reason: `whether the tree holds a \`.git\` entry could not be established (the search stopped at ${JSON.stringify(printedPath(walk.stopped ?? "an unknown place").replace(/^(.{117}).+$/s, "$1..."))}), so history may be there` };
