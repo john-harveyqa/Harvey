@@ -328,7 +328,7 @@ describe("growth with links (GitLab #3908)", () => {
     let inventory: ProductSourceInventory;
     try {
       inventory = productSourceInventory(root, [], [], LOWER);
-      // The names go on past the limit a scan has too, and a test cannot raise that one.
+      // The names go on past the limit a scan has too, and a higher one is not taken.
       const before = walks.length;
       productSourceInventory(root, [], [], Infinity);
       expect(walks[before]!.entered).toBe(50_001);
