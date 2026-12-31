@@ -650,7 +650,8 @@ export interface StandUpRunner {
   standUpDb: (targetDir: string, plan: ProvisioningPlan) => StandUpResult;
   // GitLab #1784 — `manifestNote`: the app's own package.json could not be read as a JSON object.
   // GitLab #1908 — `refused`: the app served, and Harvey refused it unprobed (see app-bind.ts).
-  // 438-S6-1 — `installNote`: --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote).
+  // 438-S6-1 — `installNote`: --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote), or
+  // the install left processes running (GitLab #4049).
   runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
   // GitLab #2946 — `sourcesNotRead`: example environment files or source folders the stand-up found and refused (a link

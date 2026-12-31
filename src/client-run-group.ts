@@ -6,8 +6,8 @@
 // Not ended: a process that moved to a session or process group of its own while the run lasted. When its parent has ended
 // nothing in the process table ties it to the run. leftoverNote says so.
 //
-// Only runs Harvey starts asynchronously are owned here: M8's stub check and fix verification. A synchronous run gives
-// Harvey its pid only once it has ended, so an interrupt of Harvey would leave a run in a group of its own unwatched.
+// Owned here: M8's stub check, fix verification, and the runs src/client-run-sync.ts makes (the install into a run copy).
+// GitLab #4049 carries the sandboxed runs that are not.
 import type { ChildProcess } from "node:child_process";
 import { watchOwnedGroup } from "./owned-group-watch.js";
 import { readProcessTable } from "./process-tree.js";

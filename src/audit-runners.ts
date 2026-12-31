@@ -44,7 +44,7 @@ import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulatio
 import { printedPath, redactedPath, runPrinted } from "./scan/evidence-label.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
+import { heldContentChanges, notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parsePacketContents, type PacketContents, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
@@ -2032,7 +2032,9 @@ const REBUILD_PACKET = "Rebuild the packet with simplify-scan --out, have it rev
 // GitLab #3424: that includes a packet scoped to part of the target's source files.
 // GitLab #3998: and each file the indicator layer examined this run is looked for in every recorded packet. `examined` is
 // null where the layer did not run, and undefined where it gave no list.
-function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[] | null | undefined): { reason: string; findings: Finding[]; partOnly: boolean } {
+// GitLab #4006: and the text of each file a recorded packet held is compared with the text there now. `now` is the target's
+// current files, or why they could not be read; absent where no record holds a content digest to compare.
+function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[] | null | undefined, now?: PacketContents | { failed: string }): { reason: string; findings: Finding[]; partOnly: boolean } {
   const recorded = passes.map((pass) => parseUnreadableSidecar(pass.packetOmissions));
   const all = (key: Exclude<keyof PacketOmissions, "scope" | "population">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
   const gaps = packetGaps({ unreadable: all("unreadable"), notRegular: all("notRegular"), outsideTarget: all("outsideTarget"), unresolved: all("unresolved") });
@@ -2056,7 +2058,35 @@ function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[
   const unlisted = current.length && examined === undefined
     ? " Not assessed: the M6 indicator layer gave no readable list of the files it examined, so whether a recorded verdict's review packet held each of them is not known."
     : "";
-  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + unlisted).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 };
+  const contents = contentGaps(recorded, current, now);
+  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || contents.changed > 0 };
+}
+
+function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current: readonly { population: PacketPopulation }[], now: PacketContents | { failed: string } | undefined): { reason: string; changed: number } {
+  const unrecorded = current.some((lists) => !lists.population.contents)
+    ? ` Not assessed: a recorded M6 verdict does not record the content of the files its review packet held, so whether they have changed since the reviewers read them is not known. ${REBUILD_PACKET}`
+    : "";
+  if (!now) return { reason: unrecorded, changed: 0 };
+  if ("failed" in now) return { reason: `${unrecorded} Not assessed: the current content of the target's files could not be read (${now.failed}), so whether a file a recorded M6 verdict's review packet held has changed since is not known.`, changed: 0 };
+  const compared = recorded.flatMap((lists) => (lists?.population?.contents ? [{ lists, ...heldContentChanges(now, lists.population.contents) }] : []));
+  const changed = [...new Set(compared.flatMap((one) => one.changed))];
+  const unread = [...new Set(compared.flatMap((one) => one.unread))];
+  // A folder the record already names as left out held no file of that packet.
+  const closed = [...new Set(compared.flatMap(({ lists }) => {
+    const known = new Set([...lists.unreadable, ...lists.outsideTarget]);
+    return now.unlisted.filter((folder) => !known.has(folder));
+  }))];
+  const one = changed.length === 1;
+  const rewritten = changed.length
+    ? ` Not assessed: ${changed.length} source file${one ? "" : "s"} (${namedPaths(changed)}) that the review packet behind a recorded M6 verdict held ${one ? "has" : "have"} different content now, so the reviewers judged earlier text and not what ${one ? "that file holds" : "those files hold"}. ${REBUILD_PACKET}`
+    : "";
+  const notRead = unread.length
+    ? ` Not assessed: ${unread.length} file${unread.length === 1 ? "" : "s"} (${namedPaths(unread)}) that the review packet behind a recorded M6 verdict held could not be read now, so whether ${unread.length === 1 ? "it has" : "they have"} changed is not known.`
+    : "";
+  const notListed = closed.length
+    ? ` Not assessed: the audit did not list or follow ${closed.length} folder${closed.length === 1 ? "" : "s"} (${namedPaths(closed)}) now, so whether files beneath ${closed.length === 1 ? "it" : "them"} that a recorded M6 verdict's review packet held have changed is not known.`
+    : "";
+  return { reason: unrecorded + rewritten + notRead + notListed, changed: changed.length };
 }
 
 const m6: ModuleRunner = {
@@ -2080,18 +2110,31 @@ const m6: ModuleRunner = {
       const indicatorFindings = indicatorScanned ? handrolledFindings(readCaptured(ctx, indicatorOutPath)) : [];
       return { indicatorCommand, indicatorScanned, indicatorGap, indicatorFindings };
     };
+    // GitLab #4006: simplify-scan reads the target's current files by the walk that built the recorded packet.
+    const currentContents = async (out: string): Promise<PacketContents | { failed: string }> => {
+      const { ok, output, receipt, command } = await runCli(ctx, "simplify-scan", [ctx.targetDir, "--contents-out", out]);
+      if (!ok) return { failed: `${command} ${childFailure(ctx, output, receipt)}` };
+      try {
+        return parsePacketContents(ctx.readArtifact?.(out)) ?? { failed: `${command} gave no readable list` };
+      } catch {
+        return { failed: `${command} gave no readable list` };
+      }
+    };
     const pass = findFreshPass(ctx, "M6");
     if (pass.fresh) {
       const ran = ranFromPass(pass.artifact, "pnpm simplify-scan (packet)", ctx.now ?? Date.now());
       // A run that keeps no capture folder still compares.
-      const examinedOut = join(ctx.captureDir ?? mkdtempRemovedOnExit("harvey-m6-"), "M6.examined.json");
+      const captureDir = ctx.captureDir ?? mkdtempRemovedOnExit("harvey-m6-");
+      const examinedOut = join(captureDir, "M6.examined.json");
       const layer = await runIndicatorLayer(examinedOut);
       let examined: string[] | undefined;
       try { examined = parseUnreadableList(ctx.readArtifact?.(examinedOut)); } catch { /* unparsable: unknown, said by verdictGaps */ }
       const verdictFindings = ran.findings ?? [];
       const fresh = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh;
       const recordedAt = fresh.map((p) => shownTimestamp(p.generatedAt)).join(", ");
-      const gaps = verdictGaps(fresh, layer.indicatorScanned ? examined : null);
+      const comparable = fresh.some((p) => parseUnreadableSidecar(p.packetOmissions)?.population?.contents);
+      const now = comparable ? await currentContents(join(captureDir, "M6.contents.json")) : undefined;
+      const gaps = verdictGaps(fresh, layer.indicatorScanned ? examined : null, now);
       const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of ${gaps.partOnly ? "part of " : ""}the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
       if (!layer.indicatorScanned) {
         // The verdict still stands, but the indicator tier did not execute, so the row says so rather than reading as a full run.
