@@ -21,9 +21,9 @@ export function needsAuthzReview(fn: DefinerFunction): boolean {
 // GitLab #3860: the migration feed judges a body with its comments blanked, and blanking can cut a key or a connection
 // string so that the shared step no longer knows the rest of it. Where that step hides anything in the body as written,
 // none of the blanked text is quoted.
-function quotedBody({ body, source }: DefinerFunction): string {
-  if (source !== undefined && source !== body && redactedSqlText(source) !== source) return "[REDACTED]";
-  return redactedSqlText(body.trim());
+function quotedBody(fn: DefinerFunction): string {
+  if (fn.source !== undefined && fn.source !== fn.body && redactedSqlText(fn.source) !== fn.source) return "[REDACTED]";
+  return redactedSqlText(fn.body.trim());
 }
 
 export function definerReviewFindings(fns: DefinerFunction[]): Finding[] {

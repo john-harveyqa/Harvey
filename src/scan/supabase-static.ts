@@ -23,7 +23,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import { readEntriesSafe, readNamesSafe, WalkedFolders } from "../fs-walk.js";
 import { classifyMigrationSql, type TableDataMapEntry } from "../../tools/pii-classify.mjs";
-import { definerReviewFindings } from "../definer-review.js";
+import { definerReviewFindings, needsAuthzReview } from "../definer-review.js";
 import type { Finding } from "../findings.js";
 import { parseDefinerFunctions, parseLivePolicies } from "../migration-sql-parse.js";
 import { classifySqlPlacement } from "../residual-scope.js";
@@ -928,13 +928,17 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
     const revoked = revokedFromClient(sql);
     const parsed = parseDefinerFunctions(sql).filter((fn) => !revoked(fn.name));
 
-    // One function at a time: overloads share a name, and each finding takes its own signature and line.
-    for (const fn of parsed) {
+    // One finding for each writer, in order: overloads share a name, and each takes its own signature and line.
+    const writers = parsed.filter(needsAuthzReview);
+    const reviewable = writers.map((fn) => ({ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE }));
+
+    for (const [i, f] of definerReviewFindings(reviewable).entries()) {
+      const fn = writers[i]!;
       // Re-key off the function rather than definerReviewFindings' per-call index, and re-locate
       // to file:line: at source tier the migration file is the actionable address. The parameter
       // list stays in the address because Postgres permits overloads — `promote(uuid)` and
       // `promote(uuid, text)` are different functions, and one may be gated where the other isn't.
-      const signature = `${fn.schema}.${fn.name}(${fn.argNames.join(", ")})`;
+      const signature = `${f.location}(${fn.argNames.join(", ")})`;
       // #1470: the id carries the MIGRATION as well as the signature. It used to be the signature
       // alone, which is not unique per finding — this loop runs once per migration file, and
       // `create or replace function` is how a schema evolves, so any function redefined in a later
@@ -944,9 +948,7 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
       // validation on the duplicate, and a 589-finding engagement exported nothing. Both rows are
       // real (each names a file:line a reviewer must read), so the fix is a distinguishing id, not
       // a collapse.
-      for (const f of definerReviewFindings([{ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE }])) {
-        findings.push({ ...f, id: ownId(`SB-DEFINER-AUTHZ-${signature}@${basename(file)}`), location: `${file}:${fn.line} (${signature})` });
-      }
+      findings.push({ ...f, id: ownId(`SB-DEFINER-AUTHZ-${signature}@${basename(file)}`), location: `${file}:${fn.line} (${signature})` });
     }
   }
   return findings;

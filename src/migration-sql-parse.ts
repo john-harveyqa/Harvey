@@ -595,7 +595,7 @@ export function parseClassifiableColumns(sql: string): ClassifiableColumns {
   return { columns: out.columns.filter(live), unknownType: out.unknownType.filter(live) };
 }
 
-// A dollar-quote delimiter. A tag cannot open with a digit, so `$1` is not one.
+// A dollar-quote delimiter, `$$` or `$tag$`. A parameter such as `$1` does not match.
 const DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*)?\$/y;
 
 /** Characters the definer reader stepped over, for a test that holds its work to the size of the file. */
@@ -754,20 +754,19 @@ export function parseDefinerFunctions(sql: string, work: ReadWork = { characters
   const clean = blankSqlComments(sql, tags, work);
   const matches = [...clean.matchAll(FUNCTION_HEADER)];
   const headers = matches.map((m) => m.index);
-  const out: ParsedDefinerFunction[] = [];
   let line = 1;
   let counted = 0;
   let reported = 0;
-  matches.forEach((m, n) => {
+  return matches.flatMap((m, n) => {
     // A declaration written inside a reported body is part of that function, so no two bodies overlap.
-    if (m.index < reported) return;
+    if (m.index < reported) return [];
     const { declaration, body } = readDeclaration(clean, m.index + m[0].indexOf("("), headers, n + 1, tags, work);
-    if (!body || !/\bsecurity\s+definer\b/i.test(declaration)) return;
+    if (!body || !/\bsecurity\s+definer\b/i.test(declaration)) return [];
     reported = body[1];
     const at = m.index + m[0].search(/function/i);
     line += sql.slice(counted, at).split("\n").length - 1;
     counted = at;
-    out.push({
+    return [{
       schema: m[1] ?? "public",
       name: m[2]!,
       argNames: parseArgNames(m[3]!),
@@ -775,9 +774,8 @@ export function parseDefinerFunctions(sql: string, work: ReadWork = { characters
       declaration,
       body: clean.slice(...body),
       source: sql.slice(...body),
-    });
+    }];
   });
-  return out;
 }
 
 const CREATE_POLICY = new RegExp(`\\bcreate\\s+policy\\s+${IDENT}\\s+on\\s+(?:${IDENT}\\s*\\.\\s*)?${IDENT}`, "gi");
