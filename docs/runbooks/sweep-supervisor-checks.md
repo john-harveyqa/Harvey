@@ -105,7 +105,7 @@ tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --main-sha <main's ti
 
 ### Rounds and memory
 
-- At most three review rounds per PR; rounds after the first read only the new diff.
+- Three review rounds per PR is the norm; rounds after the first read only the new diff. When round three ends without a clean result, the supervisor decides: one more round, narrowed to the open findings, when they are small and each has a measured fix; or a read-only diagnosis by a `fable` agent when rounds keep surfacing new shapes of the same problem. When unsure which, the PR is held for the operator's decision. The supervisor records the choice and its reason in the PR's HANDOFF comment before the round starts.
 - A finding blocks the merge only after a separate confirm pass agrees.
 - A reviewer that runs a test file uses about as much memory as one light test-running agent (peak 1.25 GB, MEASURED 2026-11-16), so it counts as one of the at most two test-running agents the shared Mac runs at once.
 - The limit of two is for the shared Mac only (operator ruling 2026-12-28). A cloud session is not bound by it and may run more executors and reviewers at once; what bounds it is its own container. MEASURED 2026-12-28 in a cloud container of 4 cores and 15 GB: with about ten agents at work the 1-minute load stood near 11, memory was not short, and test files began to hit their 30 s timeouts. So in a cloud session a test that times out under load is run again alone before it is called a failure, and the supervisor lowers the number of test-running agents when timeouts repeat.
