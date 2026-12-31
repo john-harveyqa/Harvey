@@ -1141,6 +1141,12 @@ describe("the names a tree holds", () => {
     expect(buildHtml(document)).not.toContain(held);
     const [ticket] = planTickets(document.findings, { paid: true, maskedNames: document.maskedNames }).tickets;
     expect(`${ticket!.title}\n${ticket!.body}`).not.toContain(held);
+    const finding = document.findings[0]!;
+    const plan = { findingId: finding.id, tier: "haiku", approach: `Rename ${held}.`, blastRadius: { files: [`svc/${held}/keep`], createdFiles: [] } } as never;
+    const body = renderPrBody({ findingId: finding.id, outcome: "pr-opened", plan, tiersUsed: [], railEvents: [] } as never, finding, "op", document.maskedNames);
+    expect(body).toContain("Files touched: svc/[REDACTED]/keep");
+    expect(body).not.toContain(held);
+    expect(prTitle(finding, finding.title, document.maskedNames)).not.toContain(held);
   });
 
   it("masks a name holding any character, as written, as a JSON string holds it and percent-encoded", () => {
