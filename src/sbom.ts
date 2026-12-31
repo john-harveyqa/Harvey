@@ -1857,7 +1857,7 @@ const EMPTY_LOCKFILE: Record<string, (text: string) => boolean> = {
       && sections.every((section) => root[section] === undefined || isEmptyRecord(root[section]));
   },
   "pnpm-lock.yaml": (text) => {
-    const lock: unknown = parseYaml(text);
+    const lock: unknown = parseYaml(resolvePnpmLockfileMerges(text));
     return isRecord(lock) && hasOnlyKeys(lock, ["lockfileVersion", "settings", "importers"]) && lock.lockfileVersion === "9.0"
       && (lock.settings === undefined || isRecord(lock.settings))
       && isRecord(lock.importers) && Object.keys(lock.importers).join() === "." && isEmptyRecord(lock.importers["."]);

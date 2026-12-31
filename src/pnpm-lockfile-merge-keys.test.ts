@@ -8,7 +8,7 @@ import { Alias, Document, parse } from "yaml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolvePnpmLockfileMerges, WORKSPACE_YAML_MAX_ALIASED, WORKSPACE_YAML_MAX_DEPTH } from "./client-workspace-yaml.js";
 import { prepareCorpusDependencies } from "./corpus-dependency-preparation.js";
-import { collectDependencies, parsePnpmLock, pnpmLockfileAsOneDocument, pnpmLockfileDocuments, pnpmOwnPackages } from "./sbom.js";
+import { collectDependencies, parsePnpmLock, pnpmLockfileAsOneDocument, pnpmLockfileDocuments, pnpmOwnPackages, provenEmptyLockfile } from "./sbom.js";
 import { devOnlyIdentities } from "./scan/dep-review-queue.js";
 import { inventoryOsvInputs } from "./scan/dependencies.js";
 import { lockfileImporters, pnpmImporterKeys } from "./scan/importer-declarations.js";
@@ -107,6 +107,26 @@ describe("each pnpm-lock.yaml reader takes what a merge key brings in (GitLab#39
   it("corpus preparation's installed-packages check: a packages map merged in at the top level", async () => {
     const result = await prepare(`${HEAD}<<: {packages: {left-pad@1.3.0: {resolution: {integrity: sha512-left}}}}\n${IMPORTER}`);
     expect(result.reason).toContain("no physical installed package manifests were enumerable");
+  });
+});
+
+// The empty-lockfile check reads the file by its own path, so a merged one is held to the answer its plain form gets.
+describe("the empty-lockfile check on a lockfile with a merge key (GitLab#3986)", () => {
+  const project = (lock: string) => tree({ "package.json": JSON.stringify({ name: "empty", private: true }), "pnpm-lock.yaml": lock });
+  const completeness = (lock: string) => collectDependencies(project(lock)).completeness;
+
+  it.each([
+    ["under importers", `${HEAD}importers:\n  <<: {.: {}}\n`],
+    ["in the root importer", `${HEAD}importers:\n  .:\n    <<: {}\n`],
+    ["at the top level", `<<: {lockfileVersion: '9.0', importers: {.: {}}}\n`],
+  ])("is complete, as written plainly, when the merge is %s", (_name, lock) => {
+    expect(completeness(`${HEAD}importers:\n  .: {}\n`)).toBe("complete");
+    expect(completeness(lock)).toBe("complete");
+  });
+
+  it("is not empty when a merged importer holds a dependency", () => {
+    const lock = `${HEAD}importers:\n  .:\n    <<: {dependencies: {left-pad: {specifier: 1.3.0, version: 1.3.0}}}\n`;
+    expect(provenEmptyLockfile(project(lock))).toBe(false);
   });
 });
 
