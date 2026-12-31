@@ -65,7 +65,14 @@ export function planChecks(root: string, base: string | undefined, { full = fals
     ...(base === undefined ? {} : { env: { CI_MERGE_REQUEST_DIFF_BASE_SHA: base } }),
     fix: () => [`if the inventory moved, re-pin it with \`${gates.effectivenessDigest.repin}\` and record the row-level diff in movedBy`],
   };
+  // GitLab#4064: reads GitLab only when the commits not yet on origin write new replay-case text.
+  const withheld: Check = {
+    name: "withheld replay-case text",
+    argv: ["tools/harvey-tsx", "src/cli/review-replay.ts", "--withheld-pushed", "HEAD"],
+    fix: () => ["take the refused reference, and what the text says about it, out of src/review-replay-cases.json and out of every unpushed commit (amend or rebase)"],
+  };
   const checks: Check[] = [
+    withheld,
     ...files.filter((path) => !heavy.has(path)).map(test),
     ...files.filter((path) => heavy.has(path)).map(test),
     ...(full ? [digest] : []),
