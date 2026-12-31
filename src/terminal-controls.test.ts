@@ -321,7 +321,12 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
   });
 
   it("hides a value the start of a quoted line would take away from its label", () => {
-    for (const end of ENDS) expect(onItsOwn(`password: ${cut(end)}${PLAIN} ✖ adds tax`)).not.toContain(PLAIN);
+    for (const end of ENDS) {
+      expect(onItsOwn(`password: ${cut(end)}${PLAIN} ✖ adds tax`)).not.toContain(PLAIN);
+      // The label stands inside the title, which only the reading that keeps its text has before the value.
+      const errored = `One or more tests resulted in an error:\n\t${end}x\x1b]0;${end}password: a\x1b\x9c${PLAIN}\x1bINFOpassword: \x07✖ \x9b\r\n${FAILED}\n`;
+      expect(detectDryRunFailure(errored).detail).toBe("[REDACTED]");
+    }
   });
 
   it("quotes the right line after several removed line ends, on its own line and on earlier ones", () => {

@@ -1660,15 +1660,18 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
     ?? quotedLine(source, FAILING_TEST_LINE)
     ?? quotedLine(source, /^(?!.*\bINFO\b).*initial test run.*$/im)
     ?? [];
-  const asWritten = ({ line, from, to }: Span, joinedFrom: number): string => {
-    const plain = joined[line]!.slice(from, to);
-    // What this line has before it in the joined reading can be the label that hides it.
-    if (joinedFrom < from && !secondRead(joined[line]!.slice(joinedFrom, to)).endsWith(secondRead(plain))) return "[REDACTED]";
+  const asWritten = ({ line, from, to }: Span): string => {
     // Where no word stands before the quoted text, what is removed before it is kept for the readings: a label can stand there.
+    const plain = joined[line]!.slice(from, to);
     const whole = joined[line]!.slice(0, from).trim() === "" ? upToControls(written[line]!, NODE_REMOVED, to) : undefined;
     if (whole !== undefined && stripNodeSequences(whole).trimStart() === plain) return whole;
     const piece = withControls(written[line]!, NODE_REMOVED, from, to);
     return stripNodeSequences(piece) === plain ? piece : plain;
+  };
+  // What a reading has on the line before the quoted text can be the label that hides it: a start cut from it is not printed.
+  const readAlone = (line: string, start: number, from: number, to: number): boolean => {
+    const read = (at: number): string => redactTerminalText(line.slice(at, to), heldRedactor(heldCredentials(), redactSecrets));
+    return from <= start || read(start).endsWith(read(from));
   };
   // The part of `span` that stands between the ends of `other`, a quote of the former reading, in the line as written.
   const inBoth = (span: Span, other: Span): string[] => {
@@ -1679,7 +1682,13 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
     while (to > from && here.at[to - 1]! > there.at[other.to - 1]!) to--;
     if (from > span.from) while (from < to && /\s/.test(here.text[from]!)) from++;
     if (to < span.to) while (to > from && /\s/.test(here.text[to - 1]!)) to--;
-    return from < to ? [asWritten({ line: span.line, from, to }, span.from)] : [];
+    if (from >= to) return [];
+    // The same characters as the former reading has them, which can keep a title's text between the label and them.
+    let [first, end] = [other.from, other.to];
+    while (first < end && there.at[first]! < here.at[from]!) first++;
+    while (end > first && there.at[end - 1]! > here.at[to - 1]!) end--;
+    const alone = readAlone(here.text, span.from, from, to) && readAlone(there.text, other.from, first, end);
+    return [alone ? asWritten({ line: span.line, from, to }) : "[REDACTED]"];
   };
   const before = quotedBy(former);
   const quoted = quotedBy(text).flatMap((span) => before.flatMap((other) => inBoth(span, other))).join(": ");
