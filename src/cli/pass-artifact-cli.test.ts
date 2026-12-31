@@ -206,7 +206,7 @@ describe("the M6 verdict recorders store what the packet left out (GitLab#2942, 
     writeFileSync(join(target, "a.ts"), "export const a = 1;\n");
     symlinkSync("nothing.ts", join(target, "gone.ts"));
     await runCli("src/cli/simplify-scan.ts", [target, "--out", packet]);
-    const lists = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["gone.ts"], scope: { packaged: 1, total: 1 }, population: packetPopulation(["a.ts"]) };
+    const lists = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["gone.ts"], scope: { packaged: 1, total: 1 }, population: packetPopulation(["a.ts"], [{ path: "a.ts", source: "export const a = 1;\n" }]) };
 
     const byRecordPass = join(dir, "m6-omissions-record-pass");
     await runCli("src/cli/record-pass.ts", ["--module", "M6", "--target", target, "--pass", "verdict", "--out", byRecordPass, "--packet-omissions", listed]);

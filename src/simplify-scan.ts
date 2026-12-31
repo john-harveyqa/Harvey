@@ -108,6 +108,10 @@ export const PACKET_FILE_RULE = 2;
 export interface PacketPopulation {
   rule: number;
   files: string[];
+  // GitLab #4006: the digest of the text of each file the packet held, under that file's path digest. Absent in a record
+  // made before it was recorded, or one that does not hold it for each of those files (completeContents), so whether its
+  // files have changed is not known.
+  contents?: Record<string, string>;
 }
 
 export interface PacketScope {
@@ -123,12 +127,58 @@ function parseScope(value: unknown): PacketScope | undefined {
 
 export const packetDigest = (packet: string | Buffer): string => createHash("sha256").update(packet).digest("hex");
 
-export const packetPopulation = (paths: readonly string[]): PacketPopulation => ({ rule: PACKET_FILE_RULE, files: paths.map(packetDigest).sort() });
+export const packetPopulation = (paths: readonly string[], held?: readonly { path: string; source: string }[]): PacketPopulation => ({
+  rule: PACKET_FILE_RULE,
+  files: paths.map(packetDigest).sort(),
+  ...(held ? { contents: Object.fromEntries(held.map((file) => [packetDigest(file.path), packetDigest(file.source)])) } : {}),
+});
 
-function parsePopulation(value: unknown): PacketPopulation | undefined {
-  const { rule, files } = (value ?? {}) as { rule?: unknown; files?: unknown };
+const DIGEST = /^[0-9a-f]{64}$/;
+
+// 523-S1-1: a held file with no entry is compared with nothing, so content digests count only when there is one for each of
+// the `packaged` files, each under a file the packet's builder found.
+function completeContents(value: unknown, files: readonly string[], packaged: number): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value);
+  if (entries.length !== packaged) return undefined;
+  const found = new Set(files);
+  return entries.every(([path, text]) => DIGEST.test(path) && found.has(path) && typeof text === "string" && DIGEST.test(text)) ? (value as Record<string, string>) : undefined;
+}
+
+function parsePopulation(value: unknown, scope: PacketScope | undefined): PacketPopulation | undefined {
+  const { rule, files, contents } = (value ?? {}) as { rule?: unknown; files?: unknown; contents?: unknown };
   const parsed = parseUnreadableList(files);
-  return typeof rule === "number" && parsed ? { rule, files: parsed } : undefined;
+  if (typeof rule !== "number" || !parsed) return undefined;
+  const texts = scope && completeContents(contents, parsed, scope.packaged);
+  return { rule, files: parsed, ...(texts ? { contents: texts } : {}) };
+}
+
+// GitLab #4006: what `simplify-scan --contents-out` found in the target now. A null digest is a file that is there and was
+// not read; `unlisted` names the folders, and folder links, it did not list or follow.
+export interface PacketContents {
+  files: [string, string | null][];
+  unlisted: string[];
+}
+
+export function parsePacketContents(value: unknown): PacketContents | undefined {
+  const { files, unlisted } = (value ?? {}) as { files?: unknown; unlisted?: unknown };
+  const folders = parseUnreadableList(unlisted);
+  const listed = Array.isArray(files) && files.every((entry) => Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === null || typeof entry[1] === "string"));
+  return listed && folders ? { files: files as [string, string | null][], unlisted: folders } : undefined;
+}
+
+// GitLab #4006: of the files a recorded packet held, those whose text differs now, and those not read now.
+// One lookup per file in the target. A file that is no longer there has no different content and is in neither.
+export function heldContentChanges(now: PacketContents, held: Readonly<Record<string, string>>): { changed: string[]; unread: string[] } {
+  const changed: string[] = [];
+  const unread: string[] = [];
+  for (const [path, digest] of now.files) {
+    const key = packetDigest(path);
+    if (!Object.hasOwn(held, key)) continue;
+    if (digest === null) unread.push(path);
+    else if (digest !== held[key]) changed.push(path);
+  }
+  return { changed, unread };
 }
 
 // GitLab #3998: the examined paths the packet neither held nor named. A name ending in / covers what is beneath it. One
@@ -179,7 +229,7 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
   const parsedOutside = outsideTarget === undefined ? [] : parseUnreadableList(outsideTarget);
   const parsedUnresolved = unresolved === undefined ? [] : parseUnreadableList(unresolved);
   const parsedScope = parseScope(scope);
-  const parsedPopulation = parsePopulation(population);
+  const parsedPopulation = parsePopulation(population, parsedScope);
   return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved && (scope === undefined || parsedScope) && (population === undefined || parsedPopulation)
     ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved, ...(parsedScope ? { scope: parsedScope } : {}), ...(parsedPopulation ? { population: parsedPopulation } : {}) }
     : undefined;
