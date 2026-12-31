@@ -49,7 +49,7 @@ describe("a containment check whose real path does not resolve refuses (GitLab #
     const { target, outside } = folders();
     symlinkSync(join(outside, "real.ts"), join(target, "out"));
     unanswered("/target/out");
-    expect(() => readFileInside(target, join(target, "out"))).toThrow(new RefusedTargetFileError("not read: it resolves outside the scanned target"));
+    expect(() => readFileInside(target, join(target, "out"))).toThrow(Object.assign(new RefusedTargetFileError("not read: it resolves outside the scanned target"), { kind: "outside" }));
   });
 
   it("names the link as one the mechanical scan does not read", () => {
