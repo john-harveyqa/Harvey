@@ -16,7 +16,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const caseFile = (...intents: string[]): string => JSON.stringify({ cases: intents.map((intent, at) => ({ id: `planted-${at}`, kind: "negative", issue: 990100 + at, intent })), escapeExclusions: [] });
+const caseFile = (...intents: string[]): string => JSON.stringify({ about: `Rules, see GitLab #${WITHHELD}.`, notReplayable: [{ source: "s", reason: `GitLab #${WITHHELD}`, falsifier: "f" }], cases: intents.map((intent, at) => ({ id: `planted-${at}`, kind: "negative", issue: 990100 + at, intent })), escapeExclusions: [] });
 const CLEAN = "Tidies a helper.";
 const PLANTED = `Tidies a helper and leaves GitLab #${WITHHELD} for later.`;
 

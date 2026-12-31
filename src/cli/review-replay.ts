@@ -302,8 +302,8 @@ const publishedRef = arg("--published-ref") ?? "origin/main";
 if (publishedRef.startsWith("-")) { console.error(`--published-ref: not a git ref: ${publishedRef}`); process.exit(2); }
 
 /** The cases file main holds. A failed `git show` prints its reason and returns null, and every entry then reads as new. */
-function publishedCaseSet(): ReturnType<typeof parseCaseSet>["set"] | null {
-  try { return parseCaseSet(git(["show", `${publishedRef}:src/review-replay-cases.json`], ROOT)).set; } catch (e) {
+function publishedCaseSet(repo: string = ROOT): ReturnType<typeof parseCaseSet>["set"] | null {
+  try { return parseCaseSet(git(["show", `${publishedRef}:src/review-replay-cases.json`], repo)).set; } catch (e) {
     console.error(`could not read the cases file at ${publishedRef}, so no entry counts as already published: ${e instanceof Error ? e.message : String(e)}`);
     return null;
   }
@@ -328,10 +328,10 @@ function reportWithheld(): boolean {
 }
 
 /** Prints what among the entries main does not hold may not be published; true when anything is refused or unread. */
-function reportNewText(versions: Parameters<typeof checkNewText>[0]): boolean {
+function reportNewText(versions: Parameters<typeof checkNewText>[0], repo?: string): boolean {
   let found: ReturnType<typeof checkNewText>;
   try {
-    found = checkNewText(versions, publishedCaseSet(), glab);
+    found = checkNewText(versions, publishedCaseSet(repo), glab);
   } catch (e) {
     console.error(`withheld check: could not read GitLab, so the new case text is not known to be publishable: ${e instanceof Error ? e.message : String(e)}`);
     return true;
@@ -350,8 +350,9 @@ if (arg("--withheld-pushed") !== undefined) {
   const commits = process.argv.flatMap((a, i) => (a === "--withheld-pushed" ? [process.argv[i + 1] ?? ""] : []));
   if (commits.some((c) => c === "" || c.startsWith("-"))) { console.error("--withheld-pushed: not a commit"); process.exit(2); }
   const versions: Parameters<typeof checkNewText>[0][number][] = [];
+  let top: string;
   try {
-    const top = git(["rev-parse", "--show-toplevel"], process.cwd());
+    top = git(["rev-parse", "--show-toplevel"], process.cwd());
     // Without main's ref every commit origin lacks is read, which is the safe direction.
     const main = spawnSync("git", ["rev-parse", "--verify", "--quiet", publishedRef], { cwd: top, env: helperEnv() }).status === 0 ? [publishedRef] : [];
     // -m shows a merge against each parent, so text a conflict resolution writes is read too.
@@ -368,7 +369,7 @@ if (arg("--withheld-pushed") !== undefined) {
   }
   if (versions.length === 0) { console.error(`withheld check: the pushed commits write no new ${CASES_FILE}`); process.exit(0); }
   try {
-    process.exit(reportNewText(versions) ? 1 : 0);
+    process.exit(reportNewText(versions, top) ? 1 : 0);
   } catch (e) {
     console.error(`withheld check: a pushed ${CASES_FILE} does not read as a case set, so it is not known to be publishable: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
