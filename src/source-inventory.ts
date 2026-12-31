@@ -920,11 +920,16 @@ const UNTOLD_NAMES = 50_000;
 const LISTED_NAMES = 1_000;
 const LOOKED_ENTRIES = 200_000;
 
-function unlistedNames(listed: number, more: number, all: boolean): RawGap {
+function unlistedLabel(more: number, all: boolean): string {
+  if (all) return `(${more} more names too long to open, not listed)`;
+  return more > 0 ? `(at least ${more} more names too long to open, not listed; not all looked for)` : "(names too long to open, not all looked for)";
+}
+
+function unlistedGap(path: string, listed: number, more: number, all: boolean): RawGap {
   return {
     kind: "unreadable",
     unlisted: true,
-    path: all ? `(${more} more names too long to open, not listed)` : more > 0 ? `(at least ${more} more names too long to open, not listed; not all looked for)` : "(names too long to open, not all looked for)",
+    path,
     cause: [`links give folders names too long for the system to open. ${listed} of those names are listed, each in its own row, and ${all
       ? `${more} more were counted and are not listed`
       : `${more > 0 ? `at least ${more} more were met and are not listed; ` : ""}the audit stopped looking for them after ${LOOKED_ENTRIES} entries, so there may be more, and how many is not known`}. Nothing was read by any name that is not listed, and the inventory used its defaults for whatever it holds`],
@@ -1576,7 +1581,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   });
   const overlong = openedByLink.length + closed.size > 0 ? names.overlong(pathRoom - Math.max(rootBytes, longestLink), LISTED_NAMES, LOOKED_ENTRIES) : undefined;
   for (const name of overlong?.names ?? []) unreadableDirectories.push(`${name}/`);
-  const unlistedRow = overlong && (overlong.more > 0 || !overlong.all) ? unlistedNames(overlong.names.length, overlong.more, overlong.all) : undefined;
+  const unlistedPath = overlong && (overlong.more > 0 || !overlong.all) ? unlistedLabel(overlong.more, overlong.all) : undefined;
   // What is said of a folder's configuration is said again under each other name of the folder.
   const perName = new Map<TreeFolder, Array<(name: string) => void>>();
   const alsoUnder = (folder: TreeFolder | undefined, path: string, say: (path: string, name: string) => void): void => {
@@ -1609,7 +1614,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const unread = asDeclared ? [] : [...new Set([
     ...inheritedUnread, ...tsPlans.filter((plan) => plan.inputsUnknown).map((plan) => plan.configPath),
     ...unheldConfigs, ...unreadableDirectories.map((directory) => under(root, directory)),
-    ...(unlistedRow ? [under(root, unlistedRow.path)] : []),
+    ...(unlistedPath ? [under(root, unlistedPath)] : []),
   ])].sort();
   // Said at the end, once it is known that nothing else leaves the folder out.
   const retained: Array<{ path: string; what: string; folder: string }> = [];
@@ -1921,7 +1926,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   for (const path of unreadableDirectories) {
     gaps.push({ kind: "unreadable", path, cause: ["the audit could not list this directory, so no configuration or source file beneath it was read and the inventory used its defaults for whatever it holds"] });
   }
-  if (unlistedRow) gaps.push(unlistedRow);
+  if (unlistedPath) gaps.push(unlistedGap(unlistedPath, overlong!.names.length, overlong!.more, overlong!.all));
   for (const { path, what, folder } of retained) {
     if (exclusionsFor(folder).length > 0) continue;
     gaps.push({
