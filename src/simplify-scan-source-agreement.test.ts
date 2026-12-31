@@ -1,10 +1,13 @@
 import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderReport } from "../report-template/render.mjs";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
+import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { PACKET_FILE_RULE, type PacketOmissions, readPacketOmissions } from "./simplify-scan.js";
@@ -74,7 +77,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
   const PACKAGE = `${JSON.stringify({ name: "fixture", version: "1.0.0" })}\n`;
   const EXAMINED = ["build/z.ts", "coverage/v.ts", "dist/w.mjs", "src/a.ts", "src/b.ts", "src/c.cjs", "src/d.mts", "src/e.cts", "src/user.spec.helpers.ts"];
 
-  // Records the sidecar's verdict and runs the real M6 row over `repo` as it stands now.
+  // Records the sidecar's verdict and runs the real M6 row over `repo` as it stands now, with both CLIs real.
   async function recordedVerdictRow(repo: string, omissions: PacketOmissions, preload: string[] = []) {
     const artifactsDir = temporary();
     writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: repo, pass: "verdict", generatedAt: new Date().toISOString(), findings: [], packetOmissions: omissions }));
@@ -84,18 +87,31 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
       exists: existsSync, readFindings: () => [],
       readArtifact: (path) => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
       exec: async (_command, argv) => {
-        expect(argv[0]).toBe("detect-static");
-        const run = await tsx([...preload, "src/cli/static-detect.ts", ...argv.slice(1)]);
-        indicatorOutput = run.stdout;
-        return { ok: run.status === 0, output: run.stdout };
+        expect(["detect-static", "simplify-scan"]).toContain(argv[0]);
+        const cli = argv[0] === "detect-static" ? "src/cli/static-detect.ts" : "src/cli/simplify-scan.ts";
+        const run = await tsx([...preload, cli, ...argv.slice(1)]);
+        if (argv[0] === "detect-static") indicatorOutput = run.stdout;
+        return { ok: run.status === 0, output: run.stdout + run.stderr };
       },
     });
     const only = AUDIT_RUNNERS.map((runner) => runner.module === "M6" ? runner : { module: runner.module, producers: [], run: () => ({ status: "ran" as const, detail: "stand-in" }) });
-    const row = (await runAudit(only, context())).recorded.find((entry) => entry.module === "M6");
+    const audit = await runAudit(only, context());
+    const row = audit.recorded.find((entry) => entry.module === "M6");
     // The same run without a capture folder, as a coverage-only run-audit has none.
     const uncaptured = (await runAudit(only, { ...context(), captureDir: undefined })).recorded.find((entry) => entry.module === "M6");
     expect(uncaptured).toMatchObject({ status: row!.status, ...(row!.reason ? { reason: row!.reason } : {}) });
-    return { row, indicatorOutput };
+    return { row, indicatorOutput, audit, env: context().env };
+  }
+
+  // The M6 row of the client's rendered report.
+  async function renderedM6({ audit, env }: Awaited<ReturnType<typeof recordedVerdictRow>>): Promise<string> {
+    const document = assembleEngagementDocument(audit.recorded, env, audit.findings, {
+      client: "C", subtitle: "s", date: "2026-12-31", commit: "abc", auditor: "a", confidential: true,
+      overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
+    });
+    const htmlPath = join(temporary(), "report.html");
+    await renderReport(document, { htmlPath });
+    return /<tr><td class="b">M6<\/td>[\s\S]*?<\/tr>/.exec(readFileSync(htmlPath, "utf8"))?.[0] ?? "";
   }
 
   it("a recorded verdict at run-audit covers every product file the indicator layer counted", async () => {
@@ -140,6 +156,57 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     expect(row?.status).toBe("partial");
     expect(row?.reason).toContain("was built under an older file rule, or its record does not say which rule built it");
     expect(row?.reason).toContain("Rebuild the packet with simplify-scan --out");
+  });
+
+  it("M6 is partial, in the rendered report, for a source file rewritten after the packet was built (GitLab #4006)", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const unchanged = await recordedVerdictRow(repo, recorded);
+    expect(unchanged.row?.reason).toBeUndefined();
+    expect(unchanged.row?.status).toBe("ran");
+
+    writeFileSync(join(repo, "src/a.ts"), source("rewritten"));
+    const changed = await recordedVerdictRow(repo, recorded);
+    expect(changed.row?.status).toBe("partial");
+    const said = "1 source file (src/a.ts) that the review packet behind a recorded M6 verdict held has different content now";
+    expect(changed.row?.reason).toContain(said);
+    expect(await renderedM6(changed)).toContain(said);
+  });
+
+  // 523-S1-1: a record that does not hold one digest for each packed file has compared nothing for the others.
+  const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+  const entries = (contents: Record<string, string>) => Object.entries(contents);
+  const damaged: [string, (contents: Record<string, string>) => Record<string, string>][] = [
+    ["an empty object", () => ({})],
+    ["junk keys", (contents) => Object.fromEntries(entries(contents).map((_, i) => [`junk${i}`, "junk"]))],
+    ["keys of files the packet did not find", (contents) => Object.fromEntries(entries(contents).map(([, text], i) => [sha(`other${i}`), text]))],
+    ["one missing entry", (contents) => Object.fromEntries(entries(contents).filter(([path]) => path !== sha("src/a.ts")))],
+    ["a value that is not a digest", (contents) => ({ ...contents, [sha("src/a.ts")]: "not a digest" })],
+  ];
+  it.each(damaged)("M6 is partial for a rewritten file when the record's content digests are %s (523-S1-1)", async (_label, damage) => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const population = recorded.population!;
+    writeFileSync(join(repo, "src/a.ts"), source("rewritten"));
+
+    const { row } = await recordedVerdictRow(repo, { ...recorded, population: { ...population, contents: damage(population.contents!) } });
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain("does not record the content of the files its review packet held");
+  });
+
+  it("compares the files of a hotspot-scoped packet, whose record holds fewer digests than the files found", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const hotspots = join(temporary(), "hotspots.txt");
+    writeFileSync(hotspots, "src/a.ts\n");
+    const { sidecar } = await packetOf(repo, ["--hotspots", hotspots]);
+    const recorded = readPacketOmissions(sidecar, repo);
+    writeFileSync(join(repo, "src/a.ts"), source("rewritten"));
+
+    const { row } = await recordedVerdictRow(repo, recorded);
+    expect(row?.reason).toContain("1 source file (src/a.ts) that the review packet behind a recorded M6 verdict held has different content now");
+    expect(row?.reason).not.toContain("does not record the content");
   });
 
   // A macOS disk takes one file under either letter case and either Unicode form, and lists the one it stored. This
