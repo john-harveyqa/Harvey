@@ -292,11 +292,11 @@ describe("a dry run whose failure names nothing but terminal controls", () => {
     }
     const out = join(folder(), "m8.json");
     vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
-    const run = spawnSync(join(ROOT_DIR, "node_modules/.bin/tsx"), [join(ROOT_DIR, "src/cli/mutation-scan.ts"), target, "--out", out], { cwd: ROOT_DIR, encoding: "utf8", timeout: 120_000 });
+    const run = spawnSync(join(ROOT_DIR, "node_modules/.bin/tsx"), [join(ROOT_DIR, "src/cli/mutation-scan.ts"), target, "--out", out], { cwd: ROOT_DIR, encoding: "utf8" });
     vi.unstubAllEnvs();
     expect(run.status, run.stderr).toBe(0);
     const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: { id: string; evidence: string } };
     expect(artifact.finding?.id, run.stderr).toBe("M8-03");
     expect(artifact.finding!.evidence).toContain("First failure: initial test run failed.");
-  }, 180_000);
+  });
 });
