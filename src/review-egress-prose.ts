@@ -358,17 +358,14 @@ const COMMENT_ID = "(?:(?:issuecomment-|pullrequestreview-|commitcomment-|discus
 // A number of three or four digits alone is not excused: with no word beside it, it reads as a code.
 const SECTION = new RegExp(`^(?:${COMMENT_ID}|(?!\\d{3,4}(?![-_.]*[A-Za-z0-9]))${SECTION_PART}(?:(?:_|-{1,3})${SECTION_PART})*)[)\\]}>"'\`.,;:!?*_]*$`);
 const LONGEST_SECTION = 100;
-// 527-S1-1: with its host cut off, `scheme://user:value#tail` reads as a link whose anchor is the tail of the value.
-// So the part before the first slash must be a host name. A port needs a slash behind it and a host that a user
-// name is not spelled like: dotted, `localhost` or bracketed.
-const HOST = /^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)$/;
-const HOST_AND_PORT = /^(?:\[[0-9A-Fa-f:.]+\]|localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):\d{1,5}$/;
-function hostBefore(run: string, from: number, hash: number): boolean {
-  const slash = run.indexOf("/", from);
-  const slashed = slash >= 0 && slash < hash;
-  const authority = run.slice(from, slashed ? slash : hash);
-  return HOST.test(authority) || (slashed && HOST_AND_PORT.test(authority));
-}
+// 527-S1-1, 527-S2-1: a login value can hold a number sign, so its tail reads as an anchor when the value stands in an
+// address or is joined on after one. So all of the run in front of the `#` has to be one address and nothing else:
+// opening marks or the end of a Markdown link's text, the scheme, a host, and a path of the characters listed. A port
+// needs a slash behind it and a host that a user name is not spelled like: dotted, `localhost` or bracketed.
+const OPENING = "(?:[(<*_\"'`~]*!?\\[?[\\w.`*-]*\\]\\()?[(\\[<*_\"'`~]*";
+const IPV6 = "\\[[0-9A-Fa-f:.]+\\]";
+const HOST = `(?:(?:${IPV6}|localhost|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+):\\d{1,5}/|(?:${IPV6}|[A-Za-z0-9.-]+)(?:/|$))`;
+const ONE_ADDRESS = new RegExp(`^${OPENING}https?://${HOST}[A-Za-z0-9./_~%+@-]*$`, "i");
 // 487-S1-1: a link may itself be the name in a name and value (`"…#auth": <value>`), and no rule reads a name that
 // stands behind a `#` and in front of a closing quote. So a link is not excused when a colon or an equals sign follows
 // its words with no letter or digit in between: past any closing quote or bracket, punctuation, spaces and line
@@ -379,7 +376,7 @@ const ASSIGNED_AFTER = new RegExp(`[^\\p{L}\\p{N}${SIGN}]*[${SIGN}]`, "uy");
 /**
  * `text` with the `#` of each such link written as a space, at the same length. Only the redactor reads this, so it
  * still reads the section's words, as ordinary words and not as part of a path. Each unbroken run is read once: its first
- * URL, that URL's first `?` or `#`, the host of that URL and of the last one before the `#`, and at most LONGEST_SECTION characters after it; a longer one is not excused.
+ * URL, that URL's first `?` or `#`, what stands in front of it, and at most LONGEST_SECTION characters after it; a longer one is not excused.
  * What follows a section's words is read up to the next letter or digit, which every later link starts with.
  */
 export function sectionLinksAsWords(text: string): string {
@@ -392,9 +389,7 @@ export function sectionLinksAsWords(text: string): string {
     if (found?.[0] !== "#" || run.length - found.index - 1 > LONGEST_SECTION) return run;
     const section = run.slice(found.index + 1);
     if (!SECTION.test(section)) return run;
-    // The first URL's host and that of the last one before the `#`, which may be a second address in the same run.
-    const last = run.lastIndexOf("://", found.index) + 3;
-    if (!hostBefore(run, scheme.index + scheme[0].length, found.index) || !hostBefore(run, last, found.index)) return run;
+    if (!ONE_ADDRESS.test(run.slice(0, found.index))) return run;
     ASSIGNED_AFTER.lastIndex = at + found.index + 1 + section.replace(/[^A-Za-z0-9]+$/, "").length;
     if (ASSIGNED_AFTER.test(text)) return run;
     return `${run.slice(0, found.index)} ${run.slice(found.index + 1)}`;

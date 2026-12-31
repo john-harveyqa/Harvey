@@ -404,3 +404,54 @@ describe("the host of a section link (527-S1-1)", () => {
     expect(refused(`see ${url}#adding-a-test for this`)).toBe(true);
   });
 });
+
+// 527-S2-1: a login value joined on after an address is in the same unbroken run as the address.
+const SITE = "https://docs.example.com/login";
+const JOINED_ON: [string, (tail: string) => string][] = [
+  ["a comma-separated export line", (tail) => `${SITE},admin,${LETTERS_ONLY}#${tail}`],
+  ["a quoted export line", (tail) => `"${SITE}","admin","${LETTERS_ONLY}#${tail}"`],
+  ["cells joined by semicolons", (tail) => `${SITE};admin;${LETTERS_ONLY}#${tail}`],
+  ["cells joined by colons", (tail) => `${SITE}:admin:${LETTERS_ONLY}#${tail}`],
+  ["one-line JSON", (tail) => `{"site":"${SITE}","note":"${LETTERS_ONLY}#${tail}"}`],
+  ["cells joined by pipes", (tail) => `${SITE}|admin|${LETTERS_ONLY}#${tail}`],
+  ["an equals sign", (tail) => `${SITE}=${LETTERS_ONLY}#${tail}`],
+  ["an ampersand", (tail) => `${SITE}&${LETTERS_ONLY}#${tail}`],
+  ["a bracket", (tail) => `${SITE}[${LETTERS_ONLY}#${tail}]`],
+  ["text joined to a Markdown link", (tail) => `[site](${SITE}),admin,${LETTERS_ONLY}#${tail}`],
+  ["a value straight after a Markdown link", (tail) => `[site](${SITE})${LETTERS_ONLY}#${tail}`],
+  ["a value in front of the address", (tail) => `admin,${LETTERS_ONLY},${SITE}#${tail}`],
+  ["the middle one of three addresses", (tail) => `${SITE},https://admin:${LETTERS_ONLY},${SITE}#${tail}`],
+  ["a middle value holding a scheme separator", (tail) => `${SITE},https://admin:${LETTERS_ONLY}://zz.example.com/y#${tail}`],
+];
+
+describe("a login value joined on after an address (527-S2-1)", () => {
+  it.each(JOINED_ON)("is refused for every allowed anchor: %s", (_name, shape) => {
+    for (const anchor of EVERY_ANCHOR) expect(refused(shape(anchor)), anchor).toBe(true);
+  });
+  it.each(PATHS)("is refused when posting %s", (_name, post) => {
+    for (const [, shape] of JOINED_ON) for (const anchor of EVERY_ANCHOR) expect(() => post(shape(anchor)), shape(anchor)).toThrow(/refusing to publish/);
+  });
+});
+
+describe("an ordinary link still posts (527-S2-1)", () => {
+  it.each([
+    ["a scoped package page", "https://www.npmjs.com/package/@scope/name#readme"],
+    ["a line range", "https://github.com/owner/repo/blob/main/src/a.ts#L3-L9"],
+    ["a local port and a slash", "http://localhost:3000/guide#adding-a-test"],
+    ["a percent-encoded path", "https://docs.example.com/a%20guide/x#history"],
+    ["a tilde and a plus in the path", "https://docs.example.com/~team/c++_notes#history"],
+    ["a Markdown link whose text has spaces", "[read the guide](https://docs.example.com/guide#history)."],
+    ["a Markdown link with code as its text", "[`run`](https://docs.example.com/guide#history),"],
+    ["a Markdown image", "![x](https://docs.example.com/guide#history)"],
+    ["a link in brackets and bold", "**(https://docs.example.com/guide#history)**"],
+  ])("posts %s", (_name, link) => {
+    for (const [, post] of PATHS) expect(() => post(`see ${link} for this`)).not.toThrow();
+  });
+  it.each([
+    ["a colon in the path", "https://docs.example.com/wiki/Special:Search#history"],
+    ["brackets in the path", "https://docs.example.com/wiki/A_(letter)#history"],
+    ["a label joined to the front", "url=https://docs.example.com/guide#history"],
+  ])("refuses %s, which is not told from a joined value", (_name, link) => {
+    expect(refused(`see ${link} for this`)).toBe(true);
+  });
+});
