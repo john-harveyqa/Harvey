@@ -38,7 +38,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
-import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
+import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory, withUnlistedNames } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
@@ -816,7 +816,7 @@ function unlistableFolders(root: string, inventory: ProductSourceInventory): Rea
     const inside = relative(root, join(targetDir, folder)).split(sep).join("/");
     if (inside !== "" && inside !== ".." && !inside.startsWith("../")) folders.add(folder.endsWith("/") ? `${inside}/` : inside);
   }
-  return folders;
+  return withUnlistedNames(inventory, root, folders);
 }
 
 function sourceOnlyKnipConfig(dir: string, inventory: ProductSourceInventory, graph?: KnipGraph): Record<string, unknown> {

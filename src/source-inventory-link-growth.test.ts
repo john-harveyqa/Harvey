@@ -7,11 +7,13 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQuickScanTestHarness } from "./cli/quick-scan-test-support.js";
+import { pathIsTooLong } from "./fs-walk.js";
+import { measureCodebaseSize } from "./scan/codebase-size.js";
 import { doublingChain, flatProduct, linkMesh, writeShape, type TreeShape } from "./source-inventory-shapes.js";
-import { productSourceInventory, type ProductSourceInventory } from "./source-inventory.js";
+import { productSourceInventory, type ProductSourceInventory, withUnlistedNames } from "./source-inventory.js";
 import { FolderNames, type TreeFolder } from "./source-links.js";
 
-const calls = vi.hoisted(() => ({ realpath: 0, tried: 0, trying: "" }));
+const calls = vi.hoisted(() => ({ realpath: 0, tried: 0, trying: "", refused: "" }));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -25,6 +27,8 @@ vi.mock("./fs-walk.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./fs-walk.js")>();
   const statSafe: typeof actual.statSafe = (path) => {
     if (calls.trying && String(path).endsWith(calls.trying)) calls.tried++;
+    // Every name of the links whose own names hold this.
+    if (calls.refused && String(path).includes(calls.refused)) calls.tried++;
     return actual.statSafe(path);
   };
   return { ...actual, statSafe };
@@ -470,5 +474,127 @@ describe("growth with links (GitLab #3908)", () => {
     // Each level adds a folder, a file and two links, so two levels add the same work wherever they are added.
     expect(fourteen!.realpath - twelve!.realpath).toBe(twelve!.realpath - ten!.realpath);
     expect(leftOut(fourteen!.inventory, `d0${"/b".repeat(13)}/vendor`)).toBe("Composer dependency directory declared by d13/composer.json");
+  });
+});
+
+// `levels` folders in a line, each linked to the next twice, the links deep enough in their folder that the folder the last
+// leads to opens by their names and nothing in it does. Every level doubles the names, on macOS and Linux alike.
+function longNamedMesh(base: string, levels: number): { links: NonNullable<TreeShape["links"]> } {
+  const longest = pathIsTooLong(`${base}/root/${"./".repeat(700)}`) ? 1023 : 4095;
+  const wide = Math.floor((longest - 10 - Buffer.byteLength(join(base, "root")) - 8) / levels) - 1;
+  const parts = Math.ceil((wide + 1) / 200);
+  const part = Math.floor((wide + 1) / parts) - 1;
+  const folder = (index: number): string => `c${String(index).padStart(2, "0")}`;
+  const before = `${"p".repeat(part)}/`.repeat(parts - 1);
+  return {
+    links: [
+      ...Array.from({ length: levels }, (_, index) => ["a", "b"].map((name) => [`x/.pnpm-store/${folder(index)}/${before}${name.repeat(part)}`, `${"../".repeat(parts)}${folder(index + 1)}`] as const)).flat(),
+      ["s", "x/.pnpm-store/c00"],
+      [`x/.pnpm-store/${folder(levels)}/end`, "../real"],
+    ],
+  };
+}
+
+describe("more too-long names than can be listed (GitLab #4104)", () => {
+  // The names of the one folder at the end of a chain that doubles at each of `levels` folders.
+  const chain = (levels: number): TreeFolder[] => {
+    const folders = Array.from({ length: levels + 2 }, (_, index): TreeFolder => ({ path: `d${index}`, home: `d${index}`, base: ".", entries: new Map() }));
+    for (const [index, folder] of folders.slice(0, levels).entries()) for (const name of ["a", "b"]) folder.entries.set(name, { name, link: true, folder: folders[index + 1]! });
+    folders[levels]!.entries.set("x", { name: "x", link: false, folder: folders[levels + 1]! });
+    return folders;
+  };
+
+  it("lists the first of them, counts the others, and stops looking at the number of entries it is given", () => {
+    let asked = 0;
+    const overlong = (levels: number, look: number): { names: string[]; more: number; all: boolean } => {
+      const folders = chain(levels);
+      asked = 0;
+      return new FolderNames(folders[0]!, folders, (name) => { asked++; return name.endsWith("/x"); }).overlong(0, 5, look);
+    };
+
+    const few = overlong(3, 1_000);
+    expect([few.names.length, few.more, few.all]).toEqual([5, 3, true]);
+    // Over a million names, of which the walk meets no more than the entries it may look at.
+    const many = overlong(20, 1_000);
+    expect([many.names.length, many.all]).toEqual([5, false]);
+    expect(many.more).toBeGreaterThan(300);
+    expect(asked).toBeLessThanOrEqual(1_000);
+  });
+
+  const INNER = "s".repeat(34);
+
+  function tooLongNames(levels: number, inner: number): { root: string; names: string[] } {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "pnpm-lock.yaml": "", "x/.pnpm-store/real/z.ts": "" },
+      links: longNamedMesh(base, levels).links,
+    });
+    const names = Array.from({ length: inner }, (_, index) => `${String(index).padStart(6, "0")}${INNER}`);
+    for (const name of names) mkdirSync(join(root, "x/.pnpm-store/real", name));
+    return { root, names };
+  }
+
+  // 9 levels into 500 folders: 256,000 names. One call was given 128,000 of them as arguments and threw `RangeError`.
+  it("finishes where there are more than a call takes as arguments, and says how many it did not list", () => {
+    const { root } = tooLongNames(9, 500);
+    Object.assign(calls, { tried: 0, trying: INNER });
+    let inventory!: ProductSourceInventory;
+    try {
+      expect(() => { inventory = productSourceInventory(root); }).not.toThrow();
+    } finally {
+      calls.trying = "";
+    }
+
+    const unreadable = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "unreadable");
+    const [rollup, ...others] = unreadable.filter((gap) => gap.path.startsWith("("));
+    expect([unreadable.length, others.length]).toEqual([1_001, 0]);
+    expect(Number(/^\(at least (\d+) more names too long to open, not listed/.exec(rollup!.path)?.[1])).toBeGreaterThan(100_000);
+    expect(rollup!.reason).toContain("1000 of those names are listed");
+    expect(rollup!.reason).toContain("stopped looking for them after 200000 entries");
+    expect(calls.tried).toBeGreaterThan(1_000);
+    expect(calls.tried).toBeLessThanOrEqual(200_000);
+  });
+
+  // The scan's own walks end on a folder they may not list unless it is disclosed, so those only counted have to be.
+  it("lets a walk that follows the links pass the names that were counted and not listed", () => {
+    const { root } = tooLongNames(5, 40);
+    const inventory = productSourceInventory(root);
+    const listed = (): Set<string> => new Set(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "unreadable").map((gap) => gap.path));
+
+    expect([...listed()].filter((path) => path.startsWith("("))).toEqual(["(280 more names too long to open, not listed)"]);
+    expect(() => measureCodebaseSize(root, inventory, listed())).toThrow("ENAMETOOLONG");
+    const disclosed = withUnlistedNames(inventory, root, listed());
+    expect(() => measureCodebaseSize(root, inventory, disclosed)).not.toThrow();
+    expect(disclosed.has("package.json")).toBe(false);
+  });
+});
+
+// GitLab #4103: the folder is listed by its real path, and no name of it is short enough to open the links in it.
+describe("the search for a name that opens a link (GitLab #4103)", () => {
+  it("counts each name it asks about towards its limit, and asks nothing of a name too long as written", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const out = "o".repeat(110);
+    const count = 100;
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "pnpm-lock.yaml": "", "x/.pnpm-store/real/z.ts": "", "../outside/lib.ts": "" },
+      links: [...longNamedMesh(base, 7).links, ...Array.from({ length: count }, (_, index) => [`x/.pnpm-store/real/${out}${String(index).padStart(3, "0")}`, "../../../../outside"] as const)],
+    });
+    Object.assign(calls, { tried: 0, trying: "", refused: out });
+    let inventory: ProductSourceInventory;
+    try {
+      inventory = productSourceInventory(root, [], [], 2_000);
+      const searched = calls.tried;
+      // 128 names each asking about 100 links is 12,800. Each link is also asked about once at the name it is recorded at.
+      expect(searched).toBeGreaterThan(1_000);
+      expect(searched).toBeLessThanOrEqual(2_000 + 2 * count);
+      inventory.exclusionsByName();
+      expect(calls.tried - searched).toBeLessThanOrEqual(count);
+    } finally {
+      calls.refused = "";
+    }
+
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias" && gap.path.includes(out))).toHaveLength(count);
   });
 });

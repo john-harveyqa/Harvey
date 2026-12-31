@@ -242,27 +242,39 @@ export class FolderNames {
     return entered;
   }
 
-  /** The names that are too long of folders that are there, each met in a folder whose own name is not. `room`: the shortest that may be, in bytes. */
-  overlong(room: number): string[] {
+  /**
+   * The names that are too long of folders that are there, each met in a folder whose own name is not. `room`: the shortest
+   * that may be, in bytes. The first `list` met are given by name and `more` counts the others. Links that double at each
+   * level give exponentially many, so the walk ends past `look` entries, and `all` is then false (GitLab #4104).
+   */
+  overlong(room: number, list: number, look: number): { names: string[]; more: number; all: boolean } {
     const found: string[] = [];
+    let more = 0;
+    let looked = 0;
     const longest = this.longestBelow();
     const passed = new Set<TreeFolder>();
-    const walk = (folder: TreeFolder, name: string, links: number): void => {
-      if (Buffer.byteLength(name) + longest.get(folder)! < room) return;
+    // Answers whether to go on.
+    const walk = (folder: TreeFolder, name: string, links: number): boolean => {
+      if (Buffer.byteLength(name) + longest.get(folder)! < room) return true;
       passed.add(folder);
       for (const entry of folder.entries.values()) {
+        if (++looked > look) return false;
         if ((!entry.folder && !entry.overlong) || (entry.folder && passed.has(entry.folder))) continue;
         const at = childName(name, entry.name);
         const through = links + (entry.link ? 1 : 0);
         // A link the system does not follow is taken for one to nothing, by this walk and every other (src/fs-walk.ts).
         if (!this.refused(at, through)) {
-          if (entry.folder) walk(entry.folder, at, through);
-        } else if (!entry.link) found.push(at);
+          if (entry.folder && !walk(entry.folder, at, through)) return false;
+        } else if (!entry.link) {
+          if (found.length < list) found.push(at);
+          else more++;
+        }
       }
       passed.delete(folder);
+      return true;
     };
-    walk(this.root, ".", 0);
-    return found;
+    const all = walk(this.root, ".", 0);
+    return { names: found, more, all };
   }
 
   /**

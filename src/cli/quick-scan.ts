@@ -69,7 +69,7 @@ import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
 import { comparedFilesByFormat, duplicationSummary, jscpdToFindings } from "../quality-scan.js";
-import { productSourceInventoryForTarget } from "../source-inventory.js";
+import { productSourceInventoryForTarget, withUnlistedNames } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
 import { toSarif } from "../sarif.js";
@@ -870,7 +870,7 @@ async function main(): Promise<void> {
     .map((gap) => gap.path);
   const outsideScope = [...new Set([...unreadableOutsideScanScope(absDir, scopeDisclosed), ...linkedUnreadable])];
   const named = [...mechanical.unreadablePaths, ...outsideScope];
-  const disclosedUnreadable: Disclosed = new Set([...withDirectories(named), ...entriesOfTooLongFolders(absDir, named)]);
+  const disclosedUnreadable: Disclosed = withUnlistedNames(sourceInventory, absDir, new Set([...withDirectories(named), ...entriesOfTooLongFolders(absDir, named)]));
   // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
   const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
   const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths) : [];
