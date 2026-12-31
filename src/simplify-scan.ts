@@ -153,7 +153,7 @@ export function parsePacketContents(value: unknown): PacketContents | undefined 
   return listed && folders ? { files: files as [string, string | null][], unlisted: folders } : undefined;
 }
 
-// GitLab #4006: of the files a recorded packet held, those whose text is different now, and those that cannot be read now.
+// GitLab #4006: of the files a recorded packet held, those whose text differs now, and those not read now.
 // One lookup per file in the target. A file that is no longer there has no different content and is in neither.
 export function heldContentChanges(now: PacketContents, held: Readonly<Record<string, string>>): { changed: string[]; unread: string[] } {
   const changed: string[] = [];
