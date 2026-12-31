@@ -640,6 +640,21 @@ else {
     }
   });
 
+  // GitLab #4087: a version read that failed was reported as a git older than 2.31, which sends the operator to upgrade it.
+  it("says the git version is not known, and how the read failed, instead of calling git too old", () => {
+    for (const [onVersion, mode, how] of [["exit 128", 0o755, "git exited 128"], ["kill -9 $$", 0o755, "SIGKILL"], ["echo no-number; exit 0", 0o755, "it printed no version number"], ["exit 0", 0o644, "EACCES"]] as const) {
+      const root = scratch();
+      writeFileSync(join(root, "git"), `#!/bin/sh\nif [ "$1" = version ]; then ${onVersion}; fi\n`, { mode });
+      // The non-executable stand-in is alone on PATH: the search would otherwise run the real git after it.
+      withEnv({ PATH: mode === 0o755 ? `${root}${delimiter}${process.env.PATH ?? ""}` : root }, () => {
+        const refusal = `client-git: the version of this git is not known (git version: ${how})`;
+        expect(() => runClientGit(root, ["status"])).toThrow(refusal);
+        expect(() => cloneClientRepository(root, join(root, "clone"))).toThrow(refusal);
+        expect(() => runClientGit(root, ["status"])).not.toThrow(/older than/);
+      });
+    }
+  });
+
   // GitLab #4078: a probe that failed was reported as git ignoring the channel, so the cause of the failure was lost.
   it("says the override probe failed, and how, instead of saying git ignored the channel", () => {
     for (const [probe, refusal] of [["exit 128", /failed \(git config --get core\.hooksPath: git exited 128\)/], ["kill -9 $$", /failed \(git config --get core\.hooksPath: SIGKILL\)/], ["exit 1", /did not honour the configuration override channel/]] as const) {
