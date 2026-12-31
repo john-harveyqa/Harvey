@@ -20,6 +20,7 @@ import { probeExec } from "./probe-exec.js";
 import { installSignalGuard } from "./cli/signal-guard-test-support.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "./audit-runners.js";
+import { packetPopulation } from "./simplify-scan.js";
 import { isTenantScopingNotice, TENANT_SCOPING_STEPS } from "../report-template/tenant-scoping.mjs";
 import { runDetectDeeper } from "./cli/detect-deeper.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
@@ -3271,7 +3272,10 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it("M6 reads ran when a fresh verdict artifact exists — the one thing that clears its never-run alarm", async () => {
     // Note: no --llm flag. A recorded verdict is evidence; the flag is not.
-    expect((await status(AUDIT_RUNNERS, withPass("M6", { pass: "verdict", packetOmissions: { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 } } }), "M6"))?.status).toBe("ran");
+    const record = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 }, population: packetPopulation(["src/a.ts"]) };
+    const withExamined = withPass("M6", { pass: "verdict", packetOmissions: record });
+    const passOnly = withExamined.readArtifact!;
+    expect((await status(AUDIT_RUNNERS, { ...withExamined, readArtifact: (p) => (p.endsWith("M6.examined.json") ? ["src/a.ts"] : passOnly(p)) }, "M6"))?.status).toBe("ran");
   });
 
   it("M3 reads ran from a captured-vitals artifact when vitals is not on PATH", async () => {

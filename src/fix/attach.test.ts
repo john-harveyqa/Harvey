@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildHtml } from "../../report-template/render.mjs";
+import { esc } from "../../report-template/sections.mjs";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { FIX_WITHHELD_NOTE } from "../trackers/fix-diff.js";
 import { attachAll, attachSuggestedFix, verificationSentence, type AttachInput } from "./attach.js";
 import { filingEligibility, findingToTicket } from "../trackers/findings-to-tickets.js";
-import type { Confidence, Finding, Severity } from "../findings.js";
+import { validateFindings, type Confidence, type Finding, type ReportMeta, type Severity } from "../findings.js";
 import type { CommandRun, VerificationEvidence } from "./verify.js";
 
 const DIFF = `--- a/app/route.ts\n+++ b/app/route.ts\n@@ -1,2 +1,2 @@\n-export async function GET(request: Request) {\n+export async function GET() {\n`;
@@ -168,5 +172,98 @@ describe("#825 — the batch form accounts for every proposal", () => {
   it("throws on a diff written against a finding that is not in the document", () => {
     // A stale finding id is exactly how a fix silently applies to the wrong thing. Fail loud.
     expect(() => attachAll([finding()], new Map([["F-GHOST", proposal({ finding: finding({ id: "F-GHOST" }) })]]), { paid: true })).toThrow(/not in the document/);
+  });
+});
+
+// GitLab #3846: check commands and patch lines are client text. Every value here is made up.
+describe("no client credential reaches the suggested fix", () => {
+  const PASSWORD = "made-up-fake-password";
+  const HELD = "madeupheldvalue-zzqq-not-real";
+  const meta: ReportMeta = {
+    client: "Acme", subtitle: "Fix delivery", date: "2026-12-30", commit: "abc1234", auditor: "Harvey", confidential: false,
+    overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const delivered = (f: Finding): { report: string; ticket: string } => {
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, [f], meta);
+    expect(validateFindings(document).errors).toEqual([]);
+    return { report: buildHtml(document), ticket: findingToTicket(f, { paid: true }).body };
+  };
+  const patch = (...body: string[]): string => ["--- a/app/route.ts", "+++ b/app/route.ts", "@@ -1,3 +1,3 @@", ...body, ""].join("\n");
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("redacts a password written in a check command and a held value in a skipped one", () => {
+    vi.stubEnv("MADE_UP_SERVICE_TOKEN", HELD);
+    const checks = [
+      check({ command: `DATABASE_URL=postgres://app:${PASSWORD}@db.example.test/app npm run test` }),
+      check({ command: `echo ${HELD}` }),
+      check({ command: `PGPASSWORD=${PASSWORD} npm run e2e`, skipped: "needs-ci" }),
+    ];
+    const out = attachSuggestedFix(proposal({ evidence: evidence({ clientChecks: checks }) }), { paid: true });
+    const { report, ticket } = delivered(out.finding);
+    expect(out.attached).toBe(true);
+    for (const text of [out.finding.suggestedFix!.verification!, out.reason, report, ticket]) {
+      expect(text).toContain("npm run test");
+      expect(text).not.toContain(PASSWORD);
+      expect(text).not.toContain(HELD);
+    }
+  });
+
+  it.each([
+    ["a context line", patch(` const apiKey = "${PASSWORD}";`, "-const a = 1;", "+const a = 2;")],
+    ["a removed line", patch(`-const password = "${PASSWORD}";`, "+const password = process.env.DB_PASSWORD;")],
+    ["a removed line under its label", patch("-const password =", `-  "${PASSWORD}";`, "+const password = process.env.DB_PASSWORD;")],
+    ["a context line under an added label", patch("+const password =", `   "${PASSWORD}";`)],
+    ["a held value in a hunk header", patch("-const a = 1;", "+const a = 2;").replace("@@ -1,3 +1,3 @@", `@@ -1,3 +1,3 @@ connect("${HELD}")`)],
+    ["a password split by a terminal control", patch(` const apiKey = "made-up-\x1b[0mfake-password";`, "-const a = 1;", "+const a = 2;")],
+  ])("does not attach a patch that holds a credential in %s, and says why in the report and the ticket", (_where, diff) => {
+    vi.stubEnv("MADE_UP_SERVICE_TOKEN", HELD);
+    const ledger = attachAll([finding()], new Map([["F-1", proposal({ diff })]]), { paid: true });
+    expect(ledger.attached).toEqual([]);
+    expect(ledger.refused).toEqual([{ findingId: "F-1", reason: FIX_WITHHELD_NOTE }]);
+    const out = ledger.findings[0]!;
+    expect(out.suggestedFix).toBeUndefined();
+    const { report, ticket } = delivered(out);
+    expect(report).toContain(esc(FIX_WITHHELD_NOTE));
+    expect(ticket).toContain(FIX_WITHHELD_NOTE);
+    for (const text of [report, ticket]) {
+      expect(text).not.toContain("fake-password");
+      expect(text).not.toContain(HELD);
+    }
+  });
+
+  it("attaches a patch with CRLF lines and terminal controls that hold no credential", () => {
+    const diff = patch(" const a = 1;\r", "-const b = 1;\r", "+const b = \"\x1b[0m\";\r");
+    expect(attachSuggestedFix(proposal({ diff }), { paid: true }).finding.suggestedFix?.diff).toBe(diff);
+  });
+
+  it.each([
+    ["keeps the note written before it", "On a hotspot.", FIX_WITHHELD_NOTE, "On a hotspot."],
+    ["keeps the notes on both sides of it", "On a hotspot.", `${FIX_WITHHELD_NOTE} Seen again.`, "On a hotspot. Seen again."],
+    ["keeps the note written after it", undefined, `${FIX_WITHHELD_NOTE} Seen again.`, "Seen again."],
+    ["drops a note that held only the sentence", undefined, FIX_WITHHELD_NOTE, undefined],
+  ])("removes the withheld sentence when a later patch is attached, and %s", (_what, before, after, expected) => {
+    const withheld = attachSuggestedFix(proposal({ finding: finding({ note: before }), diff: patch(`-const password = "${PASSWORD}";`, "+const a = 2;") }), { paid: true }).finding;
+    expect(withheld.note).toContain(FIX_WITHHELD_NOTE);
+    const stored = JSON.parse(JSON.stringify({ ...withheld, note: withheld.note!.replace(FIX_WITHHELD_NOTE, after) })) as Finding;
+    const out = attachSuggestedFix(proposal({ finding: stored, diff: DIFF }), { paid: true }).finding;
+    expect(out.note).toBe(expected);
+    expect("note" in out).toBe(expected !== undefined);
+    const { report, ticket } = delivered(out);
+    for (const text of [report, ticket]) expect(text).not.toContain(FIX_WITHHELD_NOTE);
+    expect(report).not.toContain(esc(FIX_WITHHELD_NOTE));
+    expect(report).toContain(esc("export async function GET() {"));
+    expect(ticket).toContain("export async function GET() {");
+    if (expected) expect(report).toContain(esc(expected));
+  });
+
+  it("keeps an earlier note, drops an earlier patch, and does not say the sentence twice", () => {
+    const diff = patch(`-const password = "${PASSWORD}";`, "+const a = 2;");
+    const earlier = finding({ note: "On a hotspot.", suggestedFix: { diff, verified: true } });
+    const once = attachSuggestedFix(proposal({ finding: earlier, diff }), { paid: true }).finding;
+    expect(once.note).toBe(`On a hotspot. ${FIX_WITHHELD_NOTE}`);
+    expect(once.suggestedFix).toBeUndefined();
+    expect(attachSuggestedFix(proposal({ finding: once, diff }), { paid: true }).finding.note).toBe(once.note);
+    expect(findingToTicket(once, { paid: true }).body).not.toContain("On a hotspot.");
   });
 });
