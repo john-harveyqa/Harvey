@@ -7,7 +7,7 @@
 // delivered or accounted for, and the report says so.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -16,7 +16,9 @@ import { engagementEffectiveness } from "./effectiveness-engagement.js";
 import { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_FALLBACK, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, clientReferenceText, effectivenessClientRow, effectivenessClientSource, effectivenessClientView, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, effectivenessWithheldText, formatEffectivenessSummary, isPlainClientText, validateEffectivenessSectionV1, type EffectivenessRowV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import { buildEffectivenessResult, serializeEffectivenessResult } from "./effectiveness-result.js";
 import { PRODUCER_TIERS, UNNAMED_STAND_IN, UNRECORDED_SCHEDULE } from "./effectiveness-schema.js";
-import { validateFindings, type CoverageRow, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { validateFindings, type CoverageRow, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
+import { setDeclaredCredentials } from "./secret-redact.js";
 import { buildHtml } from "../report-template/render.mjs";
 import { effectivenessAppendix, effectivenessSection, reconcileEffectivenessHtml } from "../report-template/sections.mjs";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
@@ -1025,5 +1027,30 @@ describe("the engagement asks the upstream producer and never shows a score it d
     const edited = delivered(buildEffectivenessSection(serialize(changed)));
     expect(edited.source.sha256).not.toBe(whole.source.sha256);
     expect(effectivenessLedger(whole, edited).errors).toEqual([`rows: ${whole.rows[0]!.id} reached the deliverable changed`]);
+  });
+});
+
+// GitLab#4095: tiers and cell states are printed in attributes without the name step. Each is a lowercase word today, so a
+// folder of that name stays in paths (GitLab #2416) and no name is recorded; one that stops being such a word refuses here.
+describe.each([...EFFECTIVENESS_TIERS, ...Object.keys(EFFECTIVENESS_CELL_LABEL)])("a held value that is also the effectiveness table's word %s, on a first audit", (word) => {
+  it("renders, with the client's folder of that name kept and the word as written", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-effectiveness-held-"));
+    mkdirSync(join(root, "src", word), { recursive: true });
+    writeFileSync(join(root, "src", word, "a.ts"), "x");
+    const row = { id: "HELD-1", severity: "High", confidence: "Confirmed", category: "Security", title: "t", location: `src/${word}/a.ts:3`, evidence: `Reads ${word} here`, impact: "i", fix: "f", taxonomy: "M1 - t", status: "Open", value: 3, ease: 3, safety: 3 } as Finding;
+    let document: FindingsDocument;
+    let html: string;
+    setDeclaredCredentials([word]);
+    try {
+      document = assembleDeliveredDocument({ recorded: [], env: { connected: false, dynamic: false, llm: false }, findings: [row], findingsByModule: {}, meta: meta() }, { treeRoots: [root], baselineRoot: root }).document;
+      html = buildHtml({ ...document, coverage, effectiveness: sectionOf() });
+    } finally {
+      setDeclaredCredentials([]);
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(document.maskedNames).toBeUndefined();
+    expect(html).toContain(`<code>src/${word}/a.ts:3</code>`);
+    for (const tier of EFFECTIVENESS_TIERS) expect(html).toContain(`data-effectiveness-cell="M1/${tier}"`);
+    for (const state of ["scored", "scored-by-venue", "not-assessed", "not-applicable"]) expect(html).toContain(`data-effectiveness-state="${state}"`);
   });
 });

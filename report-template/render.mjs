@@ -25,13 +25,13 @@ import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
-import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivenessSection, esc, escAttr, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, printingNames, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
+import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivenessSection, esc, escAttr, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, PAGE_LABELS, printingNames, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, ledgerWithinBudget, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
 const { mayDeclareWithinBudget } = await loadTs("../src/findings.ts", import.meta.url);
-const { documentRows, printedList, printedLocation, printedLocations, printedNames, redactedPath, survivingRecordedNames } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
+const { documentRows, printedList, printedLocation, printedLocations, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
 const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -980,16 +980,17 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
   const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html, data.maskedNames);
   if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${quoted(effectivenessCheck.errors)}`);
   // Every text took the name step above. A name still spelled on the page is a text that step does not reach: no page is delivered.
-  const surviving = survivingRecordedNames(html, data.maskedNames);
-  if (surviving) throw new Error(`Invalid rendered report: ${surviving} recorded name(s) still print on the page, ${spellingSections(html, data.maskedNames)}. Nothing was written. ${data.baseline ? "If the prior audit document's name list gave the name, assemble the document again without that document." : "No setting of this run changes that: report it, with those headings, as a fault in Harvey's report builder."}`);
+  const count = (part) => names.surviving(part, PAGE_LABELS);
+  const surviving = count(html);
+  if (surviving) throw new Error(`Invalid rendered report: ${surviving} recorded name(s) still print on the page, ${spellingSections(html, count)}. Nothing was written. ${data.baseline ? "If the prior audit document's name list gave the name, assemble the document again without that document." : "No setting of this run changes that: report it, with those headings, as a fault in Harvey's report builder."}`);
   return { html, meta: data.meta };
 }
 
 // Where on a refused page the names stand, by section heading. A heading that itself spells one is left unsaid.
-function spellingSections(html, maskedNames) {
-  const found = html.split(/(?=<h2[ >])/).filter((part) => survivingRecordedNames(part, maskedNames)).map((part) => {
+function spellingSections(html, count) {
+  const found = html.split(/(?=<h2[ >])/).filter(count).map((part) => {
     const heading = /^<h2[^>]*>([^<]*)<\/h2>/.exec(part)?.[1];
-    return heading && !survivingRecordedNames(heading, maskedNames) ? `"${heading}"` : "a part whose heading is not repeated here";
+    return heading && !count(heading) ? `"${heading}"` : "a part whose heading is not repeated here";
   });
   return `under ${[...new Set(found)].join(", ")}`;
 }

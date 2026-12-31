@@ -32,6 +32,11 @@ const { JOURNEY_QUALITY_OWNERSHIP, validateJourneyCoverageV1 } = await loadTs(".
 const { effectivenessClientRow, effectivenessClientSource, effectivenessCellText, effectivenessUnscoredText, effectivenessWithheldText, EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
 const { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } = await loadTs("../src/journey-coverage-delivery.ts", import.meta.url);
 
+// GitLab#4095: the labels of src/ tables that a page prints as written, without the name step, and that a tree listing can
+// record as a name. The check over the finished page reads them as Harvey's own words. A table in this folder needs no entry
+// (the check reads the folder), and nor does a lowercase word such as a tier or a cell state (redactedPath keeps it).
+export const PAGE_LABELS = Object.freeze([...COVERAGE_PRESENTATIONS.map((presentation) => presentation.label), ...BUILT_BUNDLE_POPULATION_NAMES]);
+
 // GitLab#4095: the document's recorded names, while a section that prints client text of its own is built. Each text takes
 // the name step before it is escaped.
 let listedNames = [];

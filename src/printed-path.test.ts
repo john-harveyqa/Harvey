@@ -1,12 +1,15 @@
 // GitLab #2800: a credential in a client file or folder name must not reach a row that names the path. Each value is built
 // at run time, so this file holds no token shape of its own.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml, conservationSection } from "../report-template/render.mjs";
+import { DISPOSITION_LABELS } from "../report-template/dispositions.mjs";
+import { PAGE_LABELS } from "../report-template/sections.mjs";
+import { COVERAGE_PRESENTATIONS } from "./coverage-presentation.mjs";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
@@ -20,13 +23,13 @@ import { planWriteback } from "./trackers/verify-writeback.js";
 import { runGate } from "./fix/gate.js";
 import { entryNamesUnder } from "./fs-walk.js";
 import { detectExpressPoweredByFindings } from "./scan/express-powered-by.js";
-import { setDeclaredCredentials } from "./secret-redact.js";
+import { isOrdinaryHeld, setDeclaredCredentials } from "./secret-redact.js";
 import type { ModuleCoverage } from "./audit-coverage.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { render as renderQuickScan } from "./cli/quick-scan.js";
-import { BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
+import { BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type CoverageRow, type Finding, type FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
 import { targetRelativeName } from "./pentest/target-links.js";
@@ -1309,6 +1312,83 @@ describe.each(["Security", "Findings", "Confirmed", "Helvetica"])("a held value 
     expect(html).toContain("Scanner confidence: Confirmed.");
     expect(html).toContain("Helvetica");
     expect(renderFidelityBreaches(document, html)).toEqual([]);
+  });
+});
+
+// The labels the page prints as written come from modules other than the two that hold its markup. A held value shaped like a
+// lowercase word stays in paths (GitLab #2416), so the folder of such a label is not masked and no name is recorded.
+const RAW_LABELS = [...Object.values(DISPOSITION_LABELS), ...COVERAGE_PRESENTATIONS.flatMap((presentation) => [presentation.label, presentation.group])];
+
+describe.each(RAW_LABELS)("a held value that is also the page's label %s, on a first audit", (label) => {
+  it("renders, with the client's folder of that name masked unless it is a lowercase word, and the label as written", () => {
+    const classes = ["core-not-run", "optional-scope", "not-applicable", undefined, "method-limit"] as const;
+    const rows = [
+      sentenceRow("src", { id: "HELD-1", location: `src/${label}/a.ts:3`, evidence: `Reads ${label} here` }),
+      ...classes.map((coverageClass, i) => sentenceRow("src", { id: `NA-${i}`, confidence: "N/A", ...(coverageClass ? { coverageClass } : {}) })),
+    ];
+    const coverage = [{ module: "M1" as const, name: "Security", status: "ran" as const, notes: ["a limit"], notices: classes.map((coverageClass) => ({ text: "a notice", ...(coverageClass ? { class: coverageClass } : {}) })) }] as CoverageRow[];
+    let document: FindingsDocument;
+    let html: string;
+    setDeclaredCredentials([label]);
+    try {
+      document = delivered(tree({ [`src/${label}/a.ts`]: "x" }), rows);
+      html = buildHtml({ ...document, coverage });
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    const card = /<article class="finding"[^>]*>(?:(?!<\/article>)[\s\S])*?HELD-1[\s\S]*?<\/article>/.exec(html)![0];
+    if (isOrdinaryHeld(label)) {
+      expect(document.maskedNames).toBeUndefined();
+      expect(card).toContain(`<code>src/${label}/a.ts:3</code>`);
+    } else {
+      expect(document.maskedNames?.map((entry) => entry.name)).toEqual([label]);
+      expect(card).toMatch(/<code>src\/\[REDACTED\](~\d+)?\/a\.ts:3<\/code>/);
+      expect(card).toMatch(/Reads \[REDACTED\](~\d+)? here/);
+      expect(card).not.toContain(`src/${label}`);
+    }
+    for (const [disposition, shown] of Object.entries(DISPOSITION_LABELS)) expect(html).toMatch(new RegExp(`data-disposition="${disposition}" data-count="\\d+">${shown}: `));
+    for (const presentation of COVERAGE_PRESENTATIONS) {
+      expect(html).toContain(`<b>${presentation.label}:</b>`);
+      expect(html).toContain(`data-coverage-group="${presentation.group}"`);
+    }
+  });
+});
+
+describe("where the page's own text comes from", () => {
+  // The check over the finished page reads every module of report-template/, and takes the labels of PAGE_LABELS. A module of
+  // src/ the renderer imports is listed here with what it can put on the page without the name step.
+  const REVIEWED: Record<string, "labels in PAGE_LABELS" | "no text printed past the name step" | "no text printed past the name step that a tree listing can record"> = {
+    "coverage-presentation.mjs": "labels in PAGE_LABELS",
+    "audit-built-bundle-delivery.ts": "labels in PAGE_LABELS",
+    "effectiveness-report.ts": "no text printed past the name step that a tree listing can record",
+    "affected-range.ts": "no text printed past the name step",
+    "audit-built-bundle-evidence.ts": "no text printed past the name step",
+    "audit-diff.ts": "no text printed past the name step",
+    "audit-readiness-bundles.ts": "no text printed past the name step",
+    "audit-readiness-delivery.ts": "no text printed past the name step",
+    "audit-readiness-receipts.ts": "no text printed past the name step",
+    "findings.ts": "no text printed past the name step",
+    "journey-coverage-delivery.ts": "no text printed past the name step",
+    "journey-grade-schema.ts": "no text printed past the name step",
+    "machine-paths.ts": "no text printed past the name step",
+    "readiness-conservation.ts": "no text printed past the name step",
+    "sample-note-labels.mjs": "no text printed past the name step",
+    "scan/built-bundle-secrets.ts": "no text printed past the name step",
+    "scan/evidence-label.ts": "no text printed past the name step",
+    "terminal-controls.ts": "no text printed past the name step",
+  };
+
+  it("imports no module the check over the finished page has not been told about", () => {
+    const folder = join(REPO, "report-template");
+    const modules = readdirSync(folder).filter((name) => name.endsWith(".mjs"));
+    expect(modules).toEqual(expect.arrayContaining(["render.mjs", "sections.mjs", "dispositions.mjs"]));
+    const imported = modules.flatMap((name) => [...readFileSync(join(folder, name), "utf8").matchAll(/(?:\bfrom|\bloadTs\(|\bimport\()\s*"(\.[^"]*)"/g)].map((match) => match[1]!));
+    const outside = [...new Set(imported.filter((path) => !/^\.\/[^/]+\.mjs$/.test(path)).map((path) => path.replace(/^\.\.\/src\//, "")))];
+    expect(outside.sort()).toEqual(Object.keys(REVIEWED).sort());
+  });
+
+  it("still counts a recorded name that is no label of Harvey's", () => {
+    expect(survivingRecordedNames("<p>Kestrel Vault 91</p>", [{ name: "Kestrel Vault 91", shown: "[REDACTED]" }], PAGE_LABELS)).toBe(1);
   });
 });
 

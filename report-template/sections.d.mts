@@ -60,3 +60,4 @@ export declare function reconcileReadinessDiffHtml(diff: FindingsDocument["readi
   errors: string[];
 };
 export declare function tenantIsolationLines(data: import("../src/findings.js").FindingsDocument): string;
+export const PAGE_LABELS: readonly string[];

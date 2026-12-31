@@ -8,8 +8,9 @@
 // length is bounded by the access chain it names, and a truncated label could merge two different
 // chains into one string.
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { entryNamesUnder } from "../fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, entryNamesUnder, readNamesBounded } from "../fs-walk.js";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
 import type { MaskedName } from "../findings.js";
@@ -262,14 +263,15 @@ function replacer(found: ReadonlyMap<string, string>): (text: string) => string 
 
 // How many recorded names a finished HTML page still spells, as written or as the page escapes it. The page is only read:
 // rewriting markup here could turn an escaped quote back into one that ends an attribute. A spelling that is one of
-// Harvey's closed values or stands in the page template is Harvey's own word, so it is not counted, whichever run recorded
-// the name: the name step still masks it in client text, but a section that skipped that step is not caught for it here.
+// Harvey's closed values, stands in a module beside the renderer or in one of `labels` (the src/ tables the page prints
+// without the name step) is Harvey's own word, so it is not counted, whichever run recorded the name: the name step still
+// masks it in client text, but a section that skipped that step is not caught for it here.
 // The anchors Harvey computes from finding ids are left out of what is read, for the same reason.
-export function survivingRecordedNames(html: string, listed: readonly MaskedName[] = []): number {
+export function survivingRecordedNames(html: string, listed: readonly MaskedName[] = [], labels: readonly string[] = []): number {
   const escaped = (text: string): string => text.replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"));
   const quoted = (text: string): string => escaped(text).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   const owner = new Map<string, string>();
-  const harveys = writtenIn(PAGE_FILES);
+  const harveys = writtenIn(pageFiles, labels);
   for (const entry of listed.filter((each) => !each?.priorRowsOnly)) {
     for (const spelling of replacements([entry]).keys()) {
       for (const form of [spelling, escaped(spelling), quoted(spelling)]) if (!harveys(form)) owner.set(form, entry.name);
@@ -322,15 +324,17 @@ const FIXED_VALUES = new Set([
   "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11",
 ]);
 
-// Text Harvey itself writes on a page: the files that hold the page's markup and headings, and the rows about these names.
-const PAGE_FILES = ["../../report-template/render.mjs", "../../report-template/sections.mjs"];
-const OWN_TEXT_FILES = [...PAGE_FILES, "./path-identity-coverage.ts"];
+// Text Harvey itself writes on a page: every module of the renderer's folder, and the rows about these names.
+const PAGE_FOLDER = "../../report-template/";
+const pageFiles = (): string[] => readNamesBounded(fileURLToPath(new URL(PAGE_FOLDER, import.meta.url)), DIRECTORY_ENTRY_LIMIT, () => new Error("The report renderer's folder holds too many entries to read."))
+  .filter((name) => name.endsWith(".mjs")).map((name) => `${PAGE_FOLDER}${name}`);
+const ownTextFiles = (): string[] => [...pageFiles(), "./path-identity-coverage.ts"];
 
-// Whether a text is one of the closed values, or part of `files` or of `more`. The files are read at the first question.
-function writtenIn(files: readonly string[], more: readonly string[] = []): (form: string) => boolean {
+// Whether a text is one of the closed values, or part of `files` or of `more`. The files are listed and read at the first question.
+function writtenIn(files: () => readonly string[], more: readonly string[] = []): (form: string) => boolean {
   let text: string | undefined;
   return (form) => {
-    text ??= [...files.map((file) => readFileSync(new URL(file, import.meta.url), "utf8")), ...more].join("\n");
+    text ??= [...files().map((file) => readFileSync(new URL(file, import.meta.url), "utf8")), ...more].join("\n");
     return FIXED_VALUES.has(form) || text.includes(form);
   };
 }
@@ -338,7 +342,7 @@ function writtenIn(files: readonly string[], more: readonly string[] = []): (for
 // Whether `name` is text Harvey writes: a vocabulary value, part of its page or row text, or part of a fixed field of a row
 // this run holds. No name step rewrites those, so a name taken on a prior document's word is not used when it stands there.
 function harveyWrites(rows: readonly object[]): (name: string) => boolean {
-  const writes = writtenIn(OWN_TEXT_FILES, rows.flatMap((row) => Object.entries(row).flatMap(([key, value]) => (FIXED_FIELDS.has(key) && typeof value === "string" ? [value] : []))));
+  const writes = writtenIn(ownTextFiles, rows.flatMap((row) => Object.entries(row).flatMap(([key, value]) => (FIXED_FIELDS.has(key) && typeof value === "string" ? [value] : []))));
   return (name) => FIXED_VALUES.has(name) || [...replacements([{ name, shown: MASK_PLACEHOLDER }]).keys()].some(writes);
 }
 
@@ -418,8 +422,9 @@ export function recordMaskedNames(document: { maskedNames?: MaskedName[] }, cand
 // occurrence of one replaced, as written or as an id spells it. A text that names none of them is returned as it is, so
 // ordinary names print as they did. Ids are masked here, at printing, so the stored row keeps the id other files match it by.
 // The name step of one document. `listed` is its maskedNames; `step.listed` applies only those, for a text that another rule
-// prints next (a location). `step.prior` applies them and the ones held for prior evidence only.
-type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string; prior?: <T>(value: T) => T };
+// prints next (a location). `step.prior` applies them and the ones held for prior evidence only. `step.surviving` counts the
+// recorded names a finished page still spells.
+type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string; prior?: <T>(value: T) => T; surviving?: (html: string, labels: readonly string[]) => number };
 
 // `replace` over every text a value holds; a value none of whose texts changes is returned as it is.
 function overTexts(replace: (text: string) => string): <T>(value: T) => T {
@@ -488,10 +493,11 @@ export function printedNames(rows: readonly NamedRow[], listed: readonly MaskedN
     }
   }
   shown.delete("");
-  if (shown.size === 0) return Object.assign(<T>(value: T): T => value, { listed: listedOnly, prior });
+  const surviving = (html: string, labels: readonly string[]): number => survivingRecordedNames(html, listed, labels);
+  if (shown.size === 0) return Object.assign(<T>(value: T): T => value, { listed: listedOnly, prior, surviving });
   // One pass over each text, longest name first, so a masked name is never read again.
   const names = new RegExp(alternatives(shown.keys()), "g");
-  return Object.assign(overTexts((text) => text.replace(names, (name) => shown.get(name)!)), { listed: listedOnly, prior });
+  return Object.assign(overTexts((text) => text.replace(names, (name) => shown.get(name)!)), { listed: listedOnly, prior, surviving });
 }
 
 // The rows as a person reads them: each location printed, and each id, title and sentence that names one of their paths.

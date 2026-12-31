@@ -62,7 +62,7 @@ export function nameListingDisclosure({ stopped, unreadable }: { stopped: boolea
   const more = unreadable.length > SHOWN ? `; and ${unreadable.length - SHOWN} more` : "";
   const reasons = [
     ...(stopped ? ["the tree holds more entries than the listing reads, so it stopped early"] : []),
-    ...(unreadable.length > 0 ? [`${unreadable.length} folder(s) could not be listed (${folders}${more})`] : []),
+    ...(unreadable.length > 0 ? [`the operating system refused a listing of ${unreadable.length} folder(s) (${folders}${more})`] : []),
   ].join(", and ");
   return {
     id: NAME_LISTING_ID,
