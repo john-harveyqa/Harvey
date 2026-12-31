@@ -1177,7 +1177,6 @@ const outsideRow = (path: string, row: string): string => (path === ENTRY_POINTS
 // named here that is no longer one. The figures are rows with no entry point, measured 2026-12-28.
 const NOT_FOLLOWED: Record<string, string> = {
   "src/audit-replay-delivery.ts": "writes each retained finding, printed again by reprintStoredFindings, over the finding it came from (Object.assign); its text was written by the producer that made it. Followed as a producer it gives 64 rows, none read (GitLab #3842)",
-  "src/fix/attach.ts": "a real producer that is not examined: it adds suggestedFix, whose diff and verification sentence hold text from diff files, workflow files and package scripts. Followed as a producer it gives 7 rows, none read or listed (GitLab #3842)",
   "src/render-fidelity.ts": "copies a finding with its assessment only to ask whether it is a coverage row, and drops the copy; no finding leaves it. Followed as a producer it gives 66 rows, all from the breach records its gate prints and other objects whose field names match a finding's (GitLab #3842)",
 };
 /** The files of `others` (findingBuilders) that are neither examined with a producer directory nor named above. */

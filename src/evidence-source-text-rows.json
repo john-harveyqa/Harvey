@@ -292,7 +292,8 @@
     ["src/corpus-aggregate.ts#aggregateCorpus <- (module): file.read: readFileSync(findingsPath, \"utf8\") [wider walk]", "unread"]
   ],
   "src/cli/fix-execute.ts": [
-    ["src/corpus-aggregate.ts#aggregateCorpus <- (module): file.read: readFileSync(findingsPath, \"utf8\") [wider walk]", "unread"]
+    ["src/corpus-aggregate.ts#aggregateCorpus <- (module): file.read: readFileSync(findingsPath, \"utf8\") [wider walk]", "unread"],
+    ["src/fix/attach.ts#attachSuggestedFix <- (module): file.read: readFileSync(manifestPath, \"utf8\") [wider walk]", "unread"]
   ],
   "src/cli/fix-interactive.ts": [
     ["src/audit-diff.ts#diffAgainstBaseline <- (module): file.read: readFileSync(resolve(diffPath), \"utf8\") [wider walk]", "unread"],
@@ -300,6 +301,9 @@
     ["src/corpus-aggregate.ts#aggregateCorpus <- (module): file.read: readFileSync(findingsPath, \"utf8\") [wider walk]", "unread"],
     ["src/data-class-escalation.ts#dataClassJoinNotAssessed <- (module): file.read: readFileSync(resolve(diffPath), \"utf8\") [wider walk]", "unread"],
     ["src/data-class-escalation.ts#dataClassJoinNotAssessed <- (module): file.read: readFileSync(resolve(last.diffPath), \"utf8\") [wider walk]", "unread"],
+    ["src/fix/attach.ts#attachSuggestedFix <- (module): file.read: readFileSync(manifestPath, \"utf8\") [wider walk]", "unread"],
+    ["src/fix/attach.ts#attachSuggestedFix <- (module): file.read: readFileSync(resolve(diffPath), \"utf8\") [wider walk]", "unread"],
+    ["src/fix/attach.ts#attachSuggestedFix <- (module): file.read: readFileSync(resolve(last.diffPath), \"utf8\") [wider walk]", "unread"],
     ["src/stub-check.ts#stubCheckInterruptedModuleRecord <- (module): file.read: readFileSync(resolve(diffPath), \"utf8\") [wider walk]", "unread"],
     ["src/stub-check.ts#stubCheckInterruptedModuleRecord <- (module): file.read: readFileSync(resolve(last.diffPath), \"utf8\") [wider walk]", "unread"],
     ["src/stub-check.ts#stubCheckUncheckedModuleRecord <- (module): file.read: readFileSync(resolve(diffPath), \"utf8\") [wider walk]", "unread"],
@@ -2953,6 +2957,13 @@
     ["src/audit-diff.ts#diffAgainstBaseline <- readRepoLayout: file.text: r.text [wider walk]", "text"],
     ["src/data-class-escalation.ts#dataClassJoinNotAssessed <- readRepoLayout: file.text: r.text [wider walk]", "text"],
     ["src/pentest/scope-ledger.ts#buildScopeLedger <- readRepoLayout: file.text: r.text [wider walk]", "text"]
+  ],
+  "src/fix/materialize-calibration.ts": [
+    ["src/fix/attach.ts#attachSuggestedFix <- git: file.read: execFileSync(\"git\", [\"-C\", cwd, ...args], { encoding: \"utf8\" [wider walk]", "unread"]
+  ],
+  "src/fix/verify-harness.ts": [
+    ["src/fix/attach.ts#attachSuggestedFix <- extractCiRunSteps: file.read: readFileSync(join(workflowsDir, file), \"utf8\")", "unread"],
+    ["src/fix/attach.ts#attachSuggestedFix <- readScripts: file.read: readFileSync(p, \"utf8\") [wider walk]", "unread"]
   ],
   "src/fs-walk.ts": [
     ["src/detectors/app-router.ts#detectAccidentalDynamicRendering <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/detectors/load-sources.ts#walk: full]", "unread"],
@@ -12307,6 +12318,7 @@
     ["src/audit-runners.ts#mutationVerdict <- registryFileCredentials: file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
     ["src/coverage-notices.ts#noticeFallbackDisclosure <- registryFileCredentials: file.read: readFileSync(path, \"utf8\")", "unread"],
     ["src/data-class-escalation.ts#dataClassJoinNotAssessed <- registryFileCredentials: file.read: readFileSync(path, \"utf8\")", "unread"],
+    ["src/fix/attach.ts#attachSuggestedFix <- registryFileCredentials: file.read: readFileSync(path, \"utf8\")", "unread"],
     ["src/mutation-scan.ts#dryRunFailureFinding <- registryFileCredentials: file.read: readFileSync(path, \"utf8\")", "unread"],
     ["src/mutation-scan.ts#dryRunFailureModuleRecord <- registryFileCredentials: file.read: readFileSync(path, \"utf8\")", "unread"],
     ["src/mutation-scan.ts#sandboxNotAssessedModuleRecord <- registryFileCredentials: file.read: readFileSync(path, \"utf8\")", "unread"],
