@@ -45,7 +45,12 @@ const EXAMINED = ["src/a.ts", "src/b.ts"];
 // Each file's text is its own path, so a test says what changed by giving another digest.
 const population = (files: string[]) => packetPopulation(files, files.map((path) => ({ path, source: path })));
 const unchanged = (files: string[]): PacketContents => ({ files: files.map((path) => [path, packetDigest(path)]), unlisted: [] });
-const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 12, total: 12 }, population: population(EXAMINED) };
+// A packet that held `packaged` of the `total` files it found: `files` first, then made-up names that are gone now.
+const packetOf = (packaged: number, total: number, files: string[] = ["src/a.ts", "src/b.ts"]) => {
+  const found = [...files, ...Array.from({ length: Math.max(0, total - files.length) }, (_, i) => `src/filler${i}.ts`)];
+  return { scope: { packaged, total }, population: { ...population(found.slice(0, packaged)), files: packetPopulation(found).files } };
+};
+const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], ...packetOf(12, 12) };
 
 // Each entry of `passes` is one recorded verdict pass: its packet's omission lists, or undefined for one recorded without them.
 async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited", passes: (PacketOmissions | undefined)[] = [NOTHING_LEFT_OUT], examined: string[] | null = EXAMINED, contents: PacketContents | "failed" = unchanged(EXAMINED)) {
@@ -180,7 +185,7 @@ describe("a recorded M6 verdict carries what its review packet left out (GitLab#
 });
 
 describe("a recorded M6 verdict on a packet scoped to part of the target (GitLab#3424)", () => {
-  const scoped = (packaged: number, total: number): PacketOmissions => ({ ...NOTHING_LEFT_OUT, scope: { packaged, total } });
+  const scoped = (packaged: number, total: number): PacketOmissions => ({ ...NOTHING_LEFT_OUT, ...packetOf(packaged, total) });
   const UNSCOPED_RECORD: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] };
   const UNRECORDED = "a recorded M6 verdict does not say how many of the source files its review packet covered";
   const partOf = (packaged: number, total: number) => `covered ${packaged} of ${total} source files`;
@@ -353,7 +358,7 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
     ["the changed file's packet first", ["src/a.ts"], ["src/b.ts"]],
     ["the changed file's packet last", ["src/b.ts"], ["src/a.ts"]],
   ])("judges each of several recorded packets by what it held: %s", async (_label, first, second) => {
-    const pass = (files: string[]): PacketOmissions => ({ ...NOTHING_LEFT_OUT, population: population(files) });
+    const pass = (files: string[]): PacketOmissions => ({ ...NOTHING_LEFT_OUT, ...packetOf(files.length, files.length, files) });
     const { document } = await now(rewritten("src/a.ts"), [pass(first), pass(second)]);
     const reason = document.coverage?.find((row) => row.module === "M6")?.reason ?? "";
     expect(reason).toContain("1 source file (src/a.ts)");

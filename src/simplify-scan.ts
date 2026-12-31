@@ -109,7 +109,8 @@ export interface PacketPopulation {
   rule: number;
   files: string[];
   // GitLab #4006: the digest of the text of each file the packet held, under that file's path digest. Absent in a record
-  // made before it was recorded, so whether its files have changed is not known.
+  // made before it was recorded, or one that does not hold it for each of those files (completeContents), so whether its
+  // files have changed is not known.
   contents?: Record<string, string>;
 }
 
@@ -132,11 +133,24 @@ export const packetPopulation = (paths: readonly string[], held?: readonly { pat
   ...(held ? { contents: Object.fromEntries(held.map((file) => [packetDigest(file.path), packetDigest(file.source)])) } : {}),
 });
 
-function parsePopulation(value: unknown): PacketPopulation | undefined {
+const DIGEST = /^[0-9a-f]{64}$/;
+
+// 523-S1-1: a held file with no entry is compared with nothing, so content digests count only when there is one for each of
+// the `packaged` files, each under a file the packet's builder found.
+function completeContents(value: unknown, files: readonly string[], packaged: number): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value);
+  if (entries.length !== packaged) return undefined;
+  const found = new Set(files);
+  return entries.every(([path, text]) => DIGEST.test(path) && found.has(path) && typeof text === "string" && DIGEST.test(text)) ? (value as Record<string, string>) : undefined;
+}
+
+function parsePopulation(value: unknown, scope: PacketScope | undefined): PacketPopulation | undefined {
   const { rule, files, contents } = (value ?? {}) as { rule?: unknown; files?: unknown; contents?: unknown };
   const parsed = parseUnreadableList(files);
-  const texts = typeof contents === "object" && contents !== null && !Array.isArray(contents) && Object.values(contents).every((digest) => typeof digest === "string") ? (contents as Record<string, string>) : undefined;
-  return typeof rule === "number" && parsed && (contents === undefined || texts) ? { rule, files: parsed, ...(texts ? { contents: texts } : {}) } : undefined;
+  if (typeof rule !== "number" || !parsed) return undefined;
+  const texts = scope && completeContents(contents, parsed, scope.packaged);
+  return { rule, files: parsed, ...(texts ? { contents: texts } : {}) };
 }
 
 // GitLab #4006: what `simplify-scan --contents-out` found in the target now. A null digest is a file that is there and was
@@ -215,7 +229,7 @@ export function parseUnreadableSidecar(value: unknown): PacketOmissions | undefi
   const parsedOutside = outsideTarget === undefined ? [] : parseUnreadableList(outsideTarget);
   const parsedUnresolved = unresolved === undefined ? [] : parseUnreadableList(unresolved);
   const parsedScope = parseScope(scope);
-  const parsedPopulation = parsePopulation(population);
+  const parsedPopulation = parsePopulation(population, parsedScope);
   return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved && (scope === undefined || parsedScope) && (population === undefined || parsedPopulation)
     ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved, ...(parsedScope ? { scope: parsedScope } : {}), ...(parsedPopulation ? { population: parsedPopulation } : {}) }
     : undefined;

@@ -1,4 +1,5 @@
 import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -171,6 +172,41 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     const said = "1 source file (src/a.ts) that the review packet behind a recorded M6 verdict held has different content now";
     expect(changed.row?.reason).toContain(said);
     expect(await renderedM6(changed)).toContain(said);
+  });
+
+  // 523-S1-1: a record that does not hold one digest for each packed file has compared nothing for the others.
+  const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+  const entries = (contents: Record<string, string>) => Object.entries(contents);
+  const damaged: [string, (contents: Record<string, string>) => Record<string, string>][] = [
+    ["an empty object", () => ({})],
+    ["junk keys", (contents) => Object.fromEntries(entries(contents).map((_, i) => [`junk${i}`, "junk"]))],
+    ["keys of files the packet did not find", (contents) => Object.fromEntries(entries(contents).map(([, text], i) => [sha(`other${i}`), text]))],
+    ["one missing entry", (contents) => Object.fromEntries(entries(contents).filter(([path]) => path !== sha("src/a.ts")))],
+    ["a value that is not a digest", (contents) => ({ ...contents, [sha("src/a.ts")]: "not a digest" })],
+  ];
+  it.each(damaged)("M6 is partial for a rewritten file when the record's content digests are %s (523-S1-1)", async (_label, damage) => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const population = recorded.population!;
+    writeFileSync(join(repo, "src/a.ts"), source("rewritten"));
+
+    const { row } = await recordedVerdictRow(repo, { ...recorded, population: { ...population, contents: damage(population.contents!) } });
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain("does not record the content of the files its review packet held");
+  });
+
+  it("compares the files of a hotspot-scoped packet, whose record holds fewer digests than the files found", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const hotspots = join(temporary(), "hotspots.txt");
+    writeFileSync(hotspots, "src/a.ts\n");
+    const { sidecar } = await packetOf(repo, ["--hotspots", hotspots]);
+    const recorded = readPacketOmissions(sidecar, repo);
+    writeFileSync(join(repo, "src/a.ts"), source("rewritten"));
+
+    const { row } = await recordedVerdictRow(repo, recorded);
+    expect(row?.reason).toContain("1 source file (src/a.ts) that the review packet behind a recorded M6 verdict held has different content now");
+    expect(row?.reason).not.toContain("does not record the content");
   });
 
   // A macOS disk takes one file under either letter case and either Unicode form, and lists the one it stored. This
