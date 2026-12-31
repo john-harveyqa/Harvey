@@ -177,14 +177,21 @@ const OPERATOR: Record<string, OperatorGit> = {};
 const OWN_CLONES: string[] = [];
 
 // A missing git is thrown as git's own ENOENT, which callers read as "no repository"; any other failure is no answer.
-const operatorRead = (args: string[]): string | undefined => {
+const operatorRead = (args: string[], failed?: (how: string) => void): string | undefined => {
   try {
     return execFileSync(GIT, args, { cwd: neutralCwd(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch (error) {
     if ((error as { code?: unknown }).code === "ENOENT") throw error;
+    failed?.(readFailure(error));
     return undefined;
   }
 };
+
+/** How a git child failed: its exit status, or else the spawn error code or the signal that ended it. */
+function readFailure(error: unknown): string {
+  const { status, code, signal } = error as { status?: unknown; code?: unknown; signal?: unknown };
+  return typeof status === "number" ? `git exited ${status}` : String(code ?? signal ?? "error");
+}
 
 /**
  * The operator's safe.directory entries and global excludes file, expanded (`--type=path`) in the operator's own
@@ -212,11 +219,15 @@ function operatorGit(): OperatorGit {
   const xdg = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME ?? "", ".config"), "git", "ignore");
   const excludesFile = configured || (process.env.HOME && existsSync(xdg) ? xdg : undefined);
   const operator: OperatorGit = { home, safeDirectories, ...(excludesFile ? { excludesFile } : {}) };
-  const version = /git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(operatorRead(["version"]) ?? "");
+  // A version that was not read is not an old one (GitLab #4087).
+  let unread = "it printed no version number";
+  const version = /git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(operatorRead(["version"], (how) => { unread = how; }) ?? "");
   const [major, minor] = version ? [Number(version[1]), Number(version[2])] : [0, 0];
   if (version) operator.version = [major, minor, Number(version[3] ?? 0)];
-  if (major < MINIMUM_GIT[0] || (major === MINIMUM_GIT[0] && minor < MINIMUM_GIT[1])) {
-    operator.refusal = `client-git: ${version ? `git ${major}.${minor}` : "an unidentified git"} is older than ${MINIMUM_GIT.join(".")}, which would ignore the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout with it`;
+  if (!version) {
+    operator.refusal = `client-git: the version of this git is not known (git version: ${unread}), so it is not known to honour the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout without that`;
+  } else if (major < MINIMUM_GIT[0] || (major === MINIMUM_GIT[0] && minor < MINIMUM_GIT[1])) {
+    operator.refusal = `client-git: git ${major}.${minor} is older than ${MINIMUM_GIT.join(".")}, which would ignore the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout with it`;
   } else {
     let hooksPath: string | undefined;
     // `config --get` exits 1 for an unset key, which is the channel ignored; any other failure is no answer (GitLab #4078).
@@ -224,8 +235,7 @@ function operatorGit(): OperatorGit {
     try {
       hooksPath = execFileSync(GIT, ["config", "--get", "core.hooksPath"], { cwd: neutralCwd(), env: gitEnv(operator, [], false), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
     } catch (error) {
-      const { status, code, signal } = error as { status?: unknown; code?: unknown; signal?: unknown };
-      if (status !== 1) unanswered = typeof status === "number" ? `git exited ${status}` : String(code ?? signal ?? "error");
+      if ((error as { status?: unknown }).status !== 1) unanswered = readFailure(error);
     }
     if (unanswered !== undefined) operator.refusal = `client-git: the read that shows this git (${major}.${minor}) honours the configuration override channel failed (git config --get core.hooksPath: ${unanswered}), so that is not known; Harvey runs no git command in a client checkout without it`;
     else if (hooksPath !== "/dev/null") operator.refusal = `client-git: this git (${major}.${minor}) did not honour the configuration override channel (core.hooksPath read back as ${JSON.stringify(hooksPath ?? "")}, not /dev/null); Harvey runs no git command in a client checkout with it`;
@@ -388,8 +398,8 @@ export function gitNotInstalled(error: unknown): boolean {
 }
 
 /**
- * Why the git on PATH must not be trusted with OVERRIDES (it is older than 2.31, or did not read the override channel
- * back), or undefined when it honours them; GitLab #2422 holds a scanner's git to the same check. Throws ENOENT when no
+ * Why the git on PATH must not be trusted with OVERRIDES (its version is not known, it is older than 2.31, or it did not
+ * read the override channel back), or undefined when it honours them; GitLab #2422 holds a scanner's git to the same check. Throws ENOENT when no
  * git is installed (gitNotInstalled).
  */
 export function overrideChannelRefusal(): string | undefined {
