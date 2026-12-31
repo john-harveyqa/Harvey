@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { normalizeDependencyUrlInput, quotedDeclaration, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { printedTreeName } from "../client-path-text.js";
-import { heldCredentials, hideDottedPasswdAfter, redactSecrets } from "../secret-redact.js";
+import { heldCredentials, hideDottedPasswdAfter, readingScript, redactSecrets, shellArguments } from "../secret-redact.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 import { recordEgress } from "./egress.js";
@@ -724,6 +724,17 @@ function joinedSpans(text: string, segments: readonly ScriptSegment[], spans: re
   return mergeSpans([...spans, ...added].map(([a, b]): [number, number] => [a, b]));
 }
 
+// GitLab #4073: the values of the script that a known client or a password flag takes as data (shellArguments), wherever they
+// stand. One that does not lie in one shell word was read across the script's own quote marks and is none.
+function givenSpans(text: string, segments: readonly ScriptSegment[]): [number, number][] {
+  const spans = shellArguments(text);
+  let word = 0;
+  return spans.sort((x, y) => x[0] - y[0]).filter(([a, b]) => {
+    while (word + 1 < segments.length && segments[word + 1]!.start <= a) word++;
+    return b <= segments[word]!.start + segments[word]!.text.length;
+  });
+}
+
 function mergeSpans(spans: [number, number][]): [number, number][] {
   const out: [number, number][] = [];
   for (const [a, b] of spans.sort((x, y) => x[0] - y[0])) {
@@ -1242,14 +1253,16 @@ function readWithCertainty(text: string): boolean {
 
 // The row with the spans above hidden as well. `row` is what the readings print once the dotted-key reader has read it: that
 // reader stops at a marker, so it runs before anything is added. Nothing is added back and no word is masked whole: the row is
-// cut where it shows a character a span covers, found through what each segment printed.
+// cut where it shows a character a span covers, found through what each segment printed. The spans of givenSpans are exact
+// positions in the script, so they apply where the rest is not read with certainty too (GitLab #4073).
 function withValuesHidden({ text, segments, printed }: ScriptReading, row: string): string {
-  if (!readWithCertainty(text)) return row;
-  const quoted = quotedTexts(segments);
-  const nested = nestedTexts(text, quoted);
-  const { outside, substituted } = keptCommands(text, quoted, nested);
-  const shared = quotedFloor(text, segments, quoted).filter((span) => !substituted(span));
-  const more = mergeSpans(mergeSpans(shared).flatMap(outside));
+  let more: [number, number][] = [];
+  if (readWithCertainty(text)) {
+    const quoted = quotedTexts(segments);
+    const { outside, substituted } = keptCommands(text, quoted, nestedTexts(text, quoted));
+    more = mergeSpans(quotedFloor(text, segments, quoted).filter((span) => !substituted(span))).flatMap(outside);
+  }
+  more = mergeSpans([...more, ...givenSpans(text, segments)]);
   if (more.length === 0) return row;
   const inPlain: [number, number][] = [];
   let at = 0;
@@ -1682,6 +1695,9 @@ function cutAtWord(command: string): string {
 }
 
 function installScriptForReport(command: string): string {
+  return readingScript(command, () => scriptRow(command));
+}
+function scriptRow(command: string): string {
   const cut = command.length > SCRIPT_READ_MAX;
   let reading: ScriptReading | undefined;
   const row = hideDottedPasswdAfter(() => (reading = readScript(cut ? cutAtWord(command) : command, 0, true)).printed.join(""));

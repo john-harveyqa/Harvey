@@ -1,4 +1,3 @@
-import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -6,6 +5,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
+import type { Leftover } from "./client-run-group.js";
+import { ownedRunSync, type SuiteRun } from "./client-run-sync.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
 import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
@@ -27,6 +28,8 @@ interface WorkspaceResult {
   reportedSources: string[];
   unassessedSources: string[];
   receipts: CommandExecutionReceipt[];
+  /** GitLab #4049: what this workspace's commands left in their process groups; absent when nothing was left. */
+  leftovers?: Leftover[];
   artifactPath?: string;
   artifact?: Record<string, unknown>;
 }
@@ -131,9 +134,9 @@ const HARVEY_OWN_PROGRAM: ClientSandbox = { kind: "none", reason: "Harvey's own 
  * Runs one workspace command. `childTree` is the only folder the sandboxed command may write (the copy it runs in and the
  * folder its reports go to); `output` names Harvey's own captures, which live outside it (431-S1-1). A report inside
  * `childTree` is read once, as a regular file there, into `${output}.report.json`, which the receipt binds and the caller
- * reads.
+ * reads. GitLab #4049: before that, what the command left in its process group is ended, and `leftovers` says so.
  */
-function command(bin: string, argv: string[], cwd: string, output: string, childTree: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], report?: string, harveyProgram = false): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null; report?: string; refused?: string } {
+function command(bin: string, argv: string[], cwd: string, output: string, childTree: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], leftovers: Leftover[], report?: string, harveyProgram = false): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null; report?: string; refused?: string } {
   const startedAt = new Date().toISOString();
   const declared = detectTestEnv(plan.files.filter(file => /(?:package\.json|(?:vitest|jest)\.(?:config|setup)\.[cm]?[jt]s|\.github\/workflows\/[^/]+\.ya?ml)$/.test(file.path)).map(file => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") })));
   // GitLab #2448: the workspace's vitest runs sandboxed. It writes only in `childTree`, and reads the repository and its
@@ -149,14 +152,14 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
   // list (names only; review 380-R1-1); a command that runs the client's code directly is not. GitLab #2448: it is also
   // granted the operator's two sandbox levers, which the allowlist drops, so its own sandboxed children obey them, and
   // (GitLab #2521 item 6) the operator's bound on what it reads of a file a child left, HARVEY_M8_CHILD_FILE_BYTE_LIMIT.
-  let result: SpawnSyncReturns<string>;
+  let result: SuiteRun;
   try {
-    result = spawnSync(launch.file, launch.args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...launch.env, ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH], HARVEY_CLIENT_SANDBOX: process.env.HARVEY_CLIENT_SANDBOX, HARVEY_CLIENT_SANDBOX_LOOPBACK: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK, HARVEY_M8_CHILD_FILE_BYTE_LIMIT: process.env.HARVEY_M8_CHILD_FILE_BYTE_LIMIT } : {}) }) });
+    result = ownedRunSync(launch.file, launch.args, { cwd, suite: {}, env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...launch.env, ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH], HARVEY_CLIENT_SANDBOX: process.env.HARVEY_CLIENT_SANDBOX, HARVEY_CLIENT_SANDBOX_LOOPBACK: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK, HARVEY_M8_CHILD_FILE_BYTE_LIMIT: process.env.HARVEY_M8_CHILD_FILE_BYTE_LIMIT } : {}) }) });
   } finally {
     launch.cleanup();
   }
-  const stdout = result.stdout ?? "", stderr = result.stderr ?? "";
-  const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
+  const { stdout, stderr, errorCode, end } = result;
+  if (end.state !== "none") leftovers.push({ run: harveyProgram ? "the workspaces' mutation commands" : "the workspaces' own vitest runs", end });
   writeFileSync(`${output}.stdout`, stdout); writeFileSync(`${output}.stderr`, stderr);
   // 431-S2-1: nothing is read from `childTree` unless it is still the folder recorded for it.
   checkRunFolder(childTree);
@@ -185,8 +188,8 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
       ? { state: "output-limit-exceeded", exitCode: null, ...(typeof result.status === "number" ? { observedExitCode: result.status } : {}), signal: result.signal, errorCode }
       : errorCode === "ETIMEDOUT"
         ? { state: "timed-out", exitCode: null, ...(typeof result.status === "number" ? { observedExitCode: result.status } : {}), signal: result.signal, errorCode }
-        : result.error
-          ? { state: "spawn-failed", exitCode: null, signal: result.signal, ...(errorCode ? { errorCode } : {}) }
+        : errorCode
+          ? { state: "spawn-failed", exitCode: null, signal: result.signal, errorCode }
           : { state: result.signal ? "signaled" : "exited", exitCode: result.status, signal: result.signal },
     ...(errorCode === "ENOBUFS" ? {
       outputCompleteness: stdout && !stderr
@@ -338,7 +341,8 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
 function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: ReturnType<typeof manifestUnder>[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   let notMirrored: string[] = [];
-  const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, state, reason: notMirrored.length ? `${reason.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(notMirrored)}` : reason });
+  const leftovers: Leftover[] = [];
+  const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, ...(leftovers.length ? { leftovers } : {}), state, reason: notMirrored.length ? `${reason.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(notMirrored)}` : reason });
   // GitLab #2448: a native vitest failure under the sandbox may be the sandbox's, and the reason says so.
   const noted = (reason: string): string => (clientSandbox().kind === "seatbelt" ? `${reason} ${SANDBOXED_SUITE_NOTE}` : reason);
   const stopped = workspacePlanStop(workspace);
@@ -387,7 +391,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       if (!vitest.directory) return stop("discovery-failed", "Vitest is not installed in the workspace or its ancestors; native related-test discovery did not run");
       const bin = join(vitest.directory, "vitest.mjs");
       const discoveryFile = join(reports, "related-tests.json");
-      const discovery = command(process.execPath, [bin, "list", "--config", nativeConfig, `--json=${discoveryFile}`], cwd, join(storage, "discovery"), child, plan, workspace, versions, discoveryFile);
+      const discovery = command(process.execPath, [bin, "list", "--config", nativeConfig, `--json=${discoveryFile}`], cwd, join(storage, "discovery"), child, plan, workspace, versions, leftovers, discoveryFile);
       result.receipts.push(discovery.receipt);
       assertCopiedInputs(plan, copy);
       const discoveryFailure = mutationCommandFailureReason(discovery.receipt);
@@ -411,7 +415,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       if (rows.length === 0 || result.relatedTests.length === 0) return stop(workspace.candidateTests.length === 0 ? "no-tests" : "discovery-failed", `Native runner found zero related tests for ${workspace.selectedSources.length} selected production files; ${workspace.candidateTests.length === 0 ? "no candidate test files exist for this configuration" : "this is incomplete discovery, not proof of a missing suite"}`);
       if (result.relatedTests.some(path => !inside(copy, resolve(copy, path)))) return stop("discovery-failed", "Related tests resolved outside the isolated repository");
       const baselineFile = join(reports, "baseline.json");
-      const baseline = command(process.execPath, [bin, "related", "--run", "--config", nativeConfig, "--reporter=json", "--outputFile", baselineFile, ...workspace.selectedSources.map(path => join(copy, path))], cwd, join(storage, "baseline"), child, plan, workspace, versions, baselineFile);
+      const baseline = command(process.execPath, [bin, "related", "--run", "--config", nativeConfig, "--reporter=json", "--outputFile", baselineFile, ...workspace.selectedSources.map(path => join(copy, path))], cwd, join(storage, "baseline"), child, plan, workspace, versions, leftovers, baselineFile);
       result.receipts.push(baseline.receipt);
       assertCopiedInputs(plan, copy);
       const baselineFailure = mutationCommandFailureReason(baseline.receipt);
@@ -425,7 +429,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     const configPath = join(storage, "effective-stryker.json");
     writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
     const artifactPath = join(storage, "mutation.json");
-    const run = command(process.execPath, ["--import", createRequire(import.meta.url).resolve("tsx"), cliPath, cwd, "--single-workspace", "--config", configPath, "--out", artifactPath, ...flags], cwd, join(storage, "mutation"), child, plan, workspace, versions, artifactPath, true);
+    const run = command(process.execPath, ["--import", createRequire(import.meta.url).resolve("tsx"), cliPath, cwd, "--single-workspace", "--config", configPath, "--out", artifactPath, ...flags], cwd, join(storage, "mutation"), child, plan, workspace, versions, leftovers, artifactPath, true);
     result.receipts.push(run.receipt);
     result.artifactPath = artifactPath;
     const artifact = parseJson(artifactPath); result.artifact = artifact;

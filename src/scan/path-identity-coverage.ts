@@ -13,7 +13,7 @@
 // TOUCHES: src/scan/target-path-identity.ts, src/scan/mechanical-context.ts
 
 import type { Finding } from "../findings.js";
-import { printedPath } from "./evidence-label.js";
+import { distinctPrinted, printedPath } from "./evidence-label.js";
 import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import type { ContextAlias, LeftOutEntries } from "./mechanical-context.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
@@ -148,9 +148,12 @@ function unreadableConsequence(path: string): string | undefined {
 // `words` lets a producer that reads the target in place (quality-scan, GitLab #2499) say so instead of describing a copy.
 export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string; fix?: string }): Finding[] {
   if (paths.length === 0) return [];
-  const listed = [...paths].sort().slice(0, SHOWN).map((path) => {
+  const sorted = [...paths].sort().slice(0, SHOWN);
+  // GitLab #4084: two names that mask alike are still two entries.
+  const shown = distinctPrinted(sorted, printedPath);
+  const listed = sorted.map((path, i) => {
     const consequence = unreadableConsequence(path);
-    return consequence ? `${printedPath(path)} (${consequence})` : printedPath(path);
+    return consequence ? `${shown[i]} (${consequence})` : shown[i];
   }).join("; ");
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
   const directories = paths.some((path) => path.endsWith("/"));

@@ -37,7 +37,7 @@ import type { Finding } from "./findings.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { SourceInput } from "./detectors/common.js";
 import { FRAMEWORK_LABELS, type TargetFramework, type WorkspaceFramework } from "./scan/framework-detect.js";
-import { printedLocation, printedPath } from "./scan/evidence-label.js";
+import { printedLocation, printedNames, printedPath } from "./scan/evidence-label.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
@@ -926,7 +926,9 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
         (notGraded.length ? `, and ${notGraded.length} more (${notGraded.join(", ")}) produced indicators that are deliberately not graded` : "") +
         `. Absence of a result for those is NOT evidence that they are clean — each row below says what it would take to answer it.${bandClause}`;
 
-  return {
+  // GitLab #4065: a row's title or sentence can name a path its location or the source list holds.
+  const read = [...input.sources.map((source) => ({ location: source.path })), ...(input.m1.findings ?? []), ...(input.m1.coverageRows ?? []), ...(input.duplicationFindings ?? []), ...(input.pipeline?.findings ?? [])];
+  return printedNames(read)({
     dimensions,
     ...(score === undefined ? {} : { grade: gradeOf(score), score }),
     gradedModules: graded.map((d) => d.module),
@@ -939,5 +941,5 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
           `Indicator-only and not-assessed dimensions are deliberately excluded rather than scored as clean.` +
           (partialModules.length ? ` ${partialModules.join(", ")} ${partialModules.length === 1 ? "is" : "are"} partial: a core step did not run or did not reach part of its population, so that score covers only what was read.` : ""),
     scopeSentence,
-  };
+  });
 }

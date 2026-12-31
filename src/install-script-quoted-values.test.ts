@@ -5,7 +5,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { toSarif } from "./sarif.js";
 import { checkInstallScripts } from "./scan/supply-chain.js";
-import { redactSecrets } from "./secret-redact.js";
+import { redactSecrets, shellArguments } from "./secret-redact.js";
 
 const work = vi.hoisted(() => ({ calls: 0, characters: 0 }));
 vi.mock("./secret-redact.js", async (original) => {
@@ -19,7 +19,7 @@ vi.mock("./secret-redact.js", async (original) => {
 
 // GitLab #3834: the install-script row's own reader ended a value inside a quoted text at a stop mark, where the shared
 // redactor reads on, and printed the rest. The row hides there what the redactor hides, and nothing beyond it; shapes the
-// redactor prints are remainders (GitLab#3895 and the issue for values over line breaks and slash shapes). Every planted value
+// redactor prints are remainders (GitLab#3895, GitLab#4073). Every planted value
 // is made up and built from pieces, so this file holds no whole credential-shaped literal.
 const A = ["Quartz", "lime7"].join("");
 const Z = ["Harbor", "fog9"].join("");
@@ -114,7 +114,7 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
   });
 
   it("reads a script at most a fixed number of times, whatever it holds", () => {
-    for (const piece of ['sh -c "tool --token abcdefgh1;x" ', '"https://h.invalid/x?token=a;b" ', "'postgres://a:b;c@h.invalid/d' ", "mysql -p 'a\n b' "]) {
+    for (const piece of ['sh -c "tool --token abcdefgh1;x" ', '"https://h.invalid/x?token=a;b" ', "'postgres://a:b;c@h.invalid/d' ", "mysql -p 'a\n b' ", 'tool --token "abcdefgh1"; ']) {
       const cost = (length: number): { calls: number; characters: number } => {
         Object.assign(work, { calls: 0, characters: 0 });
         printed(piece.repeat(Math.floor(length / piece.length)));
@@ -272,8 +272,146 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     expect(printed(script)).toContain(`psql "${DB}"`);
   });
 
+  // GitLab #4073: a slash made a password look like a path, and a line break ended a quoted value early. The value is hidden where
+  // the command is known to take it as data; the shared redactor hides the same.
+  describe("a password with a slash, and a value over a line break (GitLab #4073)", () => {
+    const QUOTES: ((value: string) => string)[] = [(v) => `"${v}"`, (v) => `'${v}'`];
+    const inShell = (script: (q: string) => string): string[] => [script('"'), script("'"), `sh -c "${script("'")}; next"`, `sh -c '${script('"')}; next'`, `sh -c "${script('\\"')}; next"`, `OUT=$(${script('"')}) && next`];
+    const everywhere = (scripts: readonly string[], parts?: readonly string[]): void => {
+      for (const script of scripts) {
+        hiddenEverywhere(script, parts);
+        for (const part of parts ?? [A, Z]) expect.soft(redactSecrets(script), script).not.toContain(part);
+      }
+    };
+
+    it.each(["mysql -p ", "mysql -u root -p ", "mysqldump -h db -p ", "docker login -u bob -p ", "docker exec -i db mysql -u root -p ", "DB=x sudo mysql -p ", "docker login -p"])("hides a slash value after %j", (key) => {
+      everywhere(inShell((q) => `${key}${q}${A}/${Z}${q} app`));
+      everywhere([`${key}${A}/${Z} app`, `${key}"/${A}" app`, `${key}"${A}/;${Z} x" app`]);
+    });
+
+    it.each(["/", "/;", "/a b|", " ", "/x?y#", "@x/", "\n"])("hides a quoted clone address whose password holds %j", (mark) => {
+      for (const git of ["git clone ", "git -C d clone --depth 1 -b main ", "cd x && git clone -q --branch=main "]) everywhere(inShell((q) => `${git}${q}https://bob:${A}${mark}${Z}@h.invalid/r.git${q} $DIR`));
+      everywhere([`git clone "https://bob:8443/${Z}@h.invalid/r.git"`, `git clone "https://b.lee:8443/${Z}@h.invalid/r.git"`, `git clone "https://bob:$P/${Z}@h.invalid/r.git"`], [Z]);
+      expect(printed(`git clone "https://bob:${A}${mark}${Z}@h.invalid/r.git" d`)).toBe(`git clone "https://${H}${mark.includes("?") ? "" : "@h.invalid/r.git"}" d`);
+    });
+
+    it.each([["a plain line break", "\n"], ["a carriage return and line break", "\r\n"], ["a backslash break", "\\\n"], ["a backslash break and indentation", "\\\n  "], ["two breaks", "\nx\n\t"]])("hides a quoted value to its closing mark over %s", (_name, mark) => {
+      for (const [first, last] of [[A, Z], ["ab", Z]] as const) {
+        const value = `${first}${mark}${last}`;
+        for (const key of ["mysql -p", "mysql -p ", "docker login -u bob -p ", "tool --pwd ", "tool --password=", "docker login --password "]) {
+          everywhere(inShell((q) => `${key}${q}${value}${q} app`), [first === A ? A : `${first}\n`, last]);
+        }
+        for (const quote of QUOTES) everywhere([`mysql ${quote(`-p${value}`)} app`, `tool ${quote(`--pwd=${value}`)} app`], [last]);
+      }
+    });
+
+    it("hides the same values, and nothing beside them, in a script the row's reader leaves unread", () => {
+      for (const lead of ["# it's\n", "cat <<E\nx'\nE\n", "echo ${X:-y}; ", "N=$((1+2)); "]) {
+        for (const [script, shown] of [[`mysql -p "${A}/${Z}" app`, `mysql -p "${H}" app`], [`git clone "https://bob:${A}/${Z}@h.invalid/r.git"`, `git clone "https://${H}@h.invalid/r.git"`], [`tool --pwd "ab\\\n  ${Z}" x; ./x.sh`, `tool --pwd "${H}" x; ./x.sh`]] as const) {
+          expect.soft(printed(`${lead}${script} && ./y.sh`)).toBe(`${lead}${shown} && ./y.sh`);
+        }
+      }
+    });
+
+    // Each of these runs or names the program in it.
+    it.each([
+      ["a shell in a container named as the client", 'docker exec mysql sh -p "./bin/x.sh"'],
+      ["a client's name that echo prints", "echo mysql -p 'a/;./x.sh;b' | sh"],
+      ["the same behind a substitution", "echo $(date) mysql -p 'a/;./x.sh;b' | sh"],
+      ["a client the script defines itself", 'mysql() { sh -c "$2"; }; mysql -p "a/;./x.sh"'],
+      ["a client the script defines as an alias", `alias ll='ls -l' mysql='sh -c'\nmysql -p "a/;./x.sh"`],
+      ["the value of an ordinary long option", 'kubectl create cm s --from-literal "k=Setup123x\n./x.sh"'],
+      ["a text that ends in a password flag, in a script in single quotes", `sh -c 'echo "(a) --secret-key "\n./x.sh\necho " b"'`],
+      ["the same behind a capture of the container's name", 'V=$(docker exec mysql sh -p "./bin/x.sh")'],
+      ["escaped marks that open no text", `eval 'mysql -p \\"a/;./x.sh;b\\" app'`],
+      ["the same behind a double-quoted text over two lines", `eval 'tool "x\ny"'; eval 'mysql -p \\"a\n./x.sh\nb\\" app'`],
+      ["escaped marks in a substitution", 'V="$(mysql -p \\"a/;./x.sh;b\\" app)"'],
+      ["a value whose first line is in a comment", '# note; mysql -p "a\n./x.sh\nb"'],
+      ["the same behind a value over two lines and an apostrophe", `tool 'x\ny'; # it's; mysql -p "a\n./x.sh\nb"`],
+      ["a value whose mark a comment holds the pair of", '# a "b\nc "; tool "--pwd=a\n./x.sh\nb"'],
+      ["marks that close the text around the client", 'sh -c "mysql -p "a\n./x.sh\nb" app"'],
+      ["a substitution in a password", 'mysql -p "a/$(./x.sh)" app'],
+      ["ordinary paths", 'mkdir -p "src/a/b" && cp -p "a/b" c && command -p "bin/Setup123x" && tsc -p "packages/App2Test1"'],
+      ["an address with a port, and references", 'git clone "https://h.invalid:8443/a@b/r.git" && git clone "https://h.invalid:$PORT/a@b" && docker login -p "$A/$B"'],
+    ])("prints %s", (_name, script) => {
+      expect(printed(script)).toBe(script);
+      expect(redactSecrets(script)).toBe(script);
+    });
+
+    // A JavaScript runner runs the value of `-p`, so only a known client's is read past its first line.
+    it.each(["node", "ts-node", "bun", "tsx", "cd x && node", "node -r dotenv/config", "npx tool"])("prints the second line behind the bare short flag of %j", (command) => {
+      for (const quote of ['"', "'"]) {
+        const script = (first: string): string => `${command} -p ${quote}${first}\nrequire(./postinstall.js)${quote}`;
+        expect.soft(printed(script("const A1=2;"))).toBe(script(H));
+        expect.soft(redactSecrets(script("const A1=2;"))).toBe(script(H));
+      }
+    });
+
+    it("ends a bare value at a written line break, behind which a program can follow", () => {
+      for (const script of ['echo "mysqldump -p a/b\\n./x.sh" | sh', "printf 'docker login -p a/b\\n./x.sh' | sh"]) {
+        expect.soft(printed(script)).toBe(script.replace("a/b", H));
+        expect.soft(redactSecrets(script)).toBe(script.replace("a/b", H));
+      }
+    });
+
+    // The shell pairs the apostrophe in the comment with the next one, so what stands between the client's marks is no one word.
+    it("leaves a value read across the script's own quote marks as before", () => {
+      const script = "# it's; mysql -p 'a/;./x.sh' app";
+      expect(printed(script)).toBe(script);
+    });
+
+    it.each(['eval tool --pwd "ab\n./x.sh"', 'echo --pwd "ab\n./x.sh" | sh', 'echo $(date) --pwd "ab\n./x.sh" | sh', `tool "a\n b" c && echo "eval --pwd 'ab\n./x.sh'" | sh`, 'eval tool \\\n --pwd "ab\n./x.sh"'])("prints the second line of a text that is run: %j", (script) => {
+      expect(printed(script)).toContain("./x.sh");
+      expect(redactSecrets(script)).toContain("./x.sh");
+    });
+
+    // The value ends the text in a backslash, so its closing mark is never found: this once searched for it without end.
+    it("reads a value with no closing mark that ends in a backslash", () => {
+      expect(redactSecrets(`tool --pwd "ab\n${A}\\`)).toBe(`tool --pwd "${H}\n${A}\\`);
+    });
+
+    // Every character is searched a bounded number of times, whatever stands in the text: the work is counted, not timed.
+    it.each(['tool --pwd "', "mysql -p 'a/", "git -c git clone ", 'mysql -u a -p \\"b/c ', "a ( ", "mysql ", '--pwd "a\n', "docker exec mysql -h a ", '--pwd "$(', "alias a=b mysql ", '# a " --pwd "b\n'])("reads %j repeated in linear work", (piece) => {
+      const cost = (length: number): number => {
+        const text = piece.repeat(Math.floor(length / piece.length));
+        let characters = 0;
+        const [search, exec] = [String.prototype.indexOf, RegExp.prototype.exec];
+        const find = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (this: string, needle: string, from = 0) {
+          const at = search.call(this, needle, from);
+          characters += (at < 0 ? this.length : at) - Math.min(from, this.length) + 1;
+          return at;
+        });
+        const match = vi.spyOn(RegExp.prototype, "exec").mockImplementation(function (this: RegExp, input: string) {
+          const from = this.global || this.sticky ? this.lastIndex : 0;
+          const found = exec.call(this, input);
+          characters += found === null ? (this.sticky ? 1 : input.length - from) : found.index + found[0].length - from;
+          return found;
+        });
+        try {
+          shellArguments(text);
+        } finally {
+          find.mockRestore();
+          match.mockRestore();
+        }
+        return characters;
+      };
+      expect(cost(40_000) / cost(20_000)).toBeLessThan(2.3);
+    });
+
+    it("leaves a text with an open quote mark, and a value past the length read, as the other rules read it", () => {
+      const log = `run --pwd "ab\nstep one done\nstep "two" done\n`;
+      expect(redactSecrets(log)).toBe(`run --pwd "${H}\nstep one done\nstep "two" done\n`);
+      expect(redactSecrets(`tool --pwd "ab\n${"x ".repeat(2_100)}${Z}" y`)).toContain(Z);
+      expect(redactSecrets(`tool --pwd "ab\n${"x ".repeat(2_000)}${Z}" y`)).not.toContain(Z);
+    });
+  });
+
   // GitLab #3834 asks for the shapes that still print. Each prints as before this change.
   it.each([
+    ["a slash password that holds a substitution", `mysql -p "${A}/$(date)" app`],
+    ["a slash password of a client the script defines itself", `mysql() { sh -c "$2"; }; mysql -p "${A}/${Z}" app`],
+    ["a slash password in escaped marks outside double quotes, where the shell ends it at an operator", `sh -c 'mysql -p \\"${A}/${Z}\\" app'`],
+    ["a pwd value over a line break in a text that is run", `eval tool --pwd "${A}\n${Z}"`],
     ["a value read as a variable", `mysql -p "$${A}"`],
     ["an argument in quotes with its key inside a quoted command, after a blank in the value", `sh -c "tool '--password=${A} ${Z}'"`],
     ["a query value in escaped quotes, over a line break", `sh -c "curl https://h.invalid/x?token=\\"${A}\n${Z}\\" h"`],
@@ -281,7 +419,6 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     ["a slash after an unknown command's spaced short flag, in a plain word", 'tool -p "quartz/lime"'],
     ["a login with no colon and a slash", `git clone "https://${A}/${Z}@h.invalid/r.git"`],
     ["an assignment in quotes with no dash, after a blank in the value", `env "API_KEY=${A} ${Z}" go`],
-    ["an address password with a slash, a blank and an operator, which reads as a command", `git clone "https://bob:${A}/b;c ${Z}@h.invalid/r.git"`],
     ["an address password that starts as a placeholder port", `git clone https://bob:port/${Z}@h.invalid/r.git`],
     ["a line break in a bare address", `git clone https://bob:${A}\n${Z}@h.invalid/r.git`],
     ["a password that holds the start of a substitution", `git clone "https://bob:${A}$(${Z}@h.invalid/r.git"`],
@@ -290,18 +427,9 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     ...[";", "|", "(", ")"].map((mark): [string, string] => [`a clone address outside quotes whose password holds ${mark}`, `git clone https://bob:${A}${mark}${Z}@h.invalid/r.git go`]),
     ["an address after a substitution opener in single quotes", `echo '$(' && psql "${DB}"`],
     ["an address whose password holds that opener in single quotes", `psql 'postgres://bob:${A}$(${Z}@h.invalid/db'`],
-    ["an address password with a slash and an operator beside an expansion", `git clone "https://bob:${A}/;${Z}@h.invalid/r.git" $DIR`],
-    ["a clone address whose password holds a slash", `git clone "https://bob:${A}/${Z}@h.invalid/r.git"`],
-    ["a clone address whose password holds a blank", `git clone "https://bob:${A} ${Z}@h.invalid/r.git"`],
-    ["a slash value in quotes after mysql's spaced short flag", `mysql -p "${A}/${Z}" app`],
-    ["a slash value in quotes after docker login's spaced short flag", `docker login -u bob -p "${A}/${Z}"`],
-    ["a value over a backslash break after the attached short flag", `mysql "-p${A}\\\n  ${Z}" app`],
-    ["a value over a line break after the spaced short flag", `mysql -p "${A}\n${Z}" app`],
-    ["a value over a line break after the pwd flag", `tool --pwd '${A}\n${Z}' x`],
     ["a connection string over a line break", `psql "postgres://bob:${A}\n${Z}@h.invalid/db"`],
     ["an argument in quotes with its key, after a blank in the value", `tool "--password=${A} ${Z}" go`],
     ["an escaped quoted part with text behind it", `sh -c "tool password=${A}\\"b ${Z}\\"tail" go`],
-    ["a slash password inside a capture", `OUT=$(git clone "https://bob:${A}/${Z}@h.invalid/r.git")`],
     ["a connection string in quotes inside a substitution in quotes", `OUT="$(git clone "https://bob:${A};${Z}@h.invalid/r.git")"`],
   ])("still prints %s", (_name, script) => {
     expect(printed(script)).toMatch(new RegExp(`${A}|${Z}|quartz/lime`));
