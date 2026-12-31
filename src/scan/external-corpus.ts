@@ -478,10 +478,10 @@ const CORPUS_SCAN_REGISTRY: readonly CorpusScanDefinition[] = [
     // (packages/kv, packages/logger each fail to load their own vitest.config.ts); that note
     // points here rather than repeating the claim, so one falsifier watches both.
     //
-    // REASON: carbon is not mutation-scoreable because its workspaces load their vitest config from a workspace-internal package's BUILT output — packages/config exports `./vitest` as `./dist/vitest.mjs`, which only this monorepo's own build step produces, and corpus-m8.yml runs an install but no build
+    // REASON: carbon is not mutation-scored: at the pinned commit its workspaces load their vitest config from a workspace-internal package's BUILT output (packages/config exports `./vitest` as `./dist/vitest.mjs`, which this monorepo's own build produces and corpus-m8.yml does not run). Upstream HEAD has since moved that export to source; the pin has not been moved, and carbon's baselines have not been re-measured at a newer commit (GitLab #4018)
     // KIND: empirical
-    // PROVENANCE: MEASURED 2026-07-28 — `pnpm install` resolves the tree in full (1m7s, no EUNSUPPORTEDPROTOCOL), then running vitest against packages/utils's own spec fails with `Cannot find module .../packages/utils/node_modules/@carbon/config/dist/vitest.mjs`. Re-read at the pin (92e19c0) and at upstream HEAD: packages/config/package.json still maps `"./vitest": "./dist/vitest.mjs"` in both.
-    // FALSIFIER: sh -c 'command -v curl >/dev/null 2>&1 || exit 127; b=$(curl -fsS --max-time 20 https://raw.githubusercontent.com/crbnos/carbon/HEAD/packages/config/package.json) || exit 127; case "$b" in *dist/vitest.mjs*) exit 1;; *) exit 0;; esac'
+    // PROVENANCE: MEASURED 2026-07-28 — `pnpm install` resolves the tree in full (1m7s, no EUNSUPPORTEDPROTOCOL), then running vitest against packages/utils's own spec fails with `Cannot find module .../packages/utils/node_modules/@carbon/config/dist/vitest.mjs`. Re-read at the pin (92e19c0) and at upstream HEAD: packages/config/package.json still maps `"./vitest": "./dist/vitest.mjs"` in both. Re-read 2026-12-29 (GitLab #1421): the pin still maps `./vitest` to `./dist/vitest.mjs`, upstream HEAD maps it to `./vitest.mts`; no install or test run was tried at HEAD.
+    // FALSIFIER: sh -c 'command -v curl >/dev/null 2>&1 && test -f src/scan/external-corpus.ts || exit 127; c=$(grep -A2 "slug: \"carbon\"," src/scan/external-corpus.ts | grep -oE "[0-9a-f]{40}"); test ${#c} -eq 40 || exit 127; b=$(curl -fsS --max-time 20 "https://raw.githubusercontent.com/crbnos/carbon/$c/packages/config/package.json") || exit 127; case "$b" in *dist/vitest.mjs*) exit 1;; *) exit 0;; esac'
     // TOUCHES: src/scan/m8-corpus.ts
     // [modules.M9: the row is in corpus-baselines/carbon.json]
     // #964: BASELINED at the measured, FP-cleared number. The #916-918 RR7 ports first produced 347
@@ -703,4 +703,26 @@ const ROW_LEVEL_CHECKS: Partial<Record<string, Parameters<typeof scoring.scoreCo
 // time with the mechanical scan's findings and execution records, for the scheduled-only keys (GitLab #1769).
 export function scoreExternalBaseline(target: ExternalTarget, findings: Finding[], scheduled?: scoring.ScheduledScan): ReturnType<typeof scoring.scoreCountedBaselines> {
   return scoring.scoreCountedBaselines(target, findings, ROW_LEVEL_CHECKS[target.slug], scheduled);
+}
+
+/**
+ * GitLab #3705: everything corpus-drift scores one target's baselines on, in one call a test can make without cloning a
+ * pin. `findings` are the source-tier scanners' and `scored` their rows, which the command scores itself (the
+ * environment census binds that call there); `mechanical`, given on a `--scheduled` run only, is that run's
+ * mechanical scan, which adds the scheduled-only keys' rows, keeps their findings beside the others for the failed-row
+ * report, and returns the line the run prints for the target, naming each key and how it scored.
+ */
+export function scoreTargetRun(target: ExternalTarget, findings: Finding[], scored: ReturnType<typeof scoreExternalBaseline>, mechanical?: { findings: Finding[] } & scoring.ScheduledScan): { scored: ReturnType<typeof scoreExternalBaseline>; findings: Finding[]; scheduledLine?: string } {
+  if (!mechanical) return { scored, findings };
+  const keys = Object.keys(classification.SCHEDULED_ONLY_MODULES);
+  const rows = scoreExternalBaseline(target, mechanical.findings, { detectors: mechanical.detectors });
+  const said = keys.map((key) => {
+    const row = rows.find((entry) => entry.module === key);
+    return `${key} ${row ? (row.pass ? "pass" : "FAIL") : "NOT SCORED (no measured baseline on this target)"}`;
+  });
+  return {
+    scored: [...scored, ...rows],
+    findings: [...findings, ...mechanical.findings.filter((f) => keys.some((key) => classification.moduleMatches(f.taxonomy, key)))],
+    scheduledLine: `  ${target.slug}: SCORED scheduled-only baselines (GitLab #1769): ${said.join(", ")}`,
+  };
 }

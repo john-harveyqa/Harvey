@@ -41,6 +41,12 @@ export interface ProcessRow {
   readonly started: string;
 }
 
+/** A row as `ps` gives it: also the process group, and whether the process has ended and waits to be reaped. */
+export interface ProcessTableRow extends ProcessRow {
+  readonly pgid: number;
+  readonly zombie: boolean;
+}
+
 type ProcessTableReader = () => ProcessRow[];
 
 const PS = "/bin/ps";
@@ -48,21 +54,22 @@ const PS_TIMEOUT_MS = 2_000;
 const PS_MAX_BUFFER = 16 * 1024 * 1024;
 
 /**
- * Every process, from `ps`. Fixed arguments, no shell, a constructed environment, output read as two integers and the
- * rest of the line as an opaque start time that is compared for equality only, so macOS and procps (the Linux hosted
- * image) need not print it alike. This blocks the event loop for as long as `ps` runs (typically tens of
- * milliseconds, at most PS_TIMEOUT_MS) and runs only when a deadline or the output cap has stopped a child.
+ * Every process, from `ps`. Fixed arguments, no shell, a constructed environment, output read as three integers, a state
+ * and the rest of the line as an opaque start time that is compared for equality only, so macOS and procps (the Linux
+ * hosted image) need not print it alike. This blocks the event loop for as long as `ps` runs (typically tens of
+ * milliseconds, at most PS_TIMEOUT_MS). It runs when a deadline or the output cap has stopped a child, and when a
+ * client-code run that leads its own process group starts and ends (src/client-run-group.ts).
  */
-function readProcessTable(): ProcessRow[] {
+export function readProcessTable(): ProcessTableRow[] {
   const env: Record<string, string> = { PATH: "/usr/bin:/bin", LC_ALL: "C" };
   if (process.env.TZ !== undefined) env.TZ = process.env.TZ;
-  const text = execFileSync(PS, ["-axo", "pid=,ppid=,lstart="], {
+  const text = execFileSync(PS, ["-axo", "pid=,ppid=,pgid=,stat=,lstart="], {
     encoding: "utf8", timeout: PS_TIMEOUT_MS, maxBuffer: PS_MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"], env,
   });
-  const rows: ProcessRow[] = [];
+  const rows: ProcessTableRow[] = [];
   for (const line of text.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
-    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), started: match[3]! });
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S.*?)\s*$/.exec(line);
+    if (match) rows.push({ pid: Number(match[1]), ppid: Number(match[2]), pgid: Number(match[3]), zombie: match[4]!.startsWith("Z"), started: match[5]! });
   }
   // A table that does not list this process was not read correctly: treat it as unreadable, not as empty.
   if (!rows.some((row) => row.pid === process.pid)) throw new Error("the process table did not list this process");

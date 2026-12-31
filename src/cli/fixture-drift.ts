@@ -32,6 +32,7 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
+import { throwawayInstallHome } from "../own-install.js";
 import { pythonScriptOnPath, runIsolatedPython } from "../python-child.js";
 import { fileURLToPath } from "node:url";
 
@@ -337,9 +338,15 @@ async function vitalsDrift(): Promise<never> {
 async function strykerDrift(): Promise<never> {
   const targetDir = join(repoRoot, "targets", "calibration", "test-quality");
   if (!existsSync(join(targetDir, "node_modules"))) {
-    // GitLab #2757: the install runs the install scripts of every package the lockfile names, so it is handed only what
-    // npm needs, as the journey runners' install is: PATH to find npm and node, HOME for npm's cache and user settings.
-    execFileSync("npm", ["ci"], { cwd: targetDir, stdio: ["ignore", "inherit", "inherit"], env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+    // GitLab #2805: scripts off and a throwaway HOME (src/own-install.ts). No install script of a package the lockfile
+    // names runs, and the operator's home folder is not the install's. Stryker and Vitest need no script to have run:
+    // the two packages of this lockfile that declare one (esbuild, fsevents) ship their binary as a package.
+    const install = throwawayInstallHome();
+    try {
+      execFileSync("npm", ["ci"], { cwd: targetDir, stdio: ["ignore", "inherit", "inherit"], env: install.env });
+    } finally {
+      install.remove();
+    }
   }
   const corePkg = join(targetDir, "node_modules", "@stryker-mutator", "core", "package.json");
   const version = existsSync(corePkg) ? (JSON.parse(readFileSync(corePkg, "utf8")) as { version: string }).version : "(not installed)";

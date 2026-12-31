@@ -82,6 +82,7 @@ const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandb
   "src/cli/mutation-scan.ts#<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker into the target", grants: "nothing", sandbox: INSTALL_WITHOUT_SANDBOX },
   // GitLab #2449: the marker tests are in src/client-install.test.ts (the stand-ups' install) and src/cli/mutation-scan.test.ts
   // (M8's two installs); the copy is Harvey's (stageInstallCopy, or M8's staged Stryker copy).
+  // GitLab #4049: the call is ownedRunSync's (RELAY below), which starts it as the leader of its own process group.
   "src/client-install.ts#installInRunCopy": { runs: "the client's package manager in a throwaway copy of the checkout: M8's Stryker install (lifecycle scripts) and the stand-ups' npm install --ignore-scripts (the checkout's .npmrc)", grants: "CI=1 for the stand-ups", sandbox: "seatbelt" },
   // GitLab #2448: the marker tests of these five are in src/cli/mutation-scan.test.ts ("M8's client-code children run in
   // the sandbox"). The workspace runner's Harvey CLI branch runs outside the sandbox by design (it reads Harvey's
@@ -103,6 +104,14 @@ const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandb
   "src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>": { runs: "the target's package manager and install (lifecycle scripts), in the clone Harvey made", grants: "the caller's preparation environment cut to the allowlist, Harvey's NODE_OPTIONS preload and HARVEY_MANAGER_TRACE", sandbox: "seatbelt" },
   "src/cli/quality-scan.ts#execKnip": { runs: "knip, which evaluates the client's configuration files (GitLab #2349)", grants: "knipChildEnv: its own PATH, HOME and TMPDIR, the locale, the loader cache setting", sandbox: "seatbelt" },
 };
+
+/**
+ * GitLab #4049: ownedRunSync (src/client-run-sync.ts) starts a client-code run through a process of Harvey's own, so the
+ * spawn itself is in the runner and names whatever it is handed. The rules on a client-code spawn (its environment's
+ * builder, its sandbox wrapper) are held at each production call of ownedRunSync instead, and each caller is a row of
+ * CLIENT_CODE.
+ */
+const RELAY = { name: "ownedRunSync", module: "src/client-run-sync.ts", spawn: "src/client-run-sync-runner.ts#runOwned" };
 
 const CLIENT_PROGRAMS = new Set(["npm", "npx", "node", "yarn", "bun", "corepack", "pnpm"]);
 // git is not one: in a target's checkout it goes through src/client-git.ts (GitLab #2348).
@@ -187,6 +196,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget": GIT,
   "src/corpus-scanner-runner.ts#waitForScannerChild.<callback:Promise:0>": HARVEY_CLI,
   "src/client-git.ts#cloneClientRepository": CLIENT_GIT,
+  "src/client-run-sync.ts#ownedRunSync": "Harvey's own committed runner script, given a three-constant environment; the client run reaches it as data on its standard input (GitLab #4049, RELAY above)",
   "src/client-git.ts#operatorGit": "git config reading back the launcher's own override outside any repository, with the launcher's environment",
   "src/client-git.ts#pushClientCommit": "the fix tier's live git push, in a clone Harvey makes from the client's repository (no client configuration, hook or include), over https or ssh only, with clientChildEnv plus the operator's ssh agent, ssh and credential settings (GitLab #2413)",
   "src/client-git.ts#operatorRead": "git config and git version reading the operator's own configuration outside any repository",
@@ -212,9 +222,13 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/local-verify.ts#capture": HARVEY_REPO,
   "src/local-verify.ts#run": HARVEY_REPO,
   "src/probe-exec.ts#executeChild.<callback:Promise:0>": "run-audit's probe runner: every ctx.exec call starts pnpm with a Harvey script (checked below)",
+  "src/prepush.ts#runCommand": "pnpm prepush: Harvey's own gate tests, effectiveness digest, census, knip and git, over its own checkout, never a client's tree (GitLab #3779)",
   "src/process-group-cpu.ts#processGroupCpuMs.<callback:Promise:0>": "the system ps",
   "src/cli/signal-guard-test-support.ts#readOwnTable": "test support: a fixed /bin/ps read of the process table for the signal guard, no client data in argv (GitLab#2604)",
   "src/cli/process-start-test-support.ts#startOf": "test support: a fixed /bin/ps read of one process a test started, no client data in argv (GitLab#2604)",
+  "src/owned-group-watch.ts#startedAt": "a fixed /bin/ps read of the start time of one child Harvey just spawned, with a constructed environment; no client data in argv (GitLab#2968)",
+  "src/owned-group-watch.ts#watchOwnedGroup": "Harvey's own committed watcher script, given a pid, a start time and a two-constant environment; it runs no client code and receives none of the client child's grants (GitLab#2968)",
+  "src/owned-group-watcher.mjs#leader": "the watcher's fixed /bin/ps read of who holds one pid, under the two-constant environment it was started with; no client data in argv (GitLab#2968)",
   "src/process-tree.ts#readProcessTable": "a fixed /bin/ps read of the process table with a constructed environment; no client data in argv (GitLab#2604)",
   "src/python-child.ts#runIsolatedPython": "python3 -I running Harvey's own program text",
   "src/python-child.ts#runIsolatedPythonAsync.<callback:Promise:0>": "python3 -I running Harvey's own program text",
@@ -282,6 +296,30 @@ function callsByDigest(path: string, digest: string): ts.CallExpression[] {
     if (ts.isCallExpression(node) && createHash("sha256").update(printer.printNode(ts.EmitHint.Unspecified, node, source).trim()).digest("hex").slice(0, 16) === digest) found.push(node);
   });
   return found;
+}
+
+/** Every production call of RELAY's function: its file, the function it is in, and the call. */
+function relayedCalls(): { key: string; path: string; call: ts.CallExpression }[] {
+  const found: { key: string; path: string; call: ts.CallExpression }[] = [];
+  for (const file of readRecursiveSafe(join(ROOT, "src"))) {
+    const path = `src/${file}`;
+    if (!/\.[cm]?tsx?$/.test(path) || /\.test\.[cm]?tsx?$/.test(path) || path === RELAY.module || !readFileSync(join(ROOT, path), "utf8").includes(RELAY.name)) continue;
+    walk(sourceOf(path), (node) => {
+      if (!ts.isCallExpression(node) || node.expression.getText() !== RELAY.name) return;
+      let holder: ts.Node = node;
+      while (holder.parent && !(ts.isFunctionDeclaration(holder) && holder.name)) holder = holder.parent;
+      found.push({ key: `${path}#${ts.isFunctionDeclaration(holder) ? holder.name!.text : "<module>"}`, path, call: node });
+    });
+  }
+  return found;
+}
+
+/** Why `call` does not start the program a sandbox wrapper returned in `path`, or undefined when it does. */
+function notWrapped(path: string, call: ts.CallExpression): string | undefined {
+  const program = call.arguments[0] && unwrap(call.arguments[0]);
+  const holder = program && ts.isPropertyAccessExpression(program) && program.name.text === "file" && ts.isIdentifier(program.expression) ? program.expression.text : undefined;
+  const wrapped = holder !== undefined && new RegExp(`\\b${holder} = (?:sandboxedClientRun|seatbeltCommand)\\(`).test(sourceOf(path).text);
+  return wrapped ? undefined : `the program is \`${program?.getText().slice(0, 60)}\`, not the file of a sandboxedClientRun or seatbeltCommand result`;
 }
 
 /** Why `expression` is not an environment built by a reviewed builder, or undefined when it is. */
@@ -366,6 +404,8 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
   it("classifies every spawn the audited policy records, and nothing it does not", () => {
     const classified = [CLIENT_CODE, WRAPPERS, NOT_CLIENT_CODE].flatMap((table) => Object.keys(table));
     expect(classified.length, "a key is classified twice").toBe(new Set(classified).size);
+    expect(keys.delete(RELAY.spawn), "the relay's own spawn").toBe(true);
+    for (const { key } of relayedCalls()) keys.add(key);
     expect([...keys].filter((key) => !classified.includes(key)), "classify each new spawn: CLIENT_CODE, WRAPPERS or NOT_CLIENT_CODE").toEqual([]);
     expect(classified.filter((key) => !keys.has(key)), "stale classification: no policy row has this key").toEqual([]);
   });
@@ -380,6 +420,12 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
         const problem = notBuilt(row.path, envOption(call));
         if (problem) problems.push(`${row.callKey}: ${problem}`);
       }
+    }
+    const relayed = relayedCalls();
+    expect(relayed.length, "the relay census went blind").toBeGreaterThan(0);
+    for (const { key, path, call } of relayed) {
+      const problem = key in CLIENT_CODE ? notBuilt(path, envOption(call)) : "not a row of CLIENT_CODE";
+      if (problem) problems.push(`${key}: ${problem}`);
     }
     expect(problems).toEqual([]);
   });
@@ -402,11 +448,14 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
       sandboxed++;
       const digest = CALL_KEY.exec(row.callKey)?.[1];
       for (const call of digest ? callsByDigest(row.path, digest) : []) {
-        const program = call.arguments[0] && unwrap(call.arguments[0]);
-        const holder = program && ts.isPropertyAccessExpression(program) && program.name.text === "file" && ts.isIdentifier(program.expression) ? program.expression.text : undefined;
-        const wrapped = holder !== undefined && new RegExp(`\\b${holder} = (?:sandboxedClientRun|seatbeltCommand)\\(`).test(sourceOf(row.path).text);
-        if (!wrapped) problems.push(`${row.callKey}: the program is \`${program?.getText().slice(0, 60)}\`, not the file of a sandboxedClientRun or seatbeltCommand result`);
+        const problem = notWrapped(row.path, call);
+        if (problem) problems.push(`${row.callKey}: ${problem}`);
       }
+    }
+    for (const { key, path, call } of relayedCalls()) {
+      sandboxed++;
+      const problem = CLIENT_CODE[key]?.sandbox === "seatbelt" ? notWrapped(path, call) : "not marked sandboxed";
+      if (problem) problems.push(`${key}: ${problem}`);
     }
     expect(problems).toEqual([]);
     expect(sandboxed, "the rows marked sandboxed; a new one needs its marker test").toBe(12);
@@ -529,6 +578,7 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/issue-reference-census.mjs#git": { calls: 1, reason: HARVEY_REPO },
   "tools/local-yield.mjs#glabOnce": { calls: 1, reason: FORGE },
   "tools/local-yield.mjs#runChild": { calls: 1, reason: "the command the operator or package.json hands the yield wrapper: Harvey's own test and verify steps" },
+  "tools/verify-steps.mjs#runStep": { calls: 1, reason: "each step package.json's verify:steps hands the runner on its own command line: Harvey's own verify steps, in Harvey's own repository" },
   "tools/memory-apply-patch-guard.mjs#memoryAt": { calls: 2, reason: HARVEY_REPO },
   "tools/memory-apply-patch-guard.mjs#isBranchLocalRenumber": { calls: 1, reason: HARVEY_REPO },
   "tools/mutation-workspace-acceptance.mjs#run": { calls: 1, reason: "Harvey's own mutation-scan CLI on a fixture this script writes" },
@@ -553,6 +603,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
   "tools/funes-memory.ts#requireFunesVersion": { program: "its executable parameter", callers: { name: "requireFunesVersion", index: 1, programs: ["executable"] } },
   "tools/funes-memory.ts#runFunes": { program: "funesExecutable(): the operator's FUNES_BIN, else funes on PATH" },
   "tools/local-yield.mjs#runChild": { program: "the command after `--` on the yield wrapper's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["command", '["taskpolicy", "-b", ...command]'] } },
+  "tools/verify-steps.mjs#runStep": { program: "the first word of each step after a `--` on the runner's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["step"] } },
   "tools/sample-app-proof.mjs#proveSampleApp.step": { program: "its command parameter: npm, or the running node for the route load", callers: { name: "step", index: 1, programs: ['"npm"', "process.execPath"] } },
   "tools/sample-neutral-root.mjs#sh": { program: "its command parameter", callers: { name: "sh", index: 0, programs: ['"docker"', '"git"', '"tar"'] } },
   "tools/report-pdf-acceptance.mjs#run": { program: "its command parameter", callers: { name: "run", index: 0, programs: ["process.execPath", "python"] } },
@@ -563,6 +614,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
 
 /** Files classified whole: every line of a shell script can start a program, and the tracer wraps child_process. */
 const TOOLS_FILES: Record<string, string> = {
+  "tools/git-hooks/pre-push": "git reads of the checkout being pushed, then `pnpm prepush` over Harvey's own tree (GitLab #3779): never client code",
   "tools/harvey-tsx": "Harvey's guarded launcher: execs Harvey's own tsx on a Harvey script, after refusing unsafe debug settings",
   "tools/typecheck-parts.sh": "tsc over Harvey's own tsconfig parts",
   "tools/quick-scan-after-verify-repro.sh": "pnpm verify:changed and a vitest run, in Harvey's own repository",

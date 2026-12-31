@@ -1,6 +1,7 @@
 // GitLab#3367: a pnpm-lock.yaml can hold two YAML documents, and a reader that parses the text on its own takes pnpm's
 // packages for the project's or fails. This finds each YAML parse in a first-party file that names the lockfile, and
-// holds its argument to pnpmLockfileDocuments (src/sbom.ts) or to a reviewed reason.
+// holds its argument to pnpmLockfileDocuments (src/sbom.ts) or to a reviewed reason. GitLab#3669: a file that names
+// pnpm-workspace.yaml is held the same way, since readWorkspaceYaml (src/client-workspace-yaml.ts) is that file's one parser.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
@@ -8,18 +9,15 @@ import { describe, expect, it } from "vitest";
 import { readRecursiveSafe } from "./fs-walk.js";
 
 const REVIEWED: Record<string, string> = {
-  "client-install.ts#workspacePatterns: parseYaml(readFileSync(join(dir, \"pnpm-workspace.yaml\"), \"utf8\"))": "pnpm-workspace.yaml, not the lockfile",
   "corpus-dependency-preparation.ts#lockfileHasInstalledPackages: parseYaml(text)": "a second document makes the parse throw, and the catch answers that packages are installed",
   "corpus-dependency-preparation.ts#lockfileLifecycleReason: parseYaml(text)": "a second document makes the parse throw, and the catch answers that the metadata could not be read",
   "corpus-dependency-preparation.ts#pnpmLockIsReproducible: parseYaml(text)": "a second document makes the parse throw, and the catch answers not reproducible",
-  "corpus-dependency-preparation.ts#pnpmfileShape: parseYaml(workspace, { merge: true })": "pnpm-workspace.yaml, not the lockfile",
-  "corpus-dependency-preparation.ts#qualityWorkspaceRequest: parseYaml(readFileSync(pnpmWorkspace, \"utf8\"))": "pnpm-workspace.yaml, not the lockfile",
   "fix/verify-harness.ts#extractRunCommands: parse(yaml)": "a CI workflow file, not the lockfile",
+  "quality-scan.ts#knipToFindings: parsedOnce(\"yaml\", key, yamlHoldsCatalog)": "the word names a memo and loads no module; yamlHoldsCatalog reads the text with readWorkspaceYaml",
   "review-scope.ts#parseLockfile: parseAllDocuments(text, { uniqueKeys: true, merge: false })": "parses every document and rates a file that is not exactly one as not read",
   "sbom.ts#(module): parseYaml(text)": "asks whether a lockfile is empty; a second document makes the parse throw, and the caller answers that it is not proven empty",
   "sbom.ts#pnpmLockfileDocuments: parseAllDocuments(plain)": "the splitter itself",
   "sbom.ts#pnpmRanges: parseYaml(text)": "called once, by parsePnpmLock, with the project document",
-  "workspaces.ts#parseWorkspaceGlobs: parseYaml(text)": "pnpm-workspace.yaml, not the lockfile",
 };
 
 const PARSERS = new Set(["parse", "parseDocument", "parseAllDocuments"]);
@@ -79,13 +77,13 @@ function unsplitParses(text: string): string[] {
 
 const root = import.meta.dirname;
 
-describe("first-party readers of a pnpm lockfile (GitLab#3367)", () => {
+describe("first-party readers of a pnpm lockfile or workspace file (GitLab#3367, GitLab#3669)", () => {
   it("each parse the splitter's documents or carry a reviewed reason", () => {
     const files = readRecursiveSafe(root).filter((path) => /\.(?:[cm]?[jt]s|tsx)$/.test(path) && !/\.test\.ts$/.test(path))
-      .map((path) => ({ path, text: readFileSync(join(root, path), "utf8") })).filter(({ text }) => /pnpm-lock/.test(text) && /["'`]yaml["'`]/.test(text));
+      .map((path) => ({ path, text: readFileSync(join(root, path), "utf8") })).filter(({ text }) => /pnpm-(?:lock|workspace)/.test(text) && /["'`]yaml["'`]/.test(text));
     expect(files.map(({ path }) => path)).toEqual(expect.arrayContaining(["sbom.ts", "scan/dep-review-queue.ts", "scan/importer-declarations.ts", "scan/lockfile-artifact-source.ts"]));
     const unsplit = files.flatMap(({ path, text }) => unsplitParses(text).map((parse) => `${path}#${parse}`));
-    // A reviewed parse is asked for only while its file names the lockfile, which is what brings the file in here.
+    // A reviewed parse is asked for only while its file names either file, which is what brings the file in here.
     const named = new Set(files.map(({ path }) => path));
     expect(unsplit.sort()).toEqual(Object.keys(REVIEWED).filter((key) => named.has(key.slice(0, key.indexOf("#")))).sort());
   });

@@ -1,13 +1,16 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
   assembleManifest, buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishRows, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, testReaders, tracedRows, trustedGithubPublication, trustedPublication, unexplainedStaleness, unionRetrace,
+  isPullRequestRun, mainOnlyLeftOut, parseNameStatus, pruneToAncestors, publishReason, publishRows, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, testReaders, tracedRows, trustedGithubPublication, trustedPublication, unexplainedStaleness, unionRetrace,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
-import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
+import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, DECLARED_NON_INPUT_MARKERS, MAIN_ONLY_TESTS, packageJsonSuiteChange, type PathPolicy } from "./test-selection-policy.js";
+import { classifyTestFile } from "./suite-scope.js";
+import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
 import { ciDiffBase, githubRun, verifyDiffBase, VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 import lightConfig from "../vitest.config.js";
 
@@ -626,7 +629,7 @@ describe("selectTests against a manifest older than the base: the change's own p
     for (const order of [sinceManifest, [...sinceManifest].reverse()]) {
       const sel = selectTests(M, order, inSuite, undefined, new Set(["SESSION.md"]));
       expect(selected(sel)).toEqual(["src/a.test.ts", "src/b.test.ts", "src/d.test.ts", "src/e.test.ts"]);
-      expect(sel.kind === "selected" && sel.notOwn).toEqual({ tests: ["src/a.test.ts", "src/e.test.ts"], uncovered: ["targets/answer.md"] });
+      expect(sel.kind === "selected" && sel.notOwn).toEqual({ tests: ["src/a.test.ts", "src/e.test.ts"], uncovered: ["targets/answer.md"], alwaysFull: [] });
       expect(sel.kind === "selected" && sel.files.get("src/b.test.ts")).toEqual([{ path: "SESSION.md", why: "read at runtime" }]);
       expect(formatSelection(sel, COMMIT, order.length)).toContain("test selection: 2 of these only through paths changed since the manifest's commit but not in this change");
       expect(formatSelection(sel, COMMIT, order.length)).toContain("test selection: no test depends on 1 path(s) changed since the manifest's commit but not in this change, which therefore force nothing: targets/answer.md");
@@ -656,9 +659,22 @@ describe("selectTests against a manifest older than the base: the change's own p
     expect(selected(selectTests(unread, since, inSuite, undefined, new Set(["src/p.ts"])))).toBe("FULL: src/p.ts changed and no light-suite test depends on it (not on the reviewed affects-nothing list)");
   });
 
-  it("a toolchain file main changed after the trace is FULL, saying the change did not touch it", () => {
-    const since = changed(["SESSION.md", "M"], ["vitest.config.ts", "M"]);
-    expect(selected(selectTests(M, since, inSuite, undefined, new Set(["SESSION.md"])))).toBe("FULL: vitest.config.ts changed since the manifest's commit, though not in this change (vitest configuration: collection, pools, timeouts)");
+  it("a toolchain file only main changed after the trace forces nothing, and the output names it with its reason", () => {
+    const since = changed(["SESSION.md", "M"], ["vitest.config.ts", "M"], ["src/heavy-cli-tests.ts", "M"]);
+    const reading = manifest({ ...M.tests, "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"], reads: ["vitest.config.ts"] }) });
+    const sel = selectTests(reading, since, inSuite, undefined, new Set(["SESSION.md"]));
+    expect(selected(sel)).toEqual(["src/a.test.ts", "src/b.test.ts", "src/d.test.ts"]);
+    expect(sel.kind === "selected" && sel.files.get("src/a.test.ts")).toEqual([{ path: "vitest.config.ts", why: "read at runtime" }]);
+    const text = formatSelection(sel, COMMIT, since.length);
+    expect(text).toContain("test selection: vitest.config.ts changed since the manifest's commit but not in this change, so it does not force the full suite (vitest configuration: collection, pools, timeouts)");
+    expect(text).toContain("test selection: src/heavy-cli-tests.ts changed since the manifest's commit but not in this change, so it does not force the full suite (heavy/light split)");
+  });
+
+  it("a toolchain file of the change's own is FULL, also beside one only main changed, and so is any with no own set", () => {
+    const full = "FULL: package.json changed (dependency manifest and scripts: the suite's toolchain)";
+    const since = changed(["vitest.config.ts", "M"], ["package.json", "M"]);
+    for (const order of [since, [...since].reverse()]) expect(selected(selectTests(M, order, inSuite, undefined, new Set(["package.json"])))).toBe(full);
+    expect(selected(selectTests(M, changed(["package.json", "M"]), inSuite))).toBe(full);
   });
 
   // 212-R1-1: a deleted test's row neither selects nor covers. A fixture whose only reader was that test is uncovered.
@@ -787,6 +803,122 @@ describe("a path added after the trace, by how a test looked for it", () => {
   });
 });
 
+// GitLab #3824: which package.json edits leave the suite's toolchain alone. Judged on this repository's own file, so a
+// script the verify chain gains later is held to the rule without a row here.
+describe("packageJsonSuiteChange", () => {
+  const REAL = readFileSync(new URL("../package.json", import.meta.url), "utf8");
+  type Named = Record<string, string>;
+  type Edit = (pkg: { [field: string]: unknown; scripts: Named; dependencies: Named; devDependencies: Named; engines: Named }) => void;
+  const edited = (edit: Edit, from = REAL): string => { const pkg = JSON.parse(from) as Parameters<Edit>[0]; edit(pkg); return `${JSON.stringify(pkg, null, 2)}\n`; };
+
+  it.each<[string, Edit]>([
+    ["nothing", () => {}],
+    ["two new scripts outside the chain", (p) => { p.scripts["prepush:other"] = "true"; p.scripts["zz-report"] = "node x.mjs"; }],
+    ["an edited script outside the chain", (p) => { p.scripts["fix-dry-run"] += " --verbose"; }],
+    ["a removed script outside the chain", (p) => { delete p.scripts["fix-dry-run"]; }],
+    ["the description", (p) => { p.description = "other"; }],
+    ["an empty description", (p) => { p.description = ""; }],
+    ["the order of the scripts", (p) => { p.scripts = Object.fromEntries(Object.entries(p.scripts).reverse()); }],
+    // MEASURED 2026-12-29 in pnpm 11.1.3: script and hook names are matched by exact case.
+    ["a chain or install name in another case, which pnpm does not run for it", (p) => { p.scripts.Verify = "true"; p.scripts.Prepare = "true"; }],
+  ])("%s changes nothing of the toolchain", (_what, edit) => {
+    expect(packageJsonSuiteChange(REAL, edited(edit))).toBeNull();
+    expect(packageJsonSuiteChange(edited(edit), REAL)).toBeNull();
+  });
+
+  it.each<[string, Edit, string]>([
+    ["a dependency", (p) => { p.dependencies.semver = "1.0.0"; }, "`dependencies`"],
+    ["a new dev dependency", (p) => { p.devDependencies.zz = "1.0.0"; }, "`devDependencies`"],
+    ["the engine", (p) => { p.engines.node = ">=26"; }, "`engines`"],
+    ["the pnpm version", (p) => { p.packageManager = "pnpm@12.0.0"; }, "`packageManager`"],
+    ["a pnpm setting", (p) => { p.pnpm = { overrides: { semver: "1.0.0" } }; }, "`pnpm`"],
+    ["the module type, which Node reads unrecorded", (p) => { p.type = "commonjs"; }, "`type`"],
+    ["the version, which pnpm puts in every script's environment", (p) => { p.version = "9.9.9"; }, "`version`"],
+    ["a field nobody has classified", (p) => { p.zz = 1; }, "`zz`"],
+    ["a field beside a harmless script", (p) => { p.scripts["fix-dry-run"] = "true"; p.imports = {}; }, "`imports`"],
+    ["the script that runs the tests", (p) => { p.scripts["test:select"] = `HARVEY_X=1 ${p.scripts["test:select"]}`; }, "script `test:select`"],
+    ["the entry script", (p) => { p.scripts.verify = "true"; }, "script `verify`"],
+    ["the chain's middle", (p) => { p.scripts["verify:steps"] += " -- pnpm zz"; }, "script `verify:steps`"],
+    ["another step of the chain", (p) => { p.scripts.lint = "eslint . --fix"; }, "script `lint`"],
+    ["a step the edit takes out of the chain", (p) => { p.scripts["verify:steps"] = p.scripts["verify:steps"]!.replace(" -- pnpm knip", ""); delete p.scripts.knip; }, "script `knip`"],
+    ["a hook of the script that runs the tests", (p) => { p.scripts["pretest:select"] = "true"; }, "script `pretest:select`"],
+    ["a script a hook of the chain runs", (p) => { p.scripts["fix-dry-run"] = "true"; p.scripts.postverify = "pnpm fix-dry-run"; }, "script `fix-dry-run`"],
+    ["an install script", (p) => { p.scripts.prepare = "node x.mjs"; }, "script `prepare`"],
+    ["pnpm's own install hook", (p) => { p.scripts["pnpm:devPreinstall"] = "node x.mjs"; }, "script `pnpm:devPreinstall`"],
+  ])("%s is a change of the toolchain, in either direction and beside a harmless edit", (_what, edit, names) => {
+    const beside: Edit = (p) => { p.description = "other"; p.scripts["zz-report"] = "true"; edit(p); };
+    for (const [before, after] of [[REAL, edited(edit)], [edited(edit), REAL], [REAL, edited(beside)]] as const) expect(packageJsonSuiteChange(before, after) ?? "no change").toContain(names);
+  });
+
+  // 449-S1-1: the check searched for a first offender and read the empty name, which sorts first, as none found.
+  const TOOLCHAIN: Array<[string, Edit, string]> = [
+    ["type", (p) => { p.type = "commonjs"; }, "`type`"],
+    ["packageManager", (p) => { p.packageManager = "pnpm@12.0.0"; }, "`packageManager`"],
+    ["devDependencies", (p) => { p.devDependencies.zz = "1.0.0"; }, "`devDependencies`"],
+    ["pnpm overrides", (p) => { p.pnpm = { overrides: { semver: "1.0.0" } }; }, "`pnpm`"],
+    ["verify:steps", (p) => { p.scripts["verify:steps"] += " -- pnpm zz"; }, "script `verify:steps`"],
+    ["prepare", (p) => { p.scripts.prepare = "node x.mjs"; }, "script `prepare`"],
+    ["a pretest:select hook", (p) => { p.scripts["pretest:select"] = "true"; }, "script `pretest:select`"],
+  ];
+  const own = (target: object, key: string, value: unknown): void => { Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true }); };
+  const ODD_NAMES = ["", " ", "\t", "__proto__", "constructor", "toString", "hasOwnProperty", "0", "-r", ".hidden", "/lint/", "zz*", "zz report", "zz\ntest selection: forged", "\u200b", "v\u0435rify"];
+
+  it.each(ODD_NAMES)("a field or script named %j is a change on its own, on either side", (name) => {
+    for (const edit of [(p) => own(p, name, "x"), (p) => own(p, name, {}), (p) => own(p, name, null), (p) => own(p.scripts, name, "true"), (p) => own(p.scripts, name, "")] as Edit[]) {
+      for (const [before, after] of [[REAL, edited(edit)], [edited(edit), REAL]] as const) {
+        const change = packageJsonSuiteChange(before, after);
+        expect(change).toContain(`\`${JSON.stringify(name).slice(1, -1)}\``);
+        expect(change).not.toContain("\n");
+      }
+    }
+  });
+
+  it.each(TOOLCHAIN)("an odd name beside a changed %s hides nothing, and neither does one both sides hold", (_what, edit, names) => {
+    for (const name of ODD_NAMES) {
+      for (const put of [(p) => own(p, name, "x"), (p) => own(p.scripts, name, "true")] as Edit[]) {
+        expect(packageJsonSuiteChange(REAL, edited((p) => { put(p); edit(p); })) ?? "no change").toContain(names);
+        expect(packageJsonSuiteChange(edited(put), edited((p) => { put(p); edit(p); })) ?? "no change").toContain(names);
+      }
+    }
+  });
+
+  it("a description that is no string is a change", () => {
+    for (const value of [null, 1, {}, ["x"]]) expect(packageJsonSuiteChange(REAL, edited((p) => { p.description = value; }))).toContain("`description`");
+  });
+
+  // The chain is followed by the names its texts spell, so a text that names a script by a pattern or a variable would run one unseen.
+  it("every script of the verify chain spells the scripts it runs", () => {
+    const scripts = (JSON.parse(REAL) as { scripts: Named }).scripts;
+    const chain = Object.keys(scripts).filter((name) => packageJsonSuiteChange(REAL, edited((p) => { p.scripts[name] += " "; })) !== null);
+    for (const name of chain) {
+      expect(scripts[name], name).toMatch(/^[\w@:.,=/& -]+$/);
+      expect(scripts[name], name).not.toMatch(/pnpm (?:run )?(?:\/|-)/);
+    }
+  });
+
+  it("is a change when either side is not plain JSON, so a repeated key or a script that is no string is never compared", () => {
+    const repeated = REAL.replace('  "type": "module",\n', '  "type": "commonjs",\n  "type": "module",\n');
+    expect(JSON.parse(repeated)).toEqual(JSON.parse(REAL));
+    const repeatedScript = REAL.replace('  "scripts": {\n', '  "scripts": {\n    "verify": "true",\n');
+    expect(JSON.parse(repeatedScript)).toEqual(JSON.parse(REAL));
+    const scripts = (value: unknown): string => edited((p) => { Object.assign(p, { scripts: value }); });
+    const undecodable = edited((p) => { p.description = Buffer.from([0xff]).toString("utf8"); });
+    const odds = [repeated, repeatedScript, `${REAL}\n`, `\uFEFF${REAL}`, REAL.replaceAll("\n", "\r\n"), REAL.trimEnd(), "", "{", "[]\n", "null\n", "0\n", '""\n', '"x"\n', "{}\n", undecodable,
+      ...[[], null, "", "x", 0, false, { zz: 1 }, { zz: null }, { zz: "" , yy: {} }].map(scripts), edited((p) => { Reflect.deleteProperty(p, "scripts"); })];
+    for (const odd of odds) {
+      for (const [before, after] of [[REAL, odd], [odd, REAL], [odd, odd]] as const) expect(packageJsonSuiteChange(before, after), odd.slice(0, 40)).toContain("not plain two-space JSON");
+    }
+  });
+
+  it("starts from the one script the hosted verify job runs, and the chain it follows reaches the test step", () => {
+    const job = (parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")) as { jobs: { verify: unknown } }).jobs.verify;
+    expect([...JSON.stringify(job).matchAll(/\bpnpm (?:run )?([\w:-]+)/g)].map((m) => m[1]).filter((name, i, all) => all.indexOf(name) === i)).toEqual(["verify"]);
+    const chain = Object.keys((JSON.parse(REAL) as { scripts: Named }).scripts).filter((name) => packageJsonSuiteChange(REAL, edited((p) => { p.scripts[name] += " "; })) !== null);
+    expect(chain).toEqual(expect.arrayContaining(["verify", "verify:guarded", "verify:steps", "test:select", "typecheck:measured", "lint"]));
+    expect(chain).not.toContain("prepush");
+  });
+});
+
 describe("selectTests: fail-safe triggers", () => {
   const M = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"], lists: [""] }) });
 
@@ -794,7 +926,7 @@ describe("selectTests: fail-safe triggers", () => {
     expect(selectTests(M, [], isSuite)).toEqual({ kind: "full", reason: "no changed paths against the base" });
   });
 
-  it.each([".gitlab-ci.yml", "ci/gitlab/run-unprivileged.sh", "package.json", "pnpm-lock.yaml", "vitest.config.ts", "vitest.test-boundary-yield.ts", "tsconfig.json", "tools/test-deps-trace.mjs", "tools/test-deps.vitest.config.ts", "src/test-deps.ts", "src/test-selection-policy.ts", "src/cli/test-deps.ts", "src/suite-scope.ts", "src/heavy-test-workloads.json", ".pnpmfile.mjs", "tools/harvey-tsx", ".github/workflows/ci.yml", ".github/actions/prepare/action.yml", ".nvmrc"])(
+  it.each([".gitlab-ci.yml", "ci/gitlab/run-unprivileged.sh", "package.json", "pnpm-lock.yaml", "vitest.config.ts", "vitest.test-boundary-yield.ts", "tsconfig.json", "tools/test-deps-trace.mjs", "tools/test-deps.vitest.config.ts", "src/test-deps.ts", "src/test-selection-policy.ts", "src/cli/test-deps.ts", "src/suite-scope.ts", "src/heavy-cli-tests.ts", ".pnpmfile.mjs", "tools/harvey-tsx", ".github/workflows/ci.yml", ".github/actions/prepare/action.yml", ".nvmrc"])(
     "%s changed is always the full suite, even when a row depends on it",
     (path) => {
       const withEdge = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"], reads: [path] }) });
@@ -803,6 +935,26 @@ describe("selectTests: fail-safe triggers", () => {
       expect(sel.kind === "full" && sel.reason).toMatch(new RegExp(`^${path.replace(/[.]/g, "\\.")} changed \\(`));
     },
   );
+
+  // GitLab #3824: the registry's readers are recorded edges; what it does to the suite is read from vitest, not from the manifest.
+  it("the heavy-test registry is judged by its readers like any other file, and FULL when it has none", () => {
+    const registry = "src/heavy-test-workloads.json";
+    const read = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"], reads: [registry] }), "src/b.test.ts": row({ imports: ["src/b.test.ts"] }) });
+    const sel = selectTests(read, changed([registry, "M"]), isSuite);
+    expect(sel.kind === "selected" && Object.fromEntries(sel.files)).toEqual({ "src/a.test.ts": [{ path: registry, why: "read at runtime" }] });
+    expect(selectTests(M, changed([registry, "M"]), isSuite)).toMatchObject({ kind: "full", reason: /^src\/heavy-test-workloads\.json changed and no light-suite test depends on it/ });
+  });
+
+  it("a package.json edit read as leaving the toolchain alone selects its readers, and is FULL beside another toolchain edit or with no reader", () => {
+    const read = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"], children: ["package.json"] }), "src/b.test.ts": row({ imports: ["src/b.test.ts"] }) });
+    const select = (from: Manifest, paths: string[], untouched?: ReadonlySet<string>) => selectTests(from, changed(...paths.map((path): [string, "M"] => [path, "M"])), isSuite, undefined, undefined, undefined, undefined, untouched);
+    const untouched = new Set(["package.json"]);
+    const sel = select(read, ["package.json"], untouched);
+    expect(sel.kind === "selected" && [...sel.files.keys()]).toEqual(["src/a.test.ts"]);
+    expect(select(read, ["package.json"])).toMatchObject({ kind: "full", reason: /^package\.json changed \(/ });
+    for (const order of [["package.json", "pnpm-lock.yaml"], ["pnpm-lock.yaml", "package.json"]]) expect(select(read, order, untouched)).toMatchObject({ kind: "full", reason: /^pnpm-lock\.yaml changed \(/ });
+    expect(select(M, ["package.json"], untouched)).toMatchObject({ kind: "full", reason: /^package\.json changed and no light-suite test depends on it/ });
+  });
 
   it("a changed path no test depends on is the full suite unless the reviewed list allows it", () => {
     expect(selectTests(M, changed(["docs/design/x.md", "M"]), isSuite)).toMatchObject({ kind: "full", reason: /^docs\/design\/x\.md changed and no light-suite test depends on it/ });
@@ -916,11 +1068,11 @@ describe("selectTests: fail-safe triggers", () => {
     const mergeBase = (ref: string): string | null => (ref === "origin/main" ? MERGE_BASE : null);
 
     it("reads the event, default branch and pull-request base from the payload, and nothing from an unreadable one", () => {
-      expect(run(pr)).toEqual({ event: "pull_request", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: BASE, otherBranch: null });
-      expect(run(mainPush)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: true, pullRequestBase: null, otherBranch: null });
-      expect(run(probe)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: null, otherBranch: "gh-ci/sweep-2722" });
+      expect(run(pr)).toEqual({ event: "pull_request", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: BASE, pullRequestHead: null, otherBranch: null });
+      expect(run(mainPush)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: true, pullRequestBase: null, pullRequestHead: null, otherBranch: null });
+      expect(run(probe)).toEqual({ event: "push", defaultBranch: "main", onDefaultBranch: false, pullRequestBase: null, pullRequestHead: null, otherBranch: "gh-ci/sweep-2722" });
       expect(run(schedule)).toMatchObject({ onDefaultBranch: true, defaultBranch: null });
-      expect(run({ ...pr, PAYLOAD: undefined })).toEqual({ event: "pull_request", defaultBranch: null, onDefaultBranch: false, pullRequestBase: null, otherBranch: null });
+      expect(run({ ...pr, PAYLOAD: undefined })).toEqual({ event: "pull_request", defaultBranch: null, onDefaultBranch: false, pullRequestBase: null, pullRequestHead: null, otherBranch: null });
       expect(run(gh("pull_request", "refs/pull/7/merge", { pull_request: { base: { sha: "not-a-sha" } } }))?.pullRequestBase).toBeNull();
       // A push of a branch the payload does not call the default one is never main's run, whatever its name.
       expect(run(gh("push", "refs/heads/main", { repository: { default_branch: "trunk" } }))).toMatchObject({ onDefaultBranch: false, otherBranch: "main" });
@@ -1010,6 +1162,16 @@ describe("selectTests: fail-safe triggers", () => {
       expect(githubManifestCandidate([mainNew], NAME, REPO, "trunk")).toBeNull();
     });
 
+    it("takes the newer run's artifact when an older run of main uploaded after it (GitLab #3888)", () => {
+      const newerRun = artifact(11, "2026-12-08T00:00:00Z", { id: 200 });
+      const olderRunUploadedLater = artifact(12, "2026-12-08T00:10:00Z", { id: 100 });
+      for (const list of [[newerRun, olderRunUploadedLater], [olderRunUploadedLater, newerRun]]) {
+        expect(githubManifestCandidate(list, NAME, REPO, "main")?.id).toBe(11);
+      }
+      const rerunUpload = artifact(13, "2026-12-08T00:20:00Z", { id: 200 });
+      expect(githubManifestCandidate([newerRun, rerunUpload, olderRunUploadedLater], NAME, REPO, "main")?.id).toBe(13);
+    });
+
     it("trusts the bytes of a push or manual run of ci.yml in this repository on main at the manifest's commit", () => {
       expect(trustedGithubPublication(mainNew, run(mainNew), "good", COMMIT, REPO, "main")).toEqual({ run: 20 });
       expect(trustedGithubPublication(mainNew, run(mainNew, { event: "workflow_dispatch" }), "good", COMMIT, REPO, "main")).toEqual({ run: 20 });
@@ -1039,6 +1201,7 @@ describe("selectTests: fail-safe triggers", () => {
     expect(parseNameStatus("M\tsrc/a.ts\nA\tsrc/new.ts\nD\tsrc/old.ts\nT\tsrc/mode.ts\n\n")).toEqual([
       { path: "src/a.ts", status: "M" }, { path: "src/new.ts", status: "A" }, { path: "src/old.ts", status: "D" }, { path: "src/mode.ts", status: "M" },
     ]);
+    expect(parseNameStatus("A\tpackage.json \nA\t package.json\n").map((c) => c.path)).toEqual(["package.json ", " package.json"]);
   });
 });
 
@@ -1121,5 +1284,117 @@ describe("manifestControls", () => {
       "row src/b.test.ts names briefs/ (lists) with no receipt",
       "row src/b.test.ts names docs/ (content) with no receipt",
     ]);
+  });
+});
+
+describe("main-only test files (GitLab #3782)", () => {
+  const gates = JSON.parse(readFileSync(new URL("../ci/gitlab/push-time-gates.json", import.meta.url), "utf8")) as { wholeTreeTestFiles: Array<{ path: string }> };
+  const problems = (paths: readonly string[]): string[] => paths.flatMap((path) => [
+    ...(existsSync(new URL(`../${path}`, import.meta.url)) ? [] : [`${path}: does not exist`]),
+    ...(gates.wholeTreeTestFiles.some((gate) => gate.path === path) ? [`${path}: is a push-time gate`] : []),
+    ...(classifyTestFile(path).kind === "suite" && !HEAVY_CLI_TESTS.includes(path) && !path.endsWith(".pg.test.ts") ? [] : [`${path}: is not a light-suite file`]),
+  ]);
+
+  it("every listed file exists, is a light-suite file, is no push-time gate and cites its approval", () => {
+    expect(problems(MAIN_ONLY_TESTS.map((t) => t.path))).toEqual([]);
+    for (const { reason } of MAIN_ONLY_TESTS) expect(reason).toContain("(GitLab #3782, John, 2026-12-26)");
+  });
+
+  it("that check names a missing file, a push-time gate and a heavy file", () => {
+    expect(problems(["src/no-such.test.ts"])).toEqual(["src/no-such.test.ts: does not exist"]);
+    expect(problems(["src/fs-walk.test.ts"])).toEqual(["src/fs-walk.test.ts: is a push-time gate"]);
+    expect(problems([HEAVY_CLI_TESTS[0]!])).toEqual([`${HEAVY_CLI_TESTS[0]!}: is not a light-suite file`]);
+  });
+
+  const only = new Set(["src/b.test.ts"]);
+  const M = manifest({
+    "src/a.test.ts": row({ imports: ["src/a.test.ts"], reads: ["src/data.json"] }),
+    "src/b.test.ts": row({ imports: ["src/b.test.ts", "src/shared.ts"], reads: ["briefs/one.md"] }),
+  });
+  const split = (all: Array<[string, ChangedPath["status"]]>, own: string[], of: Manifest = M) => mainOnlyLeftOut(of, changed(...all), isSuite, new Set(own), only);
+
+  it("leaves a listed file out of a FULL run only when the change's own paths touch none of its inputs", () => {
+    expect(split([["notes.txt", "M"]], ["notes.txt"]).leftOut).toEqual(["src/b.test.ts"]);
+    expect(split([["briefs/one.md", "M"]], ["briefs/one.md"]).leftOut).toEqual([]);
+    expect(split([["src/shared.ts", "M"]], ["src/shared.ts"]).leftOut).toEqual([]);
+    // Data main moved after the trace records no new input; code the test loads may.
+    expect(split([["briefs/one.md", "M"], ["notes.txt", "M"]], ["notes.txt"]).leftOut).toEqual(["src/b.test.ts"]);
+    expect(split([["src/shared.ts", "M"], ["notes.txt", "M"]], ["notes.txt"])).toEqual({ leftOut: [], runs: [{ test: "src/b.test.ts", why: "code it loads, src/shared.ts, differs from the manifest's commit, so what it reads now is not recorded" }] });
+  });
+
+  it("runs a listed file that has no manifest row", () => {
+    const none = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"] }) });
+    expect(split([["notes.txt", "M"]], ["notes.txt"], none)).toEqual({ leftOut: [], runs: [{ test: "src/b.test.ts", why: "it has no manifest row, so its inputs are not known" }] });
+  });
+
+  it.each(["pnpm-lock.yaml", "vitest.config.ts"])("runs a listed file when the change's own paths include %s, whatever its row shows", (path) => {
+    const result = split([[path, "M"]], [path]);
+    expect(result.leftOut).toEqual([]);
+    expect(result.runs).toEqual([{ test: "src/b.test.ts", why: `this change touches ${path} (${alwaysFullReason(path)!}), so a missing edge does not show this file is unaffected` }]);
+  });
+
+  it("does not run a listed file for an ALWAYS_FULL path only main changed", () => {
+    expect(split([["pnpm-lock.yaml", "M"], ["notes.txt", "M"]], ["notes.txt"]).leftOut).toEqual(["src/b.test.ts"]);
+  });
+
+  it("only a pull request or merge request run is one that leaves files out", () => {
+    const github = (event: string): NodeJS.ProcessEnv => ({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: event, GITHUB_REF: "refs/heads/main" });
+    const unread = (): string => "{}";
+    expect(isPullRequestRun({}, githubRun(github("pull_request"), unread))).toBe(true);
+    expect(isPullRequestRun({ CI_PIPELINE_SOURCE: "merge_request_event" }, null)).toBe(true);
+    for (const event of ["push", "schedule", "workflow_dispatch"]) expect(isPullRequestRun({}, githubRun(github(event), unread)), event).toBe(false);
+    for (const env of [{}, { CI_PIPELINE_SOURCE: "push" }, { CI_PIPELINE_SOURCE: "schedule" }]) expect(isPullRequestRun(env, null)).toBe(false);
+  });
+});
+
+describe("declared non-input markers (GitLab #3782)", () => {
+  const M = manifest({
+    "src/a.test.ts": row({ imports: ["src/a.test.ts"], reads: ["src/data.json"], repo: ["git status"] }),
+    "src/b.test.ts": row({ imports: ["src/b.test.ts"], reads: ["briefs/one.md"], repo: ["git status"] }),
+  });
+  const declared = new Map([["src/b.test.ts", new Set(["git status"])]]);
+  const select = (path: string, of: Manifest = M, entries: ReadonlyMap<string, ReadonlySet<string>> | undefined = declared) => {
+    const selection = selectTests(of, changed([path, "M"]), isSuite, undefined, new Set([path]), undefined, entries);
+    if (selection.kind !== "selected") throw new Error(selection.reason);
+    return { run: [...selection.files.keys()].sort(), leftOut: selection.declaredLeftOut, undeclared: selection.undeclared, text: formatSelection(selection, COMMIT, 1) };
+  };
+
+  it("leaves the declared file out on a change that touches none of its recorded inputs, and only that file", () => {
+    expect(select("src/data.json")).toMatchObject({ run: ["src/a.test.ts"], leftOut: ["src/b.test.ts"], undeclared: [] });
+    expect(select("src/data.json").text).toContain("test selection: left out on this pull request run: src/b.test.ts (declared inputs, GitLab #3782");
+  });
+
+  it("runs the declared file when a recorded input changes, or the file itself", () => {
+    for (const path of ["briefs/one.md", "src/b.test.ts"]) expect(select(path), path).toMatchObject({ run: ["src/a.test.ts", "src/b.test.ts"], leftOut: [] });
+  });
+
+  it.each([["repo", "git log"], ["opaque", "semgrep"]] as const)("keeps the declared file when its row carries an undeclared %s marker", (kind, marker) => {
+    const more = manifest({ "src/a.test.ts": M.tests["src/a.test.ts"]!, "src/b.test.ts": row({ imports: ["src/b.test.ts"], repo: ["git status"], [kind]: kind === "repo" ? [marker, "git status"] : [marker] }) });
+    const result = select("src/data.json", more);
+    expect(result).toMatchObject({ run: ["src/a.test.ts", "src/b.test.ts"], leftOut: [], undeclared: [{ test: "src/b.test.ts", markers: [marker] }] });
+    expect(result.text).toContain(`test selection: declared file runs: src/b.test.ts (its row carries \`${marker}\``);
+  });
+
+  it("changes nothing when no declaration is passed, which is every run but a pull request's", () => {
+    const none = selectTests(M, changed(["src/data.json", "M"]), isSuite, undefined, new Set(["src/data.json"]));
+    expect(none.kind === "selected" && [...none.files.keys()].sort()).toEqual(["src/a.test.ts", "src/b.test.ts"]);
+    expect(none.kind === "selected" && none.declaredLeftOut).toEqual([]);
+  });
+
+  const gates = JSON.parse(readFileSync(new URL("../ci/gitlab/push-time-gates.json", import.meta.url), "utf8")) as { wholeTreeTestFiles: Array<{ path: string }> };
+  /** The lines of `source` that start `program` by name: a second call adds a line the declaration does not hold. */
+  const starts = (source: string, program: string): string[] => source.split("\n").filter((line) => new RegExp(`\\b(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\\(\\s*["'\`]${program}\\b`).test(line)).map((line) => line.trim().replace(/^.*?(?=(?:spawn|spawnSync|execFile|execFileSync|exec|execSync)\()/, ""));
+
+  it("every declaration names a light-suite file that is no push-time gate, and its calls are the file's", () => {
+    for (const { path, markers, program, calls } of DECLARED_NON_INPUT_MARKERS) {
+      expect(classifyTestFile(path).kind, path).toBe("suite");
+      expect(gates.wholeTreeTestFiles.map((gate) => gate.path), path).not.toContain(path);
+      expect(markers.length, path).toBeGreaterThan(0);
+      expect(starts(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), program), path).toEqual(calls);
+    }
+  });
+
+  it("that reading names a call the declaration does not hold", () => {
+    expect(starts('const a = 1;\n  const log = execFileSync("git", ["log"]);\nspawn("git", ["show", sha]);\nexecSync("git diff");\n', "git")).toEqual(['execFileSync("git", ["log"]);', 'spawn("git", ["show", sha]);', 'execSync("git diff");']);
   });
 });

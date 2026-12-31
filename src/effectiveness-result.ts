@@ -1250,8 +1250,10 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
         "that an untested project with runner settings is reported as having no suite: it is reported as not assessed",
         "that a counted file under test/ or tests/ is a test: a helper there holding a test-case call or a non-constant assertion is counted",
         "that a folder-only file importing a known runner and read as no test means a suite: it is reported as not assessed, a setup file in an untested project included; neither that state nor a runner's call forms are planted",
-        "that a lone test file is found when its checks are not expect or assert calls (tap, tape and ava assertions): it can read as a placeholder and the suite as absent (known defect)",
-        "a package inside a multi-package repository, whose test script and package.json runner settings are not read for this verdict, and for which every file under test/ or tests/ counts",
+        "that a lone test file is found when its checks are neither expect or assert calls nor ava, tap or tape methods on the test callback's parameter or the runner's import (a check passed to a helper, for one): it can read as a placeholder and the suite as absent",
+        "that a single project whose only test file is a placeholder is reported as having no suite: it is reported as not assessed when a folder-only file imports a known runner, or when runner settings or the script named test choose test files",
+        "a package inside a multi-package repository beyond the planted trees: its test script, package.json runner settings and own runner settings files are read only for whether they choose test files, and settings at the repository root are not read for this verdict",
+        "that a test command is read for the files it chooses when it starts its runner other than directly or through npx, npm, pnpm, yarn or node (a script file or another launcher), or points npm, pnpm or yarn at other packages; none of these starts, nor a jest file pattern, is planted",
         "the guard for suites in child workspaces and the census walk of src/cli/mutation-scan.ts, which are not run here, so neither that guard nor that a full run reaches the decision is tried",
         "a target with a Stryker configuration — no planted tree holds one",
         NOT_OTHER_TIERS,
@@ -1270,8 +1272,10 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
         "When a single project has no file counted as a test, but has settings for a test tool that Harvey recognises, or a command named test that hands a known test tool settings, or files outside the usual test places, in a form Harvey reads, its test suite is reported as not assessed instead of missing. That is also what a project with no tests at all gets if it has these.",
         "A file in a folder named test or tests, without the usual name ending, counts only when it holds what reads as a test or a check. A helper file there that holds one is counted even when the project has no test.",
         "A single project with no file counted as a test is also reported as not assessed when a file in such a folder loads a test tool Harvey knows, even if it is only a setup file. This is not tried here.",
-        "A project whose only test file writes its checks in a way Harvey does not read, as some test tools do, can still be reported as having no test suite.",
-        "For a package inside a larger repository, its test command and package settings are not read to find its tests, so a tested package can still be reported as having no test suite, and any code file in its test folders counts as a test.",
+        "A project whose only test file writes its checks in a way Harvey does not read, for example only through a helper of its own, can still be reported as having no test suite.",
+        "A single project whose only test file is a placeholder can also be reported as not assessed instead of missing: when a file in a folder named test or tests loads a test tool Harvey knows, or when the test tool's settings or the command named test choose which files run.",
+        "For a package inside a larger repository with no file counted as a test, or only a placeholder, its test command, its package settings and its own test tool settings files are read only to see whether they choose test files: if they do, its test suite is reported as not assessed unless a run of the package's test tool settles it. Settings kept at the top of the repository are not read for this, so a tested package selected only by those can still be reported as having no test suite.",
+        "A test command is read where it starts a known test tool directly, through one of the three most used package managers or through the JavaScript runtime, in the spellings Harvey reads. One that starts it another way, for example through a wrapper program or a script file of the project, is not, so a tested project or package run that way can still be reported as having no test suite. None of these ways is tried here.",
         "The check for tests kept in the packages under a repository is not tried here, and no whole scan is run.",
         "No example project holds the settings file of a mutation testing tool.",
         NOT_OTHER_TIERS_PLAIN,
@@ -1339,6 +1343,16 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     },
   }));
   if (producersAt("M10", "paid").length > 0) observations.push(m10PaidObservation(producersAt("M10", "paid"), measuredAt));
+
+  // --- M11 ---
+  // GitLab #3499: the workflow token-permission rows of the answer key (batch B22 and its benign twin) carry the M11
+  // tag, so they are outside the untagged mechanical corpus M1 is scored on and are scored here, once, against the
+  // committed offline scan.
+  const m11Rows = corpus.filter((e) => e.module === "M11");
+  if (m11Rows.length) observations.push(artifactRow("M11/free/workflow-permission-rows-committed-artifact", "M11", m11Rows, "src/scan/gha-permissions.ts (workflow token-permission pass) via the committed dry-run", `${m11Rows.length} answer-key rows for GitHub Actions workflow token permissions, scored against the committed offline scan`, ["the live gate's verdict — this row reads the committed artifact; the live scan of these rows is validate-calibration's tagged block, whose result this row does not carry", "the Semgrep registry rules that match in workflow files — they are third-party rules with no answer-key row under this module"], {
+    measured: `${m11Rows.length} planted build automation files for the checks of what the build's access token is allowed to do, some unsafe and some safe lookalikes, scored against a saved scan.`,
+    limits: ["It is not the verdict of a live scan; this row reads a saved scan.", "Rules written by others that also read those files are not scored here."],
+  }));
 
   // --- every remaining populated cell gets a structural disclosure, never silence ---
   for (const module of AUDIT_MODULES) {
@@ -1439,7 +1453,7 @@ export function validateEffectivenessResult(result: EffectivenessResult, inputs:
   for (const o of result.observations) {
     const key = `${o.module}/${o.tier}`;
     byCell.set(key, [...(byCell.get(key) ?? []), o]);
-    if (!AUDIT_MODULES.includes(o.module)) problems.push(`${o.id}: module ${o.module} is not one of the ten audited modules`);
+    if (!AUDIT_MODULES.includes(o.module)) problems.push(`${o.id}: module ${o.module} is not one of the audited modules`);
     if (!PRODUCER_TIERS.includes(o.tier)) problems.push(`${o.id}: tier ${o.tier} is not a producer tier`);
   }
 

@@ -1638,8 +1638,10 @@ export interface EvidenceWorld {
   pathsAt?: string;
   /** The names in `package.json`'s `scripts`. */
   scripts: ReadonlySet<string>;
-  /** Every `it`/`test`/`describe` title in the suite. */
+  /** Every `it`/`test`/`describe` title in the suite, or those read so far where `moreTests` is set. */
   testNames: ReadonlySet<string>;
+  /** Set where titles are read on demand: throws to have the caller add some and score again, returns when none are left. */
+  moreTests?: () => void;
 }
 
 // JS regex alternation is first-match, not longest-match, so an extension that is a PREFIX of
@@ -1825,12 +1827,15 @@ export function evidenceProblems(detail: string, world?: EvidenceWorld): string[
   // The quoted shape is the loosest: any 8+ characters between quotes. With a world it is held to
   // its own claim — a quoted TEST NAME is one the suite actually contains. Without one it stays a
   // shape. A quote that is not a test title does not fail the line by itself; the line simply has
-  // to carry one of the other shapes, which every real `met` line measured already did.
-  const held = EVIDENCE_SHAPES.filter((s) => {
-    if (s.name !== "a quoted test name" || !world) return s.re.test(text);
-    return [...text.matchAll(QUOTED_SPAN)].some((m) => namesATest(m[1]!, world));
-  });
-  if (held.length === 0) {
+  // to carry one of the other shapes, which every real `met` line measured already did. Titles are
+  // looked up only when no other shape holds, since reading them can cost requests (GitLab #3963).
+  let held = EVIDENCE_SHAPES.some((s) => (s.name !== "a quoted test name" || !world) && s.re.test(text));
+  if (!held && world) {
+    const quoted = [...text.matchAll(QUOTED_SPAN)].map((m) => m[1]!);
+    held = quoted.some((span) => namesATest(span, world));
+    if (!held && quoted.length > 0) world.moreTests?.();
+  }
+  if (!held) {
     // The shape NAMES alone left the author guessing what a passing line looks like (#1565, mode 6),
     // so one is shown. `pnpm verify` unbackticked matches the command shape but is not truth-checked;
     // the example backticks it, which is the form the measured population already uses.

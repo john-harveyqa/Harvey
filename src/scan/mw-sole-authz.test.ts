@@ -1645,6 +1645,30 @@ describe("Supabase auth.getSession() is not a route's own check; getUser and get
     }
   });
 
+  // GitLab #2355: a getSession inside a class method was reported with the generic "no check" words.
+  it("names the getSession a class method makes, and keeps the generic words for a method that makes none", () => {
+    const cls = (mod: string, body = `const { data } = await createServerClient("u", "k", { cookies: {} }).auth.getSession(); return data.session;`) => `${SSR}\nexport class Auth {\n  ${mod}async current() { ${body} }\n  ${mod}async outer() { return this.current(); }\n}`;
+    const IMP = `import { Auth } from "../../../lib/auth";`;
+    const use = (call: string, before = "") => page(`${before}const s = await ${call};\n  if (!s) notFound();`, IMP);
+    const CALL = "`createServerClient(…).auth.getSession()` at lib/auth.ts:3";
+    const rows: [string, Record<string, string>][] = [
+      ["a static method", { "lib/auth.ts": cls("static "), [PAGE]: use("Auth.current()") }],
+      ["a method on new Auth()", { "lib/auth.ts": cls(""), [PAGE]: use("new Auth().current()") }],
+      ["a method on a local instance", { "lib/auth.ts": cls(""), [PAGE]: use("a.current()", "const a = new Auth();\n  ") }],
+      ["a method on an instance another module exports", { "lib/auth.ts": `${cls("")}\nexport const authService = new Auth();`, [PAGE]: page("const s = await authService.current();\n  if (!s) notFound();", `import { authService } from "../../../lib/auth";`) }],
+      ["a method that calls a sibling", { "lib/auth.ts": cls("static "), [PAGE]: use("Auth.outer()") }],
+      ["a default-exported class", { "lib/auth.ts": `${cls("static ").replace("export class", "class")}\nexport default Auth;`, [PAGE]: use("Auth.current()").replace("{ Auth }", "Auth") }],
+    ];
+    for (const [name, extra] of rows) {
+      const r = run(extra);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 0, emitted: 1 });
+      expect.soft(r.findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"))?.evidence, name).toContain(`reads the session with Supabase ${CALL}: auth.getSession() returns`);
+    }
+    const none = run({ "lib/auth.ts": cls("static ", "return 1;"), [PAGE]: use("Auth.current()") });
+    expect(none.findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"))?.evidence).toContain("makes no session/auth check whose outcome it uses");
+    expect(none.census.emitted).toBe(1);
+  });
+
   it("clears by name, and lists, a getSession it does not trace, as the scope row says", () => {
     const UNTRACED: [string, Record<string, string>, string][] = [
       ["a client from a module the scan does not hold", { [PAGE]: page(`const supabase = createRouteClient();\n  ${S("supabase.auth.getSession()")}`, `import { createRouteClient } from "../../../lib/missing";`) }, "supabase.auth.getSession"],

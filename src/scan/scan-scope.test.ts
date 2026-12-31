@@ -7,6 +7,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { relativizeScanScope, resolveScanScope, resolveVerifiedScanScope } from "./scan-scope.js";
+import { gitHistoryInput } from "./git-probe.js";
+import { gitHistoryRootDisclosure } from "./secrets.js";
+import { readNamesSafe } from "../fs-walk.js";
 import { SourceCopyError } from "../source-copy.js";
 import { runGuardCommand } from "../guard-mutation-process.js";
 
@@ -30,6 +33,16 @@ vi.mock("node:fs", async (importOriginal) => {
     return original.lstatSync(...args);
   }) as typeof original.lstatSync;
   return { ...original, openSync, renameSync, lstatSync };
+});
+
+const workerEnvironments = vi.hoisted((): Record<string, string | undefined>[] => []);
+vi.mock("../guard-mutation-process.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../guard-mutation-process.js")>();
+  const runGuardCommand: typeof original.runGuardCommand = (options) => {
+    workerEnvironments.push({ ...options.env });
+    return original.runGuardCommand(options);
+  };
+  return { ...original, runGuardCommand };
 });
 
 const scratches: string[] = [];
@@ -199,6 +212,152 @@ describe("resolveScanScope — git repo target", () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+// GitLab #3763: a `.git` that names another repository made git list that repository's files, so the copy held none of the
+// delivered ones and no row said so. MEASURED 2026-12-27 on git 2.43.0: an empty copy for the first four shapes below.
+describe("a folder whose repository is not its own is never an empty scan copy (GitLab #3763)", () => {
+  const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const folder = (path: string, ...files: string[]): string => {
+    mkdirSync(path, { recursive: true });
+    for (const file of files) writeFileSync(join(path, file), `export const at = ${JSON.stringify(path.split("/").at(-1))};\n`);
+    return path;
+  };
+  const repository = (path: string, ...files: string[]): string => {
+    folder(path, ...files);
+    git(path, "init", "-q");
+    git(path, "add", "-A");
+    git(path, "commit", "-qm", "c");
+    return path;
+  };
+  const world = (): { root: string; other: string } => {
+    const root = tmp("harvey-pointer-");
+    return { root, other: repository(join(root, "other"), "theirs.ts") };
+  };
+  const pointer = (path: string, other: string): void => writeFileSync(join(path, ".git"), `gitdir: ${join(other, ".git")}\n`);
+  const REDIRECTED = /^client-git: the audited folder's git directory, its common directory or an object store it names lies outside the folder/;
+  const NESTED = /^client-git: the list of tracked files git keeps for the audited folder is that of another folder in the delivery/;
+  const nested = (root: string): { dir: string; docs: string } => ({ dir: folder(join(root, "app"), "own.ts"), docs: repository(join(root, "app", "z-docs"), "theirs.ts") });
+  const copied = (target: string): { files: string[]; refusal?: string } => {
+    const scope = resolveScanScope(target);
+    scratches.push(scope.scanDir);
+    return { files: readNamesSafe(scope.scanDir), ...(scope.gitRefusal === undefined ? {} : { refusal: scope.gitRefusal }) };
+  };
+
+  const POINTERS: Record<string, { refusal: RegExp; files: string[]; build: (root: string, other: string) => string }> = {
+    "a .git file naming another repository": { refusal: REDIRECTED, files: ["own.ts"], build: (root, other) => { const dir = folder(join(root, "file"), "own.ts"); pointer(dir, other); return dir; } },
+    "a .git link to another repository's git directory": { refusal: REDIRECTED, files: ["own.ts"], build: (root, other) => { const dir = folder(join(root, "link"), "own.ts"); symlinkSync(join(other, ".git"), join(dir, ".git")); return dir; } },
+    "a sub-folder of a folder with such a .git file": { refusal: REDIRECTED, files: ["own.ts"], build: (root, other) => { pointer(folder(join(root, "above")), other); return folder(join(root, "above", "sub"), "own.ts"); } },
+    "its own .git with an index that is a link to another's": { refusal: /^client-git: a link inside the audited folder's git directory or object store leads outside/, files: ["own.ts"], build: (root, other) => {
+      const dir = repository(join(root, "index"), "own.ts");
+      rmSync(join(dir, ".git", "index"));
+      symlinkSync(join(other, ".git", "index"), join(dir, ".git", "index"));
+      return dir;
+    } },
+    // The other repository is delivered inside the folder, as its documentation often is.
+    "a .git file naming the repository of a folder inside it": { refusal: NESTED, files: ["own.ts", "z-docs"], build: (root) => { const { dir, docs } = nested(root); pointer(dir, docs); return dir; } },
+    "a .git link to the git directory of a folder inside it": { refusal: NESTED, files: ["own.ts", "z-docs"], build: (root) => { const { dir, docs } = nested(root); symlinkSync(join(docs, ".git"), join(dir, ".git")); return dir; } },
+    "a sub-folder beside the folder its parent's .git file names": { refusal: NESTED, files: ["own.ts"], build: (root) => { const { dir, docs } = nested(root); pointer(dir, docs); return folder(join(dir, "sub"), "own.ts"); } },
+    "its own .git with an index that is a link to that of a folder inside it": { refusal: NESTED, files: ["own.ts", "z-docs"], build: (root) => {
+      const { dir, docs } = nested(root);
+      git(dir, "init", "-q");
+      symlinkSync(join(docs, ".git", "index"), join(dir, ".git", "index"));
+      return dir;
+    } },
+    // Not empty before: git listed the one file whose name both hold, and the other was left out.
+    "a .git file naming a repository that holds a file of the same name": { refusal: REDIRECTED, files: ["own.ts", "theirs.ts"], build: (root, other) => { const dir = folder(join(root, "same"), "own.ts", "theirs.ts"); pointer(dir, other); return dir; } },
+    // Legitimate, and not empty before: refused like any repository outside the folder, and scanned from its working tree.
+    "a linked worktree": { refusal: REDIRECTED, files: ["theirs.ts", "untracked.ts"], build: (root, other) => { git(other, "worktree", "add", "-q", "--detach", join(root, "tree")); return folder(join(root, "tree"), "untracked.ts"); } },
+    "a submodule checkout on its own": { refusal: REDIRECTED, files: ["theirs.ts"], build: (root, other) => { const outer = repository(join(root, "outer"), "outer.ts"); git(outer, "submodule", "add", "-q", other, "sub"); return join(outer, "sub"); } },
+  };
+  it.each(Object.entries(POINTERS))("%s: the copy holds the files that are there, and the refusal reaches the git-history row", async (_name, { refusal, files, build }) => {
+    const { root, other } = world();
+    const target = build(root, other);
+    const scope = copied(target);
+    expect(scope.files).toEqual(files);
+    expect(readFileSync(join(scratches.at(-1)!, files[0]!), "utf8")).toBe(readFileSync(join(target, files[0]!), "utf8"));
+    expect(scope.refusal).toMatch(refusal);
+    expect(scope.refusal).not.toContain(root);
+    const row = gitHistoryRootDisclosure(gitHistoryInput(target), scope.refusal, target);
+    expect(row).toMatchObject({ id: "SEC-TH-GH-00", coverageClass: "core-not-run" });
+    expect(row?.evidence).toContain("the scan scope fell back from tracked files to the working tree, so untracked files may be included");
+    await expect(resolveVerifiedScanScope(target)).rejects.toThrow(/policy-observation-unavailable/);
+  });
+
+  it("asks a named repository, a repository above the folder and a linked worktree above it which files they track", () => {
+    const { root, other } = world();
+    folder(join(other, "app"), "app.ts");
+    git(other, "add", "-A");
+    git(other, "commit", "-qm", "app");
+    git(other, "worktree", "add", "-q", "--detach", join(root, "tree"));
+    folder(join(other, "app"), "untracked.ts");
+    folder(join(root, "tree", "app"), "untracked.ts");
+    expect(copied(join(other, "app"))).toEqual({ files: ["app.ts"] });
+    expect(copied(join(root, "tree", "app"))).toEqual({ files: ["app.ts"] });
+    vi.stubEnv("HARVEY_REVIEWED_REPOSITORY", other);
+    expect(copied(join(root, "tree"))).toEqual({ files: ["app", "theirs.ts"] });
+    vi.unstubAllEnvs();
+    // A .git file that names a registered worktree is not that worktree: the registration names another folder.
+    const claimed = folder(join(root, "claimed", "app"), "own.ts");
+    writeFileSync(join(root, "claimed", ".git"), readFileSync(join(root, "tree", ".git")));
+    expect(copied(claimed)).toMatchObject({ files: ["own.ts"], refusal: expect.stringMatching(REDIRECTED) });
+    // Nor is a registered worktree whose index is a link to another repository's.
+    const index = join(other, ".git", "worktrees", "tree", "index");
+    rmSync(index);
+    symlinkSync(join(repository(join(root, "third"), "third.ts"), ".git", "index"), index);
+    expect(copied(join(root, "tree", "app"))).toMatchObject({ files: ["app.ts", "untracked.ts"], refusal: expect.stringMatching(REDIRECTED) });
+  });
+});
+
+describe("a repository kept inside the folder, and a named one through the verified route (GitLab #3763)", () => {
+  const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const committed = (path: string, ...init: string[]): string => {
+    mkdirSync(join(path, "app"), { recursive: true });
+    writeFileSync(join(path, "app", "own.ts"), "export const own = 1;\n");
+    git(path, "init", "-q", ...init);
+    git(path, "add", "app");
+    git(path, "commit", "-qm", "c");
+    return path;
+  };
+  const listed = (target: string): { files: string[]; refusal?: string } => {
+    writeFileSync(join(target, "untracked.ts"), "export const at = 1;\n");
+    const scope = resolveScanScope(target);
+    scratches.push(scope.scanDir);
+    return { files: readNamesSafe(scope.scanDir), refusal: scope.gitRefusal };
+  };
+
+  it("still lists what is tracked when the folder's git directory is kept inside it and is no other folder's", () => {
+    const root = tmp("harvey-separate-");
+    const separate = committed(join(root, "separate"), "--separate-git-dir", join(root, "separate", "kept"));
+    expect(lstatSync(join(separate, ".git")).isFile()).toBe(true);
+    expect(listed(join(separate, "app"))).toEqual({ files: ["own.ts"], refusal: undefined });
+    expect(listed(separate)).toEqual({ files: ["app"], refusal: undefined });
+    // A registered worktree that holds its main repository: that repository's own `.git` keeps the worktree's list.
+    git(committed(join(root, "main")), "worktree", "add", "-q", "--detach", join(root, "tree"));
+    renameSync(join(root, "main"), join(root, "tree", "main"));
+    git(join(root, "tree", "main"), "worktree", "repair", join(root, "tree"));
+    expect(listed(join(root, "tree", "app"))).toEqual({ files: ["own.ts"], refusal: undefined });
+    expect(listed(join(root, "tree"))).toEqual({ files: ["app"], refusal: undefined });
+  });
+
+  it("resolves a linked worktree through the verified route when its repository is named, and passes the worker no other variable", async () => {
+    const root = tmp("harvey-named-");
+    const main = committed(join(root, "main")), tree = join(root, "tree");
+    git(main, "worktree", "add", "-q", "--detach", tree);
+    writeFileSync(join(tree, "untracked.ts"), "export const at = 1;\n");
+    const fixed = { PATH: "/usr/bin:/bin:/usr/local/bin", TSX_DISABLE_CACHE: "1", LC_ALL: "C" };
+    vi.stubEnv("HARVEY_MADE_UP_VALUE", "not for the worker");
+    workerEnvironments.length = 0;
+    await expect(resolveVerifiedScanScope(tree)).rejects.toThrow(/policy-observation-unavailable/);
+    vi.stubEnv("HARVEY_REVIEWED_REPOSITORY", main);
+    const scope = await resolveVerifiedScanScope(tree);
+    try {
+      expect(scope.policy.trackedPaths).toEqual(["app/own.ts"]);
+    } finally { scope.cleanup(); }
+    // A resolved scope is observed twice, before and after its copy.
+    const named = { ...fixed, HARVEY_REVIEWED_REPOSITORY: main };
+    expect(workerEnvironments).toEqual([fixed, named, named]);
   });
 });
 

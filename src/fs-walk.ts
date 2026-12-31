@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -78,9 +78,37 @@ export function readNamesBounded(dir: string, limit: number, exceeded: () => Err
   return names.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
 
-/** Read directory entries without following links, for transport/shape validation. */
-export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
-  return readdirSync(dir, { withFileTypes: true }).map((entry) => {
+/** A directory entry whose name is not valid UTF-8, with the name as it reads (U+FFFD for each byte that does not decode). */
+export interface UndecodableEntry {
+  name: string;
+  isDirectory: boolean;
+}
+
+interface ListedEntry {
+  name: string;
+  isDirectory(): boolean;
+  isSymbolicLink(): boolean;
+}
+
+/**
+ * A directory's entries. `undecodable` (GitLab #3740): a name whose bytes are not valid UTF-8 (Linux allows any byte but `/` and
+ * NUL) reads as a string that names no entry, or names a sibling whose name holds a real U+FFFD. Without the list such an entry
+ * is returned as it reads, as before. With it, the entry goes to the list and not to the result, for the caller to disclose.
+ */
+function listEntries(dir: string, undecodable?: UndecodableEntry[]): ListedEntry[] {
+  if (undecodable === undefined) return readdirSync(dir, { withFileTypes: true });
+  const listed: ListedEntry[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true, encoding: "buffer" })) {
+    const name = entry.name.toString("utf8");
+    if (Buffer.from(name, "utf8").equals(entry.name)) listed.push({ name, isDirectory: () => entry.isDirectory(), isSymbolicLink: () => entry.isSymbolicLink() });
+    else undecodable.push({ name, isDirectory: entry.isDirectory() });
+  }
+  return listed;
+}
+
+/** Read directory entries without following links, for transport/shape validation. `undecodable`: see listEntries. */
+export function readEntriesLstatSafe(dir: string, undecodable?: UndecodableEntry[]): SafeLstatDirEntry[] {
+  return listEntries(dir, undecodable).map((entry) => {
     const path = join(dir, entry.name);
     const stat = lstatSync(path);
     return {
@@ -94,6 +122,14 @@ export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
   });
 }
 
+/** readEntriesLstatSafe with each name as its bytes: a name that is not UTF-8 decodes to another file's name, or to none (390-S2-1). */
+export function readByteEntriesSafe(dir: Buffer): { name: Buffer; isDirectory: boolean; isSymbolicLink: boolean }[] {
+  return readdirSync(dir, { encoding: "buffer" }).map((name) => {
+    const stat = lstatSync(Buffer.concat([dir, Buffer.from(sep), name]));
+    return { name, isDirectory: stat.isDirectory(), isSymbolicLink: stat.isSymbolicLink() };
+  });
+}
+
 // MEASURED 2026-07-28 (node 24, darwin) against the three ways a committed link fails to resolve:
 // a link to a missing path throws ENOENT, a link THROUGH a non-directory throws ENOTDIR, and a link
 // cycle throws ELOOP. `{ throwIfNoEntry: false }` absorbs the first two and returns undefined; it
@@ -102,7 +138,7 @@ export function readEntriesLstatSafe(dir: string): SafeLstatDirEntry[] {
 // have quietly narrowed it. Anything else (EACCES on an unreadable tree) still throws: swallowing
 // that would turn a permissions problem into a silently unscanned file, which is the inversion the
 // disclosure-row family exists to prevent.
-export function statSafe(path: string): Stats | undefined {
+export function statSafe(path: string | Buffer): Stats | undefined {
   try {
     return statSync(path, { throwIfNoEntry: false });
   } catch (err) {
@@ -222,6 +258,12 @@ export const isSettingsFile = (path: string): boolean => SETTINGS_FILES.has(base
 
 const settingsBound = (path: string): number | undefined => (isSettingsFile(path) ? SETTINGS_FILE_BYTE_LIMIT : undefined);
 
+// Whether the real path `real` is outside the folder whose real path is `realRoot`.
+function leavesRoot(realRoot: string, real: string): boolean {
+  const rel = relative(realRoot, real);
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
 /**
  * readFileInside's bytes, for a caller that hashes them. GitLab #3324: `native`, the system's own resolution, because on a
  * link pair such as `hop -> ../x/y`, `k -> hop/../k` in the client's tree Node's resolver never returns.
@@ -236,8 +278,7 @@ export function readBytesInside(root: string, path: string, maxBytes = settingsB
     if (realPathUnanswered(error, path)) throw outside();
     throw error;
   }
-  const rel = relative(realRoot, real);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside();
+  if (leavesRoot(realRoot, real)) throw outside();
   return readOpenedRegularFile(real, constants.O_NOFOLLOW, maxBytes);
 }
 
@@ -250,18 +291,94 @@ export function readRegularFileText(path: string): string {
   return readRegularFileBytes(path).toString("utf8");
 }
 
+/** For a hash of whatever the tree holds: no settings bound, so a large settings file is hashed, not refused (GitLab #4000). */
+export const readAnySizeRegularFileBytes = (path: string): Buffer => readOpenedRegularFile(path, 0);
+
 /** readRegularFileText's bytes, for a caller that decodes them itself. */
 export function readRegularFileBytes(path: string): Buffer {
   return readOpenedRegularFile(path, 0, settingsBound(path));
 }
 
+const NOT_REGULAR = "not read: it is not a regular file (a FIFO, socket or device)";
+
+/** A FIFO, socket or device, or a link to one (GitLab #4000): an open by name can wait on it for ever, so a walk sets it aside. */
+export function isSpecialFile(path: string): boolean {
+  let info: Stats | undefined;
+  try {
+    info = statSafe(path);
+  } catch (error) {
+    // A link whose target may not be reached: the read's own refusal names it.
+    if (!isUnreadablePathError(error)) throw error;
+  }
+  return info !== undefined && !info.isFile() && !info.isDirectory();
+}
+
+/**
+ * GitLab #4000: Node's resolver reads package.json files itself and waits for ever on a FIFO. The first one that is not a
+ * regular file among those it may read to resolve the package `name` from `fromDir`: the folder's package scope, as far
+ * as the first package.json that is a regular file, and `node_modules/<name>` in every folder up to the root. Node goes
+ * past a nearer entry that gives it no package (a folder of that name, no entry point), so none ends that half early;
+ * refusing a lookup Node would have settled sooner is the safe direction.
+ */
+export function specialManifestOnLookup(fromDir: string, name: string): string | undefined {
+  let scope = false;
+  for (let dir = resolve(fromDir); ; dir = dirname(dir)) {
+    const own = join(dir, "package.json"), installed = join(dir, "node_modules", name, "package.json");
+    if (!scope && isSpecialFile(own)) return own;
+    // Where `installed` is a folder, a request for that subpath makes Node read the package.json inside it.
+    for (const manifest of [installed, join(installed, "package.json")]) if (isSpecialFile(manifest)) return manifest;
+    scope ||= isRegularFile(own);
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+function isRegularFile(path: string): boolean {
+  try {
+    return statSafe(path)?.isFile() === true;
+  } catch (error) {
+    if (!isUnreadablePathError(error)) throw error;
+    return false;
+  }
+}
+
+/**
+ * A manifest the lookup refused, as a row names it: its path under `root`, held against the real path of `root` too
+ * because Node answers with real paths. Outside it, `above` with the path from the package folder on: the folders over
+ * the target are this machine's and are not named.
+ */
+export function manifestUnder(root: string, manifest: string): { path: string; above: boolean } {
+  const under = (from: string, to: string): string | undefined => {
+    const named = relative(from, to).split(sep).join("/");
+    return named === ".." || named.startsWith("../") || isAbsolute(named) ? undefined : named;
+  };
+  const real = (path: string): string => {
+    try {
+      return realpathSync.native(path);
+    } catch {
+      return path;
+    }
+  };
+  const inside = under(root, manifest) ?? under(real(root), manifest) ?? under(real(root), join(real(dirname(manifest)), basename(manifest)));
+  if (inside !== undefined) return { path: inside, above: false };
+  const parts = manifest.split(sep);
+  const from = parts.lastIndexOf("node_modules");
+  return { path: from < 0 ? basename(manifest) : parts.slice(from).join("/"), above: true };
+}
+
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
 // refused as well (!431 fix round 2: a file a sandboxed child wrote).
 function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: number): Buffer {
-  const descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
+  let descriptor: number;
+  try {
+    descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
+  } catch (error) {
+    // GitLab #4000: a socket is refused at the open itself (ENXIO on Linux, EOPNOTSUPP on macOS), before fstat can say so.
+    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new RefusedTargetFileError(NOT_REGULAR);
+    throw error;
+  }
   try {
     const stat = fstatSync(descriptor);
-    if (!stat.isFile()) throw new RefusedTargetFileError("not read: it is not a regular file (a FIFO, socket or device)");
+    if (!stat.isFile()) throw new RefusedTargetFileError(NOT_REGULAR);
     if (maxBytes === undefined) return readFileSync(descriptor);
     const tooLarge = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`), { limit: maxBytes });
     if (stat.size > maxBytes) throw tooLarge();
@@ -295,10 +412,11 @@ export function isDirectorySafe(path: string): boolean {
 // M1-EXT-00 counts them so the omission is stated instead of chosen silently. A link whose target the audit may not
 // reach (EACCES through a directory it may not search) is one too (GitLab #2218): before, that one link's error failed
 // the listing of the whole directory, and every readable sibling went unread under it.
-export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; dangling: string[] } {
+// `undecodable`: see listEntries.
+export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
+  for (const e of listEntries(dir, undecodable)) {
     const path = join(dir, e.name);
     if (!e.isSymbolicLink()) {
       entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
@@ -323,6 +441,107 @@ export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; danglin
 // of which contained a `statSync` and so none of which the first half of this guard would have seen.
 export function readNamesSafe(dir: string): string[] {
   return readEntriesSafe(dir).entries.map((e) => e.name);
+}
+
+// `path`, below `root`, as the folder listings spell it: git can spell a name in another letter case or Unicode form than the
+// listing does (macOS). Only the disk says the two are one file, so nothing is folded where it keeps them apart. A folder
+// is listed, and its entries stat-ed, once, known by its device and inode, so a link back into the tree adds no listing
+// however a path spells it. A folder whose real path leaves `root` is not listed, and the rest of the name stays as asked.
+// Each folder remembers what each name asked of it came to, so a step down a path is one lookup of that name.
+// GitLab #3998 (489-S4-1): no step asks the system for a real path, which costs about the square of the depth. A child that
+// is not a link has its parent's real path joined with its name; a link leads to a folder already known by device and
+// inode, or its target is followed one name at a time through the same memory.
+export function listingSpeller(root: string, list: (folder: string) => string[] = (folder) => readdirSync(folder)): (path: string) => string {
+  type Step = { name: string; held: boolean };
+  type Folder = { path: string; inside: boolean; steps: Map<string, Step>; below: Map<string, Folder | undefined>; names?: Set<string>; byObject?: Map<string, string[]> };
+  const realRoot = realOrSelfPath(resolve(root));
+  const folders = new Map<string, Folder>();
+  const objectOf = ({ dev, ino }: { dev: bigint; ino: bigint }): string => `${dev}:${ino}`;
+  const objectAt = (path: string): string | undefined => {
+    try {
+      return objectOf(lstatSync(path, { bigint: true }));
+    } catch {
+      return undefined;
+    }
+  };
+  // `path` must be a real path: it says whether the folder is inside the root.
+  const folderFor = (object: string, path: string): Folder => {
+    let folder = folders.get(object);
+    if (!folder) folders.set(object, (folder = { path, inside: !leavesRoot(realRoot, path), steps: new Map(), below: new Map() }));
+    return folder;
+  };
+  // The root and the folders above it, so that a link naming one of them in another spelling is known as it.
+  let rootFolder: Folder | undefined;
+  for (let path = realRoot; ; path = dirname(path)) {
+    const object = objectAt(path);
+    if (object !== undefined) {
+      const folder = folderFor(object, path);
+      if (path === realRoot) rootFolder = folder;
+    }
+    if (dirname(path) === path) break;
+  }
+  // The folder `name` in `folder` leads to; an error gives undefined. A link is followed one name at a time after the
+  // system's stat of it succeeded, so the system's own link limit bounds the recursion.
+  const under = (folder: Folder, name: string): Folder | undefined => {
+    if (folder.below.has(name)) return folder.below.get(name);
+    const path = join(folder.path, name);
+    let below: Folder | undefined;
+    try {
+      const entry = lstatSync(path, { bigint: true });
+      if (!entry.isSymbolicLink()) below = folderFor(objectOf(entry), path);
+      else {
+        below = folders.get(objectOf(statSync(path, { bigint: true })));
+        if (!below) {
+          const target = readlinkSync(path);
+          const top = resolve(sep);
+          below = isAbsolute(target) ? folderFor(objectOf(lstatSync(top, { bigint: true })), top) : folder;
+          for (const part of target.split(sep)) if (below && part !== "" && part !== ".") below = under(below, part);
+        }
+      }
+    } catch {
+      below = undefined;
+    }
+    folder.below.set(name, below);
+    return below;
+  };
+  const fold = (name: string): string => name.normalize("NFC").toLowerCase();
+  const namesIn = (folder: Folder): Set<string> => {
+    if (folder.names) return folder.names;
+    let names: string[] = [];
+    try {
+      names = list(folder.path);
+    } catch {
+      // Left unlisted, so each name here stays as asked.
+    }
+    return (folder.names = new Set(names));
+  };
+  const stepTo = (folder: Folder, asked: string): Step => {
+    const names = namesIn(folder);
+    if (names.has(asked)) return { name: asked, held: true };
+    const wanted = objectAt(join(folder.path, asked));
+    if (wanted === undefined) return { name: asked, held: false };
+    if (!folder.byObject) {
+      folder.byObject = new Map();
+      for (const name of names) {
+        const object = objectAt(join(folder.path, name));
+        if (object !== undefined) folder.byObject.set(object, [...(folder.byObject.get(object) ?? []), name]);
+      }
+    }
+    return { name: folder.byObject.get(wanted)?.find((name) => fold(name) === fold(asked)) ?? asked, held: true };
+  };
+  return (path) => {
+    const parts = path.split("/");
+    let folder = rootFolder;
+    for (const [i, asked] of parts.entries()) {
+      if (!folder?.inside) break;
+      let step = folder.steps.get(asked);
+      if (!step) folder.steps.set(asked, (step = stepTo(folder, asked)));
+      if (!step.held) break;
+      parts[i] = step.name;
+      if (i < parts.length - 1) folder = under(folder, step.name);
+    }
+    return parts.join("/");
+  };
 }
 
 // GitLab #2470: the lister above returns every entry it always did, because most callers only list a folder and must

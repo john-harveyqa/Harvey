@@ -72,6 +72,8 @@ export function reportFrame(scope: string, boundary = scope): ReportFrame {
     // `/Users` or `/tmp` alone names nobody; from two segments down a directory is the operator's own.
     for (let dir = resolve(start); dir.split(sep).filter(Boolean).length >= 2; dir = dirname(dir)) operatorDirectories.add(folded(dir));
   }
+  // A home of one segment (`/root`, a run as root) is that account's own folder all the same (GitLab#3521).
+  for (const home of homes) if (resolve(home).split(sep).filter(Boolean).length === 1) operatorDirectories.add(folded(resolve(home)));
   // macOS reaches the home folder through a firmlink, so `/Users/<name>` is also `/System/Volumes/Data/Users/<name>`, a
   // spelling realpath does not return.
   for (const home of homes) operatorDirectories.add(folded(join("/System/Volumes/Data", home)));
@@ -141,17 +143,23 @@ export function errorCause(error: unknown): ClientText {
 }
 
 const NAME_CONTINUES = /^[\p{L}\p{N}]/u;
+// What ends a relative path's earlier part, so that the `/root` after it is a folder of that path (`app/root.tsx`). A
+// `..` chain and a terminal colour code are not: both lead to the real folder.
+const RELATIVE_PATH_BEFORE = /[\p{L}\p{N}._\-*~@+)\]](?<!\.\.)(?<!\[[0-9;]{0,16}m)$/u;
 
 /**
  * Whether `comparable` holds `directory` (both folded) anywhere, a name glued onto its front included
  * (`x/Users/jane`, `../../Users/jane`, an ANSI colour code before it: GitLab #2233). Only a letter or digit after the
- * match continues its last name (`/users/dev` is not `/users/devices`), so anything less clear counts as a hit.
+ * match continues its last name (`/users/dev` is not `/users/devices`), so anything less clear counts as a hit. A
+ * directory of one segment (`/root`) is a common name inside a client's tree, so it also has to start a path.
  */
 function holdsDirectory(comparable: string, directory: string): boolean {
+  const oneSegment = directory.lastIndexOf(sep) === 0;
   for (let at = comparable.indexOf(directory); at !== -1; at = comparable.indexOf(directory, at + 1)) {
     const end = at + directory.length;
     // Two code units, so a letter outside the basic plane is read whole.
-    if (!NAME_CONTINUES.test(comparable.slice(end, end + 2))) return true;
+    if (NAME_CONTINUES.test(comparable.slice(end, end + 2))) continue;
+    if (!oneSegment || !RELATIVE_PATH_BEFORE.test(comparable.slice(Math.max(0, at - 24), at))) return true;
   }
   return false;
 }

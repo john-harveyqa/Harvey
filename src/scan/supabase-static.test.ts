@@ -721,6 +721,20 @@ grant execute on function public.promote_to_admin(uuid) to authenticated;`;
     expect(findings[0]!.location).toContain("0001_secdef.sql:2 (public.promote_to_admin(target_user_id))");
   });
 
+  // GitLab #3845: the seam a client's committed migration takes into the report. The value sits in a function that is
+  // reported, on its own line, so the finding must still fire and must carry no part of it.
+  it("hides a credential in a committed function's body from the finding (GitLab #3845)", () => {
+    const planted = "madeUpValue0000Planted";
+    const dir = writeMigrations({
+      "0001_secdef.sql": promoteToAdmin.replace("begin\n", `begin\n  perform net.http_post(\n    url := 'https://hooks.example/x',\n    headers := jsonb_build_object('Authorization', 'Bearer ${planted}'));\n`),
+    });
+    const findings = checkMigrationDefinerAuthz(dir);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain("net.http_post(");
+    expect(findings[0]!.evidence).toContain("update public.profiles set role = 'admin' where id = target_user_id;");
+    expect(JSON.stringify(findings)).not.toContain(planted);
+  });
+
   // #1470: the exact tree proposit ships — one function declared in an initial schema and redefined
   // by a later `create or replace` migration. Both rows are real (each names a file:line a reviewer
   // has to open), and under the old signature-only id they arrived as ONE id twice, which failed the
@@ -946,6 +960,29 @@ describe("checkMigrationRlsBypass (#1190 — from the OWASP Multi-Tenant cheat s
     expect(f[0]!.id).toBe("SB-RLS-BYPASSRLS-app_worker");
   });
 
+  // GitLab #3848: the statement is quoted up to its keyword, and a login role's password is usually written before it.
+  it("hides a role's password in the quoted statement (GitLab #3848)", () => {
+    const planted = "madeUpValue0000Planted";
+    const dir = writeMigrations({ "0001_role.sql": `create role app_worker with login password '${planted}' bypassrls;` });
+    const f = checkMigrationRlsBypass(dir);
+    expect(f.map((x) => x.id)).toEqual(["SB-RLS-BYPASSRLS-app_worker"]);
+    expect(f[0]!.evidence).toMatch(/^create role app_worker with login password .* bypassrls — in /);
+    expect(JSON.stringify(f)).not.toContain(planted);
+  });
+
+  // The hidden value must be gone before the cut: 400 characters are kept as a start and an end, and a cut through the
+  // value would leave a part the patterns no longer recognise.
+  it("hides the password before a long statement is cut (GitLab #3848)", () => {
+    const planted = "madeUpValue0000Planted";
+    const head = "create role app_worker with login password '";
+    const filler = " ".concat("nocreatedb ".repeat(40));
+    const dir = writeMigrations({ "0001_role.sql": `${head.replace("with", `with${" createrole".repeat(13)}`)}${planted}'${filler}bypassrls;` });
+    const f = checkMigrationRlsBypass(dir);
+    expect(f).toHaveLength(1);
+    expect(f[0]!.evidence).toContain(" … ");
+    for (let i = 0; i + 8 <= planted.length; i++) expect(f[0]!.evidence).not.toContain(planted.slice(i, i + 8));
+  });
+
   it("does NOT flag NOBYPASSRLS, which contains the same substring but is the safe form", () => {
     const dir = writeMigrations({
       "0001.sql": `${enabledWithPolicy("ledger")}alter role app_worker nobypassrls;`,
@@ -1036,6 +1073,18 @@ describe("checkMigrationStorageBuckets (#1182)", () => {
   it("clears an insert that omits the public column — Postgres defaults it to false", () => {
     const dir = writeMigrations("insert into storage.buckets (id, name) values ('cache', 'cache');");
     expect(buckets(dir)).toHaveLength(0);
+  });
+
+  // GitLab #3848: the clause is quoted whole, so a value it compares a column with must not reach the finding.
+  it("hides a credential in the quoted USING clause of an anonymous storage read (GitLab #3848)", () => {
+    const planted = "madeUpValue0000Planted";
+    const dir = writeMigrations(
+      `create policy exports_key on storage.objects for select to anon using (bucket_id = 'exports' and metadata->>'x-api-key' = '${planted}');`,
+    );
+    const findings = checkMigrationStorageBuckets(dir);
+    expect(findings.map((f) => f.id)).toEqual(["SB-STORAGE-ANON-READ-exports_key"]);
+    expect(findings[0]!.evidence).toContain("bucket_id = 'exports' and metadata->>'x-api-key' = ");
+    expect(JSON.stringify(findings)).not.toContain(planted);
   });
 
   it("flags a storage.objects SELECT policy granted to anon whose clause names no caller", () => {

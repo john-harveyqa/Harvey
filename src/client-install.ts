@@ -15,11 +15,12 @@
 // does not govern it. The install and the target's later steps run in the matching subfolder of the copy. GitLab #2535: a
 // refusal names a folder only inside what the operator named; a folder above it is named by `..` segments from the
 // target (src/scan/ignore-above-target.ts holds the same rule for M4).
-import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
+import { leftoverNote } from "./client-run-group.js";
+import { ownedRunSync } from "./client-run-sync.js";
 import { type ClientSandbox, realOrSelf, sandboxedClientRun } from "./client-sandbox.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { findOnPath, makeRunFolder, runFolderIntact } from "./mutation-sandbox.js";
@@ -27,14 +28,16 @@ import { heldCredentials, redactConfiguredSecrets, redactSecretsThen } from "./s
 import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
 import { homeAsTilde, relativizeRunPaths } from "./terminal-text.js";
 import ts from "typescript";
-import { parse as parseYaml } from "yaml";
+import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 
 /**
  * Said beside every result a sandboxed install's failure produced, client-facing. The security review of !438 measured
  * what the registry network reaches: TCP port 443 on any host, this machine's and its local network's included, and every
- * name the system resolver answers, which includes services this machine's local network advertises (Bonjour).
+ * name the system resolver answers, which includes services this machine's local network advertises (Bonjour). GitLab #4049:
+ * the security review of !455 measured a process an install left reading a file written into the copy later and reaching
+ * port 443; installInRunCopy ends such a process, unless it moved to a process group of its own.
  */
-export const INSTALL_SANDBOX_NOTE = "The install ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout's install root (the workspace root that governs the target, or the target folder alone), never of anything above the checkout. On the network it could connect to port 443 on any host, on the internet, on the auditing machine itself and on its local network, and could look up any name through the system resolver, which also lists the services the local network advertises; nothing else. It read only the copy and named toolchain folders and wrote only the copy and a folder made for the run. It did not see the auditing machine's own npm configuration, so a private registry is reached only with a credential file the engagement supplies (HARVEY_CLIENT_INSTALL_NPMRC), which the install's own scripts can read; HARVEY_CLIENT_SANDBOX=unavailable runs the install with no sandbox, in the checkout itself.";
+export const INSTALL_SANDBOX_NOTE = "The install ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout's install root (the workspace root that governs the target, or the target folder alone), never of anything above the checkout. On the network it could connect to port 443 on any host, on the internet, on the auditing machine itself and on its local network, and could look up any name through the system resolver, which also lists the services the local network advertises; nothing else. It read only the copy and named toolchain folders and wrote only the copy and a folder made for the run. Harvey ends the processes the install leaves in its process group before anything else runs in the copy; a process that moved to a process group of its own is not found or ended, and keeps that network access and its access to the copy. It did not see the auditing machine's own npm configuration, so a private registry is reached only with a credential file the engagement supplies (HARVEY_CLIENT_INSTALL_NPMRC), which the install's own scripts can read; HARVEY_CLIENT_SANDBOX=unavailable runs the install with no sandbox, in the checkout itself.";
 
 /** Harvey did not make the copy an install needs; the message, client-facing, names the cause. */
 export class InstallCopyError extends Error {}
@@ -42,8 +45,14 @@ export class InstallCopyError extends Error {}
 const NOT_COPIED = new Set(["node_modules", ".git"]);
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"];
 
-/** The workspace patterns `dir` declares: its package.json `workspaces` (a list, or `{ packages }`) and pnpm-workspace.yaml `packages`. */
-function workspacePatterns(dir: string): string[] {
+const unreadPattern = (pattern: string, where: string): InstallCopyError => new InstallCopyError(`${pattern} in ${where} is in a form Harvey does not read, so whether it includes the target is unknown and the install was not run`);
+
+/**
+ * The workspace patterns `dir` declares: its package.json `workspaces` (a list, or `{ packages }`) and pnpm-workspace.yaml
+ * `packages`. A pnpm-workspace.yaml that is YAML and was refused all the same (GitLab#3801) throws InstallCopyError naming
+ * `where`, as a pattern in a form Harvey does not read does: what it lists is unknown.
+ */
+function workspacePatterns(dir: string, where: string): string[] {
   const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
   const patterns: string[] = [];
   try {
@@ -52,12 +61,17 @@ function workspacePatterns(dir: string): string[] {
   } catch {
     // No manifest, or not JSON: it declares nothing.
   }
+  let declaration: string;
   try {
-    patterns.push(...strings((parseYaml(readFileSync(join(dir, "pnpm-workspace.yaml"), "utf8")) as { packages?: unknown } | null)?.packages));
+    declaration = readFileSync(join(dir, "pnpm-workspace.yaml"), "utf8");
   } catch {
-    // No pnpm-workspace.yaml, or not YAML: it declares nothing.
+    return patterns;
   }
-  return patterns;
+  const declared = readWorkspaceYaml(declaration, ["packages"]);
+  // One that is not YAML declares nothing.
+  if (declared.refused === "syntax") return patterns;
+  if (declared.refused) throw unreadPattern("a workspace pattern", where);
+  return patterns.concat(strings(declared.entries?.packages));
 }
 
 /**
@@ -71,7 +85,7 @@ function workspaceIncludes(patterns: readonly string[], path: string, where: str
   const matches = (pattern: string): boolean => {
     const clean = pattern.replace(/^\.\//, "").replace(/\/+$/, "");
     if (/[[\]]|\{[^}]*\{/.test(clean) || (clean.match(/[{}]/g) ?? []).length % 2 !== 0) {
-      throw new InstallCopyError(`${quote ? `the workspace pattern "${pattern}"` : "a workspace pattern"} in ${where} is in a form Harvey does not read, so whether it includes the target is unknown and the install was not run`);
+      throw unreadPattern(quote ? `the workspace pattern "${pattern}"` : "a workspace pattern", where);
     }
     const part = (text: string): string => text.replace(/[.+^$()|\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\{([^}]*)\}/g, (_all, list: string) => `(?:${list.split(",").join("|")})`);
     const source = clean.split("/").map((segment) => (segment === "**" ? ".*" : part(segment))).join("/");
@@ -167,7 +181,7 @@ function vitestWorkspacePatterns(dir: string): { patterns: string[]; unknown: bo
 export function workspaceListsFolder(root: string, dir: string): boolean | string {
   const path = posix(relative(realOrSelf(root), realOrSelf(dir)));
   try {
-    if (workspaceIncludes(workspacePatterns(root), path, "the workspace root", false)) return true;
+    if (workspaceIncludes(workspacePatterns(root, "the workspace root"), path, "the workspace root", false)) return true;
     const vitest = vitestWorkspacePatterns(root);
     if (workspaceIncludes(vitest.patterns, path, "the workspace root", false)) return true;
     return vitest.unknown ? "one of its vitest workspace or projects entries is not a plain path Harvey reads without running the config, so whether it lists the target is unknown" : false;
@@ -248,7 +262,7 @@ export function installRoot(dir: string, bound: InstallBound): string {
   const above: string[] = [];
   for (let at = dirname(start); at === top || at.startsWith(`${top}${sep}`); at = dirname(at)) {
     above.push(at);
-    if (workspaceIncludes(workspacePatterns(at), posix(relative(at, start)), place(at), named(at))) {
+    if (workspaceIncludes(workspacePatterns(at, place(at)), posix(relative(at, start)), place(at), named(at))) {
       if (limit === undefined || holds(limit, at)) return at;
       // `at` lies above the limit, which holds the target, so place(at) is its `..` segments from the target.
       const fromTarget = place(at).replace(/^the folder (.*) from the target$/, "$1");
@@ -332,7 +346,7 @@ function buildRoot(dir: string, bound: InstallBound, step: string): string {
     throw new InstallCopyError(`the ${step} resolves its packages from ${fromTarget} from the folder named as the audit target, above ${byCheckoutRoot ? "the folder named with --checkout-root" : "that folder"}, and Harvey copies nothing above it for a sandboxed ${step}, so the ${step} was not run; rerun with --checkout-root naming that folder (${fromTarget} from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the ${step} with no sandbox, in the checkout itself`);
   };
   for (const at of walk.slice(1)) {
-    if (workspaceIncludes(workspacePatterns(at), posix(relative(at, start)), place(at), named(at))) return allowed(at);
+    if (workspaceIncludes(workspacePatterns(at, place(at)), posix(relative(at, start)), place(at), named(at))) return allowed(at);
   }
   const declared = declaredPackages(start);
   const installedHere = (at: string): boolean => {
@@ -376,7 +390,7 @@ export function isWorkspacePackage(root: string, dir: string): boolean {
   if (rel === "" || rel.startsWith("..") || rel.split(sep).some((part) => part.startsWith("."))) return false;
   if (!existsSync(join(dir, "package.json"))) return false;
   try {
-    return workspaceIncludes(workspacePatterns(root), posix(rel), "the workspace root", false);
+    return workspaceIncludes(workspacePatterns(root, "the workspace root"), posix(rel), "the workspace root", false);
   } catch (error) {
     if (error instanceof InstallCopyError) return false;
     throw error;
@@ -542,24 +556,31 @@ export function sweepDeadOwnerCopies(parent: string, prefix: string, inside: rea
  * operator's log with every held credential value hidden in it (the engagement's registry credential among them,
  * 438-S1-2), and its last lines come back for the reason with the pattern rules applied as well. `namedFolder`: the folder of
  * `copy` that holds what the operator named, when the copy is of a folder above it (GitLab #2532, ClientRunRequest).
+ * GitLab #4049: what the install leaves running in its process group is ended before this returns (ownedRunSync), and
+ * `leftover` says so, client-facing. When Harvey could not end all of it the install is not ok, whatever its exit status:
+ * nothing else may run in a copy such a process still reads and writes.
  */
-export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: string, bin: string, args: readonly string[], grants: Record<string, string> = {}, namedFolder?: string): { ok: boolean; output: string } {
+export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: string, bin: string, args: readonly string[], grants: Record<string, string> = {}, namedFolder?: string): { ok: boolean; output: string; leftover?: string } {
   // Under the sandbox a program that is not found is sandbox-exec's own failure, not ENOENT, so it is looked up first.
   const program = findOnPath(bin, process.env.PATH);
   if (program === undefined) return { ok: false, output: `${bin} was not found on PATH` };
   const launch = sandboxedClientRun(sandbox, { checkout: copy, checkoutIsRunCopy: true, network: "registry", ...(namedFolder === undefined ? {} : { namedFolder }) }, program, args);
-  let child: ReturnType<typeof spawnSync>;
+  let run: ReturnType<typeof ownedRunSync>;
   try {
-    child = spawnSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 });
+    run = ownedRunSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }) });
   } finally {
     launch.cleanup();
   }
   const held = heldCredentials();
-  const echoed = redactConfiguredSecrets(`${String(child.stdout ?? "")}${String(child.stderr ?? "")}`, held);
+  const echoed = redactConfiguredSecrets(run.output, held);
   process.stderr.write(echoed);
-  if (child.error) return { ok: false, output: `${bin} did not run to completion (${(child.error as NodeJS.ErrnoException).code ?? "error"})` };
+  const leftover = leftoverNote("the install", [run.end]);
+  const left = leftover === undefined ? {} : { leftover };
+  if (leftover !== undefined) console.error(`GitLab #4049: ${leftover}`);
+  if (run.error !== undefined) return { ok: false, output: `${bin} did not run to completion (${run.error})`, ...left };
+  if (run.status === 0 && run.end.state === "not-stopped") return { ok: false, output: "the install itself ended, but Harvey could not end every process it left running, so nothing else was run in the copy", ...left };
   // GitLab #2495 (461-S2-1's rule): the cut is made on main's redaction, the quoted values hidden on top.
   // GitLab #3432 (287-S1-2): paths are written before either cut, so a cut never leaves part of a folder of the operator's.
   const written = homeAsTilde(relativizeRunPaths(echoed.trim()));
-  return { ok: child.status === 0, output: redactSecretsThen(written.slice(-2_000), held, (redacted) => redacted.slice(-400)) };
+  return { ok: run.status === 0, output: redactSecretsThen(written.slice(-2_000), held, (redacted) => redacted.slice(-400)), ...left };
 }

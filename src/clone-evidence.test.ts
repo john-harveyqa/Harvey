@@ -3192,4 +3192,174 @@ describe("(v) a credential in an assignment-shaped text of a left-out data file 
       expect(Math.min(hits, misses)).toBeGreaterThan(30);
     });
   });
+
+  // GitLab #3758: the remainder of #3743. A left-out source file's strings and comments, base64 text under a Secret's data
+  // key, a short value of a pair whose sibling `name` entry names a credential, and the further line shapes of its comments.
+  describe("a credential in a left-out source file, in Secret data, under a sibling name, and in further line shapes (GitLab #3758)", () => {
+    const B64 = (text: string): string => Buffer.from(text, "utf8").toString("base64");
+    // What owns a short value: the name given ("name"), the place of a password in an address ("place"), nothing ("none",
+    // and "long": a value read as a word of the text, which counts at 8 characters or more whatever is near it), or a
+    // credential name alone ("named": under any other name the reading gives nothing).
+    type Owner = "name" | "place" | "none" | "long" | "named";
+    const REMAINDER: Record<string, [name: string, text: (value: string, name?: string) => string, owner: Owner]> = {
+      // Acceptance 1: a source file's string shaped as an assignment, a later name in it, and a commented-out assignment.
+      "a Python list of assignment strings": ["secrets.py", (value, name = "DB_PASSWORD") => `ARGS = ["DB_HOST=db", "${name}=${value}"]\n`, "name"],
+      "a commented-out Python assignment": ["secrets.py", (value, name = "PASSWORD") => `HOST = "db"\n# ${name} = "${value}"\n`, "name"],
+      "a later name in a Python string": ["secrets.py", (value, name = "Password") => `CONN = "Server=db;${name}=${value};"\n`, "name"],
+      "a Python docstring line": ["secrets.py", (value, name = "password") => `"""\nSettings.\n${name}: ${value}\n"""\nHOST = "db"\n`, "name"],
+      "a TypeScript list of assignment strings": ["secrets.ts", (value, name = "DB_PASSWORD") => `export const args = ["DB_HOST=db", "${name}=${value}"];\n`, "name"],
+      "a commented-out TypeScript assignment": ["secrets.ts", (value, name = "password") => `export const host = "db";\n// const ${name} = "${value}";\n`, "name"],
+      "a TypeScript assignment in a block comment": ["secrets.ts", (value, name = "password") => `/*\n * ${name}: ${value}\n */\nexport const host = "db";\n`, "name"],
+      "a later name in a TypeScript string": ["secrets.ts", (value, name = "Password") => `export const conn = "Server=db;${name}=${value};";\n`, "name"],
+      "a later name in a TypeScript template": ["secrets.ts", (value, name = "password") => "export const opts = `-Dhost=db -D" + name + "=" + value + "`;\n", "name"],
+      "an address in a TypeScript string": ["secrets.ts", (value) => `export const url = "postgres://app:${value}@db:5432/app";\n`, "place"],
+      "an address in a Python comment": ["secrets.py", (value) => `HOST = "db"\n# postgres://app:${value}@db:5432/app\n`, "place"],
+      // Acceptance 4: a pair whose sibling `name` entry names the credential.
+      "a Kubernetes env pair": ["secrets.yml", (value, name = "DB_PASSWORD") => `env:\n  - name: DB_HOST\n    value: db\n  - name: ${name}\n    value: ${value}\n`, "name"],
+      "a Kubernetes env pair, value first": ["secrets.yml", (value, name = "DB_PASSWORD") => `env:\n  - value: "${value}"\n    name: ${name}\n`, "name"],
+      "an inline YAML map pair": ["secrets.yml", (value, name = "DB_PASSWORD") => `env: [{ name: DB_HOST, value: db }, { name: ${name}, value: ${value} }]\n`, "name"],
+      "a JSON env pair": ["secrets.json", (value, name = "DB_PASSWORD") => `{ "env": [{ "name": "DB_HOST", "value": "db" }, { "name": "${name}", "value": "${value}" }] }`, "name"],
+      "a JSONC env pair": ["secrets.jsonc", (value, name = "DB_PASSWORD") => `{ // env\n "env": [{ "name": "${name}", "value": "${value}" }] }`, "name"],
+      // From the comments (387-S1-2): further shapes of a line in a data file.
+      "a scheme word before the value in YAML": ["secrets.yml", (value, name = "Authorization") => `headers:\n  ${name}: Bearer ${value}\n`, "name"],
+      "a scheme word before the value in JSON": ["secrets.json", (value, name = "Authorization") => `{ "headers": { "${name}": "Basic ${value}" } }`, "name"],
+      "a scheme word before the value in dotenv": [".env", (value, name = "AUTHORIZATION") => `${name}=Bearer ${value}\n`, "name"],
+      "a default inside a variable expansion": ["secrets.yml", (value, name = "DB_PASSWORD") => "environment:\n  - " + name + "=${" + name + ":-" + value + "}\n", "name"],
+      "a value closed by a round bracket": ["secrets.yml", (value, name = "password") => `data:\n  run.py: |\n    connect(host="db", ${name}="${value}")\n`, "name"],
+      "a bare value closed by a round bracket": ["secrets.yml", (value, name = "password") => `data:\n  note: |\n    login(${name}=${value})\n`, "name"],
+      "a value closed by a square bracket": ["secrets.yml", (value, name = "password") => `data:\n  note: |\n    [user=app ${name}=${value}]\n`, "name"],
+      "a value closed by a brace": ["secrets.yml", (value, name = "password") => `data:\n  note: |\n    {user: app, ${name}: ${value}}\n`, "name"],
+      "a value closed by a pipe": ["secrets.yml", (value, name = "password") => `data:\n  run.sh: "echo ${name}=${value}|login"\n`, "long"],
+      "user-info with no scheme": [".env", (value) => `DB=app:${value}@db:5432/app\n`, "long"],
+      "user-info in the Go driver form": [".env", (value) => `DSN=app:${value}@tcp(db:3306)/app\n`, "long"],
+      "user-info in the Oracle thin form": [".env", (value) => `URL=jdbc:oracle:thin:app/${value}@db:1521/app\n`, "long"],
+      "user-info of a protocol-relative address": ["secrets.yml", (value) => `url: //app:${value}@files.example.test/a\n`, "place"],
+      "a query value written with percent escapes": ["secrets.yml", (value, name = "password") => `url: https://db.example.test/app?user=app&${name}=${value.replace(/[78]/, (digit) => `%3${digit}`)}\n`, "name"],
+      "an option and its value as two words": ["secrets.yml", (value, name = "password") => `steps:\n  - run: deploy --user app --${name} ${value} --wait\n`, "named"],
+      "a dotenv name with a space before its bracket": [".env", (value, name = "DB_PASSWORD") => `${name} [primary]=${value}\n`, "name"],
+      "user-info percent-encoded inside a query": ["secrets.yml", (value) => `url: https://proxy.example.test/?target=postgres%3A%2F%2Fapp%3A${value}%40db%2Fapp\n`, "place"],
+    };
+    const ROWS = Object.keys(REMAINDER).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const));
+
+    it.each(ROWS)("hides a value of %s (%s) inside a longer string and a comment, and quotes a copy that holds none", (what, how) => {
+      const [name, text] = REMAINDER[what]!;
+      expect(previews([[name, text(VALUE), how]], [inString(`/files/${VALUE}/part`), `const two = call(k); // was ${VALUE.toUpperCase()} before`, inString("plain words"), inString(VALUE)])).toEqual([
+        "const one0 = [REDACTED];", "const two = call(k); [REDACTED]", `const one0 = "plain words";`, "const one0 = [REDACTED];",
+      ]);
+    });
+
+    it.each(ROWS)("holds a value of %s (%s) to the length rule", (what, how) => {
+      const [name, text, owner] = REMAINDER[what]!;
+      const hidden = (value: string, under?: string): boolean => previews([[name, text(value, under), how]], [inString(`/files/${value}/part`)])[0]!.includes("[REDACTED]");
+      expect(hidden("Qw7zzzab", "region")).toBe(owner !== "named");
+      expect(hidden("Qw7zzza", "region")).toBe(owner === "place");
+      expect(hidden("Qw7zzza")).toBe(owner === "name" || owner === "place" || owner === "named");
+    });
+
+    // Acceptance 2 (369-R1-1): pieces of syntax after names in a source file's strings and comments, beside one real value.
+    const SOURCE_SYNTAX: Record<string, [name: string, text: string]> = {
+      "a TypeScript file": ["secrets.ts", `export const a = ["password={", "token=|", "secret==", "api_key=[", "passwd=\\""];\n// password = {\n// token: [\n/* secret => | */\n// set PASSWORD=>\nexport const u = "postgres://app:{@db/app";\nexport const c = "Server=db;Password=[;Token=>;";\nexport const o = "run --password | --token #";\nexport const d = "\${PASSWORD:-}";\nexport const real = ["db_password=${VALUE}"];\n`],
+      "a Python file": ["secrets.py", `A = ["password={", "token=|", "secret==", "api_key=["]\n# password = {\n# token: [\n# secret -> |\nU = "postgres://app:{@db/app"\nC = "Server=db;Password=[;Token=>;"\nO = "run --password | --token #"\n"""\npassword: =\ntoken := [\n"""\nREAL = ["db_password=${VALUE}"]\n`],
+    };
+    it.each(Object.keys(SOURCE_SYNTAX).flatMap((what) => (["skipped", "gitignored"] as const).map((how) => [what, how] as const)))("quotes copies that hold only the syntax of %s (%s), and hides one that holds its value (369-R1-1)", (what, how) => {
+      const plain = ["`{ ${q} }`", '"{ x: [1] }"', '"a[b]"', '"x => y | z"', '"?p=5&q=6"', "'<a href=\"#\">'", '"a == b"', '"# note"', '"a; b, c"', '"u@h -> :="', '"f(x) | g(y)"', '"${a:-b}"'];
+      const copies = [...plain.map((text, i) => `const p${i} = ${text}; // => { ${i} } | = [ ] # " ; , & @ -> := ( )`), inString(`/files/${VALUE}/part`)];
+      const [name, text] = SOURCE_SYNTAX[what]!;
+      expect(previews([[name, text, how]], copies)).toEqual([...copies.slice(0, -1), "const one0 = [REDACTED];"]);
+    });
+
+    // Acceptance 2: an ordinary source file under a credential's name. Its comments and strings are code and prose, and
+    // only its own literals of 8 characters or more are values, as before.
+    it.each(["skipped", "gitignored"] as const)("quotes copies that hold only words of an ordinary %s source file's comments and strings", (how) => {
+      const source = [
+        "// Note: use tabs here", "// TODO: remove once the migration is done", "// eslint-disable-next-line no-console", "/* The auth token: is read from the header & must be set */",
+        "// const handler = wrap(next);", "// returns: the user", "// see https://example.test/docs/auth#tokens for details",
+        "export const mode = \"key=on\";", "export const title = \"Sign in: enter your password\";", "export const hint = \"Token: paste it here\";", "export const css = \"color: red; margin: 0 auto\";",
+        "export function getToken(req: Request): string { return req.headers.get(\"authorization\") ?? \"\"; }",
+      ].join("\n");
+      const words = ["use", "tabs", "remove", "wrap", "next", "the", "user", "see", "at", "is", "red", "on", "paste", "enter", "0 auto", "no-console", "docs"];
+      const copies = words.map((text, i) => `const w${i} = "a ${text} b"; // ${text}`);
+      expect(previews([["auth/secrets.ts", `${source}\n`, how]], copies)).toEqual(copies);
+      // The stated cost: the right side of a commented-out assignment is a value at 8 characters or more, code or not.
+      expect(previews([["auth/secrets.ts", `${source}\n`, how]], [inString("a wrap(next) b")])).toEqual(["const one0 = [REDACTED];"]);
+    });
+
+    // Acceptance 3: base64 text under the `data` key of a Kubernetes Secret gives its decoded text.
+    it.each(["skipped", "gitignored"] as const)("reads the decoded text of a Secret's data entries in a %s file, and nothing from a word that only looks like base64", (how) => {
+      const secret = (entries: string, kind = "Secret", key = "data"): string => `apiVersion: v1\nkind: ${kind}\nmetadata:\n  name: app\n${key}:\n${entries}`;
+      const hidden = (text: string, copy: string, name = "secrets.yml"): boolean => previews([[name, text, how]], [inString(copy)])[0]!.includes("[REDACTED]");
+      expect(hidden(secret(`  password: ${B64(VALUE)}\n`), `/files/${VALUE}/part`)).toBe(true);
+      expect(hidden(secret(`  password: "${B64(VALUE)}"\n`), `/files/${VALUE}/part`)).toBe(true);
+      expect(hidden(secret(`  host: ${B64("db.example.test")}\n  password: ${B64("Qw7z")}\n`), "/files/Qw7z/part")).toBe(true);
+      expect(hidden(JSON.stringify({ kind: "Secret", data: { password: B64(VALUE) } }), `/files/${VALUE}/part`, "secrets.json")).toBe(true);
+      // The length rule: a short decoded value under an ordinary key is none, and one of 8 characters is.
+      expect(hidden(secret(`  region: ${B64("Qw7zzza")}\n`), "/files/Qw7zzza/part")).toBe(false);
+      expect(hidden(secret(`  region: ${B64("Qw7zzzab")}\n`), "/files/Qw7zzzab/part")).toBe(true);
+      // A line of a decoded file is read as a dotenv line is.
+      expect(hidden(secret(`  app.env: ${B64(`HOST=db\nDB_PASSWORD=Qw7z\n`)}\n`), "/files/Qw7z/part")).toBe(true);
+      // A word that only looks like base64: outside a Secret's data, and text that does not decode to text.
+      expect(hidden(secret(`  mode: ${B64("username")}\n`, "ConfigMap"), "the username field")).toBe(false);
+      expect(hidden(secret(`  mode: ${B64("username")}\n`, "Secret", "labels"), "the username field")).toBe(false);
+      expect(hidden(`kind: Secret\ndata:\n  mode: settings\n`, "/files/\u00b2\u00d7\u00ad\u008a\u00d8/part")).toBe(false);
+      expect(hidden(`kind: Secret\ndata:\n  mode: password\n`, "a \u00a5\u00ab,\u00c2\u008a\u00dd mark")).toBe(false);
+    });
+
+    it.each(["skipped", "gitignored"] as const)("reads a password that holds a slash, a hash, a question mark, a space or a quote mark as written, and a long user, in a %s file", (how) => {
+      const hidden = (text: string, copy: string): boolean => previews([[".env", text, how]], [inString(copy)])[0]!.includes("[REDACTED]");
+      for (const mark of ["/", "#", "?", " ", "'"]) {
+        expect(hidden(`DATABASE_URL=postgres://app:Qw${mark}7z@db:5432/app\n`, `see Qw${mark}7z here`), mark).toBe(true);
+        expect(hidden(`DATABASE_URL=postgres://app:Qw${mark}7z@db:5432/app\n`, "plain words"), mark).toBe(false);
+      }
+      expect(hidden(`DATABASE_URL=postgres://${"u".repeat(300)}:Qw7z@db:5432/app\n`, "/files/Qw7z/part")).toBe(true);
+      // A host and its port before a path that holds an `@` is no user-info, and neither is a colon inside a path.
+      expect(hidden("URL=http://localhost:3000/@scope/pkg\n", "/files/3000/part")).toBe(false);
+      expect(hidden("URL=https://files.example.test/a:b@c\n", "the b side")).toBe(false);
+      expect(hidden("URL=https://files.example.test/a and mail:me@example.test\n", "tell me now")).toBe(false);
+    });
+
+    // 414-R1-1, 414-S1-1: what follows a value never takes away a reading main makes. A note beside a credential has the
+    // shape of prose with a second colon or a clock time (`expires: never used`, `10:30 rotated`), and the value before it
+    // counts as it does on main, in a comment, a block, and an entry whose key owns the text.
+    it.each(["skipped", "gitignored"] as const)("keeps a value that a note with a second colon or a clock time follows in a %s file", (how) => {
+      const hidden = (name: string, text: string, copy: string): boolean => previews([[name, text, how]], [inString(copy)])[0]!.includes("[REDACTED]");
+      for (const tail of ["user: app admin", "expires: never used", "10:30 rotated", "owner: Jane Doe", "note: rotate this one soon", "user: app"]) {
+        for (const value of ["Qw7z", "Qw7zzza", "Qw7zzzabcd"]) {
+          const copy = `/files/${value}/part`;
+          expect(hidden(".env", `# password = ${value} ${tail}\n`, copy), `dotenv comment: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.yml", `# password: ${value} ${tail}\nhost: db\n`, copy), `YAML comment: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.yml", `kind: ConfigMap\ndata:\n  note: |\n    password = ${value} ${tail}\n`, copy), `YAML block: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.jsonc", `{ // password: ${value} ${tail}\n "a": 1 }`, copy), `JSONC comment: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.json", JSON.stringify({ password: `login: ${value} ${tail}` }), copy), `JSON entry: ${value} ${tail}`).toBe(true);
+          expect(hidden("secrets.yml", `password: "login: ${value} ${tail}"\n`, copy), `YAML entry: ${value} ${tail}`).toBe(true);
+        }
+      }
+    });
+
+    // 414-R1-2, 414-S1-2: a line of expansion openings that never close is read in time that grows in step with the line.
+    // The row times the reading. The step count goes up once a match, so a failed search adds nothing to it.
+    it("reads a line of unclosed expansion openings in time that grows in step with its length", () => {
+      const copies = [inString(`/files/${VALUE}/part`)];
+      const timed = (length: number): number => {
+        const line = "${a-".repeat(length / 4);
+        let best = Infinity;
+        for (let run = 0; run < 3; run++) {
+          const started = performance.now();
+          for (const [name, text] of [[".env", `# ${line}\n`], ["secrets.ts", `// ${line}\nexport const a = 1;\n`]] as const) previews([[name, text, "skipped"]], copies);
+          best = Math.min(best, performance.now() - started);
+        }
+        return best;
+      };
+      const small = timed(50_000), large = timed(200_000);
+      // Four times the line: in step that is four times the time; a search to the line's end at every opening is sixteen.
+      expect(large, `50,000 characters took ${Math.round(small)} ms and 200,000 took ${Math.round(large)} ms`).toBeLessThan(8 * Math.max(small, 25));
+    });
+
+    it.each(["skipped", "gitignored"] as const)("does not count a short value under an ordinary sibling name in a %s file", (how) => {
+      const hidden = (name: string, text: string, copy: string): boolean => previews([[name, text, how]], [inString(copy)])[0]!.includes("[REDACTED]");
+      expect(hidden("secrets.yml", "env:\n  - name: DB_HOST\n    value: Qw7z\n", "/files/Qw7z/part")).toBe(false);
+      expect(hidden("secrets.json", `{ "env": [{ "name": "DB_HOST", "value": "Qw7z" }] }`, "/files/Qw7z/part")).toBe(false);
+      // A pair with other entries beside it is not a name and value pair.
+      expect(hidden("secrets.yml", "users:\n  - name: token\n    value: Qw7z\n    role: admin\n", "/files/Qw7z/part")).toBe(false);
+    });
+  });
 });

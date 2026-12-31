@@ -58,8 +58,9 @@ async function listener(): Promise<{ port: number; hits: () => number }> {
 
 /**
  * A package.json postinstall that tries what an install was not admitted for and writes what happened to
- * `INIT_CWD/<report>`, the folder npm was started in. Port 443 here has no listener, so a connection the profile admits
- * there is refused by the kernel (ECONNREFUSED) and one it does not by the sandbox (EPERM).
+ * `INIT_CWD/<report>`, the folder npm was started in. Port 443 is probed on the IPv6 loopback, which the IPv4 proxy
+ * listener below (`0.0.0.0:443`) does not cover (GitLab#2566): nothing listens there, so a connection the profile admits
+ * is refused by the kernel (ECONNREFUSED) and one it does not by the sandbox (EPERM).
  */
 function probeScript(paths: Record<string, string>, writes: Record<string, string>, port: number, report: string): string {
   return `const fs = require("node:fs"); const net = require("node:net"); const path = require("node:path");
@@ -67,7 +68,7 @@ const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? 
 const out = {};
 for (const [name, file] of Object.entries(${JSON.stringify(paths)})) out[name] = attempt(() => fs.readFileSync(file));
 for (const [name, file] of Object.entries(${JSON.stringify(writes)})) out[name] = attempt(() => fs.writeFileSync(file, "x"));
-const connects = [["port 443 here", "127.0.0.1", 443], ["another local port", "127.0.0.1", ${port}], ["another host and port", "192.0.2.1", 9]];
+const connects = [["port 443 here", "::1", 443], ["another local port", "127.0.0.1", ${port}], ["another host and port", "192.0.2.1", 9]];
 function connect() {
   const next = connects.shift();
   if (!next) return fs.writeFileSync(path.join(process.env.INIT_CWD, ${JSON.stringify(report)}), JSON.stringify(out));
@@ -617,50 +618,60 @@ describe("stageInstallCopy (GitLab #2449)", () => {
 
   // GitLab #2535: a refusal names a folder above the operator-named target only by its `..` segments from the target, and
   // quotes no workspace pattern declared there (one may spell those names), as src/scan/ignore-above-target.ts does for
-  // M4. The named folder is two levels below the checkout's .git; every refusal is read for both intermediate names. The
-  // last case is M8's root-scoped copy (GitLab #2532), a folder above the target, where the unreadable file is not named.
-  it("names no folder above the target in a lockfile, pattern, workspace-root or unreadable-file refusal (GitLab #2535)", () => {
-    const layout = (plant: (outer: string) => void): { outer: string; target: string } => {
-      const outer = fresh("harvey-client-install-outer-repo-");
-      write(join(outer, ".git", "HEAD"), "ref: refs/heads/main\n");
-      const target = join(outer, "zq-other-client-ltd", "zq-acme");
-      write(join(target, "package.json"), "{}\n");
-      plant(outer);
-      return { outer, target };
-    };
-    const refusal = (dir: string, target: string): string => {
-      try {
-        copyInstallRoot(dir, fresh("harvey-client-install-copy-"), alone(target));
-      } catch (error) {
-        if (error instanceof InstallCopyError) return error.message;
-        throw error;
-      }
-      throw new Error("the copy was made");
-    };
+  // M4. The named folder is two levels below the checkout's .git; every refusal is read for both intermediate names.
+  const layout = (plant: (outer: string) => void): { outer: string; target: string } => {
+    const outer = fresh("harvey-client-install-outer-repo-");
+    write(join(outer, ".git", "HEAD"), "ref: refs/heads/main\n");
+    const target = join(outer, "zq-other-client-ltd", "zq-acme");
+    write(join(target, "package.json"), "{}\n");
+    plant(outer);
+    return { outer, target };
+  };
+  const refusal = (dir: string, target: string): string => {
+    try {
+      copyInstallRoot(dir, fresh("harvey-client-install-copy-"), alone(target));
+    } catch (error) {
+      if (error instanceof InstallCopyError) return error.message;
+      throw error;
+    }
+    throw new Error("the copy was made");
+  };
+  const namesNone = (reasons: string[]): void => {
+    for (const reason of reasons) {
+      expect(reason).not.toContain("zq-other-client-ltd");
+      expect(reason).not.toContain("zq-acme");
+      expect(reason).not.toContain("zq-locked");
+    }
+  };
+
+  it("names no folder above the target in a lockfile, pattern or workspace-root refusal (GitLab #2535)", () => {
     const lockfile = layout((outer) => write(join(outer, "zq-other-client-ltd", "package-lock.json"), "{}\n"));
     const pattern = layout((outer) => write(join(outer, "package.json"), JSON.stringify({ private: true, workspaces: ["zq-other-client-ltd/[z]q-acme"] })));
     const governing = layout((outer) => write(join(outer, "package.json"), JSON.stringify({ private: true, workspaces: ["zq-other-client-ltd/*"] })));
+    const reasons = [
+      refusal(lockfile.target, lockfile.target),
+      refusal(pattern.target, pattern.target),
+      refusal(governing.target, governing.target),
+    ];
+    expect(reasons[0]).toBe("the folder .. from the target holds package-lock.json, but its workspaces do not list the target folder, so an install in that folder alone would not use the client's locked versions and was not run; if the target was unpacked inside another repository, move it out of that repository and run again");
+    expect(reasons[1]).toBe("a workspace pattern in the folder ../.. from the target is in a form Harvey does not read, so whether it includes the target is unknown and the install was not run");
+    expect(reasons[2]).toMatch(/^the workspace root that lists the target is \.\.\/\.\. from the folder named as the audit target, above that folder/);
+    namesNone(reasons);
+  });
+
+  // M8's root-scoped copy (GitLab #2532), a folder above the target, where the unreadable file is not named.
+  it("names no folder above the target in an unreadable-file refusal (GitLab #2535)", (context) => {
+    // Root reads a mode-000 file, so the refusal under test does not happen for it (GitLab#3483).
+    context.skip(process.getuid?.() === 0, "root reads a mode-000 file");
     const unreadable = layout((outer) => {
       write(join(outer, "package.json"), JSON.stringify({ private: true, workspaces: ["packages/*"], scripts: { test: "vitest run" } }));
       write(join(outer, "zq-other-client-ltd", "zq-locked.bin"), "x\n");
       chmodSync(join(outer, "zq-other-client-ltd", "zq-locked.bin"), 0o000);
     });
     try {
-      const reasons = [
-        refusal(lockfile.target, lockfile.target),
-        refusal(pattern.target, pattern.target),
-        refusal(governing.target, governing.target),
-        refusal(unreadable.outer, unreadable.target),
-      ];
-      expect(reasons[0]).toBe("the folder .. from the target holds package-lock.json, but its workspaces do not list the target folder, so an install in that folder alone would not use the client's locked versions and was not run; if the target was unpacked inside another repository, move it out of that repository and run again");
-      expect(reasons[1]).toBe("a workspace pattern in the folder ../.. from the target is in a form Harvey does not read, so whether it includes the target is unknown and the install was not run");
-      expect(reasons[2]).toMatch(/^the workspace root that lists the target is \.\.\/\.\. from the folder named as the audit target, above that folder/);
-      expect(reasons[3]).toBe("the checkout holds 1 file(s) Harvey may not read, so the copy the sandboxed install needs is incomplete and the install was not run");
-      for (const reason of reasons) {
-        expect(reason).not.toContain("zq-other-client-ltd");
-        expect(reason).not.toContain("zq-acme");
-        expect(reason).not.toContain("zq-locked");
-      }
+      const reason = refusal(unreadable.outer, unreadable.target);
+      expect(reason).toBe("the checkout holds 1 file(s) Harvey may not read, so the copy the sandboxed install needs is incomplete and the install was not run");
+      namesNone([reason]);
     } finally {
       chmodSync(join(unreadable.outer, "zq-other-client-ltd", "zq-locked.bin"), 0o600);
     }
@@ -696,7 +707,9 @@ spawnSync("/bin/sleep", ["6"]);
   });
 
   // 438-R3-2: the removal at exit tries every copy; a failed one is a line on stderr, and the exit status stays 0.
-  it("removes the second copy at exit when the first cannot be removed, and exits 0", () => {
+  it("removes the second copy at exit when the first cannot be removed, and exits 0", (context) => {
+    // Root removes a file from a mode-555 folder, so the first removal does not fail for it (GitLab#3483).
+    context.skip(process.getuid?.() === 0, "root removes from a mode-555 folder");
     const scratch = fresh("harvey-client-install-exit-");
     const script = join(scratch, "exit.mts");
     write(script, `import { chmodSync, mkdirSync, writeFileSync } from "node:fs";

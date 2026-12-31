@@ -8,13 +8,14 @@ import type { Finding } from "../findings.js";
 import { buildQuickScanReport } from "../quick-scan.js";
 import { MECHANICAL_PHASES, type MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
 import { REGISTRY_PACKS } from "./semgrep.js";
+import { WITHHELD_LINE } from "./source-excerpt.js";
 import { toSarif } from "../sarif.js";
 import { diffAgainstBaseline } from "../audit-diff.js";
 
 const binary = vi.hoisted(() => ({ unavailable: false, calls: 0, tracked: undefined as string[] | undefined, respond: undefined as ((args: string[]) => string | undefined) | undefined }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
-  execFileSync: vi.fn((file: string, args: string[]) => {
+  execFileSync: vi.fn((file: string, args: string[], options?: { cwd?: string }) => {
     // src/client-git.ts first checks the git it will start (its version, and the override channel read back), once per
     // process, then lists the keys the checkout's configuration names (none here) before each command (GitLab #2348).
     // Answered whatever `binary.tracked` is: the launcher keeps its first answer for the rest of the file.
@@ -22,6 +23,11 @@ vi.mock("node:child_process", async (importOriginal) => ({
     if (file === "git" && args.includes("core.hooksPath")) return "/dev/null\n";
     if (file === "git" && args.includes("config")) return "";
     if (file === "git" && binary.tracked) {
+      // GitLab #3763: the launcher first asks where the repository is kept, and reads its list only from the folder's own.
+      const root = options!.cwd!;
+      if (args.includes("--absolute-git-dir")) return `${root}\n${root}\nfalse\nfalse\n${root}\n`;
+      if (args.includes("--show-toplevel")) return `${root}\n`;
+      if (args.includes("count-objects")) return "count: 0\n";
       if (args.includes("rev-parse")) return "true\n";
       if (args.includes("ls-files")) return binary.tracked.join("\0");
     }
@@ -445,6 +451,16 @@ describe("a credential match's last line reaches the excerpt mask through the Se
     const { target, words, cache } = wrapped(ends);
     const { findings } = await runMechanicalScanDetailed({ dir: target, skipNetworkChecks: true, skipBundleScan: true, phaseCache: cache });
     expectWithheld(findings, words);
+  });
+
+  // GitLab #3695: the option line is read by a parse of its own, which must not end the scan.
+  it("completes, withholds the match and discloses the file when it nests too deep to parse", async () => {
+    const { target, cache } = wrapped([[6, 3]]);
+    writeFileSync(join(target, "app.ts"), ["export const one = 1;", "export const two = 2;", "", "export const a = wrap({", "  fallback: true,", "});", `export const nested = ${"[".repeat(20_000)}1${"]".repeat(20_000)};`, ""].join("\n"));
+    const { findings } = await runMechanicalScanDetailed({ dir: target, skipNetworkChecks: true, skipBundleScan: true, phaseCache: cache });
+    const lines = findings.find((entry) => entry.taxonomy.endsWith(RULE))!.sourceSnippet!.lines;
+    expect(lines.slice(2)).toEqual([WITHHELD_LINE, WITHHELD_LINE, WITHHELD_LINE]);
+    expect(findings.find((entry) => entry.id === "MECH-DEEP-NESTING-00")?.evidence).toContain("app.ts");
   });
 
   it("withholds the literal on a phase cache miss, on a hit and in a forced-cold comparison", async () => {

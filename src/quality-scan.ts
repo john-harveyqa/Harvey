@@ -7,7 +7,9 @@ import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones, type CloneComparison,
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { readWorkspaceYaml } from "./client-workspace-yaml.js";
+import type { ProductSourceInventory } from "./source-inventory.js";
+import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -171,13 +173,9 @@ type CatalogHome = "pnpm" | "yarn" | "bun" | "unknown";
 // a text longer than that is treated as absent here too, which keeps the parse bounded for any caller.
 const CATALOG_TEXT_LIMIT = 2 * 1024 * 1024;
 
-// The YAML of one report is parsed within this many characters in all, and a text with more anchor or alias marks than
-// CATALOG_YAML_MARK_LIMIT is not parsed. MEASURED on this host (Apple silicon, load average 6-8, yaml 2.9.1, a 2 MiB
-// text, uniqueKeys false): block, flow or short keys 1.7 s, 4-space sequences 2.5 s, nested flow 3.2 s, quoted keys 1.1 s,
-// a text of parse errors 5.1 s, and a text of 107,000 anchor and alias marks 90 s (so those marks are bounded, not timed).
-// Two 2 MiB texts are the budget; two of the error text above took 10.1 s through knipToFindings, and 40 of them 11.5 s.
+// The YAML of one report is parsed within this many characters in all: two texts of the largest size. One parse grows
+// with the length of the text alone (src/client-workspace-yaml.ts).
 const CATALOG_PARSE_BUDGET = 4 * 1024 * 1024;
-const CATALOG_YAML_MARK_LIMIT = 1000;
 
 // The only two files knip reads a catalog from besides package.json (util/catalog.js; `.yarnrc.yaml`
 // is not one). Any other cited file is neither read nor parsed.
@@ -192,30 +190,13 @@ export function catalogFileKey(file: string): string {
   return posix.normalize(file);
 }
 
-// Whether the YAML holds a `catalog` or a `catalogs` section, or undefined when its text is absent,
-// over the cap or not YAML.
+// Whether the YAML holds a `catalog` or a `catalogs` section, or undefined when its text is absent, over the cap or
+// refused by the parser (not YAML, or a key written twice, which knip's own parse of the file throws on too).
 function yamlHoldsCatalog(text: string | undefined): boolean | undefined {
   if (text === undefined || text.length > CATALOG_TEXT_LIMIT) return undefined;
-  let marks = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if ((code === 38 || code === 42) && (marks += 1) > CATALOG_YAML_MARK_LIMIT) return undefined;
-  }
-  let doc: unknown;
-  try {
-    // uniqueKeys: false drops the check that compares each key with every earlier one, which is quadratic
-    // in the number of keys (MEASURED, yaml 2.9.1: 20,000 keys took 9.3 s with it and 0.23 s without); a
-    // repeated key does not change whether a section is present. prettyErrors: false skips the
-    // line-position work on a failure. logLevel "error" keeps the library from writing a warning to stderr for each
-    // unknown tag in the client's file (MEASURED: one 2 MiB file wrote 169,864 lines, 11.8 MB, which overran the
-    // process runner's 1 MiB output limit); an error still throws. The default alias limit stays.
-    doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false, logLevel: "error" });
-  } catch {
-    return undefined;
-  }
-  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return false;
-  const { catalog, catalogs } = doc as { catalog?: unknown; catalogs?: unknown };
-  return (catalog !== undefined && catalog !== null) || (catalogs !== undefined && catalogs !== null);
+  const parsed = readWorkspaceYaml(text, ["catalog", "catalogs"]);
+  if (parsed.refused) return undefined;
+  return Object.values(parsed.entries ?? {}).some((section) => section !== null);
 }
 
 interface ManifestFacts {
@@ -263,13 +244,13 @@ function catalogHome(file: string, entry: { line?: number }, yamlHolds: boolean 
 // that the file declares it, because the entry may be in package.json (GitLab #2479).
 function catalogSource(home: CatalogHome, citedFile: string): { label: string; file: string; where: string; placement: "declared in" | "reported at" } {
   const dir = citedFile.includes("/") ? citedFile.slice(0, citedFile.lastIndexOf("/") + 1) : "";
-  if (home === "pnpm") return { label: "pnpm catalog", file: citedFile, where: `the catalog in ${citedFile} (pnpm)`, placement: "declared in" };
-  if (home === "yarn") return { label: "yarn catalog", file: citedFile, where: `the catalog in ${citedFile} (yarn)`, placement: "declared in" };
+  if (home === "pnpm") return { label: "pnpm catalog", file: citedFile, where: `the catalog in ${redactedPath(citedFile)} (pnpm)`, placement: "declared in" };
+  if (home === "yarn") return { label: "yarn catalog", file: citedFile, where: `the catalog in ${redactedPath(citedFile)} (yarn)`, placement: "declared in" };
   if (home === "bun") {
     const file = `${dir}package.json`;
-    return { label: "bun catalog", file, where: `the \`catalog\`/\`workspaces.catalog\` field in ${file} (bun)`, placement: "declared in" };
+    return { label: "bun catalog", file, where: `the \`catalog\`/\`workspaces.catalog\` field in ${redactedPath(file)} (bun)`, placement: "declared in" };
   }
-  return { label: "catalog", file: citedFile, where: `the catalog knip reported at ${citedFile}, which holds it or stands in for the package.json catalog (this scan could not tell which package manager's catalog it is)`, placement: "reported at" };
+  return { label: "catalog", file: citedFile, where: `the catalog knip reported at ${redactedPath(citedFile)}, which holds it or stands in for the package.json catalog (this scan could not tell which package manager's catalog it is)`, placement: "reported at" };
 }
 
 export interface KnipReport {
@@ -392,7 +373,8 @@ export function jscpdIgnoreScopeFinding(matches: JscpdGlobMatch[]): Finding | un
   const withHits = matches.filter((m) => m.count > 0);
   if (withHits.length === 0) return undefined;
   const total = withHits.reduce((sum, m) => sum + m.count, 0);
-  const summary = withHits.map((m) => `\`${m.glob}\`: ${m.count} file${m.count === 1 ? "" : "s"}${m.example ? ` (e.g. ${m.example})` : ""}${m.reason ? ` — ${m.reason}` : ""}`).join("; ");
+  // The glob, the example and the reason each repeat a folder or file name the client chose.
+  const summary = withHits.map((m) => `\`${redactedPath(m.glob)}\`: ${m.count} file${m.count === 1 ? "" : "s"}${m.example ? ` (e.g. ${redactedPath(m.example)})` : ""}${m.reason ? ` — ${redactedPath(m.reason)}` : ""}`).join("; ");
   return {
     // Same collision-avoidance reasoning as M4-SELF-00 above — outside jscpdToFindings' sequential
     // per-clone id space.
@@ -889,6 +871,23 @@ export function comparedFilesByFormat(report: JscpdReport): Record<string, numbe
     .sort(([a], [b]) => a.localeCompare(b)));
 }
 
+/**
+ * What an inventory of a folder above the audit target could not resolve: each row in the target, and those elsewhere. A
+ * link the target leads to has its one row wherever it lies, so it is looked for by its name in the target (GitLab #3908).
+ */
+export function gapsInTarget(
+  inventory: Pick<ProductSourceInventory, "unresolvedConfigurations" | "unfollowedLinks">, prefix: string | undefined,
+): { named: ReadonlyArray<{ path: string; reason: string }>; elsewhere: ReadonlyArray<{ path: string; reason: string }> } {
+  const gaps = inventory.unresolvedConfigurations;
+  if (prefix === undefined) return { named: gaps, elsewhere: [] };
+  const linkOf = (gap: { kind?: string; path: string }): string | undefined => gap.kind === "source-alias" ? inventory.unfollowedLinks.at(gap.path)?.links.at(-1) : undefined;
+  const inside = gaps.filter((gap) => `${gap.path}/`.startsWith(prefix));
+  const known = new Set(inside.map(linkOf));
+  const linked = inventory.unfollowedLinks.below(prefix, () => true).filter((link) => !known.has(link.links.at(-1)));
+  const reached = new Set(linked.map((link) => link.links.at(-1)));
+  return { named: [...inside, ...linked], elsewhere: gaps.filter((gap) => !inside.includes(gap) && !reached.has(linkOf(gap) ?? "")) };
+}
+
 // #223/#505: knip throws (rather than reporting) when it can't resolve a target's config/plugin
 // imports — most often because the target's own node_modules isn't installed, or (on a monorepo)
 // because a per-workspace run timed out (#505: the whole-repo run hung indefinitely in knip's
@@ -1336,7 +1335,8 @@ export function knipToFindings(
     if (marked === undefined) return;
     const files = unreadableScopeFiles.get(marked.path);
     if (files !== undefined && files.length > 0) {
-      const names = files.length <= 3 ? files.join(", ") : `${files.slice(0, 3).join(", ")} and ${files.length - 3} more`;
+      const listed = distinctPrinted(files, printedPath).slice(0, 3).join(", ");
+      const names = files.length <= 3 ? listed : `${listed} and ${files.length - 3} more`;
       const sentence = `Harvey could not read ${names}, so a use inside ${files.length === 1 ? "it is" : "them is"} not seen; check before acting on this row.`;
       for (let i = marked.from; i < findings.length; i += 1) {
         const row = findings[i]!;
@@ -1371,7 +1371,7 @@ export function knipToFindings(
       : unreferenced;
     findings.push({
       id: positionalId("M5", n),
-      title: securityPath ? `Unused security-relevant file: ${file}` : `Unused file: ${file}`,
+      title: securityPath ? `Unused security-relevant file: ${redactedPath(file)}` : `Unused file: ${redactedPath(file)}`,
       severity: securityPath ? "Medium" : "Low",
       confidence: inferred ? "Review" : "Confirmed",
       category: "Maintainability",
@@ -1432,7 +1432,7 @@ export function knipToFindings(
       const partialImpact = `${names.length} unused export${names.length === 1 ? "" : "s"} — exact line reduction needs a manual look (knip reports the declaration, not its body size).`;
       findings.push({
         id: positionalId("M5", n),
-        title: securityPath ? `Unused exports in security-relevant file: ${issue.file}` : `Unused exports in ${issue.file}`,
+        title: securityPath ? `Unused exports in security-relevant file: ${redactedPath(issue.file)}` : `Unused exports in ${redactedPath(issue.file)}`,
         severity: securityPath ? "Medium" : "Low",
         confidence: "Confirmed",
         category: "Maintainability",
@@ -1463,7 +1463,7 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Exported-but-unreferenced type(s) in ${issue.file}`,
+        title: `Exported-but-unreferenced type(s) in ${redactedPath(issue.file)}`,
         severity: "Low",
         confidence: "Review",
         category: "Maintainability",
@@ -1507,7 +1507,7 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unused ${label} declared in ${issue.file}`,
+        title: `Unused ${label} declared in ${redactedPath(issue.file)}`,
         severity: unresolvedDependencySurface ? "Info" : "Low",
         confidence: uncertain ? "Review" : "Confirmed",
         category: "Maintainability",
@@ -1522,7 +1522,7 @@ export function knipToFindings(
           ownerNote,
         fix: uncertain
           ? `Install the target's dependencies so knip can resolve its config and plugins, re-run \`pnpm quality-scan\`, then remove whichever of ${names.join(", ")} is still reported.`
-          : `Remove ${names.join(", ")} from ${label} in ${issue.file} (check for config-file-only or CLI-only usage first — knip sees imports, not shell scripts).`,
+          : `Remove ${names.join(", ")} from ${label} in ${redactedPath(issue.file)} (check for config-file-only or CLI-only usage first — knip sees imports, not shell scripts).`,
         value: dev ? 1 : 2,
         ease: 5,
         safety: 4,
@@ -1534,16 +1534,16 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Package(s) listed in both dependencies and devDependencies in ${issue.file}`,
+        title: `Package(s) listed in both dependencies and devDependencies in ${redactedPath(issue.file)}`,
         severity: "Low",
         confidence: "Confirmed",
         category: "Maintainability",
         taxonomy: "M5 — Slop / dead code",
         location: issue.file,
         status: "Open",
-        evidence: `knip: ${names.length === 1 ? "package is" : "packages are"} listed in both dependencies and devDependencies of ${issue.file}: ${names.join(", ")}. knip reports the devDependencies entry of a package that is also a dependency whether or not code imports it.`,
+        evidence: `knip: ${names.length === 1 ? "package is" : "packages are"} listed in both dependencies and devDependencies of ${redactedPath(issue.file)}: ${names.join(", ")}. knip reports the devDependencies entry of a package that is also a dependency whether or not code imports it.`,
         impact: `${names.length} package${names.length === 1 ? "" : "s"} declared twice in one manifest: the dependencies entry already installs ${names.length === 1 ? "it" : "them"}, so the devDependencies entry adds nothing, and the two version ranges can drift apart.${ownerNote}`,
-        fix: `Keep one declaration of ${names.join(", ")} in ${issue.file}: remove it from devDependencies (the runtime copy is already installed), or from dependencies if only builds and tests use it.`,
+        fix: `Keep one declaration of ${names.join(", ")} in ${redactedPath(issue.file)}: remove it from devDependencies (the runtime copy is already installed), or from dependencies if only builds and tests use it.`,
         value: 1,
         ease: 5,
         safety: 4,
@@ -1562,7 +1562,7 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unlisted import(s) in ${issue.file}`,
+        title: `Unlisted import(s) in ${redactedPath(issue.file)}`,
         severity: unresolvedConfig ? "Info" : "Medium",
         confidence: unresolvedConfig ? "Review" : "Confirmed",
         category: "Maintainability",
@@ -1587,7 +1587,7 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unresolved import(s) in ${issue.file}`,
+        title: `Unresolved import(s) in ${redactedPath(issue.file)}`,
         severity: "Medium",
         confidence: "Confirmed",
         category: "Maintainability",
@@ -1611,7 +1611,7 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Duplicate export(s) in ${issue.file}`,
+        title: `Duplicate export(s) in ${redactedPath(issue.file)}`,
         severity: "Low",
         confidence: "Confirmed",
         category: "Maintainability",
@@ -1634,7 +1634,7 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unused enum member(s) in ${issue.file}`,
+        title: `Unused enum member(s) in ${redactedPath(issue.file)}`,
         severity: "Low",
         confidence: "Confirmed",
         category: "Maintainability",
@@ -1662,7 +1662,7 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Referenced ${kind} not installed for development in ${issue.file}`,
+        title: `Referenced ${kind} not installed for development in ${redactedPath(issue.file)}`,
         severity: unresolvedDependencySurface ? "Info" : "Low",
         confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
         category: "Maintainability",
@@ -1702,7 +1702,7 @@ export function knipToFindings(
         n += 1;
         findings.push({
           id: positionalId("M5", n),
-          title: `Unused ${kind} ${source.placement} ${source.file}`,
+          title: `Unused ${kind} ${source.placement} ${redactedPath(source.file)}`,
           severity: unresolvedDependencySurface ? "Info" : "Low",
           confidence: unresolvedDependencySurface ? "Review" : "Confirmed",
           category: "Maintainability",
@@ -1733,7 +1733,7 @@ export function knipToFindings(
       n += 1;
       findings.push({
         id: positionalId("M5", n),
-        title: `Unlisted binary/binaries invoked from ${issue.file}`,
+        title: `Unlisted binary/binaries invoked from ${redactedPath(issue.file)}`,
         severity: uncertain ? "Info" : "Low",
         confidence: uncertain ? "Review" : "Confirmed",
         category: "Maintainability",

@@ -25,6 +25,7 @@ import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
 import { COMPOSE_CATEGORY } from "./scan/compose-config.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
 import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY, UNCONFIRMED_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
+import { printedLocations } from "./scan/evidence-label.js";
 import { isDependencyAdvisoryRow, rollUpDependencyAdvisories, type DependencyAdvisoryRollup } from "./quick-scan-dependency-rollup.js";
 
 export type Grade = "A" | "B" | "C" | "D" | "F";
@@ -86,6 +87,8 @@ export interface QuickScanReport {
   handrolled: HandrolledIndicatorClass[]; // M6 "looks hand-rolled" indicators, rolled up (#267)
   sample: DiagnosisFinding | null; // the one teaser, always shown with its fix
   reviewTierExcluded: number; // review-tier findings the report shows nowhere else; coverage rows are not findings (GitLab #2637)
+  reviewTierRepeats: number; // review-tier rows not counted because they repeat a listed credential (GitLab#3921)
+  reviewTierRepeatsOfCounted: number; // review-tier rows not counted because reviewTierExcluded already counts their credential (GitLab#4003)
   dataSent?: string[]; // what the run sent from the scanning machine (GitLab #2898); set by the CLI, which made the run
   locked: boolean;
   gated: string[]; // what the unlock delivers
@@ -412,6 +415,10 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   m1AssessmentGap?: string;
 } = {}): QuickScanReport {
   const unlocked = opts.unlocked ?? false;
+  // GitLab #3970: rows are chosen and counted on the real location; only what the report prints is masked.
+  const printed = printedLocations(findings);
+  const printedOf = new Map(findings.map((f, i) => [f, printed[i]!]));
+  const diagnose = (f: Finding, includeFix: boolean): DiagnosisFinding => toDiagnosis(printedOf.get(f)!, includeFix);
   const free = selectFreeFindings(findings);
   const graded = free.filter((f) => !isNonGrading(f));
   // #874: the CVE list ships ordered — most-reachable first, severity as the tiebreak — so the row
@@ -420,10 +427,17 @@ export function buildQuickScanReport(findings: Finding[], opts: {
   const unconfirmed = findings.filter((f) => f.taxonomy === UNCONFIRMED_CREDENTIAL_TAXONOMY);
   const nonGrading = [...free.filter(isNonGrading), ...unconfirmed].sort(byReachabilityThenSeverity((f) => severityRank(f.severity)));
   const informational = nonGrading.filter((f) => !isDependencyAdvisoryRow(f));
-  const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => toDiagnosis(f, unlocked));
+  const dependencyRollups = rollUpDependencyAdvisories(nonGrading.filter(isDependencyAdvisoryRow), findings, (f) => diagnose(f, unlocked));
   const indicators = selectIndicators(findings);
-  const handrolled = rollupHandrolled(findings);
-  const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed, ...selectScorecardM5Rows(findings)]);
+  const handrolled = rollupHandrolled(printed);
+  // GitLab#3470 (operator decision 2026-12-28): a second tool's row for a credential the report already lists is shown
+  // elsewhere. The scan marks it where it holds the listed value (repeatsListedRow; Semgrep too since GitLab#3921);
+  // an unmarked row is counted. A credential nothing lists is counted once, its later rows marked repeatsCountedRow (GitLab#4003).
+  const repeated = findings.filter((f) => f.repeatsListedRow || f.repeatsCountedRow);
+  const shownElsewhere = new Set([...indicators, ...selectHandrolledIndicators(findings), ...unconfirmed, ...selectScorecardM5Rows(findings), ...repeated]);
+  // Heuristic signals kept out of the grade. A row saying what was not assessed is not a signal, whatever tier it
+  // carries (GitLab #2637).
+  const signals = findings.filter((f) => f.precisionTier === "review" && f.confidence !== "N/A" && f.category !== "Coverage");
   const { grade, score } = computeGrade(graded);
   const m1AssessmentGap = opts.m1AssessmentGap || (opts.m1SourcePopulation?.productJsTs.files === 0
     ? `No JS/TS product source was inspected by the mechanical scan. ${opts.m1SourcePopulation.provenance} ${opts.m1SourcePopulation.falsifier}`
@@ -440,16 +454,17 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     total: graded.length,
     countsBySeverity: countBySeverity(graded),
     categories: categorize(graded),
-    findings: graded.map((f) => toDiagnosis(f, unlocked)),
-    informational: informational.map((f) => ({ ...toDiagnosis(f, unlocked), evidence: f.evidence })),
+    findings: graded.map((f) => diagnose(f, unlocked)),
+    informational: informational.map((f) => ({ ...diagnose(f, unlocked), evidence: printedOf.get(f)!.evidence })),
     dependencyRollups,
-    indicators: indicators.map((f) => toDiagnosis(f, unlocked)),
+    indicators: indicators.map((f) => diagnose(f, unlocked)),
     handrolled,
-    sample: sample ? toDiagnosis(sample, true) : null,
-    // Heuristic signals kept out of the grade. A row the report shows elsewhere (indicators, untested matches, the
-    // M5 section) is not part of this "excluded" tally, and a row saying what was not assessed is not a signal,
-    // whatever tier it carries (GitLab #2637).
-    reviewTierExcluded: findings.filter((f) => f.precisionTier === "review" && !shownElsewhere.has(f) && f.confidence !== "N/A" && f.category !== "Coverage").length,
+    sample: sample ? diagnose(sample, true) : null,
+    // A row the report shows elsewhere (indicators, untested matches and a second tool's row for one, the M5
+    // section) is not part of this "excluded" tally.
+    reviewTierExcluded: signals.filter((f) => !shownElsewhere.has(f)).length,
+    reviewTierRepeats: signals.filter((f) => f.repeatsListedRow).length,
+    reviewTierRepeatsOfCounted: signals.filter((f) => f.repeatsCountedRow).length,
     locked: !unlocked,
     gated: unlocked ? [] : GATED_CAPABILITIES,
   };

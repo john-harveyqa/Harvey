@@ -1,5 +1,6 @@
-import { runClientGit } from "../client-git.js";
+import { ownRepositoryRefusalKind, runClientGit } from "../client-git.js";
 import { findEntriesNamed, statSafe } from "../fs-walk.js";
+import { printedPath } from "./evidence-label.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 
 // A probe that asks git "is this a repository?" expects exactly one failure: git's own
@@ -38,16 +39,14 @@ export const GIT_HISTORY_UNUSABLE_PREFIX = "git history is in the target and was
  */
 export type GitHistoryInput = Exclude<GitRepoRootStatus, { state: "not-root" }> | { state: "absent" } | { state: "unusable"; reason: string };
 
-// A client path is printed percent-encoded (controls, bidi and other format characters stay unambiguous) and cut to 120 characters. The
-// print is written inline, spelled as encodedTargetPath spells it: calling that helper made the source-text discovery check join every
-// caller's argument into the row, because it follows a first-party helper's parameter from every call site.
+// A client path is printed through printedPath and then cut to 120 characters, so the cut never leaves part of a masked value.
 export function gitHistoryInput(dir: string): GitHistoryInput {
   const status = gitRepoRootStatus(dir);
   if (status.state !== "not-root") return status;
   const walk = findEntriesNamed(dir, [".git"]);
-  if (!walk.complete) return { state: "unusable", reason: `whether the tree holds a \`.git\` entry could not be established (the search stopped at ${JSON.stringify((walk.stopped ?? "an unknown place").split("/").map(encodeURIComponent).join("/").replace(/^(.{117}).+$/s, "$1..."))}), so history may be there` };
+  if (!walk.complete) return { state: "unusable", reason: `whether the tree holds a \`.git\` entry could not be established (the search stopped at ${JSON.stringify(printedPath(walk.stopped ?? "an unknown place").replace(/^(.{117}).+$/s, "$1..."))}), so history may be there` };
   if (walk.found.length === 0) return { state: "absent" };
-  const named = walk.found.slice(0, 5).map((path) => JSON.stringify(path.split("/").map(encodeURIComponent).join("/").replace(/^(.{117}).+$/s, "$1..."))).join(", ");
+  const named = walk.found.slice(0, 5).map((path) => JSON.stringify(printedPath(path).replace(/^(.{117}).+$/s, "$1..."))).join(", ");
   return { state: "unusable", reason: `the tree holds ${walk.found.length} \`.git\` entr${walk.found.length === 1 ? "y" : "ies"} (${named}${walk.found.length > 5 ? `, and ${walk.found.length - 5} more` : ""}) that git does not accept as the repository root of this target, so that history was not scanned` };
 }
 
@@ -64,7 +63,8 @@ export function gitRepoRootStatus(dir: string): GitRepoRootStatus {
     // No git at all is not "not a repository": a checkout would read as an input the run was never given.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "refused", reason: "git could not be started (not installed, or the target folder is missing)" };
     const refusal = gitProbeRefusal(error);
-    if (refusal === undefined) return { state: "not-root" };
+    // GitLab #3114: a folder inside a repository whose top level is above it is not that repository's root, as before.
+    if (refusal === undefined || ownRepositoryRefusalKind(error) === "enclosing") return { state: "not-root" };
     process.stderr.write(`${gitRefusalSummary(refusal, dir)}\n`);
     return { state: "refused", reason: refusal };
   }

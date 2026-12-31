@@ -24,7 +24,11 @@
     { "path": "src/pnpm-lockfile-readers.test.ts", "guards": "a new YAML parse in a first-party file that names pnpm-lock (GitLab #3494)" },
     { "path": "src/guard-collection-shape.test.ts", "guards": "a test that covers a declared guard evaluates production code while it is collected (GitLab #3582)" },
     { "path": "src/gitlab-read-sites.test.ts", "guards": "a GitLab read in src/ or tools/ outside the shared reader, or an unlisted use of the reader that does not retry (GitLab #3582)" },
-    { "path": "src/bare-scanner.test.ts", "guards": "a new bare ts.createScanner use under src/ or tools/ outside the reviewed list (GitLab #2162)" }
+    { "path": "src/bare-scanner.test.ts", "guards": "a new bare ts.createScanner use under src/ or tools/ outside the reviewed list (GitLab #2162)" },
+    { "path": "src/terminal-controls.test.ts", "guards": "a new removal of terminal controls beside a redaction under src/ or tools/ outside the shared reader and the reviewed list (GitLab #3614)" },
+    { "path": "src/stored-findings-seams.test.ts", "guards": "a new, removed or moved call of validateFindings or a stored-document seam function under src/, report-template/ or tools/, against reviewed lists (GitLab #2807)" },
+    { "path": "src/source-inventory-search-limit.test.ts", "guards": "a new, removed or changed call of productSourceInventory outside the tests, against a reviewed list (GitLab #3908)" },
+    { "path": "src/dependabot-automerge-workflow.test.ts", "guards": "the Harvey sources epic-builder-web compiles must stay under the paths its workflow reads" }
   ],
   "optionalTestFiles": [],
   "effectivenessDigest": {

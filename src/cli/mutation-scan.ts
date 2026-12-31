@@ -107,9 +107,9 @@
 // Stryker runs against the copy instead of the target itself whenever there's something to rewrite.
 
 import "./sync-stdio.js";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -121,9 +121,10 @@ import { relativizeRunPaths } from "../terminal-text.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
-import { encodedTargetPath } from "../scan/target-path-identity.js";
+import { specialFileRow } from "../special-file-row.js";
+import { printedPath } from "../scan/evidence-label.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
-import { isUnreadablePathError, readBytesInside, readEntriesLstatSafe, readEntriesSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { isSpecialFile, isUnreadablePathError, manifestUnder, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
@@ -133,6 +134,9 @@ import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterrupt
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
 import { DescendantTree } from "../process-tree.js";
+import { type Leftover, leftoversNote, ownRunGroup } from "../client-run-group.js";
+import { ownedRunSync, type SuiteRun } from "../client-run-sync.js";
+import type { RunGroupEnd } from "../run-group-end.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecrets, safeNativeDiagnostic } from "../secret-redact.js";
 import { commandReceiptSucceeded, createCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import {
@@ -168,6 +172,7 @@ import {
   testSelection,
   testSelectionGapModuleRecord,
   testSelectionGapReason,
+  mayHoldTestSettings,
   testCensusGapModuleRecord,
   isIncompatibleTypeScript7,
   mutationNotRunModuleRecord,
@@ -250,9 +255,19 @@ function recordUnreadable(root: string, absolute: string, directory: boolean): b
   (named.outside ? unreadableOutside : unreadablePaths).add(named.path);
   return true;
 }
-function listFolder(root: string, dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
+// GitLab #4000: a FIFO, socket or device (or a link to one) is set aside by the lister, so no walk opens it, and is
+// named for M8-SPECIAL-00. `keepSpecial` is the pristine census, which only stats it.
+const specialPaths = new Set<string>();
+// Manifests in folders over the target, which M8-SPECIAL-00 states apart from the paths in it.
+const specialAbove = new Set<string>();
+function listFolder(root: string, dir: string, keepSpecial = false): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
-    return readEntriesSafe(dir).entries;
+    return readEntriesSafe(dir).entries.filter((entry) => {
+      if (keepSpecial || entry.isDirectory || !isSpecialFile(entry.path)) return true;
+      const named = relative(targetDir, entry.path).split(sep).join("/");
+      if (named !== ".." && !named.startsWith("../")) specialPaths.add(named);
+      return false;
+    });
   } catch (error) {
     if (!isUnreadablePathError(error) || !recordUnreadable(root, dir, true)) throw error;
     return [];
@@ -309,14 +324,17 @@ function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
   const output = withCopyGaps(unnoted);
   const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
   const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
-  if (disclosure === undefined && wide === undefined) return output;
-  const note = [disclosure?.note, wide?.note].filter(Boolean).join(" ");
+  const special = specialFileRow([...specialPaths], "M8-SPECIAL-00", "mutation-scan", heldCredentials(), [...specialAbove]);
+  if (disclosure === undefined && wide === undefined && special === undefined) return output;
+  const specialCount = specialPaths.size + specialAbove.size;
+  const specialNote = special && `Not assessed: ${specialCount} entr${specialCount === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not read by mutation testing (M8-SPECIAL-00).`;
+  const note = [disclosure?.note, wide?.note, specialNote].filter(Boolean).join(" ");
   const record = output.moduleRecord as { note?: unknown } | undefined;
   // `noSuite` says the verdict is complete; with a folder unread it is not, so the flag is dropped and the row reads partial.
   const moduleRecord = { ...(record ?? {}), noSuite: undefined, status: "partial", note: typeof record?.note === "string" ? `${record.note.replace(/\.?\s*$/, ".")} ${note}` : note };
   const existing = Array.isArray(output.findings) ? output.findings as unknown[] : output.finding ? [output.finding] : [];
   return {
-    ...output, findings: [...existing, ...(disclosure ? [disclosure.row] : []), ...(wide ? [wide.row] : [])], moduleRecord,
+    ...output, findings: [...existing, ...(disclosure ? [disclosure.row] : []), ...(wide ? [wide.row] : []), ...(special ? [special] : [])], moduleRecord,
     ...(disclosure ? { unreadablePaths: [...unreadablePaths].sort(), ...(unreadableOutside.size ? { unreadableBesideTarget: [...unreadableOutside].sort() } : {}) } : {}),
     ...(wide ? { wideDirectories: [...wideFolders.keys()].sort() } : {}),
   };
@@ -360,8 +378,8 @@ const install = process.argv.includes("--install");
 // GitLab #2449 (operator ruling 2026-12-03, option B): under the client-code sandbox the Stryker packages --install adds
 // go into the copy Harvey stages for Stryker (stageStrykerSource), never into the checkout; set when they are missing.
 // GitLab #2525: `root` is the checkout folder the copy is of, `workFolder` the run folder holding it, and `installed` is
-// set once the install there succeeded.
-let copyInstall: { bin: string; args: string[]; packages: string[]; copy?: string; root?: string; workFolder?: string; installed?: boolean; aboveTarget?: string; managerNote?: string } | undefined;
+// set once the install there succeeded. GitLab #4049: `leftover` says what became of the processes it left running.
+let copyInstall: { bin: string; args: string[]; packages: string[]; copy?: string; root?: string; workFolder?: string; installed?: boolean; aboveTarget?: string; managerNote?: string; leftover?: string } | undefined;
 // GitLab #2525: the steps besides Stryker that read their runner from that copy, for the record.
 const copyPackagesReadBy = new Set<string>();
 // GitLab #2522: the sandbox the children that ran the client's suite ran under, set when the first one starts, and
@@ -374,8 +392,19 @@ function startedSuiteChild(sandbox: ClientSandbox, network: ClientNetwork): void
   const granted: SuiteNetwork = network === "loopback" ? "loopback" : typeof network === "object" ? "logging-port" : "none";
   if (NETWORK_WIDTH[granted] > NETWORK_WIDTH[suiteNetworkUsed]) suiteNetworkUsed = granted;
 }
-function suiteSandbox(): ClientSandboxState | undefined {
-  return suiteSandboxKind === undefined ? undefined : clientSandboxState(suiteSandboxKind, suiteNetworkUsed);
+// GitLab #2510, #4049: what the runs of the client's suite left in their process groups, for the record's sentence.
+const suiteLeftovers: Leftover[] = [];
+function suiteRunEnded(run: string, end: RunGroupEnd): void {
+  if (end.state !== "none") suiteLeftovers.push({ run, end });
+}
+type SuiteSandboxRecord = ClientSandboxState & { leftovers?: readonly Leftover[] };
+/** `state` with the sentence on `left`, and `left` itself, which a multi-workspace run adds up over its workspaces' records. */
+function withLeftovers(state: ClientSandboxState | undefined, left: readonly Leftover[]): SuiteSandboxRecord | undefined {
+  const note = leftoversNote(left);
+  return state === undefined || note === undefined ? state : { ...state, note: `${state.note}. ${note}`, leftovers: left };
+}
+function suiteSandbox(): SuiteSandboxRecord | undefined {
+  return withLeftovers(suiteSandboxKind === undefined ? undefined : clientSandboxState(suiteSandboxKind, suiteNetworkUsed), suiteLeftovers);
 }
 // 438-S6-1: set when --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote); every
 // artifact this run writes after that carries it as `installCopy.note`.
@@ -498,7 +527,7 @@ function writeResultFile(destination: string, contents: string): void {
 function warnIfNotPerTest(cfgPath: string): void {
   if (!cfgPath.endsWith(".json")) return; // .mjs/.cjs configs aren't statically inspectable here
   try {
-    const cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as { coverageAnalysis?: string; testRunner?: string };
+    const cfg = JSON.parse(readRegularFileText(cfgPath)) as { coverageAnalysis?: string; testRunner?: string };
     if (usesCommandRunner(cfg)) {
       console.error("⚠ M8: Stryker's command test runner has no per-test coverage analysis, so every mutant runs the whole suite; the M8 record says so (GitLab #3312)");
     } else if (cfg.coverageAnalysis !== "perTest") {
@@ -548,7 +577,7 @@ function unreadableManifestReason(dir: string): string | undefined {
   const pkgPath = join(dir, "package.json");
   if (!existsSync(pkgPath)) return undefined;
   try {
-    return parseJsonObject(readFileSync(pkgPath, "utf8")) ? undefined : "is not a JSON object (invalid JSON or the wrong shape)";
+    return parseJsonObject(readRegularFileText(pkgPath)) ? undefined : "is not a JSON object (invalid JSON or the wrong shape)";
   } catch {
     return "could not be read";
   }
@@ -561,7 +590,7 @@ function readTargetPackageJson(): PackageJsonForTestDetection | undefined {
 function readTypeScriptVersionAt(pkgPath: string): string | undefined {
   if (!existsSync(pkgPath)) return undefined;
   try {
-    return (JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string }).version;
+    return (JSON.parse(readRegularFileText(pkgPath)) as { version?: string }).version;
   } catch {
     return undefined;
   }
@@ -574,10 +603,22 @@ function readTypeScriptVersionAt(pkgPath: string): string | undefined {
 // consequence: the former was 5.9 while core imported 7.0 and still crashed in
 // parseConfigFileTextToJson. Resolving core first mirrors Node's lookup boundary without importing
 // or executing any target code. The direct path remains a fallback for PATH-provided/fake binaries.
+// GitLab #4000: Node's resolver reads the manifests on a lookup path itself and waits for ever on a FIFO, so it is not
+// asked when one of them is not a regular file; that manifest is named for M8-SPECIAL-00.
+function manifestsAreRegular(fromDir: string, name: string): boolean {
+  const special = specialManifestOnLookup(fromDir, name);
+  if (special === undefined) return true;
+  const named = manifestUnder(targetDir, special);
+  (named.above ? specialAbove : specialPaths).add(named.path);
+  return false;
+}
+
 function readStrykerTypeScriptVersion(dir: string): string | undefined {
   try {
+    if (!manifestsAreRegular(dir, "@stryker-mutator/core")) return undefined;
     const fromTarget = createRequire(join(dir, "package.json"));
     const coreEntry = fromTarget.resolve("@stryker-mutator/core");
+    if (!manifestsAreRegular(dirname(coreEntry), "typescript")) return undefined;
     const fromCore = createRequire(coreEntry);
     return readTypeScriptVersionAt(fromCore.resolve("typescript/package.json"));
   } catch {
@@ -628,7 +669,7 @@ function walkRelPaths(root: string, includeContextExcluded = false, inventory = 
 
 const readRel = (root: string, rel: string): { path: string; text: string } | undefined => {
   const absolute = join(root, ...rel.split("/"));
-  const text = readOrNameUnreadable(root, absolute, () => readFileSync(absolute, "utf8"));
+  const text = readOrNameUnreadable(root, absolute, () => readRegularFileText(absolute));
   return text === undefined ? undefined : { path: rel, text };
 };
 
@@ -663,7 +704,7 @@ const mirrorInstalledPackages = (root: string, destination: string): string[] =>
     ...(clientSandbox().kind !== "none" ? { outside: (folder: string) => { outside.push(relative(targetDir, folder).split(sep).join("/")); } } : {}),
   });
   for (const name of outside) linksNotMirrored.add(name);
-  if (outside.length) console.error(`⚠ M8: ${outside.length} node_modules link(s) lead outside what the client-code sandbox opens, or their real path does not resolve, and were not mirrored into the copy: ${outside.map(encodedTargetPath).join(", ")}`);
+  if (outside.length) console.error(`⚠ M8: ${outside.length} node_modules link(s) lead outside what the client-code sandbox opens, or their real path does not resolve, and were not mirrored into the copy: ${outside.map(printedPath).join(", ")}`);
   return unresolved;
 };
 
@@ -710,7 +751,7 @@ function writeInCopy(copy: string, path: string, text: string): boolean {
 function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | undefined, bound: InstallBound): string {
   const copy = join(workFolder, "source");
   mkdirSync(copy);
-  const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readFileSync(cfgPath, "utf8")) : undefined;
+  const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readRegularFileText(cfgPath)) : undefined;
   if (copyInstall) {
     // GitLab #2449 (438-R1-1): the copy the Stryker packages are installed into is of the install's project root (the
     // workspace root and its lockfile, sibling packages), with `dir`'s own files filtered as Stryker reads them; Stryker
@@ -761,14 +802,15 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
  * network; the install may write the whole copy. Undefined when they installed; otherwise M8's not-assessed reason,
  * client-facing.
  */
-function installIntoStrykerCopy(appCopy: string, workFolder: string, request: { bin: string; args: string[]; packages: string[]; copy?: string; managerNote?: string }, of: string): string | undefined {
+function installIntoStrykerCopy(appCopy: string, workFolder: string, request: { bin: string; args: string[]; packages: string[]; copy?: string; managerNote?: string; leftover?: string }, of: string): string | undefined {
   checkRunFolder(workFolder);
   const command = `${request.bin} ${request.args.join(" ")}`;
   console.error(`GitLab #2449: installing ${request.packages.join(" + ")} into the copy of the ${of} Harvey made for Stryker, inside the client-code sandbox (${command})...`);
   try {
     const result = installInRunCopy(clientSandbox(), request.copy ?? appCopy, appCopy, request.bin, request.args, {}, namedFolderInCopy());
+    request.leftover = result.leftover;
     if (result.ok) return undefined;
-    return `Mutation testing was not assessed: ${request.packages.join(" + ")} could not be installed into the copy of the ${of} Harvey made for Stryker (\`${command}\` failed: ${result.output}).${request.managerNote ? ` ${request.managerNote}.` : ""} ${INSTALL_SANDBOX_NOTE}`;
+    return `Mutation testing was not assessed: ${request.packages.join(" + ")} could not be installed into the copy of the ${of} Harvey made for Stryker (\`${command}\` failed: ${result.output}${result.leftover ? `; ${result.leftover}` : ""}).${request.managerNote ? ` ${request.managerNote}.` : ""} ${INSTALL_SANDBOX_NOTE}`;
   } catch (error) {
     if (!(error instanceof ClientSandboxRefusal)) throw error;
     return `Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`;
@@ -842,8 +884,8 @@ function namedFolderInCopy(): string | undefined {
  */
 function bypassTs7InRedirectedConfig(cfgPath: string | undefined): void {
   if (!cfgPath) return;
-  const cfg = parseJsonObject(readFileSync(cfgPath, "utf8"));
-  if (cfg) writeFileSync(cfgPath, JSON.stringify(withTs7TsconfigBypass(cfg), null, 2) + "\n");
+  const cfg = parseJsonObject(readRegularFileText(cfgPath));
+  if (cfg) replaceChildFile(dirname(cfgPath), cfgPath, JSON.stringify(withTs7TsconfigBypass(cfg), null, 2) + "\n");
 }
 
 function tsconfigChainRewrites(dir: string): { path: string; text: string }[] {
@@ -855,7 +897,7 @@ function tsconfigChainRewrites(dir: string): { path: string; text: string }[] {
   return planTsconfigRewrites(dir, "tsconfig.json", (p) => {
     if (!existsSync(p)) return undefined;
     registerProtectedInput(p);
-    return readFileSync(p, "utf8");
+    return readRegularFileText(p);
   });
 }
 
@@ -873,12 +915,12 @@ const PRISTINE_WALK_EXCLUDED_DIR = /^(node_modules|\.git)$/;
 function snapshotTreePaths(root: string): Map<string, string> {
   const paths = new Map<string, string>();
   const walk = (dir: string) => {
-    for (const { name, path: full } of listFolder(root, dir)) {
+    for (const { name, path: full } of listFolder(root, dir, true)) {
       const st = statSafe(full);
       if (!st) continue; // a link that resolved during readEntriesSafe but not now
       const rel = relative(root, full).split(sep).join("/");
       // An unreadable file keeps a stamp from its size and time, so one added or removed beside it still shows as drift.
-      const bytes = st.isDirectory() ? undefined : readOrNameUnreadable(root, full, () => readFileSync(full));
+      const bytes = st.isFile() ? readOrNameUnreadable(root, full, () => readAnySizeRegularFileBytes(full)) : undefined;
       paths.set(rel, st.isDirectory() ? "dir" : `${st.size}:${st.mtimeMs}:${bytes === undefined ? "unreadable" : createHash("sha256").update(bytes).digest("hex")}`);
       if (st.isDirectory() && !PRISTINE_WALK_EXCLUDED_DIR.test(name)) walk(full);
     }
@@ -902,7 +944,7 @@ function snapshotPristine(root: string, sources: SourceInput[], protectedPaths: 
     const displayPath = rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
       ? rel.split(sep).join("/")
       : absolute;
-    const text = readOrNameUnreadable(root, absolute, () => readFileSync(absolute, "utf8"));
+    const text = readOrNameUnreadable(root, absolute, () => readRegularFileText(absolute));
     return text === undefined ? [] : [{ absolutePath: absolute, displayPath, text }];
   });
   return { root, paths: snapshotTreePaths(root), sources, protectedFiles };
@@ -914,12 +956,12 @@ function snapshotPristine(root: string, sources: SourceInput[], protectedPaths: 
 // repo's coverage guard exists to prevent, and a wrong-but-loud exit is the lesser harm.
 function assertTreePristine(before: PristineSnapshot, issueRef: string): void {
   for (const s of before.sources) {
-    const now = readFileSync(join(before.root, ...s.path.split("/")), "utf8");
+    const now = readRegularFileText(join(before.root, ...s.path.split("/")));
     if (now !== s.text) throw new Error(`${issueRef} invariant violated: ${s.path} in ${before.root} changed during the run — the target checkout is no longer pristine`);
   }
   for (const file of before.protectedFiles) {
     let now: string | undefined;
-    try { now = readFileSync(file.absolutePath, "utf8"); } catch { /* removed or unreadable */ }
+    try { now = readRegularFileText(file.absolutePath); } catch { /* removed or unreadable */ }
     if (now !== file.text) throw new Error(`${issueRef} invariant violated: ${file.displayPath} changed during the run — a consumed input is no longer byte-identical`);
   }
   const now = snapshotTreePaths(before.root);
@@ -999,9 +1041,11 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   }
   let cfg: Record<string, unknown>;
   try {
-    cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+    cfg = JSON.parse(readRegularFileText(cfgPath)) as Record<string, unknown>;
   } catch (err) {
-    return cannotRedirect(`${machinePath(cfgPath)} could not be parsed as JSON (${clientFailureExcerpt((err as Error).message, 200, [targetDir])})`);
+    // A parser's message quotes the file (GitLab#3712); a read error quotes none of it and is the cause.
+    const unparsed = `${machinePath(cfgPath)} could not be parsed as JSON`;
+    return cannotRedirect(err instanceof SyntaxError ? unparsed : `${unparsed} (${clientFailureExcerpt((err as Error).message, 200, [targetDir])})`);
   }
   const root = join(scratchRoot(), label);
   const stored = incrementalFileFor(dir);
@@ -1016,14 +1060,15 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
     recordRunFolder(root);
   }
   mkdirSync(dirname(stored), { recursive: true });
-  if (staged && existsSync(stored)) copyFileSync(stored, staged);
+  // GitLab #2510: a sandboxed child may have run in `root` before (the existing-folder branch), so no write follows a link.
+  if (staged && existsSync(stored)) replaceChildFile(root, staged, readFileSync(stored));
   const redirectedPath = join(root, "stryker.offtree-scratch.config.json");
   const redirected = withOffTreeScratch(cfg, paths);
   // GitLab #3312: the scaffold's node:test command and a client's own command-runner configuration alike.
   const command = usesCommandRunner(cfg);
-  if (command) writeFileSync(join(root, STRYKER_COMMAND_FILE), STRYKER_COMMAND_PROGRAM);
+  if (command) replaceChildFile(root, join(root, STRYKER_COMMAND_FILE), STRYKER_COMMAND_PROGRAM);
   if (command && (incremental || cfg.incremental === true)) console.error("⚠ M8: incremental mode is off for this run. Stryker's command test runner reports no coverage, so an incremental run would repeat old results whatever changed in the tests; every mutant runs again (GitLab #3312)");
-  writeFileSync(redirectedPath, JSON.stringify(command ? strykerCommandInGroup(redirected) : redirected, null, 2) + "\n");
+  replaceChildFile(root, redirectedPath, JSON.stringify(command ? strykerCommandInGroup(redirected) : redirected, null, 2) + "\n");
   return { cfgPath: redirectedPath, scratchRoot: root };
 }
 
@@ -1085,6 +1130,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
   const selection: unknown = selectionPath ? JSON.parse(readFileSync(resolve(selectionPath), "utf8")) : undefined;
   if (selection !== undefined && (!Array.isArray(selection) || selection.some(path => typeof path !== "string"))) throw new Error("--mutation-selection must name a JSON array of repository-relative production paths");
   const plan = planMutationWorkspaces(targetDir, { selection: selection as string[] | undefined, configPath });
+  for (const path of plan.specialFiles) specialPaths.add(path);
   if (plan.workspaces.length > 1 || args.includes("--workspaces") || args.includes("--plan")) {
     if (compareRunPath) plan.gaps.push("Requested --compare-run is not assessed for independent workspace invocations: match each retained original workspace receipt before comparing mutation stability. The prior artifact remains a protected input.");
     for (const workspace of plan.workspaces) for (const config of workspace.strykerConfigurations) registerProtectedInput(join(targetDir, config.path));
@@ -1092,6 +1138,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
     const storage = allocateMutationWorkspaceStorage(join(scratchRoot(), "workspaces-"));
     const forwarded = [...(concurrency ? ["--concurrency", concurrency] : []), ...(incremental ? ["--incremental"] : []), ...(install ? ["--install"] : []), ...(hotspotsPath ? ["--hotspots", resolve(hotspotsPath)] : [])];
     const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });
+    for (const manifest of (output.specialManifests as ReturnType<typeof manifestUnder>[] | undefined) ?? []) (manifest.above ? specialAbove : specialPaths).add(manifest.path);
     assertTreePristine(pristine, "#1285");
     output.targetTreeUntouched = { pristine: true, scratchDir: storage, note: `${args.includes("--plan") ? "Plan-only; no workspace commands executed." : "Invoked workspace commands used disposable source copies."} Original source, configurations and existing reports passed the complete target snapshot assertion.` };
     // GitLab #2522, 455-R2-1: the run's sandbox state as a whole. The workspace runner's own vitest (discovery, baseline)
@@ -1099,8 +1146,10 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
     // recorded what its own children were granted (Stryker's one logging port by default). A nested record that is missing
     // although its command ran is counted, never guessed.
     const states: ClientSandboxState[] = [];
+    const left: Leftover[] = [];
     let missingRecords = 0;
-    for (const workspace of output.workspaces as { receipts: { command: { argv: string[] } }[]; artifact?: { clientSandbox?: ClientSandboxState } }[]) {
+    for (const workspace of output.workspaces as { receipts: { command: { argv: string[] } }[]; leftovers?: Leftover[]; artifact?: { clientSandbox?: SuiteSandboxRecord } }[]) {
+      left.push(...(workspace.leftovers ?? []), ...(workspace.artifact?.clientSandbox?.leftovers ?? []));
       const nested = (receipt: { command: { argv: string[] } }): boolean => receipt.command.argv.includes("--single-workspace");
       const own = workspace.receipts.some((receipt) => !nested(receipt)) ? clientSandboxState(clientSandbox(), suiteNetwork()) : undefined;
       if (own) states.push(own);
@@ -1109,7 +1158,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
       if (recorded && typeof recorded.note === "string" && ["seatbelt", "none", "mixed", "unknown"].includes(recorded.state)) states.push(recorded);
       else if (workspace.artifact === undefined) missingRecords++;
     }
-    const json = JSON.stringify(withClientSandboxState(withUnreadable(output), combineClientSandboxStates(states, missingRecords)), null, 2) + "\n";
+    const json = JSON.stringify(withClientSandboxState(withUnreadable(output), withLeftovers(combineClientSandboxStates(states, missingRecords), left)), null, 2) + "\n";
     if (outPath) writeResultFile(outPath, json); else console.log(json);
     if (scopeOutPath) writeResultFile(scopeOutPath, JSON.stringify(output.workspaceCoverage, null, 2) + "\n");
     console.error(`M8 workspace plan and original command receipts retained at ${storage}`);
@@ -1395,7 +1444,7 @@ if (!reportPath) {
         const moduleRecord = attempt
           ? { ...baseRecord, note: `${baseRecord.note} Attempted a root-scoped run (#655) but could not complete it: ${attempt.degradeReason}.`, ...("sandboxed" in attempt && attempt.sandboxed ? { sandboxed: true } : {}) }
           : refused ? { ...baseRecord, note: `${baseRecord.note} Root-scoped run (#655): ${refused}.` } : baseRecord;
-        const output = withClientSandboxState({ finding: rootWorkspaceTestFinding(rootSuite), moduleRecord, ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
+        const output = withClientSandboxState({ finding: rootWorkspaceTestFinding(rootSuite), ...withInstallLeftover({ moduleRecord }), ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
         const json = JSON.stringify(withUnreadable(output), null, 2);
         if (outPath) {
           writeResultFile(outPath, json + "\n");
@@ -1431,7 +1480,7 @@ if (!reportPath) {
     }
   }
   const selectionGap = missing && !reportPath && !args.includes("--single-workspace")
-    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path) && (!path.includes("/") || path === "spec/support/jasmine.json") ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
+    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
     : undefined;
   if (selectionGap) {
     console.error(`✗ ${targetDir}: ${selectionGap} — measurement gap, not 'no test suite' (#3612).`);
@@ -1483,7 +1532,7 @@ if (!reportPath) {
 if (detectOnly) throw new Error("mutation detect-only reached a report-backed path without emitting its scanner-owned scope receipt");
 
 // The end of one suite child, in the shape spawnSync gives. At the limit, or past the output limit, the child and every
-// process it started are ended (src/process-tree.ts); the child stays in this process group, as under spawnSync.
+// process it started are ended by ancestry (src/process-tree.ts), those in a process group of their own included.
 function endedWithin(child: ReturnType<typeof spawn>, limitMs: number, outputLimit: number): Promise<{ status: number | null; signal: NodeJS.Signals | null; stderr: string; error?: NodeJS.ErrnoException }> {
   return new Promise((done) => {
     const chunks: Buffer[] = [];
@@ -1594,8 +1643,11 @@ if (stubCheck) {
         startedSuiteChild(sandbox, suiteNetwork());
         let child: Awaited<ReturnType<typeof endedWithin>>;
         try {
-          const started = spawn(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }) });
+          const started = spawn(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), detached: true });
+          const group = ownRunGroup(started);
           child = await endedWithin(started, limitMs, STUB_CHILD_OUTPUT_LIMIT);
+          // GitLab #2510: before the stub is taken back or the next one written, nothing of this run's group is left.
+          suiteRunEnded("the stub check's test runs", await group.end());
         } catch (error) {
           // spawn throws what spawnSync answered with (an argument list too long, for one): this run did not start.
           child = { status: null, signal: null, stderr: "", error: error as NodeJS.ErrnoException };
@@ -1717,10 +1769,18 @@ if (stubCheck) {
 function installCopyRecord(): { installCopy?: { note?: string; packages?: string } } {
   const steps = ["Stryker", ...copyPackagesReadBy];
   const packages = copyInstall?.installed
-    ? `--install put the Stryker packages, with the client's dependencies, into a copy of the install root that Harvey made for Stryker, not into the checkout; ${steps.length > 1 ? `${steps.slice(0, -1).join(", ")} and ${steps.at(-1)}` : "Stryker"} read the client's test runner from that copy${steps.length > 1 ? ", the steps after Stryker without writing there" : ""} (GitLab #2525)`
+    ? `--install put the Stryker packages, with the client's dependencies, into a copy of the install root that Harvey made for Stryker, not into the checkout; ${steps.length > 1 ? `${steps.slice(0, -1).join(", ")} and ${steps.at(-1)}` : "Stryker"} read the client's test runner from that copy${steps.length > 1 ? ", the steps after Stryker without writing there" : ""} (GitLab #2525)${copyInstall.leftover ? `. ${copyInstall.leftover}` : ""}`
     : undefined;
   if (!installCopyNote && !packages) return {};
   return { installCopy: { ...(installCopyNote ? { note: installCopyNote } : {}), ...(packages ? { packages } : {}) } };
+}
+
+// GitLab #4049: the M8 row of a run with no score reads the record's note and not `installCopy`, so what the install left is
+// said there too.
+function withInstallLeftover<T extends Record<string, unknown>>(output: T): T {
+  const left = copyInstall?.installed ? copyInstall.leftover : undefined;
+  const record = output.moduleRecord as { note?: unknown } | undefined;
+  return left === undefined || typeof record?.note !== "string" ? output : { ...output, moduleRecord: { ...record, note: `${record.note.replace(/\.?\s*$/, "")}. ${left}.` } };
 }
 
 // Machine-readable partial verdicts (dry-run failure, degraded ladder rungs) exit 0 with the
@@ -1728,7 +1788,7 @@ function installCopyRecord(): { installCopy?: { note?: string; packages?: string
 // instead of a bare non-zero exit it could only record as a generic requires-live-run.
 function emitAndExit(output: Record<string, unknown>, stderrNote: string): never {
   console.error(stderrNote);
-  const json = JSON.stringify(withClientSandboxState(withUnreadable({ ...output, ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }), suiteSandbox()), null, 2);
+  const json = JSON.stringify(withClientSandboxState(withUnreadable({ ...withInstallLeftover(output), ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }), suiteSandbox()), null, 2);
   if (outPath) {
     writeResultFile(outPath, json + "\n");
     console.error(`wrote M8 artifact to ${outPath}`);
@@ -1876,7 +1936,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const localBin = join(cwd, "node_modules", ".bin", "stryker");
   const copyRootBin = copyInstall?.copy === undefined ? undefined : join(copyInstall.copy, "node_modules", ".bin", "stryker");
   let strykerBin = existsSync(localBin) ? localBin : copyRootBin !== undefined && existsSync(copyRootBin) ? copyRootBin : "stryker";
-  if (strykerBin === "stryker" && args.includes("--single-workspace")) {
+  if (strykerBin === "stryker" && args.includes("--single-workspace") && manifestsAreRegular(cwd, "@stryker-mutator/core")) {
     try {
       const manifest = createRequire(join(cwd, "package.json")).resolve("@stryker-mutator/core/package.json");
       const installed = join(dirname(manifest), "bin", "stryker.js");
@@ -1884,14 +1944,14 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
     } catch { /* The ordinary missing-binary receipt remains the fallback. */ }
   }
   const startedAt = new Date().toISOString();
-  const configuration = { path: cfgPath ?? null, contents: cfgPath && existsSync(cfgPath) ? readFileSync(cfgPath, "utf8") : null };
+  const configuration = { path: cfgPath ?? null, contents: cfgPath && existsSync(cfgPath) ? readRegularFileText(cfgPath) : null };
   // A Stryker config that is not a JSON object keeps its raw text in the comparison identity instead of aborting the run.
   const selectionConfig = (cfgPath?.endsWith(".json") && configuration.contents ? parseJsonObject(configuration.contents) : undefined) ?? { contents: configuration.contents };
   // Output destinations are allocated outside the client tree by withOffTreeScratch; every execution option,
   // including test selection, concurrency and timeout policy, stays in the comparison identity.
   for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];
   const comparisonIdentity = {
-    sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readFileSync(resolve(cwd, path))) ?? "unreadable")]))),
+    sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readAnySizeRegularFileBytes(resolve(cwd, path))) ?? "unreadable")]))),
     selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental: incrementalRun, timeout: "no-parent-timeout" })),
     toolchainSha256: sha256Text(JSON.stringify({ node: process.version, stryker: installedPackageVersion(cwd, "@stryker-mutator/core"), vitest: installedPackageVersion(cwd, "vitest"), executableSha256: existsSync(strykerBin) ? sha256Text(readFileSync(strykerBin)) : null })),
   };
@@ -1920,7 +1980,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
       if (strykerLoggingSocket === undefined || "refused" in strykerLoggingSocket) throw new ClientSandboxRefusal(STRYKER_PORT_REFUSAL);
       const preload = join(workFolder, "harvey-stryker-logging-port.cjs");
       if (preload.includes("\"")) throw new ClientSandboxRefusal(STRYKER_PORT_REFUSAL);
-      writeFileSync(preload, STRYKER_LOGGING_PRELOAD);
+      replaceChildFile(workFolder, preload, STRYKER_LOGGING_PRELOAD);
       const flag = `--require="${preload}"`;
       loggingGrants = { NODE_OPTIONS: [process.env.NODE_OPTIONS, flag].filter(Boolean).join(" "), HARVEY_STRYKER_PRELOAD_FLAG: flag, HARVEY_STRYKER_PRELOAD_TOKEN: preloadToken };
       network = { loopbackPort: strykerLoggingSocket.port };
@@ -1930,18 +1990,19 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const launchBin = sandbox.kind === "seatbelt" ? findOnPath(strykerBin, process.env.PATH) : strykerBin;
   const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workFolder), checkoutIsRunCopy: true, network, ...access }, launchBin ?? strykerBin, strykerArgs);
   if (launchBin !== undefined) startedSuiteChild(sandbox, network);
-  const notFound = Object.assign(new Error(`spawnSync ${strykerBin} ENOENT`), { code: "ENOENT" });
   // Stryker exits non-zero when the mutation score is under its configured break threshold —
-  // that's not a wrapper failure, the report is still written. spawnSync retains both streams on
+  // that's not a wrapper failure, the report is still written. Both streams are retained on
   // success as well as failure so the receipt digests the command's complete observation.
-  let child: { status: number | null; signal: NodeJS.Signals | null; stdout?: string; stderr?: string; error?: Error };
+  // GitLab #4049: before anything Stryker wrote is read, what it left in its process group is ended (ownedRunSync).
+  let child: SuiteRun;
   try {
     child = launchBin === undefined
-      ? { status: null, signal: null, error: notFound }
-      : spawnSync(launch.file, launch.args, { cwd, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env, ...loggingGrants, ...commandGrants }), stdio: loggingFd === undefined ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", loggingFd], maxBuffer: 64 * 1024 * 1024 });
+      ? { status: null, signal: null, stdout: "", stderr: "", errorCode: "ENOENT", end: { state: "none" } }
+      : ownedRunSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env, ...loggingGrants, ...commandGrants }), suite: { socketFd: loggingFd } });
   } finally {
     launch.cleanup();
   }
+  suiteRunEnded("Stryker", child.end);
   if (incrementalRun && launch.sandboxed) {
     // 431-S1-1: the run may have left a link to any file at the staged path; only a regular file in the work folder is
     // copied back to the store.
@@ -1957,20 +2018,18 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
       writeFileSync(stored, bytes);
     }
   }
-  const stdout = child.stdout ?? "";
-  const stderr = child.stderr ?? "";
+  const { stdout, stderr, errorCode } = child;
   // GitLab #2367: the echo carries the client's test output, so every credential value this process holds is hidden
   // in it. By value only: the echo can be 64 MiB, and pattern redaction is quadratic on some long runs (GitLab #2396).
   const held = heldCredentials();
   process.stderr.write(redactConfiguredSecrets(stdout, held));
   process.stderr.write(redactConfiguredSecrets(stderr, held));
-  const errorCode = (child.error as NodeJS.ErrnoException | undefined)?.code;
   const outcome = errorCode === "ENOBUFS"
     ? { state: "output-limit-exceeded" as const, exitCode: null, ...(typeof child.status === "number" ? { observedExitCode: child.status } : {}), signal: child.signal, errorCode }
     : errorCode === "ETIMEDOUT"
     ? { state: "timed-out" as const, exitCode: null, ...(typeof child.status === "number" ? { observedExitCode: child.status } : {}), signal: child.signal, errorCode }
-    : child.error
-    ? { state: "spawn-failed" as const, exitCode: null, signal: child.signal, ...(errorCode ? { errorCode } : {}) }
+    : errorCode
+    ? { state: "spawn-failed" as const, exitCode: null, signal: child.signal, errorCode }
     : child.status !== null
     ? { state: "exited" as const, exitCode: child.status, signal: null }
     : child.signal
@@ -2119,21 +2178,17 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
     return { status: "partial", reason: `${runner.runner} --coverage was not run: ${error.message}` };
   }
   const noted = (reason: string): string => (sandboxed ? `${reason}. ${SANDBOXED_SUITE_NOTE}` : reason);
-  try {
-    execFileSync(launch.file, launch.args, { cwd: runDir, env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
-  } catch (error) {
-    // A suite with failing tests still often writes coverage before exiting non-zero (both vitest
-    // and jest do). Only a normal numeric exit can supply that measurement. A parent-interrupted
-    // command may also leave a valid summary and even exit 0 from its termination handler.
-    const failure = error as { code?: string; status?: number | null; signal?: string | null };
-    if (failure.code || failure.signal || !Number.isInteger(failure.status)) {
-      launch.cleanup();
-      cleanUp();
-      return { status: "partial", reason: `${runner.runner} --coverage did not complete: error ${failure.code ?? "none"}, observed exit ${failure.status ?? "null"}, signal ${failure.signal ?? "null"}; a summary written before interruption is not accepted as line coverage` };
-    }
+  const child = ownedRunSync(launch.file, launch.args, { cwd: runDir, env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), suite: {} });
+  launch.cleanup();
+  suiteRunEnded("the line-coverage run", child.end);
+  // A suite with failing tests still often writes coverage before exiting non-zero (both vitest
+  // and jest do). Only a normal numeric exit can supply that measurement. A parent-interrupted
+  // command may also leave a valid summary and even exit 0 from its termination handler.
+  if (child.errorCode || child.signal || !Number.isInteger(child.status)) {
+    cleanUp();
+    return { status: "partial", reason: `${runner.runner} --coverage did not complete: error ${child.errorCode ?? "none"}, observed exit ${child.status ?? "null"}, signal ${child.signal ?? "null"}; a summary written before interruption is not accepted as line coverage` };
   }
 
-  launch.cleanup();
   const summaryPath = join(outDir, "coverage-summary.json");
   if (!existsSync(summaryPath)) {
     cleanUp();
@@ -2147,7 +2202,7 @@ function runLineCoverage(pkg: PackageJsonForTestDetection | undefined, cwd: stri
     return { status: "ran", byModule: summarizeLineCoverage(coverage, runDir) };
   } catch (err) {
     if (err instanceof RefusedTargetFileError) return { status: "partial", reason: childFileRefusal(err, `${runner.runner} --coverage's summary (coverage-summary.json)`, "was left as something other than a regular file in its run folder (a link, a FIFO or a folder), so Harvey did not read it") };
-    return { status: "partial", reason: `could not parse the coverage tool's summary (coverage-summary.json): ${(err as Error).message.slice(0, 200)}` };
+    return { status: "partial", reason: `could not parse the coverage tool's summary (coverage-summary.json): ${err instanceof SyntaxError ? "not valid JSON" : (err as Error).message.slice(0, 200)}` };
   } finally {
     cleanUp();
   }
@@ -2160,7 +2215,7 @@ function sha256Text(text: string | Buffer): string {
 function installedPackageVersion(root: string, packageName: string): string {
   try {
     const packagePath = join(root, "node_modules", ...packageName.split("/"), "package.json");
-    const value = JSON.parse(readFileSync(packagePath, "utf8")) as { version?: unknown };
+    const value = JSON.parse(readRegularFileText(packagePath)) as { version?: unknown };
     return typeof value.version === "string" ? value.version : "unknown";
   } catch {
     return "unknown";
@@ -2240,11 +2295,6 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     if (error instanceof ClientSandboxRefusal) return { declined: error.message };
     throw error;
   }
-  let exitCode: number | null = 0;
-  let signal: string | null = null;
-  let errorCode: string | undefined;
-  let stdout = "";
-  let stderr = "";
   const startedAt = new Date().toISOString();
   // GitLab #3400: a copy that could not be prepared is why no comparison was made; vitest is not started.
   try {
@@ -2261,22 +2311,9 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
     if (error instanceof RefusedTargetFileError) return { declined: "the copy the comparison runs in holds no file there that Harvey may change" };
     return { declined: `the copy the comparison runs in could not be prepared: ${clientFailureExcerpt((error as Error).message, 600, [comparisonRoot, targetDir])}` };
   }
-  try {
-    const child = spawnSync(launch.file, launch.args, { cwd: runDir, encoding: "utf8", env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
-    exitCode = child.status;
-    signal = child.signal;
-    errorCode = (child.error as NodeJS.ErrnoException | undefined)?.code;
-    stdout = child.stdout ?? "";
-    stderr = child.stderr ?? "";
-  } catch (error) {
-    const failure = error as { code?: string; status?: number; signal?: string; stdout?: string | Buffer; stderr?: string | Buffer; message?: string };
-    exitCode = typeof failure.status === "number" ? failure.status : null;
-    signal = failure.signal ?? null;
-    errorCode = failure.code;
-    stdout = typeof failure.stdout === "string" ? failure.stdout : failure.stdout?.toString("utf8") ?? "";
-    stderr = typeof failure.stderr === "string" ? failure.stderr : failure.stderr?.toString("utf8") ?? failure.message ?? "";
-  }
+  const { status: exitCode, signal, errorCode, stdout, stderr, end } = ownedRunSync(launch.file, launch.args, { cwd: runDir, env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), suite: {} });
   launch.cleanup();
+  suiteRunEnded("the native vitest comparison", end);
   let completedTests = 0;
   const suiteErrors: string[] = [];
   // 431-S1-1: vitest's result is the run's output in a folder the run could write, so it is read once, only as a
@@ -2308,7 +2345,7 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
         for (const assertion of testFile.assertionResults ?? []) for (const message of assertion.failureMessages ?? []) if (message.trim()) suiteErrors.push(safeNativeDiagnostic(message.trim()));
       }
     } catch (error) {
-      suiteErrors.push(safeNativeDiagnostic(`native Vitest result could not be parsed: ${(error as Error).message}`));
+      suiteErrors.push(safeNativeDiagnostic(`native Vitest result could not be parsed: ${error instanceof SyntaxError ? "not valid JSON" : (error as Error).message}`));
     }
   }
   if (!suiteErrors.length && exitCode !== 0) {
@@ -2452,9 +2489,9 @@ function applyTs7BypassIfNeeded(cfgPath: string | undefined, cwd: string): strin
   }
   let cfg: Record<string, unknown>;
   try {
-    cfg = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
+    cfg = JSON.parse(readRegularFileText(cfgPath)) as Record<string, unknown>;
   } catch (err) {
-    degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${(err as Error).message.slice(0, 200)})`);
+    degradeExit(`${incompatibility}, and ${machinePath(cfgPath!)} could not be read to patch around it (${err instanceof SyntaxError ? "not valid JSON" : (err as Error).message.slice(0, 200)})`);
   }
   const bypassDir = mkdtempSync(temporaryPrefix("harvey-stryker-ts7-bypass-"));
   const bypassPath = join(bypassDir, "stryker.ts7-bypass.config.json");

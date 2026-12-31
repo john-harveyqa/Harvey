@@ -8,7 +8,8 @@
 // that produced nothing for its plant, or produced it and did not deliver it.
 //
 // PREREQUISITES, same as `pnpm validate:calibration`: the mechanical binaries (semgrep, trufflehog,
-// gitleaks, osv-scanner) on PATH and a full git history for the target — PLUS the `vitals` plugin,
+// gitleaks, osv-scanner) on PATH and a full git history for the target (for the default target the gate
+// names its own checkout as reviewed, src/own-fixture-history.ts; a linked worktree exits 2) — PLUS the `vitals` plugin,
 // because M3's plant is a truck-factor-1 row and knowledge-risk analysis exists only in vitals' full
 // tier: without it hotspot-scan drops to the reduced churn×complexity tier (#807) and M3 correctly
 // reports GONE. GitLab `heavy:conservation` installs it from source at a pinned commit (ci/gitlab/install-vitals.sh).
@@ -46,6 +47,11 @@
 //                 views) while its batch's intake receipt still says it was received, so nothing
 //                 downstream ever sees it; only the ledger's intake recount can. It must fail naming
 //                 the batch. Exits 2 (not 1) when no captured finding carries a receipt to drop.
+//
+// Exit 2 means the gate or control did not run. A seeded run exits 1 only when the same run passes
+// without its seeds, so a gate that already fails does not satisfy a negative control (GitLab#4037).
+// The producer-receipt check, which builds the effectiveness inventory from source (over a minute), runs on the
+// unplanted pass only: a seeded run builds it once, as a run without seeds does.
 
 import "./sync-stdio.js";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
@@ -66,6 +72,8 @@ import { discoverTargets } from "../pentest/targets.js";
 import { isGitRepoRoot } from "../scan/secrets.js";
 import { type Finding, type ReportMeta, validateFindings } from "../findings.js";
 import { buildEffectivenessInventory, validateEffectivenessDelivery, validateEffectivenessInventory } from "../effectiveness-registry.js";
+import { redactTerminalLine } from "../terminal-controls.js";
+import { openOwnFixtureHistory } from "../own-fixture-history.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
@@ -73,6 +81,13 @@ const flagValues = (flag: string): string[] => args.flatMap((a, i) => (a === fla
 const targetDir = resolve(flagValues("--target")[0] ?? join(REPO_ROOT, "targets", "calibration"));
 const required = flagValues("--require") as AuditModule[];
 const seedLoss = new Set(flagValues("--seed-loss") as AuditModule[]);
+const seeded = seedLoss.size > 0 || ["--seed-probe-drop", "--seed-unaccounted", "--seed-misdeclared", "--seed-baseline-loss"].some((flag) => args.includes(flag));
+
+const noHistory = openOwnFixtureHistory(targetDir, REPO_ROOT);
+if (noHistory) {
+  console.error(`GATE NOT RUN — ${noHistory}`);
+  process.exit(2);
+}
 
 const captureDir = mkdtempRemovedOnExit("harvey-conservation-");
 
@@ -111,101 +126,121 @@ const meta: ReportMeta = {
 
 console.log(`Conservation gate — ${targetDir}\n`);
 const run = await runAudit(AUDIT_RUNNERS, ctx);
-if (run.failures.length) {
-  console.error(formatFailures(run.failures));
-  process.exit(1);
+
+// The gate's verdict on this one run, with the seeds planted or without them. What it prints goes to `say` and `warn`.
+function judge(plant: boolean, say: (line: string) => void, warn: (line: string) => void) {
+  const failed = { ok: false as const, plants: undefined };
+  if (run.failures.length) {
+    warn(formatFailures(run.failures));
+    return failed;
+  }
+
+  const runProblems = conservationRunProblems({ recorded: run.recorded, findingsByModule: run.findingsByModule });
+  if (runProblems.length) {
+    warn(`GATE FAIL — the probes did not run over the fixture, so no ledger is printed (GitLab #1649):\n${runProblems.map((p) => `  ✗ ${p}`).join("\n")}`);
+    return failed;
+  }
+
+  const findingsByModule = { ...run.findingsByModule };
+  let findings = run.findings;
+  for (const module of plant ? seedLoss : []) {
+    const dropped = findingsByModule[module] ?? [];
+    findingsByModule[module] = [];
+    findings = findings.filter((f) => !dropped.includes(f));
+    say(`⚠ SEEDED LOSS: discarded ${dropped.length} finding(s) produced by ${module} — the gate must fail naming it.`);
+  }
+
+  if (plant && args.includes("--seed-probe-drop")) {
+    const victim = findings.find((f) => f.intake?.fromResult);
+    if (!victim) {
+      // Exit 2, not 1: the CI negative control expects exactly 1 (`expect-failure.sh --exit 1`), so a
+      // seed that never ran is not mistaken for a ledger that caught it.
+      console.error("--seed-probe-drop: no captured finding carries a probe intake receipt, so there is no in-probe result to drop — the seed did not run.");
+      process.exit(2);
+    }
+    findings = findings.filter((f) => f !== victim);
+    for (const module of Object.keys(findingsByModule) as AuditModule[]) findingsByModule[module] = findingsByModule[module]!.filter((f) => f !== victim);
+    say(`⚠ SEEDED IN-PROBE DROP: removed ${victim.id} (${victim.location}) from ${victim.intake!.producer}'s output with no declaration — the ledger's intake recount must fail naming batch ${victim.intake!.batch}.`);
+  }
+
+  const doc = assembleEngagementDocument(run.recorded, ctx.env, findings, meta, run.hotspots, run.dataMap, run.testQuality, undefined, undefined, undefined, run.journeyCoverage);
+  // #1096 invariant (1): the arithmetic, before the schema check — a document that lost findings is
+  // wrong whether or not it validates, and the plant-and-assert below only watches ten rows.
+  // --seed-unaccounted drops one delivered finding with no disposition, which is what an undeclared
+  // filter at a consumer boundary looks like; the ledger must fail on it.
+  if (plant && args.includes("--seed-unaccounted") && doc.findings.length) {
+    const [victim, ...rest] = doc.findings;
+    doc.findings = rest;
+    say(`⚠ SEEDED UNACCOUNTED LOSS: dropped ${victim!.id} from the assembled deliverable with no disposition — the ledger must fail naming it.`);
+  }
+  // #1146: a disposition declared against a finding that is STILL delivered — a column credited
+  // against a fiction. The ledger's misdeclared check must fail on it.
+  const declared: DeclaredDrop[] = [];
+  if (plant && args.includes("--seed-misdeclared") && doc.findings.length) {
+    const victim = doc.findings[0]!;
+    declared.push({ id: victim.id, disposition: "suppressed", reason: "seeded false suppression", by: "validate-conservation --seed-misdeclared" });
+    say(`⚠ SEEDED MISDECLARED DISPOSITION: declared ${victim.id} suppressed while it is still in the deliverable — the ledger must fail naming it.`);
+  }
+  const ledger = conservationLedger(findings, doc.findings, findingsByModule, declared);
+  say(`${formatLedger(ledger)}\n`);
+
+  // #1146: the baseline seam (#457). applyBaseline runs AFTER assembly and was unmeasured — ledger it
+  // on an EMPTY baseline (every finding tagged `new`, nothing dropped) so the arithmetic is exercised
+  // on the real deliverable every run. --seed-baseline-loss drops one finding after the tag to prove
+  // a baseline-application bug that deletes a NEW finding fails loud.
+  const preBaseline = doc.findings;
+  const baselined = applyBaseline({ ...doc, findings: [...doc.findings] }, []);
+  let baselinedFindings = baselined.findings;
+  if (plant && args.includes("--seed-baseline-loss") && baselinedFindings.length) {
+    const [victim, ...rest] = baselinedFindings;
+    baselinedFindings = rest;
+    say(`⚠ SEEDED BASELINE LOSS: dropped ${victim!.id} while applying the baseline — the baseline ledger must fail naming it.`);
+  }
+  const bLedger = baselineLedger(preBaseline, baselinedFindings, findingsByModule);
+  say(`${formatBaselineLedger(bLedger)}\n`);
+  // An assembled document that fails the report schema is not a deliverable, so "it reached the
+  // deliverable" would be a claim about a file that could never ship.
+  const { ok: schemaOk, errors } = validateFindings(doc);
+  if (!schemaOk) {
+    warn("Assembled findings document is invalid — the deliverable this gate asserts against does not exist:");
+    for (const e of errors) warn(`  ✗ ${redactTerminalLine(e)}`);
+    return failed;
+  }
+
+  const report = checkConservation({ findingsByModule, recorded: run.recorded, delivered: doc.findings, required });
+  if (!plant) {
+    const effectiveness = buildEffectivenessInventory({ root: REPO_ROOT, producerExecutionReceipts: report.producerExecutionReceipts });
+    const effectivenessProblems = validateEffectivenessInventory(effectiveness, { root: REPO_ROOT });
+    effectivenessProblems.push(...validateEffectivenessDelivery(effectiveness, report.producerExecutionReceipts.flatMap((receipt) => receipt.edges.some((edge) => edge.kind === "client-delivery")
+      ? receipt.findingIds.map((findingId) => ({ findingId, producerId: receipt.producerId, familyId: receipt.findingFamilyIds[0]!, venueId: "run-audit" }))
+      : [])));
+    if (effectivenessProblems.length) {
+      warn(`Conservation producer receipts are invalid:\n${effectivenessProblems.join("\n")}`);
+      return failed;
+    }
+  }
+
+  if (args.includes("--json")) say(JSON.stringify({ ledger, baselineLedger: bLedger, plants: report }, null, 2));
+  else say(formatConservation(report));
+  return { ok: report.ok && ledger.ok && bLedger.ok, plants: report.rows.length };
 }
 
-const runProblems = conservationRunProblems({ recorded: run.recorded, findingsByModule: run.findingsByModule });
-if (runProblems.length) {
-  console.error(`GATE FAIL — the probes did not run over the fixture, so no ledger is printed (GitLab #1649):\n${runProblems.map((p) => `  ✗ ${p}`).join("\n")}`);
-  process.exit(1);
-}
-
-const findingsByModule = { ...run.findingsByModule };
-let findings = run.findings;
-for (const module of seedLoss) {
-  const dropped = findingsByModule[module] ?? [];
-  findingsByModule[module] = [];
-  findings = findings.filter((f) => !dropped.includes(f));
-  console.log(`⚠ SEEDED LOSS: discarded ${dropped.length} finding(s) produced by ${module} — the gate must fail naming it.`);
-}
-
-if (args.includes("--seed-probe-drop")) {
-  const victim = findings.find((f) => f.intake?.fromResult);
-  if (!victim) {
-    // Exit 2, not 1: the CI negative control expects exactly 1 (`expect-failure.sh --exit 1`), so a
-    // seed that never ran is not mistaken for a ledger that caught it.
-    console.error("--seed-probe-drop: no captured finding carries a probe intake receipt, so there is no in-probe result to drop — the seed did not run.");
+if (seeded) {
+  const lines: string[] = [];
+  const unseeded = judge(false, (line) => lines.push(line), (line) => lines.push(line));
+  if (!unseeded.ok) {
+    console.error(lines.join("\n"));
+    console.error("\nGATE NOT RUN — the gate fails without the seed (above), so this seeded control shows nothing. Fix that failure first (GitLab#4037).");
     process.exit(2);
   }
-  findings = findings.filter((f) => f !== victim);
-  for (const module of Object.keys(findingsByModule) as AuditModule[]) findingsByModule[module] = findingsByModule[module]!.filter((f) => f !== victim);
-  console.log(`⚠ SEEDED IN-PROBE DROP: removed ${victim.id} (${victim.location}) from ${victim.intake!.producer}'s output with no declaration — the ledger's intake recount must fail naming batch ${victim.intake!.batch}.`);
 }
 
-const doc = assembleEngagementDocument(run.recorded, ctx.env, findings, meta, run.hotspots, run.dataMap, run.testQuality, undefined, undefined, undefined, run.journeyCoverage);
-// #1096 invariant (1): the arithmetic, before the schema check — a document that lost findings is
-// wrong whether or not it validates, and the plant-and-assert below only watches ten rows.
-// --seed-unaccounted drops one delivered finding with no disposition, which is what an undeclared
-// filter at a consumer boundary looks like; the ledger must fail on it.
-if (args.includes("--seed-unaccounted") && doc.findings.length) {
-  const [victim, ...rest] = doc.findings;
-  doc.findings = rest;
-  console.log(`⚠ SEEDED UNACCOUNTED LOSS: dropped ${victim!.id} from the assembled deliverable with no disposition — the ledger must fail naming it.`);
-}
-// #1146: a disposition declared against a finding that is STILL delivered — a column credited
-// against a fiction. The ledger's misdeclared check must fail on it.
-const declared: DeclaredDrop[] = [];
-if (args.includes("--seed-misdeclared") && doc.findings.length) {
-  const victim = doc.findings[0]!;
-  declared.push({ id: victim.id, disposition: "suppressed", reason: "seeded false suppression", by: "validate-conservation --seed-misdeclared" });
-  console.log(`⚠ SEEDED MISDECLARED DISPOSITION: declared ${victim.id} suppressed while it is still in the deliverable — the ledger must fail naming it.`);
-}
-const ledger = conservationLedger(findings, doc.findings, findingsByModule, declared);
-console.log(`${formatLedger(ledger)}\n`);
-
-// #1146: the baseline seam (#457). applyBaseline runs AFTER assembly and was unmeasured — ledger it
-// on an EMPTY baseline (every finding tagged `new`, nothing dropped) so the arithmetic is exercised
-// on the real deliverable every run. --seed-baseline-loss drops one finding after the tag to prove
-// a baseline-application bug that deletes a NEW finding fails loud.
-const preBaseline = doc.findings;
-const baselined = applyBaseline({ ...doc, findings: [...doc.findings] }, []);
-let baselinedFindings = baselined.findings;
-if (args.includes("--seed-baseline-loss") && baselinedFindings.length) {
-  const [victim, ...rest] = baselinedFindings;
-  baselinedFindings = rest;
-  console.log(`⚠ SEEDED BASELINE LOSS: dropped ${victim!.id} while applying the baseline — the baseline ledger must fail naming it.`);
-}
-const bLedger = baselineLedger(preBaseline, baselinedFindings, findingsByModule);
-console.log(`${formatBaselineLedger(bLedger)}\n`);
-// An assembled document that fails the report schema is not a deliverable, so "it reached the
-// deliverable" would be a claim about a file that could never ship.
-const { ok: schemaOk, errors } = validateFindings(doc);
-if (!schemaOk) {
-  console.error("Assembled findings document is invalid — the deliverable this gate asserts against does not exist:");
-  for (const e of errors) console.error(`  ✗ ${e}`);
-  process.exit(1);
-}
-
-const report = checkConservation({ findingsByModule, recorded: run.recorded, delivered: doc.findings, required });
-const effectiveness = buildEffectivenessInventory({ root: REPO_ROOT, producerExecutionReceipts: report.producerExecutionReceipts });
-const effectivenessProblems = validateEffectivenessInventory(effectiveness, { root: REPO_ROOT });
-effectivenessProblems.push(...validateEffectivenessDelivery(effectiveness, report.producerExecutionReceipts.flatMap((receipt) => receipt.edges.some((edge) => edge.kind === "client-delivery")
-  ? receipt.findingIds.map((findingId) => ({ findingId, producerId: receipt.producerId, familyId: receipt.findingFamilyIds[0]!, venueId: "run-audit" }))
-  : [])));
-if (effectivenessProblems.length) {
-  console.error(`Conservation producer receipts are invalid:\n${effectivenessProblems.join("\n")}`);
-  process.exit(1);
-}
-
-if (args.includes("--json")) console.log(JSON.stringify({ ledger, baselineLedger: bLedger, plants: report }, null, 2));
-else console.log(formatConservation(report));
+const verdict = judge(seeded, (line) => console.log(line), (line) => console.error(line));
 
 // #1509's second-order defect. Emitted after the plants are scored and BEFORE the verdict, because
 // the claim is "this job reached its measuring phase", which is true of a failing gate too — the
 // seeded negative-control runs (--seed-loss, --seed-unaccounted, --seed-probe-drop) in GitLab `heavy:conservation` (via ci/gitlab/expect-failure.sh) are supposed to end non-zero.
 // A run that died in setup writes nothing here and the workflow's assert step names it.
-recordMeasured("conservation-plants", report.rows.length, `module plants asserted probe → deliverable over ${targetDir}`);
+if (verdict.plants !== undefined) recordMeasured("conservation-plants", verdict.plants, `module plants asserted probe → deliverable over ${targetDir}`);
 
-process.exit(report.ok && ledger.ok && bLedger.ok ? 0 : 1);
+process.exit(verdict.ok ? 0 : 1);

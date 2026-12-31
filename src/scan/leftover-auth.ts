@@ -5,8 +5,10 @@
 
 import ts from "typescript";
 import type { Finding } from "../findings.js";
-import { resolveImport, type PathAlias } from "../detectors/app-router.js";
+import { resolveImport, resultIsConsumed, type PathAlias } from "../detectors/app-router.js";
 import { parse, parseFresh, type SourceInput } from "../detectors/common.js";
+import { hasCleanTree, sourceComments } from "../detectors/source-comments.js";
+import type { UnverifiedSessionReads } from "../detectors/unverified-session.js";
 import type { PathScopedClass } from "./path-scope.js";
 import { mechanicalFinding } from "./common.js";
 import { SourceBindings } from "./source-bindings.js";
@@ -33,7 +35,34 @@ const SENSITIVE_ROUTE_SEGMENT = /(^|\/)(debug|seed|admin|api\/dev)(\/|$|\.)/i;
 // `jwt.verify(...)` (jsonwebtoken) or a verifyToken/verifySession/verifyJwt/jwtVerify/decodeToken
 // helper (jose/next-auth/Clerk/Lucia shapes) authenticates just as authoritatively as getUser, and
 // must not be mislabelled "Unauthenticated" simply because the mechanism isn't Supabase.
-const AUTH_HINT = /(getServerSession|getSession|getUser|getCurrentUser|getAuthUser|getAuthenticatedUser|auth\(\)|requireAuth|withAuth|assertAuth|supabase\.auth\.getUser|createServerClient|jwt\.verify|jwtVerify|verifyToken|verifySession|verifyJwt|verifyJWT|decodeToken)/;
+// Building a client (`createServerClient`) is not on the list: it asks nobody who the caller is, and it
+// used to clear every route that builds the client its `auth.getSession()` is read on (GitLab #2355).
+const AUTH_HINT = /(getServerSession|getSession|getUser|auth\.getClaims|getCurrentUser|getAuthUser|getAuthenticatedUser|auth\(\)|requireAuth|withAuth|assertAuth|jwt\.verify|jwtVerify|verifyToken|verifySession|verifyJwt|verifyJWT|decodeToken)/;
+
+// GitLab #2355: a route whose session read is Supabase's `auth.getSession()` is judged by what else its
+// code calls.
+// A route that builds its client with `createServerClient` and names no check is judged by what its calls
+// resolve to: `await requireAdmin(supabase)` counts when that helper calls getUser and can deny.
+// Both used to be cleared by a name (`getSession`, `createServerClient`), so three more ways to check the
+// caller are read for them alone: Clerk's `currentUser()`, a secret from the environment compared with the
+// request, and a database function that answers for the caller (`rpc("is_admin")`).
+function hasAuthHint(file: SourceFile, reads: UnverifiedSessionReads | undefined): boolean {
+  const sf = reads?.source(file.path);
+  if (reads === undefined || sf === undefined) return AUTH_HINT.test(file.content);
+  const judged = AUTH_HINT.test(file.content) ? reads.read(file.path, sf) !== undefined : file.content.includes("createServerClient");
+  if (!judged) return AUTH_HINT.test(file.content);
+  return reads.credits(ROUTE_CHECK, file.path, sf) || asksRole(sf, sf) || reads.reaches(asksRole, file.path, sf) || reads.comparesSecret(file.path, sf);
+}
+const ROUTE_CHECK = new RegExp(`${AUTH_HINT.source}|\\bcurrentUser\\s*\\(`);
+const ROLE_RPC = /^(?:is|has|can|require|assert|check|authorize)_?\w*(?:admin|role|permission|staff|owner|member|access|superuser)/i;
+
+/** Whether `node` calls a database function named for the caller's role and uses the answer. */
+function asksRole(_sf: ts.SourceFile, node: ts.Node): boolean {
+  const visit = (n: ts.Node): boolean =>
+    (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "rpc" && n.arguments[0] !== undefined && ts.isStringLiteralLike(n.arguments[0]) && ROLE_RPC.test(n.arguments[0].text) && resultIsConsumed(n, node)) ||
+    (ts.forEachChild(n, (c) => visit(c) || undefined) ?? false);
+  return visit(node);
+}
 const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 
 // #1716: a route-local guard written as a call on a service object. Two shapes count, and only
@@ -2841,15 +2870,63 @@ const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/
 const PROCESS_LOCAL_STORE = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+|globalThis\.[\w$]+)\s*=\s*(?:new\s+(?:Map|Set|WeakMap)\s*(?:<[^>]*>)?\s*\(|\{\s*\}|\[\s*\])/m;
 const SHARED_STORE_HINT = /(redis|upstash|@vercel\/kv|\bkv\.|memcach|dynamo|durable ?object|cloudflare|\.rpc\(|supabase|prisma|\bsql`|\bpool\.query|\bdb\.query)/i;
 
-// Comments and the inside of `//`-style URLs are prose, not behaviour. Line comments are stripped
-// only when not preceded by `:` so a "https://…" literal survives.
-function stripComments(content: string): string {
-  return content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+// A file the parser reports an error in (mostly Flow) has no tree to trust, and the bare scanner reads
+// code after a template substitution, regex or JSX text as a comment (GitLab #3692). There, only a
+// closed block comment or a `//` not after `:` is removed, and neither when it opens inside a one-line
+// quoted string.
+const COMMENT_OR_QUOTE = /\/\*|(?<!:)\/\/|(?<![\w$])["']/g;
+const QUOTED_REST = { '"': /[^"\\\n]*(?:\\.[^"\\\n]*)*"/y, "'": /[^'\\\n]*(?:\\.[^'\\\n]*)*'/y };
+const LINE_BREAK = /[\n\r\u2028\u2029]/g;
+
+function commentsWithoutTree(content: string): { pos: number; end: number }[] {
+  const found: { pos: number; end: number }[] = [];
+  // Where a search for a closer has failed, so that no text is searched for one twice.
+  const unclosed = { '"': 0, "'": 0 };
+  let blocksCanClose = true;
+  COMMENT_OR_QUOTE.lastIndex = 0;
+  for (let open = COMMENT_OR_QUOTE.exec(content); open; open = COMMENT_OR_QUOTE.exec(content)) {
+    const pos = open.index;
+    const token = open[0] as "//" | "/*" | '"' | "'";
+    if (token === "//") {
+      LINE_BREAK.lastIndex = pos;
+      const end = LINE_BREAK.exec(content)?.index ?? content.length;
+      found.push({ pos, end });
+      COMMENT_OR_QUOTE.lastIndex = end;
+    } else if (token === "/*") {
+      const close: number = blocksCanClose ? content.indexOf("*/", pos + 2) : -1;
+      blocksCanClose = close >= 0;
+      if (close < 0) continue;
+      found.push({ pos, end: close + 2 });
+      COMMENT_OR_QUOTE.lastIndex = close + 2;
+    } else if (pos >= unclosed[token]) {
+      const rest = QUOTED_REST[token];
+      rest.lastIndex = pos + 1;
+      if (rest.test(content)) COMMENT_OR_QUOTE.lastIndex = rest.lastIndex;
+      else {
+        const lineEnd = content.indexOf("\n", pos);
+        unclosed[token] = lineEnd < 0 ? content.length : lineEnd;
+      }
+    }
+  }
+  return found;
 }
 
-function usesProcessLocalRateLimiter(content: string): boolean {
-  if (!PROCESS_LOCAL_STORE.test(content) || SHARED_STORE_HINT.test(content)) return false;
-  const code = stripComments(content);
+// Comments are prose, not behaviour. In a file that parses cleanly their positions come from the tree
+// (GitLab #3692): a `/*` or `//` inside a literal is code, and deleting from it hid what followed.
+function stripComments({ path, content }: SourceFile): string {
+  const sf = parse(path, content);
+  let code = "";
+  let from = 0;
+  for (const comment of hasCleanTree(sf) ? sourceComments(sf) : commentsWithoutTree(content)) {
+    code += content.slice(from, comment.pos);
+    from = comment.end;
+  }
+  return code + content.slice(from);
+}
+
+function usesProcessLocalRateLimiter(file: SourceFile): boolean {
+  if (!PROCESS_LOCAL_STORE.test(file.content) || SHARED_STORE_HINT.test(file.content)) return false;
+  const code = stripComments(file);
   return RATE_LIMIT_IDENTIFIER.test(code) && ADMISSION_GATE.test(code);
 }
 
@@ -2886,15 +2963,18 @@ const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['
 const USE_SERVER = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/;
 const SERVER_ONLY_IMPORT = /^\s*import\s+['"]server-only['"]/m;
 
-function runsOnlyOnServer(path: string, content: string): boolean {
-  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(stripComments(content))) return false;
+function runsOnlyOnServer(file: SourceFile): boolean {
+  const { path, content } = file;
+  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(stripComments(file))) return false;
   return SERVER_ONLY_PATH.test(path) || USE_SERVER.test(content) || SERVER_ONLY_IMPORT.test(content);
 }
 
-function isClientSideAuthz(content: string, path: string): boolean {
-  if (runsOnlyOnServer(path, content)) return false;
-  if (STORAGE_ROLE_READ.test(content) && new RegExp(PRIV_LITERAL, "i").test(content)) return true;
-  return USER_ROLE_COMPARE.test(content) && CLIENT_GATE.test(content);
+// The server-only question parses the file, so it is asked only of a file that would otherwise report.
+function isClientSideAuthz(file: SourceFile): boolean {
+  const { content } = file;
+  const gated =
+    (STORAGE_ROLE_READ.test(content) && new RegExp(PRIV_LITERAL, "i").test(content)) || (USER_ROLE_COMPARE.test(content) && CLIENT_GATE.test(content));
+  return gated && !runsOnlyOnServer(file);
 }
 
 // #135/#1366 — the Host header read, in the three forms the App Router and Express shapes use:
@@ -2911,8 +2991,10 @@ const HOST_HEADER_BIND = new RegExp(String.raw`\b(?:const|let|var)\s+([\w$]+)\s*
 const urlAuthority = (expr: string): RegExp =>
   new RegExp(String.raw`(?:https?:)?//\$\{\s*` + expr + String.raw`\s*\}|['"](?:https?:)?//['"]\s*\+\s*` + expr, "i");
 
-function buildsUrlFromHostHeader(content: string): boolean {
-  const code = stripComments(content);
+function buildsUrlFromHostHeader(file: SourceFile): boolean {
+  // Every HOST_HEADER_READ names "host"; a file without it is not parsed.
+  if (!/host/i.test(file.content)) return false;
+  const code = stripComments(file);
   if (!HOST_HEADER_READ.test(code)) return false;
   if (urlAuthority(HOST_HEADER_READ_SRC).test(code)) return true;
   const bound = HOST_HEADER_BIND.exec(code);
@@ -2995,7 +3077,7 @@ const B14_CHECKS: { id: string; title: string; taxonomy: string; category: strin
     category: "Broken access control",
     impact: "The role/privilege check runs in the browser, where the user controls Web Storage and the JS bundle — they can flip the gate open (edit storage, patch the bundle) and reach the privileged view/action. Any data the gate is supposed to protect is already in the client.",
     fix: "Enforce the privileged read/action server-side: an RLS policy, or a server route that re-derives the role from the verified session. Treat any client-side role as display-only, never as the gate.",
-    test: (f) => isClientSideAuthz(f.content, f.path),
+    test: isClientSideAuthz,
   },
   {
     // #135/#1366 — Host-header-trusted-in-URL-construction. Was recorded as "no mechanical rule …
@@ -3008,7 +3090,7 @@ const B14_CHECKS: { id: string; title: string; taxonomy: string; category: strin
     impact:
       "Both Host and X-Forwarded-Host are set by the caller, and most proxies forward them untouched, so an attacker who triggers a password-reset/verification mail gets the victim's real token delivered inside a link pointing at a domain they control.",
     fix: "Build absolute links from a fixed deploy-time origin (an env var), or validate the incoming host against an allowlist before it reaches the URL.",
-    test: (f) => buildsUrlFromHostHeader(f.content),
+    test: buildsUrlFromHostHeader,
   },
 ];
 
@@ -3118,7 +3200,7 @@ function slug(path: string): string {
   return path.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleCheck = specifierOnly): Finding[] {
+export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleCheck = specifierOnly, reads?: UnverifiedSessionReads): Finding[] {
   const findings: Finding[] = [];
   for (const p of GREP_PATTERNS) {
     if (p.regex.test(file.content)) {
@@ -3138,8 +3220,10 @@ export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleChe
       );
     }
   }
-  const guardGap = leftoverSensitiveRoutePath(file.path) && !AUTH_HINT.test(file.content) ? serviceGuardGap(file.path, file.content, authModule) : undefined;
+  const guardGap = leftoverSensitiveRoutePath(file.path) && !hasAuthHint(file, reads) ? serviceGuardGap(file.path, file.content, authModule) : undefined;
   if (guardGap !== undefined) {
+    const sf = reads?.source(file.path);
+    const unverified = reads && sf ? reads.note(file.path, sf) || (file.content.includes("createServerClient") ? reads.unread(file.path, sf) : "") : "";
     findings.push(
       mechanicalFinding({
         id: `AUTH-sensitive-route-${slug(file.path)}`,
@@ -3148,7 +3232,7 @@ export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleChe
         category: "Leftover auth",
         taxonomy: "Unauthenticated debug/admin route",
         location: file.path,
-        evidence: `Route path matches /debug|seed|admin|api\\/dev/ and no auth-check call pattern was found in the file.${guardGap === "" ? "" : ` A call named like an auth guard was not counted (GitLab #1805): ${guardGap}.`}`,
+        evidence: `Route path matches /debug|seed|admin|api\\/dev/ and no auth-check call pattern was found in the file.${unverified}${guardGap === "" ? "" : ` A call named like an auth guard was not counted (GitLab #1805): ${guardGap}.`}`,
         impact: "If genuinely unauthenticated, this route is reachable by anyone who finds the path.",
         fix: "Add an auth/role check, or remove the route before shipping.",
         precisionTier: "review",
@@ -3171,7 +3255,7 @@ export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleChe
       }),
     );
   }
-  if (usesProcessLocalRateLimiter(file.content)) {
+  if (usesProcessLocalRateLimiter(file)) {
     findings.push(
       mechanicalFinding({
         id: `AUTH-inmemory-rate-limit-${slug(file.path)}`,

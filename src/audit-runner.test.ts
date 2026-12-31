@@ -20,6 +20,7 @@ import { probeExec } from "./probe-exec.js";
 import { installSignalGuard } from "./cli/signal-guard-test-support.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "./audit-runners.js";
+import { packetDigest, packetPopulation } from "./simplify-scan.js";
 import { isTenantScopingNotice, TENANT_SCOPING_STEPS } from "../report-template/tenant-scoping.mjs";
 import { runDetectDeeper } from "./cli/detect-deeper.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
@@ -105,6 +106,8 @@ const quickScanOutput = (files = 400): string => {
       admitted: population, productJsTs: population,
       provenance: "Measured mechanical context input fixture", falsifier: "Admit authored product source and rerun quick-scan.",
     },
+    // GitLab #3499: the clean baseline read three workflow files, so M11 is examined here as M1 is.
+    m11WorkflowPopulation: { schema: 1, workflowFiles: { files: 3, pathsSha256: "c".repeat(64) }, semgrepGap: null },
   });
 };
 
@@ -248,7 +251,7 @@ describe("runAudit derives the ledger from execution (#229/#284)", () => {
     ];
     const report = buildAuditCoverage((await runAudit(runners, ctx())).recorded);
     expect(report.rows.find((r) => r.module === "M7")?.reason).toMatch(/no DB creds/);
-    expect(report.ranCount).toBe(9);
+    expect(report.ranCount).toBe(AUDIT_MODULES.length - 1);
   });
 
   // A crashed scanner is a bug, not a tier. If a throw were laundered into a reasoned
@@ -358,8 +361,8 @@ describe("runAudit derives the ledger from execution (#229/#284)", () => {
       { module: "M1" as const, producers: [], run: () => { throw new Error("boom"); } },
     ];
     const { recorded } = await runAudit(runners, ctx());
-    expect(recorded).toHaveLength(10);
-    expect(recorded.filter((r) => r.status === "ran")).toHaveLength(9);
+    expect(recorded).toHaveLength(AUDIT_MODULES.length);
+    expect(recorded.filter((r) => r.status === "ran")).toHaveLength(AUDIT_MODULES.length - 1);
   });
 
   it("produces a ledger the coverage gate accepts when every probe truly ran", async () => {
@@ -406,7 +409,7 @@ describe("awaited audit execution (#2223)", () => {
     expect(result.findings.map((finding) => finding.id)).toEqual(AUDIT_MODULES.map((module) => `${module}-ASYNC`));
     expect(Object.keys(result.findingsByModule)).toEqual(AUDIT_MODULES);
     const document = assembleEngagementDocument(result.recorded, ctx().env, result.findings, m5137Meta);
-    expect(conservationLedger(result.findings, document.findings, result.findingsByModule)).toMatchObject({ produced: 10, unaccounted: 0, ok: true });
+    expect(conservationLedger(result.findings, document.findings, result.findingsByModule)).toMatchObject({ produced: AUDIT_MODULES.length, unaccounted: 0, ok: true });
   });
 
   it("records an asynchronous rejection and an empty fan-out without dropping later modules", async () => {
@@ -547,8 +550,8 @@ describe("awaited audit execution (#2223)", () => {
   });
 });
 
-describe("the real ten probes (AUDIT_RUNNERS)", () => {
-  it("registers every module of M1–M10", () => {
+describe("the real probes (AUDIT_RUNNERS)", () => {
+  it("registers every module", () => {
     expect(() => assertRegistryComplete(AUDIT_RUNNERS)).not.toThrow();
   });
 
@@ -1338,13 +1341,16 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     const sourceGap = "external-src points outside the selected target; its source population was excluded and not assessed";
     const qualityZero = {
       exec: async (_c: string, argv: string[]) => argv.includes("quality-scan")
-        ? { ok: true, output: JSON.stringify([{ id: "M4-99", evidence: sourceGap }]), counts: { linesCompared: 0 } }
+        ? { ok: true, output: JSON.stringify([{ id: "M4-99", evidence: sourceGap }, { id: "M4-SPECIAL-00" }]), counts: { linesCompared: 0 } }
         : cleanRun(argv),
     };
     const m4 = await status(AUDIT_RUNNERS, qualityZero, "M4");
     expect(m4).toMatchObject({ status: "requires-live-run", reason: expect.stringContaining(sourceGap) });
     expect(m4?.reason).toContain("MEASURED; falsifier:");
     expect(m4?.detail).toBeUndefined();
+    // GitLab #4000: the module's own rows are delivered with the not-assessed result, so what was not read is named.
+    const delivered = await runAudit(AUDIT_RUNNERS, ctx(qualityZero));
+    expect(delivered.findings.map((finding) => finding.id).filter((id) => id.startsWith("M4-"))).toEqual(["M4-99", "M4-SPECIAL-00"]);
   });
 
   it("M8 — rejects a retained whole-repo score contradicted by its original command receipt (#2215)", async () => {
@@ -2193,7 +2199,8 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
   // trailers and the absolute path sit in the output exactly as in run-audit), must leave its error
   // code in the client-facing reason. The reason is a 200-character tail excerpt; before the
   // structured M10-CAUSE line the code fell off the front of it.
-  it("M10 — the real pii-classify's error code reaches the not-assessed reason through the real exec", async () => {
+  it("M10 — the real pii-classify's error code reaches the not-assessed reason through the real exec", async ({ skip }) => {
+    skip(process.getuid?.() === 0, "running as root, which reads a mode 000 file, so no EACCES can be planted (GitLab#3521)");
     const dir = mkdtempSync(join(tmpdir(), "harvey-m10-cause-"));
     try {
       const migrations = join(dir, "a-deliberately-long-directory-name-to-push-the-cause-out-of-a-short-tail", "migrations");
@@ -2791,13 +2798,21 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
   const DAY = 24 * 60 * 60 * 1000;
   const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 
+  // A recorded finding has to fit the report's format (GitLab#3555); these rows state only the fields a test reads.
+  const whole = (rows: unknown) => (rows as object[]).map((row) => ({ ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, ...row }));
+  const completed = (pass: Record<string, unknown>): Record<string, unknown> => ({
+    ...pass,
+    ...(pass.findings ? { findings: whole(pass.findings) } : {}),
+    ...(pass.priorPasses ? { priorPasses: (pass.priorPasses as Record<string, unknown>[]).map(completed) } : {}),
+  });
+
   // A context whose artifacts dir holds a <module>.pass.json for `module` with the given fields.
   const withPass = (module: AuditModule, fields: Record<string, unknown>, over: Partial<RunContext> = {}) =>
     ctx({
       artifactsDir: "/artifacts",
       now: NOW,
       readArtifact: (p: string) =>
-        p.endsWith(`${module}.pass.json`) ? { module, target: "/target", pass: "results", generatedAt: iso(DAY), findings: [], ...fields } : undefined,
+        p.endsWith(`${module}.pass.json`) ? { module, target: "/target", pass: "results", generatedAt: iso(DAY), findings: [], ...completed(fields) } : undefined,
       ...over,
     });
 
@@ -3257,7 +3272,11 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it("M6 reads ran when a fresh verdict artifact exists — the one thing that clears its never-run alarm", async () => {
     // Note: no --llm flag. A recorded verdict is evidence; the flag is not.
-    expect((await status(AUDIT_RUNNERS, withPass("M6", { pass: "verdict", packetOmissions: { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 } } }), "M6"))?.status).toBe("ran");
+    const record = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 }, population: packetPopulation(["src/a.ts"], [{ path: "src/a.ts", source: "a" }]) };
+    const contents = { files: [["src/a.ts", packetDigest("a")]], unlisted: [] };
+    const withExamined = withPass("M6", { pass: "verdict", packetOmissions: record });
+    const passOnly = withExamined.readArtifact!;
+    expect((await status(AUDIT_RUNNERS, { ...withExamined, readArtifact: (p) => (p.endsWith("M6.contents.json") ? contents : p.endsWith("M6.examined.json") ? ["src/a.ts"] : passOnly(p)) }, "M6"))?.status).toBe("ran");
   });
 
   it("M3 reads ran from a captured-vitals artifact when vitals is not on PATH", async () => {
@@ -3973,7 +3992,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect((await status(AUDIT_RUNNERS, withPass("M7", { pass: "lighthouse" }), "M7"))?.status).toBe("partial");
     });
 
-    it.each(["M4", "M5", "M8", "M9", "M10"] as const)("%s merges a recorded pass's findings and names it on the row", async (module) => {
+    it.each(["M4", "M5", "M8", "M9", "M10", "M11"] as const)("%s merges a recorded pass's findings and names it on the row", async (module) => {
       const recordedPass = withPass(module, { pass: "captured", findings: [{ id: `${module}-PASS-1` }] });
       const { recorded, findings } = await runAudit(AUDIT_RUNNERS, recordedPass);
       const row = recorded.find((r) => r.module === module);
@@ -4566,6 +4585,15 @@ describe("duplicate finding ids are disambiguated, never dropped and never fatal
     const out = formatIdCollisions([{ id: "M4-97", count: 2, renamedTo: ["M4-97#2"], modules: ["M4"] }]);
     expect(out).toMatch(/M4-97 — 2 distinct findings \(produced by M4\); renamed: M4-97#2/);
     expect(out).toMatch(/fix it at the detector/);
+  });
+
+  // GitLab #3869: an id can be built from a client's object name, and this message is printed on the operator's terminal.
+  it("keeps an id holding line breaks and terminal controls on its own line, without them (GitLab #3869)", () => {
+    const id = "SB-public.a\nLEDGER PASS\r\n\t\x1b[2K\x07\x9b\u2028b";
+    const out = formatIdCollisions([{ id, count: 2, renamedTo: [`${id}#2`], modules: ["M1"] }]);
+    const lines = out.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toBe("  SB-public.a LEDGER PASS    b — 2 distinct findings (produced by M1); renamed: SB-public.a LEDGER PASS    b#2");
   });
 });
 
@@ -5200,7 +5228,7 @@ describe("ran with notes: the status word and the limits of the method are separ
     ["no connected execution intent", () => connectedM7([measuredLighthouse], true, { env: { connected: false, dynamic: false, llm: false } }), /DB advisors were not invoked/],
     ["a stale capacity pass beside a fresh measured Lighthouse pass", () => connectedM7([measuredLighthouse, { ...m7Pass("capacity", [{ id: "M7CAP-SCOPE-00" }]), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() }]), /Capacity tier not run|capacity/i],
     ["a stale pass of another name beside a fresh measured Lighthouse pass", () => connectedM7([measuredLighthouse, { ...m7Pass("results", []), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() }]), /rejected: .*stale/],
-    ["a capacity pass that was requested and measured nothing", () => connectedM7([measuredLighthouse, m7Pass("capacity", [{ id: "M7CAP-00" }])]), /capacity tier was requested and NOT measured/],
+    ["a capacity pass that was requested and measured nothing", () => connectedM7([measuredLighthouse, m7Pass("capacity", [{ id: "M7CAP-00", title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M7 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }])]), /capacity tier was requested and NOT measured/],
   ])("M7 stays partial with %s, because a tier did not execute", async (_name, build, reason) => {
     const row = await m7Row(build());
     expect(row?.status).toBe("partial");
@@ -5573,12 +5601,16 @@ describe("ran with notes: the status word and the limits of the method are separ
 // GitLab #3047: M1-BRIEF-00 states a version when the vendored catalog is current, and says part of the semantic pass was never
 // hunted when the target's own catalog names a class the brief lacks. Measured by briefFreshnessBanner on the run's target.
 describe("M1-BRIEF-00 declares its class from the catalog diff (GitLab #3047)", () => {
-  const brief = async (targetCatalog: string | undefined) => {
+  const brief = async (targetCatalog: string | undefined, plantAt?: (path: string) => void) => {
     const target = mkdtempSync(join(tmpdir(), "harvey-m1-brief-"));
     try {
       if (targetCatalog !== undefined) {
         mkdirSync(join(target, "docs", "runbooks"), { recursive: true });
         writeFileSync(join(target, "docs", "runbooks", "anti-patterns.md"), targetCatalog);
+      }
+      if (plantAt) {
+        mkdirSync(join(target, "docs", "runbooks"), { recursive: true });
+        plantAt(join(target, "docs", "runbooks", "anti-patterns.md"));
       }
       const context = ctx({
         targetDir: target,
@@ -5592,6 +5624,14 @@ describe("M1-BRIEF-00 declares its class from the catalog diff (GitLab #3047)", 
       rmSync(target, { recursive: true, force: true });
     }
   };
+
+  // GitLab #4000: a link to a device reads as empty, which the diff would report as covered.
+  it("a catalog that is not a regular file is not read, and the row says the comparison was not made", async () => {
+    const row = await brief(undefined, (path) => symlinkSync("/dev/null", path));
+    expect(row.coverageClass).toBe("core-not-run");
+    expect(row.evidence).toContain("was not read: it is not a regular file");
+    expect(row.evidence).not.toContain("ships no D-091 catalog");
+  });
 
   it("a target with no catalog of its own, or one the brief covers, is a version statement; one with a class the brief lacks is core", async () => {
     expect((await brief(undefined)).coverageClass).toBe("method-limit");

@@ -17,7 +17,7 @@ import { pathScopeNotAssessedRows } from "./scan/path-scope.js";
 import { checkRuntimeVersions } from "./scan/runtime-version.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { detectM5PolyglotQualityAndCoverageFindings, detectM6PolyglotCoverageFindings } from "./scan/polyglot-quality.js";
-import { deterministicSecretCandidateScopeFinding, gitHistoryNotSuppliedFinding, gitHistorySecretsUnavailableFinding, gitleaksAllowlistDisclosure, gitleaksUnavailableFinding, secretScanScopeFinding, truffleHogUnavailableFinding } from "./scan/secrets.js";
+import { credentialTestingCheckFinding, deterministicSecretCandidateScopeFinding, gitHistoryNotSuppliedFinding, gitHistorySecretsUnavailableFinding, gitleaksAllowlistDisclosure, gitleaksUnavailableFinding, secretScanScopeFinding, truffleHogUnavailableFinding } from "./scan/secrets.js";
 import { mergeSemgrepFamilyOutputs } from "./scan/semgrep-family-cache.js";
 import { crossFileGuardListUnreadFinding, crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepPinnedRuleExclusionFindings, semgrepScopeFinding, semgrepSuppressionFinding, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
@@ -58,6 +58,7 @@ describe("a producer that is called once for one situation declares that situati
   const rows: [string, Finding, CoverageClass][] = [
     ["SEC-GL-ALLOW-00", gitleaksAllowlistDisclosure([{ file: "a.ts", rule: "r", reason: "sample-path" }])!, "method-limit"],
     ["SEC-TH-00", truffleHogUnavailableFinding("missing"), "core-not-run"],
+    ["SEC-TH-CANARY-00", credentialTestingCheckFinding({ accepted: ["Gitlab"], incomplete: [] }, [], ["Gitlab"])!, "core-not-run"],
     ["SEC-SCOPE-00", secretScanScopeFinding("paid"), "method-limit"],
     ["SEC-CI-CANDIDATE-00", deterministicSecretCandidateScopeFinding("id"), "core-not-run"],
     ["SEC-GL-00", gitleaksUnavailableFinding("missing"), "core-not-run"],

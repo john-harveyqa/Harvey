@@ -38,8 +38,8 @@ files above are not a list Actions belongs on. Harvey analyses workflows today:
   that measurement showed missing: `permissions: write-all` at workflow level, the same at job
   level, and the absence check for a workflow that declares no `permissions:` block at all and so
   inherits the repository default.
-- Everything above lands in `CI_PIPELINE_CATEGORY` ("CI/CD pipeline hygiene"), which
-  `src/quick-scan.ts` reports but does **not** grade (#996) — a `curl | sh` in CI is a real finding
+- Everything above lands in `CI_PIPELINE_CATEGORY` ("CI/CD pipeline hygiene"), which M11 delivers
+  (GitLab #3499). `src/quick-scan.ts` reports it but does **not** grade it (#996) — a `curl | sh` in CI is a real finding
   but not app-surface exploitability.
 - `src/scan/infra-scope.ts` does not classify workflow YAML as infrastructure (its Kubernetes test
   requires both `apiVersion:` and `kind:`), so nothing here is double-counted as not-assessed.
@@ -96,7 +96,7 @@ boundary*, not because generic SAST coverage is missing.
 ## What we DO owe the client
 
 The coverage guard is absolute on this point (`MODULES.md`, "The principle that runs through all
-ten"): *"an unstated limitation reads as a clean bill of health"*. A repo with a `terraform/`
+eleven"): *"an unstated limitation reads as a clean bill of health"*. A repo with a `terraform/`
 directory whose report never mentions it is telling the client, by omission, that it was looked at
 and found fine.
 

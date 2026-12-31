@@ -44,6 +44,9 @@ function feeds() {
   };
 }
 
+// The shipped pending list can be empty, so the CLI is exercised on a planted entry.
+PENDING_ADVISORIES.push({ id: "CVE-2026-00001", runtime: "php", release: "8.5.13", readUnpublishedOn: "2026-11-19" });
+
 // The CVE registry: 404 for a record it has not published, which is every pending id unless the scenario says otherwise.
 const pendingUrls = new Map(PENDING_ADVISORIES.map((p) => [`https://cveawg.mitre.org/api/cve/${p.id}`, p]));
 

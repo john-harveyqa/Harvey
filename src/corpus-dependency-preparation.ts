@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
+import { readWorkspaceYaml, type WorkspaceYaml } from "./client-workspace-yaml.js";
 import { readEntriesLstatSafe, readEntriesSafe } from "./fs-walk.js";
 import { lineValue } from "./line-rest.js";
 import { detectPackageManager, installExtraCommand, npmOnlyFlags, resolvePackageManagerEvidence, withRestoredManifestAsync, type PackageManager, type PackageManagerResolution } from "./package-manager.js";
@@ -238,21 +239,22 @@ function moduleSpecifiers(path: string, text: string): { specifiers: string[]; p
   return { specifiers, problems };
 }
 
+/** A refusal the YAML library has no words for adds none: these sentences reach the client. */
+const causeSuffix = (refusal: Extract<WorkspaceYaml, { cause?: string }>): string => (refusal.cause ? `: ${refusal.cause}` : "");
+
 function pnpmfileShape(root: string, read: (path: string) => string | undefined, skip: SkipMatcher = skipMatcher()): PnpmfileShape {
   const shape: PnpmfileShape = { configured: new Set(), uncovered: [], unread: [], plugins: [] };
   const settings: Array<[string, unknown]> = [];
   const workspace = read("pnpm-workspace.yaml");
   if (workspace !== undefined) {
-    try {
-      const parsed = (parseYaml(workspace, { merge: true }) ?? {}) as Record<string, unknown>;
-      for (const key of PNPMFILE_SETTINGS) if (parsed[key] !== undefined && parsed[key] !== null) settings.push([`pnpm-workspace.yaml ${key}`, parsed[key]]);
-      const configDependencies = parsed.configDependencies;
-      if (configDependencies && typeof configDependencies === "object") {
-        // pnpm 11.1.3 calcPnpmfilePathsOfPluginDeps: these names load pnpmfile.mjs/.cjs from the plugin.
-        shape.plugins = Object.keys(configDependencies).filter((name) => name.startsWith("pnpm-plugin-") || name.startsWith("@pnpm/plugin-") || name.includes("/pnpm-plugin-")).sort();
-      }
-    } catch (error) {
-      shape.uncovered.push(`pnpm-workspace.yaml could not be parsed for pnpmfile settings: ${error instanceof Error ? error.message : String(error)}`);
+    const parsed = readWorkspaceYaml(workspace, [...PNPMFILE_SETTINGS, "configDependencies"]);
+    if (parsed.refused) shape.uncovered.push(`pnpm-workspace.yaml could not be parsed for pnpmfile settings${causeSuffix(parsed)}`);
+    const entries = parsed.refused ? {} : parsed.entries ?? {};
+    for (const key of PNPMFILE_SETTINGS) if (entries[key] !== undefined && entries[key] !== null) settings.push([`pnpm-workspace.yaml ${key}`, entries[key]]);
+    const { configDependencies } = entries;
+    if (configDependencies && typeof configDependencies === "object") {
+      // pnpm 11.1.3 calcPnpmfilePathsOfPluginDeps: these names load pnpmfile.mjs/.cjs from the plugin.
+      shape.plugins = Object.keys(configDependencies).filter((name) => name.startsWith("pnpm-plugin-") || name.startsWith("@pnpm/plugin-") || name.includes("/pnpm-plugin-")).sort();
     }
   }
   for (const line of read(".npmrc")?.split(/\r?\n/) ?? []) {
@@ -559,15 +561,20 @@ function preparationEnvironmentIdentity(environment: NodeJS.ProcessEnv): Record<
 function qualityWorkspaceRequest(root: string): { root: string; workspacePatterns: string[]; workspaceUnknown: string[] } {
   const pnpmWorkspace = join(root, "pnpm-workspace.yaml");
   if (existsSync(pnpmWorkspace)) {
+    const unparsed = (cause: string) => ({ root: resolve(root), workspacePatterns: ["."], workspaceUnknown: [`pnpm-workspace.yaml could not be parsed while enumerating package-manager workspaces${cause}`] });
+    let text: string;
     try {
-      const parsed = parseYaml(readFileSync(pnpmWorkspace, "utf8")) as { packages?: unknown } | null;
-      if (!parsed || !Array.isArray(parsed.packages) || !parsed.packages.every((pattern) => typeof pattern === "string")) {
-        return { root: resolve(root), workspacePatterns: ["."], workspaceUnknown: ["pnpm-workspace.yaml does not contain a statically enumerable string packages array"] };
-      }
-      return { root: resolve(root), workspacePatterns: parsed.packages, workspaceUnknown: [] };
+      text = readFileSync(pnpmWorkspace, "utf8");
     } catch (error) {
-      return { root: resolve(root), workspacePatterns: ["."], workspaceUnknown: [`pnpm-workspace.yaml could not be parsed while enumerating package-manager workspaces: ${error instanceof Error ? error.message : String(error)}`] };
+      return unparsed(`: ${error instanceof Error ? error.message : String(error)}`);
     }
+    const parsed = readWorkspaceYaml(text, ["packages"]);
+    if (parsed.refused) return unparsed(causeSuffix(parsed));
+    const packages = parsed.entries?.packages;
+    if (!Array.isArray(packages) || !packages.every((pattern) => typeof pattern === "string")) {
+      return { root: resolve(root), workspacePatterns: ["."], workspaceUnknown: ["pnpm-workspace.yaml does not contain a statically enumerable string packages array"] };
+    }
+    return { root: resolve(root), workspacePatterns: packages, workspaceUnknown: [] };
   }
 
   const manifestPath = join(root, "package.json");
@@ -1332,11 +1339,11 @@ export async function installCorpusDependencyExtras(preparation: DependencyPrepa
       observation.reason = combineReasons(observation.reason, "selected package-manager identity changed after dependency preparation; tool installation rejected");
     }
     preparation.installation!.stages.push(observation);
-    options.onEvent?.(`DEPENDENCY PREP TOOL ${describePreparationStages([observation])}`);
+    options.onEvent?.(`DEPENDENCY PREP TOOL ${describePreparationStages(manager, [observation])}`);
     if (observation.outcome === "failed") {
       preparation.complete = false;
       preparation.status = "incomplete";
-      preparation.reason = combineReasons(preparation.reason, describePreparationStages([observation]))!;
+      preparation.reason = combineReasons(preparation.reason, describePreparationStages(manager, [observation]))!;
       removeInstalledTrees(session.targetDir);
       throw new Error(`tool installation failed: ${preparation.reason}`);
     }
@@ -1410,7 +1417,7 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
   };
   if (operatorInputs) operatorInputs.failure = {
     status: "incomplete", complete: false, cacheable: false, packageManager: manager,
-    packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason: describePreparationStages(stages),
+    packageManagerVersion: version, lockfileDigest: lockDigest, installation, reason: describePreparationStages(manager, stages),
     sourceTreeCacheable: false,
   };
   let identityRejected = false;
@@ -1431,17 +1438,17 @@ async function prepareDependencies(options: DependencyPreparationOptions, cacheD
       if (selected && !matchesSelectedPackageManager(selected, probe?.selected)) {
         identityRejected = true;
         observation.outcome = "failed";
-        observation.reason = combineReasons(observation.reason, `selected package-manager identity changed after version-probe (${probe?.selected?.executable}@${version}); this attempt cannot share its preparation receipt`);
+        observation.reason = combineReasons(observation.reason, `selected package-manager identity changed after version-probe (${manager}@${version}, executable ${probe?.selected?.executable}); this attempt cannot share its preparation receipt`);
       } else if (!observation.selected) identityRejected = true;
     }
     stages.push(observation);
-    options.onEvent?.(`DEPENDENCY PREP ATTEMPT ${describePreparationStages([observation])}`);
+    options.onEvent?.(`DEPENDENCY PREP ATTEMPT ${describePreparationStages(manager, [observation])}`);
     if (observation.outcome === "failed") throw new Error(observation.reason ?? `${stage} install failed`);
   };
-  options.onEvent?.(`DEPENDENCY PREP SETUP ${describePreparationStages(stages)}; ${installation.managerProvisioning.reason}`);
+  options.onEvent?.(`DEPENDENCY PREP SETUP ${describePreparationStages(manager, stages)}; ${installation.managerProvisioning.reason}`);
   const incomplete = (reason: string): DependencyPreparationResult => {
     if (!policy) removeInstalledTrees(options.targetDir);
-    const failure = `${combineReasons(reason, policy ? `operator policy: ${policy.provenance}; original source resolution: ${resolution.status === "not-assessed" ? resolution.detail : resolution.status}` : undefined)}\n${describePreparationStages(stages)}`;
+    const failure = `${combineReasons(reason, policy ? `operator policy: ${policy.provenance}; original source resolution: ${resolution.status === "not-assessed" ? resolution.detail : resolution.status}` : undefined)}\n${describePreparationStages(manager, stages)}`;
     options.onEvent?.(`DEPENDENCY PREP INCOMPLETE ${manager}: ${failure}; M5-knip will preserve its did-not-run/degraded semantics`);
     return {
       status: "incomplete", complete: false, cacheable: false, packageManager: manager,

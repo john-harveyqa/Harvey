@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "b13e7d704c93c6f06cdaccc11749ac9b6114955fc80c8e32bb83828ddd916886",
-    "entryId": "DD-0348",
-    "at": "2026-12-26"
+    "sha": "b267377083000a55c67fc7db7a87568e3e538a5545999e18779c151527ceb8e4",
+    "entryId": "DD-0393",
+    "at": "2026-12-30"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "46eb7cf2adbdf1b0214c462e7cc9f0139faa8d79b776dfc5b5b62f62ba2380fd",
@@ -10,9 +10,9 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/agent-doctrine.md": {
-    "sha": "ef4df83c5e0c3d5cfa30ac4b2ba82f11295bf1c4b655c4e75564f04ec584aded",
-    "entryId": "DD-0341",
-    "at": "2026-12-22"
+    "sha": "ef3da10a59d85d0e8ae3ff503094dd3b314150920b65fa3ef03332e57c718f3b",
+    "entryId": "DD-0365",
+    "at": "2026-12-28"
   },
   "docs/runbooks/azure-devops-smoke.md": {
     "sha": "d690ee9e560f5e4f4f9fd6e53cced9a34e02b0edff058c3a0003bfe16f96d1cf",
@@ -35,9 +35,9 @@
     "at": "2026-11-18"
   },
   "docs/runbooks/engagement-access.md": {
-    "sha": "72016c30aa7a5e8aaf23a1e19d8ec7497baa5ed62324abcf811daa17b6466a9f",
-    "entryId": "DD-0076",
-    "at": "2026-10-31"
+    "sha": "4c6c5402dce52481d5c5590a42bb55f64521d63d2db6bebfaa1bc2b9bb925ce2",
+    "entryId": "DD-0359",
+    "at": "2026-12-28"
   },
   "docs/runbooks/engagement-prerequisites.md": {
     "sha": "9f8c8dc03ac5936d8def13ab6d98b74c2d72dbc58125392198d581dd3fba0589",
@@ -50,14 +50,14 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "6546d8d51d402a93e2207815dcd9a487e9c408c53580f3255278b20d73abd93c",
-    "entryId": "DD-0329",
-    "at": "2026-12-20"
+    "sha": "fa1c233703d7e474e5b8dac16c004a778e0dd0be4d903f64d8be0fa2ea476697",
+    "entryId": "DD-0395",
+    "at": "2026-12-31"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "a7d1f3f0af527147585716f5a18414535a5d8414f8d9a8d7e525daf5e3a922c4",
-    "entryId": "DD-0347",
-    "at": "2026-12-25"
+    "sha": "c0c04900249763e328be4fd6d9eded5ad331e098c227deb6167b83d9f37e19be",
+    "entryId": "DD-0387",
+    "at": "2026-12-30"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
@@ -75,14 +75,14 @@
     "at": "2026-11-26"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "d520f9854875169519803755ae1016bb856e7c1b0071522ebd46297ade9fec1e",
-    "entryId": "DD-0239",
-    "at": "2026-12-10"
+    "sha": "0252ea22ed699d7ee2c24ca9d7d6f8ef0442d8e0906ce6064240104fd4169834",
+    "entryId": "DD-0369",
+    "at": "2026-12-28"
   },
   "docs/runbooks/README.md": {
-    "sha": "a7341e4de1593de08b59ad0374c71c938a741f61c1602a0bdbc76f9837355495",
-    "entryId": "DD-0315",
-    "at": "2026-12-16"
+    "sha": "da0722941844b5395993e24c6f4e38c638308f96e7ef5247eb0ac43aeaea93fc",
+    "entryId": "DD-0363",
+    "at": "2026-12-28"
   },
   "docs/runbooks/slop-detection.md": {
     "sha": "c9e0644154847b66aeb7e83a3afee8ca9c0c1bc9a3959dcbc75430b52e037173",
@@ -90,9 +90,9 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "e06167b000e02c30e25f69a3131410f5779fd34668678634589ee748fe7525f7",
-    "entryId": "DD-0346",
-    "at": "2026-12-24"
+    "sha": "04134b7984cdb1073b28d8515b519da9ef862465761250d282bf24b055eeb529",
+    "entryId": "DD-0394",
+    "at": "2026-12-31"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
     "sha": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",

@@ -23,13 +23,14 @@ import { join, resolve } from "node:path";
 import { admitStoredFindings, type Finding, type FindingsDocument } from "../findings.js";
 import type { FixExecution } from "../fix/execute.js";
 import { assembleHandoff, type FixOutcomeSummary, type HandoffStatus } from "../fix/handoff.js";
-import { ingestFixDiff, recordedBaseline } from "../fix/interactive.js";
+import { fixArtifactStem, ingestFixDiff, recordedBaseline } from "../fix/interactive.js";
 import { intake, type EngagementManifest } from "../fix/pipeline.js";
 import { fileOfLocation } from "../fix/produce-plan.js";
 import { DEFAULT_CAPS, detectLateConflict, runScheduled, scheduleFixes, type ScheduleNode } from "../fix/schedule.js";
 import { observedClientCommandConcurrency } from "../fix/verify.js";
 import type { BaselineCache } from "../fix/verify-harness.js";
 import { observedSemgrepCommandConcurrency } from "../scan/semgrep.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 
 const args = process.argv.slice(2);
 const VALUE_FLAGS = new Set(["--target", "--out"]);
@@ -58,7 +59,7 @@ const doc = admission.document as FindingsDocument;
 const { ok, errors } = admission;
 if (!ok) {
   console.error(`✗ ${findingsPath} is not a valid findings document:`);
-  for (const e of errors) console.error(`  ${e}`);
+  for (const e of errors) console.error(`  ${redactTerminalLine(e)}`);
   process.exit(1);
 }
 
@@ -195,7 +196,7 @@ const scheduled = await runScheduled(
         // .diff sitting in the artifacts dir is one `git apply` away from doing exactly that. Its file
         // list and violations are in fix-execution.json, which is what the operator needs to see.
         if (execution.outcome !== "rails-blocked") {
-          writeFileSync(join(outDir, `${findingId}.diff`), diff.endsWith("\n") ? diff : `${diff}\n`);
+          writeFileSync(join(outDir, `${fixArtifactStem(findingId)}.diff`), diff.endsWith("\n") ? diff : `${diff}\n`);
         }
       }
     } finally {
@@ -233,7 +234,7 @@ for (const { finding, screen } of result.recommendOnly) {
 // GitLab #2492: the documents below carry the commit id the name resolved to, never the name. manifest.baselineCommit itself
 // stays as read: it was compared with meta.commit above.
 const baselineCommit = recordedBaseline(manifest.baselineCommit, executions);
-const handoff = assembleHandoff({ client: manifest.client, baselineCommit, outcomes, notApproved: result.notApproved });
+const handoff = assembleHandoff({ client: manifest.client, baselineCommit, outcomes, notApproved: result.notApproved, targetDir });
 
 // BOTH caps now bind, and the numbers below are MEASURED per run, never asserted. #1464 converted
 // the ingest chain to async — spawn/execFile instead of spawnSync/execFileSync for the git worktree
@@ -293,15 +294,15 @@ for (const e of executions) {
   const detail = e.rejectReason ?? e.verification ?? e.abortReason ?? e.railViolations.join("; ");
   const checks = e.evidence?.clientChecks ?? [];
   const ran = checks.filter((c) => c.skipped === undefined).length;
-  console.log(`  ${e.green ? "✓" : "✗"} ${e.findingId}  [${statusOf(e)}]  ${e.files.length + e.createdFiles.length} file(s), ~${e.changedLines} lines — ${detail}`);
+  console.log(`  ${e.green ? "✓" : "✗"} ${redactTerminalLine(e.findingId)}  [${statusOf(e)}]  ${e.files.length + e.createdFiles.length} file(s), ~${e.changedLines} lines — ${redactTerminalLine(detail ?? "")}`);
   console.log(
-    `      detector ${e.detectorAfter ? (e.detectorAfter.notRun ? `not-run (${e.detectorAfter.notRun})` : e.detectorAfter.fired ? "STILL FIRING" : "clean") : "not re-run"}` +
+    `      detector ${e.detectorAfter ? (e.detectorAfter.notRun ? `not-run (${redactTerminalLine(e.detectorAfter.notRun)})` : e.detectorAfter.fired ? "STILL FIRING" : "clean") : "not re-run"}` +
       `  ·  client checks: ${checks.length === 0 ? "NONE DISCOVERED — the client half cannot be evidenced, so this fix cannot be green" : `${ran} run, ${checks.length - ran} skipped`}`,
   );
 }
 
 if (awaitingImplementer.length) {
-  console.log(`\nAWAITING IMPLEMENTER (${awaitingImplementer.length}) — screened auto but no suggestedFix.diff supplied: ${awaitingImplementer.join(", ")}`);
+  console.log(`\nAWAITING IMPLEMENTER (${awaitingImplementer.length}) — screened auto but no suggestedFix.diff supplied: ${awaitingImplementer.map((id) => redactTerminalLine(id)).join(", ")}`);
 }
 console.log(
   `\nScheduling: ${components.length} independent component(s), caps ${DEFAULT_CAPS.maxSlots} slot(s)/${DEFAULT_CAPS.maxClientChecks} client-check(s),` +
@@ -315,14 +316,14 @@ console.log(
 );
 for (const lc of lateConflicts) {
   console.log(
-    `  ⚠ late conflict: ${lc.findingId}'s diff also touches ${lc.conflictsWith.map((c) => `${c.files.join(", ")} (with ${c.findingId})`).join("; ")} — batch time did not see this; merge the earlier fix first.`,
+    `  ⚠ late conflict: ${redactTerminalLine(lc.findingId)}'s diff also touches ${lc.conflictsWith.map((c) => `${redactTerminalLine(c.files.join(", "))} (with ${redactTerminalLine(c.findingId)})`).join("; ")} — batch time did not see this; merge the earlier fix first.`,
   );
 }
 console.log(`\nMANUAL: ${result.manual.length} · RECOMMEND-ONLY: ${result.recommendOnly.length} · not client-approved: ${result.notApproved.length}`);
 
 if (handoff.mergeOrder.order.length) {
-  console.log(`\nRecommended merge order: ${handoff.mergeOrder.order.join(" → ")}`);
-  for (const note of handoff.mergeOrder.notes) console.log(`  · ${note}`);
+  console.log(`\nRecommended merge order: ${handoff.mergeOrder.order.map((id) => redactTerminalLine(id)).join(" → ")}`);
+  for (const note of handoff.mergeOrder.notes) console.log(`  · ${redactTerminalLine(note)}`);
 }
 console.log(`Handoff: ${join(outDir, "fix-handoff.json")} — every approved finding as a row (PR'd / inert / downgraded / blocked), never a silent drop.`);
 

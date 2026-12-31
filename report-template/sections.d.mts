@@ -20,6 +20,7 @@ export declare function testQualityAction(row: TestQualityRow): string;
 export declare function testQualitySection(tq: TestQuality): string;
 export declare function testQualityBlock(data: FindingsDocument): string;
 export declare function journeyCoverageSection(coverage: JourneyCoverageV1 | undefined, ledger: CoverageRow[] | undefined): string;
+export declare function printedJourneyCoverage(record: JourneyCoverageV1): JourneyCoverageV1;
 export declare function reconcileJourneyCoverageHtml(coverage: JourneyCoverageV1 | undefined, ledger: CoverageRow[] | undefined, html: string): {
   ok: boolean;
   ledger: ReturnType<typeof journeyCoverageLedger> | null;

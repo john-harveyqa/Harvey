@@ -13,7 +13,7 @@
 //   none-found  the history was read in full and no commit carries AI attribution. Not "no AI tool was used": the method sees
 //               only what a commit declares.
 //   not-read    no history, a shallow or capped one with nothing found in it, or one git refused or failed to read.
-import { gitNotInstalled, runClientGit } from "./client-git.js";
+import { gitNotInstalled, ownRepositoryRefusalKind, runClientGit } from "./client-git.js";
 import type { Finding } from "./findings.js";
 import { attributeCommit } from "./ai-authorship-patterns.js";
 import { gitProbeRefusal } from "./scan/git-probe.js";
@@ -178,7 +178,8 @@ export function readAiAuthorshipHistory(target: string, options: { maxCommits?: 
     const refusal = gitProbeRefusal(error);
     return refusal === undefined
       ? notRead("no-git", "the target is not inside a git repository, so it was delivered without its history")
-      : notRead("refused", `git refused to read the target: ${gitRefusalSummary(refusal, target)}`);
+      // GitLab #3114: the launcher's own refusal (a repository that is not the audited folder's) is Harvey's, not git's.
+      : notRead("refused", `${ownRepositoryRefusalKind(error) === undefined ? "git refused to read the target" : "the history was not read"}: ${gitRefusalSummary(refusal, target)}`);
   }
   const limitedToTarget = prefix !== "";
   const scope = limitedToTarget ? ["--", "."] : [];

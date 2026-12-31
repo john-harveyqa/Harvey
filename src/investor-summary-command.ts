@@ -5,8 +5,9 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { FindingsDocument } from "./findings.js";
 import { buildInvestorSummaryHtml, fullTierRefusal, sampleSummaryOutputs, summaryFigures, SAMPLE_SUMMARY_FILES } from "./investor-summary.js";
-import { withheldNotice, withholdMetaMachinePaths } from "./machine-paths.js";
+import { withheldNotice, withholdReportMachinePaths } from "./machine-paths.js";
 import { readPdfText, SAMPLE_FILES } from "./sample-report.js";
+import { redactTerminalLine } from "./terminal-controls.js";
 import { admitStoredReport, printHtml } from "../report-template/render.mjs";
 import { footerLabel } from "../report-template/sections.mjs";
 
@@ -60,7 +61,7 @@ async function run(args: string[], root: string, log: (line: string) => void): P
   if (!admission.ok || !admission.data) throw new Refusal(admission.errors, `REFUSED: ${findingsPath} is not an admissible findings document; no summary was written to ${outDir}.`);
   const data = admission.data;
   if (!data.baseline) log(NO_COMPARISON_NOTE);
-  const { withheld } = withholdMetaMachinePaths(data);
+  const { withheld } = withholdReportMachinePaths(data);
   if (withheld.length) log(`WITHHELD from the summary: ${withheldNotice(withheld)}`);
 
   let html: string;
@@ -88,7 +89,8 @@ export async function runInvestorSummary(args: string[], io: { root: string; log
     return 0;
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
-    for (const line of error.lines) io.error(`✗ ${line}`);
+    // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
+    for (const line of error.lines) io.error(`✗ ${redactTerminalLine(line)}`);
     io.error(error.message);
     return 1;
   }

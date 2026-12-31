@@ -14,7 +14,7 @@ const SITE = /(?<!\\)["'`](?:[^"'`\s]*\/)?glab(?=["'`\s])|\bexec(?:Sync)?\(\s*["
 /** The number of matching lines of each file, and why those lines need no retry of their own. */
 const LISTED: Readonly<Record<string, { lines: number; why: string }>> = {
   "src/rate-limit-retry.ts": { lines: 1, why: "the shared reader itself: `glab api` with the HTTP 429 waits" },
-  "src/cli/validate-acceptance.ts": { lines: 1, why: "the REST root handed to gitLabHttp, whose reads retryingGitLabRead (src/acceptance-gitlab.ts) retries on HTTP 429" },
+  "src/cli/validate-acceptance.ts": { lines: 1, why: "the REST root handed to gitLabHttp, whose reads retryingGitLabRead (src/acceptance-gitlab.ts) retries on HTTP 429, a transient 502, 503 or 504 and a transport failure" },
   "src/review-threads.ts": { lines: 1, why: "createGlabApi's program name: GET goes through glabJsonReader; its POST and PUT writes are not reads and are not retried" },
   "src/review-replay.ts": { lines: 2, why: "the brief's rule against reading GitLab, and recognising a `glab` command in a replayed reviewer's transcript; it runs nothing" },
   "src/cli/review-replay.ts": { lines: 1, why: "names the reviewer's empty glab config directory; its GitLab reads go through glabJsonReader" },
@@ -94,6 +94,22 @@ describe("glabReader, which does not retry, is used only where listed (GitLab #3
       ["src/b.ts", "const api = glabJsonReader(\"b\");\n"],
     ]);
     expect(users(planted, /\bglabReader\b/)).toEqual(["src/a.ts"]);
+  });
+});
+
+// GitLab #3745: the --github-pr gate reads over HTTP, not glab. gitLabHttp does not retry, so it is used only where the
+// reader it returns goes straight into retryingGitLabRead; a second bare use fails here.
+describe("gitLabHttp, which does not retry, is used only inside retryingGitLabRead (GitLab #3745)", () => {
+  it("names no other production file", () => {
+    expect(users(production(), /\bgitLabHttp\b/)).toEqual(["src/acceptance-github-pr.ts", "src/cli/validate-acceptance.ts"]);
+  });
+
+  it("makes one reader in the CLI and hands it to retryingGitLabRead", () => {
+    const cli = production().get("src/cli/validate-acceptance.ts")!;
+    expect(cli.match(/\bgitLabHttp\(/g)).toHaveLength(1);
+    expect(cli).toContain("const http = gitLabHttp(");
+    expect(cli.match(/\bhttp\b(?![-:./])/g)).toHaveLength(2);
+    expect(cli).toContain("retryingGitLabRead(http, ");
   });
 });
 

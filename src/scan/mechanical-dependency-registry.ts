@@ -76,7 +76,12 @@ export function observeOsvInputs(context: MechanicalScanContext, snapshot?: { re
 }
 
 // The paths the scan could not read go to the inventory with the listing: a settings file among them may name a hook.
-const unreadPaths = (context: MechanicalScanContext): string[] => [...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path)];
+// A link beside a lockfile is among them by that folder's name, whatever name its own row has (GitLab #3908).
+const unreadPaths = (context: MechanicalScanContext): string[] => [
+  ...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path),
+  ...[...new Set([".", ...context.paths.filter((path) => posix.basename(path) === "pnpm-lock.yaml").map((path) => posix.dirname(path))])]
+    .flatMap((folder) => context.unfollowedLinks?.below(folder, () => false).map((link) => link.path) ?? []),
+];
 
 // GitLab #1542: a dependency root other than the scanned root, which the curated producers check the
 // same way they check the root. Two kinds, the same two the OSV passes examine: a nested lockfile

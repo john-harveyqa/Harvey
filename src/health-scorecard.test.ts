@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildHealthScorecard, densityScore, duplicationScore, riskBandOf, rollupExamples, EXAMPLES_SHOWN, type PiiTableBand, type ScorecardInput } from "./health-scorecard.js";
 import type { Finding } from "./findings.js";
+import { AUDIT_MODULES } from "./audit-coverage.js";
+import { PIPELINE_NO_WORKFLOWS, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON } from "./pipeline-security.js";
 import { renderScorecard } from "./cli/quick-scan.js";
 import { SOURCE_LANGUAGES, sourceLanguage, type SourceLanguage } from "./detectors/load-sources.js";
 import {
@@ -27,9 +29,64 @@ function input(over: Partial<ScorecardInput> = {}): ScorecardInput {
 }
 
 describe("health scorecard — the #1305 per-dimension decomposition", () => {
-  it("emits a row for every module M1–M10, in order, whatever ran", () => {
+  it("emits a row for every module M1–M11, in order, whatever ran", () => {
     const s = buildHealthScorecard(input());
-    expect(s.dimensions.map((d) => d.module)).toEqual(["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]);
+    expect(s.dimensions.map((d) => d.module)).toEqual(["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"]);
+    expect(s.dimensions.map((d) => d.module)).toEqual([...AUDIT_MODULES]);
+  });
+
+  // GitLab #3499: M11's row. Its findings are counted and shown and never graded; no workflow file and no receipt are
+  // each a stated not-assessed row, never a count of zero.
+  describe("M11, the delivery pipeline row", () => {
+    const pipelineFinding = { id: "CI-GHA-WRITE-ALL-release.yml", title: ".github/workflows/release.yml grants GITHUB_TOKEN write-all", severity: "High", confidence: "high", category: "CI/CD pipeline hygiene", taxonomy: "GitHub Actions workflow grants write-all token permissions", location: ".github/workflows/release.yml:3" } as unknown as Finding;
+    const m11 = (over: Partial<ScorecardInput>) => buildHealthScorecard(input(over)).dimensions.find((row) => row.module === "M11")!;
+
+    it("counts its findings over the workflow files read, ungraded, with the reason on the row", () => {
+      const row = m11({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding] } });
+      expect(row).toMatchObject({ label: "Delivery pipeline security", status: "indicator-only", count: 1, measure: "1 finding(s) across 4 GitHub Actions workflow file(s) read" });
+      expect(row.grade).toBeUndefined();
+      expect(row.scope).toContain(PIPELINE_UNGRADED_REASON);
+      expect(row.reason).toBe(PIPELINE_SETTINGS_NOT_READ);
+      expect(row.evidence?.totalFindings).toBe(1);
+    });
+
+    it("leaves every graded row as it was: a pipeline finding moves no grade", () => {
+      const graded = (scorecard: ReturnType<typeof buildHealthScorecard>) => scorecard.dimensions.filter((row) => row.module !== "M11");
+      const without = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [] } }));
+      const withFinding = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding] } }));
+      expect(graded(withFinding)).toEqual(graded(without));
+    });
+
+    it("states a repository with no workflow file as not assessed, not as zero findings", () => {
+      const row = m11({ pipeline: { workflowFiles: 0, semgrepGap: null, findings: [] } });
+      expect(row.status).toBe("not-assessed");
+      expect(row.reason).toBe(PIPELINE_NO_WORKFLOWS);
+      expect(row.count).toBeUndefined();
+    });
+
+    // GitLab #3520: the pass's rows about workflow files it did not read are stated on the row and never counted.
+    it("states a workflow it did not read on the row, and counts it as no finding", () => {
+      const unread = { ...pipelineFinding, id: "M11-WORKFLOW-UNREAD-00", title: "1 workflow path under .github/workflows found and NOT read", severity: "Info", confidence: "N/A", coverageClass: "core-not-run", location: ".github/workflows", impact: "Not assessed.", fix: "Rename it." } as Finding;
+      const row = m11({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding, unread] } });
+      expect(row).toMatchObject({ count: 1, measure: "1 finding(s) across 4 GitHub Actions workflow file(s) read", notAssessedRows: 1 });
+      expect(row.evidence?.totalFindings).toBe(1);
+      expect(row.reason).toContain(unread.title);
+      expect(row.needs).toContain("Rename it.");
+      const none = m11({ pipeline: { workflowFiles: 0, semgrepGap: null, findings: [unread] } });
+      expect(none).toMatchObject({ status: "not-assessed", notAssessedRows: 1 });
+      expect(none.reason).toContain(PIPELINE_NO_WORKFLOWS);
+      expect(none.reason).toContain(unread.title);
+    });
+
+    it("states a scan with no workflow receipt as not assessed", () => {
+      expect(m11({})).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("no receipt of the workflow files") });
+    });
+
+    it("names M11 in the sentence that lists the ungraded modules", () => {
+      const sentence = buildHealthScorecard(input({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding] } })).scopeSentence;
+      expect(sentence).toContain(`of the ${AUDIT_MODULES.length} audit modules`);
+      expect(sentence).toMatch(/\([^)]*M11[^)]*\) produced indicators that are deliberately not graded/);
+    });
   });
 
   it("gives every unassessed dimension a reason AND the tier that would answer it", () => {
@@ -292,7 +349,9 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
     expect(m1Alone.dimensions.find((row) => row.module === "M6")).toMatchObject({ status: "indicator-only", count: 0 });
     expect(notRun.dimensions.find((row) => row.module === "M6")).toMatchObject({ status: "not-assessed", reason: "The M6 indicators run inside the mechanical scan, which did not run.", needs: "remove the loop" });
     expect(notRun.dimensions.find((row) => row.module === "M1")).toMatchObject({ status: "not-assessed", needs: "remove the loop", scope: expect.stringContaining("because the mechanical scan did not run on this target") });
-    const others = (scorecard: typeof notRun) => scorecard.dimensions.filter((row) => !["M1", "M6"].includes(row.module));
+    // M11's workflow files are read inside the same scan (GitLab #3499), so its row says so too.
+    expect(notRun.dimensions.find((row) => row.module === "M11")).toMatchObject({ status: "not-assessed", needs: "remove the loop", reason: "The workflow files are read inside the mechanical scan, which did not run on this target." });
+    const others = (scorecard: typeof notRun) => scorecard.dimensions.filter((row) => !["M1", "M6", "M11"].includes(row.module));
     expect(others(notRun)).toEqual(others(m1Alone));
   });
 
@@ -434,7 +493,7 @@ describe("paths the audit did not follow, open or admit", () => {
     const assessed = s.dimensions.filter((row) => row.status !== "not-assessed");
     expect(assessed.length).toBeGreaterThan(0);
     for (const row of assessed) {
-      expect(row.scope, row.module).toContain("Not read by this row: 1 path(s) the audit did not follow or open, a link that leaves the scanned tree or loops, or a file that is not a regular file (src/linked.ts); M1-ALIAS-00 names each");
+      expect(row.scope, row.module).toContain("Not read by this row: 1 path(s) the audit did not follow or open, a link the scan did not follow, or a file that is not a regular file (src/linked.ts); M1-ALIAS-00 names each");
       // 361-R1-2: M4, M5, M7 and M9 do read such a file, so no row claims it skipped one; the note says what the inventory declined.
       expect(row.scope, row.module).toContain("The audit's file inventory declined 1 file(s) whose path is outside the target-relative identity contract (src/a%01.ts); M1-PATH-00 names each");
       expect(row.scope, row.module).not.toContain("Not assessed by this row");

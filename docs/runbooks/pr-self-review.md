@@ -7,11 +7,12 @@ Run this before opening a GitHub pull request (PR). It does not replace the pipe
 ```bash
 git remote get-url origin              # must name github.com/john-harveyqa/Harvey (CLAUDE.md, "Hosting")
 git fetch origin
-pnpm typecheck:measured && pnpm lint   # the only verify steps that run on this Mac
+pnpm typecheck:measured && pnpm lint
+pnpm prepush                         # the fast push-time checks, also run by the pre-push hook; --full runs every gate
 git diff origin/main...HEAD            # read the whole diff once, against the list below
 ```
 
-No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch to GitHub and read the PR's hosted checks for the pushed head. The hosted `verify` job runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The chain stops at the first failing step: after fixing a failure, push again and read the steps that were skipped before reporting the gate.
+No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch to GitHub and read the PR's hosted checks for the pushed head. The hosted `verify` job runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The steps run past a failed one (`tools/verify-steps.mjs`), and the end of the job's log lists each step as passed, FAILED, skipped or not run: fix every FAILED step before pushing again. Only the test step is ever skipped, when the typecheck or lint failed; read it on the next run before reporting the gate.
 
 ## Diff-read checklist
 
@@ -29,6 +30,20 @@ No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch t
 - [ ] No closing keyword anywhere; issue references are GitLab iids written `refs GitLab#N`, with no space.
 - [ ] Comments say why, not what; no single-call helpers, rethrow-only try/catch, or TODOs without an issue.
 - [ ] The PR's Risk and How to revert sections (`.github/pull_request_template.md`) are filled in.
+
+## Bringing a reviewed branch up to date: merge `main`, do not rebase
+
+Once a branch has a review verdict, bring it up to date by merging `main` into it: fetch, read `main`'s commit id from GitHub, and merge that commit (`git merge <sha>`, a merge commit on the branch, pushed without force), not a ref of the checkout that may be stale. Do not rebase it. A rebase voids every verdict and the operator's sign-off unless `git range-diff` pairs every commit as identical, which a conflict never allows; a merge of `main` keeps them when nobody chose anything in it (GitLab #3495, `src/review-policy-merge.ts`).
+
+The gate carries the verdicts and the operator's sign-off across the merge only when all three hold, and none of the refusals below applies:
+
+- Each new commit on the branch is a merge of two parents whose second parent is a commit `main` itself pointed at. Any other commit after the reviewed head ends the carry.
+- Git's own merge of the two parents gives the merge commit's tree in every path except `src/secret-spawn-policy.json`. A conflict resolved by hand in any other file ends the carry: say so in the handoff; each review the PR owes then reads the resolution and writes a verdict naming the new head.
+- `src/secret-spawn-policy.json` is `main`'s file, in `main`'s order, differing only in rows the branch had already changed, with the fingerprints the guard prints. Resolve it as "Rebasing over the spawn policy" below describes.
+
+The gate also refuses when the branch itself added, removed or reordered a policy row or changed the policy outside its rows; when `main` removed a row the branch changed; when both changed the same field of a row (other than evidence both extended); when a row the branch did not change names a file that differs from `main` and its fingerprint would have to move; and when the merge commit message names `Census-Ack`.
+
+Rebase only a branch that has no verdict yet, or when the operator asks for it. Either way, report which you did and whether the gate carried the verdicts.
 
 ## Rebasing over the spawn policy
 

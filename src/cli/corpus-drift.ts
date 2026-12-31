@@ -93,6 +93,7 @@ import {
   moduleMatches,
   revalidateNotRunReasons,
   scoreExternalBaseline,
+  scoreTargetRun,
   scoreFreeTierExpectation,
   type CountedBaselineDiagnostic,
   type ExternalTarget,
@@ -634,8 +635,8 @@ function parseDiagnosticReplay(value: unknown): DiagnosticReplayInput {
   }
   const failedRow = exactRecord(root.failedRow, ["slug", "check", "module", "detail"], "diagnostic replay.failedRow");
   const module = nonEmptyString(failedRow.module, "diagnostic replay.failedRow.module");
-  if (!/^M(?:[1-9]|10)(?:-[a-z0-9]+)*$/.test(module)) {
-    throw new Error("diagnostic replay.failedRow.module must be an M1-M10 module identifier");
+  if (!/^M(?:[1-9]|1[01])(?:-[a-z0-9]+)*$/.test(module)) {
+    throw new Error("diagnostic replay.failedRow.module must be an M1-M11 module identifier");
   }
   const priorSnapshot = root.priorSnapshot === null
     ? null
@@ -1029,14 +1030,10 @@ for (const target of targets) {
         : m10FindingsFromSchema(readMigrationSql(schemaPath))));
     }
 
-    findingsBySlug[target.slug] = findings;
-
-    const scored = scoreExternalBaseline(target, findings);
-    if (scheduled) {
-      const { findings: mechanical, detectors } = mechanicalRun!;
-      scored.push(...scoreExternalBaseline(target, mechanical, { detectors }));
-      findingsBySlug[target.slug] = [...findings, ...mechanical.filter((f) => scheduledOnly.some((module) => moduleMatches(f.taxonomy, module)))];
-    }
+    // GitLab #3705: one call adds what --scheduled scores, so src/scan/scheduled-only-baselines.test.ts can hold what --scheduled adds.
+    const { scored, findings: kept, scheduledLine } = scoreTargetRun(target, findings, scoreExternalBaseline(target, findings), scheduled ? mechanicalRun! : undefined);
+    findingsBySlug[target.slug] = kept;
+    if (scheduledLine) console.error(scheduledLine);
     for (const row of scored) {
       rows.push({ slug: row.slug, check: `${row.module} baseline`, pass: row.pass, detail: row.detail, module: row.module });
     }

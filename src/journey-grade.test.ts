@@ -237,7 +237,7 @@ describe("conversion conserves the discovery and run populations (#1160 criterio
     // in a workspace, so every sentence is exercised. The record makes a new code a compile error here.
     const scopes = {
       "absent-suite": "packages/web", "ambiguous-test-owner": "e2e/checkout.spec.ts (matched by Playwright, Vitest Browser)", "dynamic-config": "playwright.config.ts", "generated-config": "generated/playwright.config.ts",
-      "malformed-config": "cypress.config.js", "missing-script": "wdio.conf.js", "package-manager-unresolved": "repository package-manager evidence (conflicting-evidence)",
+      "malformed-config": "cypress.config.js", "missing-script": "wdio.conf.js", "package-manager-unresolved": "repository package-manager evidence (conflicting-evidence)", "special-file": "e2e/pipe.spec.ts",
       "unreadable-config": "vitest.config.ts", "unowned-test-file": "tests/sum.test.ts (not assigned to any end-to-end suite)", "unsupported-framework": "karma.conf.js", "workspace-inventory-incomplete": "packages/*", "zero-tests": "playwright.config.ts",
     } satisfies Record<JourneyNotAssessedReason, string>;
     const adapters: Partial<Record<JourneyNotAssessedReason, "cypress" | "playwright" | "vitest-browser" | "webdriverio">> = {
@@ -1104,16 +1104,16 @@ describe("assembled document -> rendered report (#1160 criterion 5)", () => {
   });
 
   it("seeded loss: the renderer refuses to return a report whose journey section is short one row of the record", () => {
-    // buildHtml reads the record once to render and once to reconcile. Handing it a record short one
-    // blocker for the render stands in for a section that dropped that row.
+    // buildHtml reads the record twice for the machine-path pass (GitLab #3536), once to render and once to reconcile.
+    // Handing it a record short one blocker for the render stands in for a section that dropped that row.
     const short = structuredClone(confirmed);
     const [lost] = short.blockers.splice(0, 1);
     short.ledger.blockers = { input: short.blockers.length, graded: short.blockers.length };
     let reads = 0;
     const doc = { ...assemble(confirmed) };
-    Object.defineProperty(doc, "journeyCoverage", { enumerable: true, get: () => (reads++ === 0 ? short : confirmed) });
+    Object.defineProperty(doc, "journeyCoverage", { enumerable: true, get: () => (reads++ === 2 ? short : confirmed) });
     expect(() => buildHtml(doc)).toThrow(new RegExp(`Invalid rendered journey coverage: .*blockers: missing ${lost!.id}`));
-    expect(reads).toBe(2);
+    expect(reads).toBe(4);
   });
 
   it("seeded loss: a reworded reason, a softened heading, a duplicated row and a dropped summary each fail", () => {

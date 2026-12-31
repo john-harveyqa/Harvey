@@ -5,8 +5,11 @@
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { runAudit, type RunContext } from "./audit-runner.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
 import type { StandUpResult } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { buildHtml } from "../report-template/render.mjs";
@@ -245,6 +248,26 @@ describe("runPrismaDynamicValidation", () => {
     expect(run(fakeRunner()).notes.some((line) => line.includes("--checkout-root"))).toBe(false);
   });
 
+  // GitLab #2946: what the stand-up's environment readers refused reaches the M2 row as a limitation, and does not take
+  // the place of the reason a run that booted no app gives for probing nothing.
+  it.each([true, false])("carries the probe step's sources-not-read sentence into the run's limitations (app ok: %s, GitLab #2946)", (ok) => {
+    const note = "example environment files or source folders of the target were found and not read, so no name or value behind them was given to the app or used to sign a session: .env.example (a link that resolves outside the audited tree; not followed or read)";
+    const r = run(fakeRunner({ runApp: () => ({ ok, output: ok ? "app booted" : "next build failed" }), pentest: () => ({ ok: true, findings: [], output: "", sourcesNotRead: note }) }));
+    expect(r.limitations).toContain(note);
+    if (!ok) expect(r.reason).toContain("next build failed");
+    // 388-R1-1: on the run whose app booted, the WRITTEN pass carries the sentence: in the summary the M2 row names and
+    // in a "not probed" row of the scope statement. Coverage still reads as probed.
+    if (ok) {
+      expect(r.coverage).toBe("full");
+      const text = readFileSync(r.artifactPath as string, "utf8");
+      const written = JSON.parse(text) as { summary: string; findings: unknown[] };
+      expect(written.summary.endsWith(`finding(s); ${note}`)).toBe(true);
+      expect(written.findings.some((f) => JSON.stringify(f).includes("example environment files or source folders found and not read") && JSON.stringify(f).includes(note))).toBe(true);
+      expect(readFileSync(run(fakeRunner()).artifactPath as string, "utf8")).not.toContain("found and not read");
+    }
+    expect(run(fakeRunner()).limitations.some((line) => line.includes("found and not read"))).toBe(false);
+  });
+
   it("passes 'full' coverage to pentest only after a successful app boot", () => {
     let seen: string | undefined;
     run(fakeRunner({ pentest: (coverage) => { seen = coverage; return { ok: true, findings: [], output: "" }; } }));
@@ -276,6 +299,45 @@ describe("runPrismaDynamicValidation", () => {
     expect(JSON.stringify(migrated.findings)).toContain("P3009 request with [REDACTED] failed");
   });
 
+  // GitLab #3953: the reason was the LAST limitation, so a skipped table stood where the missing start script belongs.
+  const skip = (table: string) => ({ table, constraint: `${table}_check`, reason: "check_violation" });
+  const skipSentence = (table: string) => `seed: table "${table}" was SKIPPED — its INSERT violated ${table}_check (check_violation); a generic two-tenant seed can't satisfy this table's bespoke invariant`;
+  const CAUSE = "Prisma DB stood up but no app-route surface was probed — no dev/build/start script";
+
+  it.each([[["invoices"]], [["invoices", "members"]], [["members", "invoices"]], [Array.from({ length: 30 }, (_, i) => `table_${i}`)]])("with no runnable app the reason names the missing start script, whatever tables were skipped (%#, GitLab #3953)", (tables) => {
+    const r = run(fakeRunner({ standUpDb: () => okDb({ seedSkips: tables.map(skip) }) }), migLayout({ scripts: {} }));
+    expect(r.reason).toContain(CAUSE);
+    expect(r.reason.endsWith("(the schema still reproduces on the local Postgres)")).toBe(true);
+    for (const table of tables) expect(r.reason).toContain(skipSentence(table));
+    const record = JSON.parse(readFileSync(r.notAssessedPath!, "utf8")) as { reason: string };
+    // The record cuts a long reason from the front: the cause stays, and the cut is stated.
+    expect(record.reason).toContain("no dev/build/start script — the app can't be booted");
+    if (tables.length < 3) for (const table of tables) expect(record.reason).toContain(skipSentence(table));
+    else expect(record.reason).toMatch(/\[\d+ earlier characters elided\]/);
+  });
+
+  it("keeps the reason for no runnable app and no skipped table as it was (GitLab #3953)", () => {
+    const r = run(fakeRunner(), migLayout({ scripts: {} }));
+    expect(r.reason.startsWith(CAUSE)).toBe(true);
+  });
+
+  it("the delivered M2 row names the missing start script and the skipped table (GitLab #3953)", async () => {
+    const r = run(fakeRunner({ standUpDb: () => okDb({ seedSkips: [skip("invoices")] }) }), migLayout({ scripts: {} }));
+    const ctx: RunContext = {
+      targetDir: dir, env: { connected: false, dynamic: false, llm: false }, exec: async () => ({ ok: true, output: "" }),
+      exists: existsSync, now: Date.parse("2026-07-23T00:00:00.000Z"), artifactsDir: dirname(r.notAssessedPath!),
+      readArtifact: (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined),
+    };
+    const runners = AUDIT_RUNNERS.map((runner) => (runner.module === "M2" ? runner : { module: runner.module, producers: [], run: () => ({ status: "ran" as const, detail: "stood in" }) }));
+    const result = await runAudit(runners, ctx);
+    const meta = { client: "C", subtitle: "s", date: "2026-07-23", commit: "abc", auditor: "a", confidential: true, overallHealth: 5, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "h", scope: "M2", methodology: "Dynamic", outOfScope: "none" };
+    const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta, result.hotspots, result.dataMap, result.testQuality);
+    const row = document.coverage!.find((c) => c.module === "M2")!;
+    expect(JSON.stringify(row)).toContain("no dev/build/start script");
+    const html = buildHtml(document);
+    for (const text of ["no app-route surface was probed — no dev/build/start script", "was SKIPPED", "invoices_check"]) expect(html, text).toContain(text);
+  });
+
   it("schema-apply failure ⇒ M2-PRISMA-MIGRATE finding AND an artifact (a real M2 finding, not a skip)", () => {
     const r = run(fakeRunner({ standUpDb: () => okDb({ ok: false, migrationApplyFailed: true, output: "P3009 migrate failed" }) }));
     expect(r.findings.map((f) => f.id)).toContain("M2-PRISMA-MIGRATE");
@@ -303,7 +365,7 @@ describe("runPrismaDynamicValidation", () => {
   });
 
   it("proven app-route findings flow into the artifact", () => {
-    const finding = { id: "M2-APP-IDOR-OBJECT", title: "x", severity: "High" } as unknown as Finding;
+    const finding = { ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, id: "M2-APP-IDOR-OBJECT", title: "x", severity: "High" } as unknown as Finding;
     const r = run(fakeRunner({ pentest: () => ({ ok: true, findings: [finding], output: "1 proven" }) }));
     expect(r.findings.map((f) => f.id)).toContain("M2-APP-IDOR-OBJECT");
     expect(r.artifactPath).not.toBeNull();
@@ -356,7 +418,7 @@ describe("runPrismaDynamicValidation", () => {
       join(artifacts, "M1.pass.json"),
       JSON.stringify({
         module: "M1", target: dir, pass: "connected", generatedAt: "2026-07-22T00:00:00.000Z",
-        findings: [{ id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 2 committed migration files." }],
+        findings: [{ ...{ title: "t", severity: "Info", confidence: "Review", category: "c", taxonomy: "M1 — Test", location: "x.ts:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 }, id: "SB-DRIFT-00", evidence: "The deployed database was compared against the end state of 2 committed migration files." }],
       }),
     );
     const r = run(fakeRunner());

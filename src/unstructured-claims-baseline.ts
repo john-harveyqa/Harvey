@@ -88,7 +88,7 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "back to `$RUNNER_TEMP`, so producer and asserter disagreed about the file. A liveness DRILL cannot",
   ],
   "docs/design/conservation-of-findings.md": [
-    "(4) and (5) watch **ten rows**: the one finding planted per module. They cannot see the other 595.",
+    "(4) and (5) watch **eleven rows**: the one finding planted per module. They cannot see the other 595.",
     "3. **The #1033 reason contract is structural.** A `NotAssessed` cannot be written without a",
   ],
   "docs/design/corpus-roadmap-to-100.md": [

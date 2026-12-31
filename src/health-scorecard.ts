@@ -37,7 +37,7 @@ import type { Finding } from "./findings.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { SourceInput } from "./detectors/common.js";
 import { FRAMEWORK_LABELS, type TargetFramework, type WorkspaceFramework } from "./scan/framework-detect.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedLocation, printedNames, printedPath } from "./scan/evidence-label.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
@@ -47,6 +47,8 @@ import { coverageNoticeLine, coveragePresentation } from "./coverage-presentatio
 import { gradeOf, type Grade } from "./quick-scan.js";
 import { jscpdSettingsNotAppliedSentence } from "./quality-scan.js";
 import { comparedProgrammingLanguage } from "./diverged-clones.js";
+import { AUDIT_MODULES } from "./audit-coverage.js";
+import { PIPELINE_NO_WORKFLOWS, PIPELINE_SCOPE, PIPELINE_SETTINGS_NOT_READ, PIPELINE_UNGRADED_REASON } from "./pipeline-security.js";
 
 type DimensionStatus =
   | "graded" // a number this tier stands behind, composed into the health grade
@@ -61,7 +63,7 @@ type DimensionStatus =
 export type RiskBand = "Low" | "Medium" | "High" | "Critical";
 
 export interface HealthDimension {
-  module: string; // "M1".."M10"
+  module: string; // one of AUDIT_MODULES
   label: string; // the plain-English dimension name a prospect reads
   status: DimensionStatus;
   grade?: Grade; // graded rows only
@@ -73,7 +75,7 @@ export interface HealthDimension {
   needs?: string; // how the unassessed scope can be answered
   notAssessedRows?: number; // in-dimension coverage rows that state what was not read or run (core-not-run, optional-scope): the count "could not read" is true of
   coverageNotes?: string[]; // the other in-dimension coverage rows (method notes, not-applicable, undeclared), worded by src/coverage-presentation.mjs, never under reason
-  partial?: true; // graded rows only: a core step of this dimension did not run or did not reach part of its population (a core-not-run coverage row), so the letter and score cover only what was read. Absent otherwise; never set by an optional-scope, method-note or not-applicable row
+  partial?: true; // graded rows, and M11's indicator-only row: a core step of this dimension did not run or did not reach part of its population (a core-not-run coverage row), so the letter and score cover only what was read. Absent otherwise; never set by an optional-scope, method-note or not-applicable row
   partialReasons?: string[]; // the core-not-run rows behind `partial`, worded like `reason`
   band?: RiskBand; // risk-band rows only
   bandDerivation?: string; // risk-band rows only: the inputs and the rule that produced the band
@@ -125,7 +127,7 @@ export function rollupExamples(findings: Finding[], limit = EXAMPLES_SHOWN): Exa
     examples: shown.map(([shape, hits]) => ({
       shape,
       title: hits[0]!.title,
-      location: [...hits].sort((a, b) => a.location.localeCompare(b.location))[0]!.location,
+      location: printedLocation([...hits].sort((a, b) => a.location.localeCompare(b.location))[0]!.location),
       occurrences: hits.length,
     })),
     totalFindings: findings.length,
@@ -137,7 +139,7 @@ export function rollupExamples(findings: Finding[], limit = EXAMPLES_SHOWN): Exa
 }
 
 export interface HealthScorecard {
-  dimensions: HealthDimension[]; // EXHAUSTIVE over M1–M10, in module order
+  dimensions: HealthDimension[]; // EXHAUSTIVE over AUDIT_MODULES, in module order
   grade?: Grade; // absent when no dimension produced a grade
   score?: number; // absent when no dimension produced a grade
   gradedModules: string[];
@@ -147,8 +149,8 @@ export interface HealthScorecard {
   scopeSentence: string; // the #1305 disclosure: how many modules this run did not attempt
 }
 
-// Every module M1–M10, with the label a prospect reads. The list is the exhaustiveness contract:
-// buildHealthScorecard emits exactly these ten rows, in this order, always.
+// Every module of AUDIT_MODULES, with the label a prospect reads. The list is the exhaustiveness contract:
+// buildHealthScorecard emits exactly these rows, in this order, always.
 const DIMENSIONS: { module: string; label: string }[] = [
   { module: "M1", label: "Security & multi-tenant isolation" },
   { module: "M2", label: "Live authorization pen test" },
@@ -160,18 +162,20 @@ const DIMENSIONS: { module: string; label: string }[] = [
   { module: "M8", label: "Test quality" },
   { module: "M9", label: "Framework-boundary correctness" },
   { module: "M10", label: "Data classification (PII/PHI/PCI)" },
+  { module: "M11", label: "Delivery pipeline security" },
 ];
 
 // Fail loud at module load, not at render time: a scorecard that silently lost a module is exactly
 // the defect #1305 records, so the list is re-checked at module load rather than trusted.
-const EXPECTED_MODULES = Array.from({ length: 10 }, (_, i) => `M${i + 1}`);
+// GitLab #3499: the expected list is the audit's own module list, so a module added there without a row here fails at load.
+const EXPECTED_MODULES: readonly string[] = AUDIT_MODULES;
 {
   const listed = DIMENSIONS.map((d) => d.module);
   const missing = EXPECTED_MODULES.filter((m) => !listed.includes(m));
   const unexpected = listed.filter((m) => !EXPECTED_MODULES.includes(m));
   if (missing.length || unexpected.length || listed.length !== EXPECTED_MODULES.length) {
     throw new Error(
-      `health-scorecard DIMENSIONS must be exhaustive over M1–M10 exactly.` +
+      `health-scorecard DIMENSIONS must be exhaustive over ${EXPECTED_MODULES[0]}–${EXPECTED_MODULES.at(-1)} exactly.` +
         `${missing.length ? ` Missing: ${missing.join(", ")}.` : ""}${unexpected.length ? ` Unexpected: ${unexpected.join(", ")}.` : ""}`,
     );
   }
@@ -200,7 +204,7 @@ function coverageParts(rows: readonly Finding[], describe: (f: Finding) => strin
 }
 /** The marker a graded row carries for a core step that did not run: absent when there is none. */
 const partialFields = (core: readonly string[]): Pick<HealthDimension, "partial" | "partialReasons"> => (core.length ? { partial: true, partialReasons: [...core] } : {});
-const locationTitleImpact = (f: Finding): string => `${f.location}: ${f.title}. ${f.impact}`;
+const locationTitleImpact = (f: Finding): string => `${printedLocation(f.location)}: ${f.title}. ${f.impact}`;
 /** The row fields for coverage rows alone: absent when there are none, `reason` and `needs` only from rows that were not read or run. */
 function coverageFields(parts: CoverageParts): Pick<HealthDimension, "notAssessedRows" | "reason" | "needs" | "coverageNotes"> {
   return {
@@ -305,13 +309,13 @@ function whollyUnassessedM9Row(spec: { module: string; label: string }, findings
   if (!unsupported.length || !sources.every((source) => unsupported.some((row) => covers(row, source.path)))) return undefined;
   const defects = findings.filter((f) => !isDisclosureRow(f));
   if (defects.length > 0) return undefined;
-  const parts = coverageParts(disclosures, (f) => `${f.title}. ${f.location}: ${f.impact}`);
+  const parts = coverageParts(disclosures, (f) => `${f.title}. ${printedLocation(f.location)}: ${f.impact}`);
   return {
     module: spec.module,
     label: spec.label,
     status: "not-assessed",
     count: 0,
-    scope: unsupported.map((f) => `${f.location}: ${f.impact}`).join("\n"),
+    scope: unsupported.map((f) => `${printedLocation(f.location)}: ${f.impact}`).join("\n"),
     ...coverageFields(parts),
     evidence: rollupExamples(defects),
   };
@@ -499,6 +503,12 @@ export interface ScorecardInput {
   // readable at all — the difference between "no sensitive data" and "no schema to read".
   pii?: { tables: number; columns: number; tableBands?: PiiTableBand[] };
   piiGap?: string;
+  /**
+   * M11 (GitLab #3499): the workflow files the mechanical scan read and the delivery-pipeline rows it produced. Absent
+   * when the scan carried no workflow receipt (it did not run), and the row then says so instead of reading as clean.
+   * `semgrepGap` is what Semgrep's workflow rules left unread (pipelineSemgrepGap), null when nothing; it marks the row partial.
+   */
+  pipeline?: { workflowFiles: number; semgrepGap: string | null; findings: readonly Finding[] };
   /** Measured absence of admitted JS/TS product source, including configuration exclusions. */
   sourcePopulationGap?: string;
   /** M1's own mechanically admitted population may differ from independent module inputs. */
@@ -524,7 +534,7 @@ const UNWALKABLE_ROW_MODULES = new Set(["M5", "M7", "M9"]);
 // The rows quick-scan fills from passes that read the target in place, not from the mechanical scan.
 const IN_PLACE_MODULES = new Set(["M4", "M5", "M7", "M8", "M9", "M10"]);
 function unwalkableScope(files: readonly { path: string; reason: string }[]): string {
-  const shown = files.slice(0, 5).map((file) => file.path).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
+  const shown = files.slice(0, 5).map((file) => printedLocation(file.path)).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
   return ` Not read by this row: ${files.length} JS/TS file(s) too deeply nested for the in-process tree walks (${shown}); MECH-DEEP-NESTING-00 names each with its reason, and an absence of findings in them is not assessed.`;
 }
 
@@ -778,7 +788,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       (m9Sources.length === 0 && m9Findings.every(isDisclosureRow) ? { ...notAssessedRow(
         spec("M9"),
         "No product source files were available for M9 examination in this scan." +
-          (input.nonNextWorkspaces?.length ? ` Workspace configurations: ${input.nonNextWorkspaces.map((w) => `${w.rel} (${FRAMEWORK_LABELS[w.framework]})`).join(", ")}.` : ""),
+          (input.nonNextWorkspaces?.length ? ` Workspace configurations: ${input.nonNextWorkspaces.map((w) => `${printedLocation(w.rel)} (${FRAMEWORK_LABELS[w.framework]})`).join(", ")}.` : ""),
         "Supply product source in a supported format or review the framework boundary and rendering behavior directly.",
       ), count: 0 } : undefined) ??
       gradedDensityRow(
@@ -826,6 +836,42 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     );
   }
 
+  // M11 — indicator-only in this version: its rows are reported in full and stay outside the grade, with the reason on
+  // the row (GitLab #3499; the grading rule is separate work). No workflow file, or no receipt, is a stated row.
+  // The pass's coverage rows (a workflow found and not read) are not findings: counted out, and stated on the row.
+  const pipelineDefects = input.pipeline?.findings.filter((f) => !isDisclosureRow(f)) ?? [];
+  const pipelineCoverage = coverageParts(input.pipeline?.findings.filter(isDisclosureRow) ?? [], locationTitleImpact);
+  if (!input.pipeline) {
+    dimensions.push(notAssessedRow(
+      spec("M11"),
+      input.mechanicalNotRun
+        ? "The workflow files are read inside the mechanical scan, which did not run on this target."
+        : "The scan carried no receipt of the workflow files it read, so no delivery-pipeline result is stated.",
+      input.mechanicalNotRun?.needs ?? "rerun the scan; its report then counts the workflow files read",
+    ));
+  } else if (input.pipeline.workflowFiles === 0) {
+    dimensions.push({
+      ...notAssessedRow(spec("M11"), PIPELINE_NO_WORKFLOWS, "a GitHub Actions workflow file under .github/workflows; pipeline definitions of other systems are not read"),
+      scope: "No workflow file was found to read. Absence of a result here is not evidence that the delivery pipeline is safe.",
+      ...coverageFields(pipelineCoverage),
+      ...(pipelineCoverage.count ? { reason: [PIPELINE_NO_WORKFLOWS, ...pipelineCoverage.reasons].join("\n") } : {}),
+    });
+  } else {
+    const { semgrepGap } = input.pipeline;
+    dimensions.push({
+      ...spec("M11"),
+      status: "indicator-only",
+      count: pipelineDefects.length,
+      measure: `${pipelineDefects.length} finding(s) across ${input.pipeline.workflowFiles} GitHub Actions workflow file(s) read${semgrepGap ? ", not every one by every check" : ""}`,
+      scope: `${PIPELINE_SCOPE} ${PIPELINE_UNGRADED_REASON}`,
+      ...coverageFields(pipelineCoverage),
+      reason: [[semgrepGap, PIPELINE_SETTINGS_NOT_READ].filter(Boolean).join(" "), ...pipelineCoverage.reasons].join("\n"),
+      needs: [`${semgrepGap ? "a rerun in which Semgrep's workflow rules complete on every workflow file, and " : ""}a read-only check of the repository's GitHub settings`, ...pipelineCoverage.needs].join("\n"),
+      ...partialFields([...(semgrepGap ? [semgrepGap] : []), ...pipelineCoverage.core]),
+      evidence: rollupExamples(pipelineDefects),
+    });
+  }
+
   const notRun = input.mechanicalNotRun;
   if (notRun?.inPlace) {
     for (const [index, dimension] of dimensions.entries()) {
@@ -840,19 +886,19 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // before, a free scan graded the rest of the tree and the report never named the file it skipped.
   if (input.unreadablePaths && input.unreadablePaths.length > 0) {
     const paths = input.unreadablePaths;
-    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const shown = paths.slice(0, 5).map(printedPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     const note = ` Not read by this row: ${paths.length} path(s) the audit could not read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += note;
   }
   // GitLab #2254: the same for a path the scan never followed or opened, and one it declined at admission; before, only
   // M4's not-graded reason named a link out of the target, and M5, M7 and M9 graded with no word that it was left out.
   const withheld: Array<[readonly string[] | undefined, (count: number, shown: string) => string]> = [
-    [input.unfollowedPaths, (count, shown) => ` Not read by this row: ${count} path(s) the audit did not follow or open, a link that leaves the scanned tree or loops, or a file that is not a regular file (${shown}); M1-ALIAS-00 names each, and an absence of findings in them is not assessed.`],
+    [input.unfollowedPaths, (count, shown) => ` Not read by this row: ${count} path(s) the audit did not follow or open, a link the scan did not follow, or a file that is not a regular file (${shown}); M1-ALIAS-00 names each, and an absence of findings in them is not assessed.`],
     [input.unadmittedPaths, (count, shown) => ` The audit's file inventory declined ${count} file(s) whose path is outside the target-relative identity contract (${shown}); M1-PATH-00 names each, and the mechanical scan's absence of findings in them is not assessed.`],
   ];
   for (const [paths, sentence] of withheld) {
     if (!paths || paths.length === 0) continue;
-    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const shown = paths.slice(0, 5).map(printedPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += sentence(paths.length, shown);
   }
 
@@ -875,12 +921,14 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   const notGraded = dimensions.filter((d) => d.status === "indicator-only").map((d) => d.module);
   const scopeSentence =
     unassessed.length === 0
-      ? `All ten modules were assessed by this scan${notGraded.length ? ` (${notGraded.join(", ")} as indicators only)` : ""}.${bandClause}`
-      : `${unassessed.length} of the 10 audit modules were NOT run by this free scan (${unassessed.join(", ")})` +
+      ? `All ${dimensions.length} modules were assessed by this scan${notGraded.length ? ` (${notGraded.join(", ")} as indicators only)` : ""}.${bandClause}`
+      : `${unassessed.length} of the ${dimensions.length} audit modules were NOT run by this free scan (${unassessed.join(", ")})` +
         (notGraded.length ? `, and ${notGraded.length} more (${notGraded.join(", ")}) produced indicators that are deliberately not graded` : "") +
         `. Absence of a result for those is NOT evidence that they are clean — each row below says what it would take to answer it.${bandClause}`;
 
-  return {
+  // GitLab #4065: a row's title or sentence can name a path its location or the source list holds.
+  const read = [...input.sources.map((source) => ({ location: source.path })), ...(input.m1.findings ?? []), ...(input.m1.coverageRows ?? []), ...(input.duplicationFindings ?? []), ...(input.pipeline?.findings ?? [])];
+  return printedNames(read)({
     dimensions,
     ...(score === undefined ? {} : { grade: gradeOf(score), score }),
     gradedModules: graded.map((d) => d.module),
@@ -893,5 +941,5 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
           `Indicator-only and not-assessed dimensions are deliberately excluded rather than scored as clean.` +
           (partialModules.length ? ` ${partialModules.join(", ")} ${partialModules.length === 1 ? "is" : "are"} partial: a core step did not run or did not reach part of its population, so that score covers only what was read.` : ""),
     scopeSentence,
-  };
+  });
 }

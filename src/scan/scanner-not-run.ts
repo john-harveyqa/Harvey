@@ -16,6 +16,15 @@ export function scannerNotRunRows(findings: readonly Finding[]): Finding[] {
   return findings.filter((f) => SCANNER_NOT_RUN_IDS.includes(f.id));
 }
 
+/**
+ * GitLab#3519: the message for a gate whose run carries the scan's own warning about this machine's credential testing.
+ * The scan ran, so this is no not-run row: the machine is at fault, not a detector.
+ */
+export function untrustedCredentialTesting(findings: readonly Finding[]): string | undefined {
+  const row = findings.find((f) => f.id === "SEC-TH-CANARY-00");
+  return row && `ENVIRONMENTAL: this host's credential verification is untrustworthy, so its credential rows are not a detector result (GitLab #3519). ${row.id}: ${row.evidence}`;
+}
+
 /** Exit 2 naming every not-run row; returns normally only when every scored scanner ran. */
 export function haltIfScannerDidNotRun(findings: readonly Finding[], gate: string, scope?: string): void {
   const notRun = scannerNotRunRows(findings);

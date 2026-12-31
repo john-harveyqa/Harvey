@@ -23,23 +23,29 @@
 //        configuration (with its includes, read in the same repository context the command runs in, by `git config`,
 //        which runs none of them) names: an empty filter, diff or merge command, a disabled hook, a refused protocol;
 //      - is refused when the client's core.worktree moves the working tree away from the checkout;
+//      - in a client checkout, is refused unless the repository git resolves is the audited folder's own (GitLab #3114,
+//        ownRepositoryRefusal): its top level is the folder, and its git directory, common directory, object store and
+//        every alternate object store lie inside it, or inside the one repository the operator named as reviewed;
 //      - runs only a reviewed subcommand, with the flags that keep a diff from an external diff or textconv and
 //        diff-index out of submodules;
 //      - gets an environment built here, never the parent's, so no HARVEY_* or engagement variable and no GIT_DIR,
-//        GIT_EXEC_PATH or GIT_CONFIG_PARAMETERS from the parent reaches it, and starts in the filesystem root.
+//        GIT_EXEC_PATH or GIT_CONFIG_PARAMETERS from the parent reaches it;
+//      - in the repository takes it as its working directory, so the folder's name is in no argv (GitLab #3660); a clone
+//        starts in the filesystem root, outside its source.
 // One child keeps the operator's configuration on purpose: the fix tier's live push (pushClientCommit), which needs the
 // operator's credentials. It runs in a clone Harvey makes, so the client's configuration is not in play (GitLab #2413).
 // The fix commit takes only the operator's name and email from it, read outside any repository (GitLab #2442).
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
+import { readByteEntriesSafe, statSafe } from "./fs-walk.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
 import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
-import { REMOVED_BY_LINE, redactTerminalText } from "./terminal-controls.js";
+import { REMOVED_BY_LINE, redactTerminalLine, redactTerminalText } from "./terminal-controls.js";
 
 const GIT = "git";
 // 398-S2-1: a clone's upload-pack runs in the client's repository, and git strips GIT_CONFIG_COUNT from its environment,
@@ -64,6 +70,9 @@ export const OVERRIDES: readonly (readonly [string, string])[] = [
   // non-ASCII file name instead of dropping it.
   ["core.untrackedCache", "false"],
   ["core.quotePath", "false"],
+  // 390-S2-2: a multi-pack index holds pack names git joins to the pack folder without refusing `..`, so a crafted one
+  // opens a pack anywhere on the machine. git then reads each pack's own index, which an ordinary repository keeps.
+  ["core.multiPackIndex", "false"],
   ["core.hooksPath", "/dev/null"],
   ["core.pager", "cat"],
   ["core.editor", ":"],
@@ -168,14 +177,21 @@ const OPERATOR: Record<string, OperatorGit> = {};
 const OWN_CLONES: string[] = [];
 
 // A missing git is thrown as git's own ENOENT, which callers read as "no repository"; any other failure is no answer.
-const operatorRead = (args: string[]): string | undefined => {
+const operatorRead = (args: string[], failed?: (how: string) => void): string | undefined => {
   try {
     return execFileSync(GIT, args, { cwd: neutralCwd(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   } catch (error) {
     if ((error as { code?: unknown }).code === "ENOENT") throw error;
+    failed?.(readFailure(error));
     return undefined;
   }
 };
+
+/** How a git child failed: its exit status, or else the spawn error code or the signal that ended it. */
+function readFailure(error: unknown): string {
+  const { status, code, signal } = error as { status?: unknown; code?: unknown; signal?: unknown };
+  return typeof status === "number" ? `git exited ${status}` : String(code ?? signal ?? "error");
+}
 
 /**
  * The operator's safe.directory entries and global excludes file, expanded (`--type=path`) in the operator's own
@@ -203,17 +219,26 @@ function operatorGit(): OperatorGit {
   const xdg = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME ?? "", ".config"), "git", "ignore");
   const excludesFile = configured || (process.env.HOME && existsSync(xdg) ? xdg : undefined);
   const operator: OperatorGit = { home, safeDirectories, ...(excludesFile ? { excludesFile } : {}) };
-  const version = /git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(operatorRead(["version"]) ?? "");
+  // A version that was not read is not an old one (GitLab #4087).
+  let unread = "it printed no version number";
+  const version = /git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(operatorRead(["version"], (how) => { unread = how; }) ?? "");
   const [major, minor] = version ? [Number(version[1]), Number(version[2])] : [0, 0];
   if (version) operator.version = [major, minor, Number(version[3] ?? 0)];
-  if (major < MINIMUM_GIT[0] || (major === MINIMUM_GIT[0] && minor < MINIMUM_GIT[1])) {
-    operator.refusal = `client-git: ${version ? `git ${major}.${minor}` : "an unidentified git"} is older than ${MINIMUM_GIT.join(".")}, which would ignore the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout with it`;
+  if (!version) {
+    operator.refusal = `client-git: the version of this git is not known (git version: ${unread}), so it is not known to honour the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout without that`;
+  } else if (major < MINIMUM_GIT[0] || (major === MINIMUM_GIT[0] && minor < MINIMUM_GIT[1])) {
+    operator.refusal = `client-git: git ${major}.${minor} is older than ${MINIMUM_GIT.join(".")}, which would ignore the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout with it`;
   } else {
     let hooksPath: string | undefined;
+    // `config --get` exits 1 for an unset key, which is the channel ignored; any other failure is no answer (GitLab #4078).
+    let unanswered: string | undefined;
     try {
       hooksPath = execFileSync(GIT, ["config", "--get", "core.hooksPath"], { cwd: neutralCwd(), env: gitEnv(operator, [], false), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    } catch { /* read below as not honoured */ }
-    if (hooksPath !== "/dev/null") operator.refusal = `client-git: this git (${major}.${minor}) did not honour the configuration override channel (core.hooksPath read back as ${JSON.stringify(hooksPath ?? "")}, not /dev/null); Harvey runs no git command in a client checkout with it`;
+    } catch (error) {
+      if ((error as { status?: unknown }).status !== 1) unanswered = readFailure(error);
+    }
+    if (unanswered !== undefined) operator.refusal = `client-git: the read that shows this git (${major}.${minor}) honours the configuration override channel failed (git config --get core.hooksPath: ${unanswered}), so that is not known; Harvey runs no git command in a client checkout without it`;
+    else if (hooksPath !== "/dev/null") operator.refusal = `client-git: this git (${major}.${minor}) did not honour the configuration override channel (core.hooksPath read back as ${JSON.stringify(hooksPath ?? "")}, not /dev/null); Harvey runs no git command in a client checkout with it`;
   }
   OPERATOR[key] = operator;
   return operator;
@@ -236,7 +261,7 @@ function lazyFetchFixed(version: OperatorGit["version"]): boolean {
  */
 function namesPromisor(source: string, operator: OperatorGit): boolean {
   try {
-    return run(["-C", resolve(source), "config", "--null", "--name-only", "--get-regexp", "^(extensions\\.partialclone|remote\\..+\\.promisor)$"], gitEnv(operator, [], true)) !== "";
+    return run(["config", "--null", "--name-only", "--get-regexp", "^(extensions\\.partialclone|remote\\..+\\.promisor)$"], gitEnv(operator, [], true), { cwd: resolve(source) }) !== "";
   } catch (error) {
     if ((error as { status?: number }).status !== 1) throw error;
     return false;
@@ -253,7 +278,10 @@ function namesPromisor(source: string, operator: OperatorGit): boolean {
  */
 function cloneSourceGitDir(source: string): string {
   const root = resolve(source);
-  const [gitDir = "", insideGitDir] = runClientGit(root, ["rev-parse", "--absolute-git-dir", "--is-inside-git-dir"]).split("\n");
+  const [gitDirBytes = "", insideGitDir] = runClientGit(root, ["rev-parse", "--absolute-git-dir", "--is-inside-git-dir"], { encoding: "latin1" }).split("\n");
+  // 390-S2-1: the clone is given this path as text, which for a name that is not UTF-8 would be another directory's.
+  const gitDir = toBuffer(gitDirBytes).toString("utf8");
+  if (bytePath(gitDir) !== gitDirBytes) throw new Error("client-git: the name of the client's git directory, or of a folder above it, is not UTF-8, so a clone would be made from another path; Harvey does not clone it");
   const topLevel = insideGitDir === "true" ? real(gitDir) === real(root) : runClientGit(root, ["rev-parse", "--show-cdup"]).trim() === "";
   if (!topLevel || gitDir === "") throw new Error("client-git: the path to clone is not a repository's top level or git directory; Harvey clones only that, so that git's own search for a repository beside it (a `<path>.git` sibling) is never what is cloned");
   if (existsSync(join(gitDir, ".git"))) throw new Error("client-git: the client's git directory holds a .git entry of its own, which a clone would read instead of the repository; Harvey does not clone it");
@@ -370,8 +398,8 @@ export function gitNotInstalled(error: unknown): boolean {
 }
 
 /**
- * Why the git on PATH must not be trusted with OVERRIDES (it is older than 2.31, or did not read the override channel
- * back), or undefined when it honours them; GitLab #2422 holds a scanner's git to the same check. Throws ENOENT when no
+ * Why the git on PATH must not be trusted with OVERRIDES (its version is not known, it is older than 2.31, or it did not
+ * read the override channel back), or undefined when it honours them; GitLab #2422 holds a scanner's git to the same check. Throws ENOENT when no
  * git is installed (gitNotInstalled).
  */
 export function overrideChannelRefusal(): string | undefined {
@@ -380,7 +408,9 @@ export function overrideChannelRefusal(): string | undefined {
 
 function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes: boolean): Record<string, string> {
   const env: Record<string, string> = {
-    PATH: absolutePathEntries(process.env.PATH),
+    // An empty PATH is one empty entry, which names the working directory, and that is the client's folder (GitLab #3660);
+    // with no PATH the operator's own reads search these two.
+    PATH: absolutePathEntries(process.env.PATH) || "/usr/bin:/bin",
     HOME: operator.home,
     LC_ALL: "C",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -456,12 +486,34 @@ function pushExcerpt(summaries: string): string {
   return [...status, `${reasons.slice(0, room)}… [cut at ${PUSH_SUMMARY_LIMIT} characters]`].join(" | ");
 }
 
-const subcommandOf = (argv: readonly string[]): string => argv[argv.indexOf("-C") + 2] ?? "command";
+const subcommandOf = (argv: readonly string[]): string => (argv.includes("-C") ? argv[argv.indexOf("-C") + 2] : argv.find((arg) => arg !== "--no-pager")) ?? "command";
 
-const run = (argv: string[], env: Record<string, string>, options: ClientGitOptions = {}): string => {
+/**
+ * git's own refusal of a `-C` folder, made here for a repository passed as the working directory: Node reports a missing
+ * one as `spawn git ENOENT`, which callers read as no git installed (gitNotInstalled).
+ */
+function assertEnterable(root: string, label: string): void {
+  let why: string | undefined;
+  try {
+    // The trailing `/.` makes a file answer ENOTDIR.
+    accessSync(`${root}${sep}.`, constants.X_OK);
+  } catch (error) {
+    const { code } = error as { code?: unknown };
+    why = code === "ENOENT" ? "No such file or directory" : code === "ENOTDIR" ? "Not a directory" : String(code);
+  }
+  if (why !== undefined) throw refusal(root, label, { status: 128, stderr: `fatal: cannot change to '${root}': ${why}\n`, stdout: "" });
+}
+
+/**
+ * `cwd` is the client repository a command runs in. It is the child's working directory and never a `-C` argument: argv is
+ * readable by every local user, and a folder's name can be a value Harvey holds (GitLab #3660). git is still found on
+ * PATH's absolute entries alone.
+ */
+const run = (argv: string[], env: Record<string, string>, options: ClientGitOptions & { cwd?: string } = {}): string => {
+  if (options.cwd !== undefined) assertEnterable(options.cwd, subcommandOf(argv));
   try {
     return execFileSync(GIT, argv, {
-      cwd: neutralCwd(),
+      cwd: options.cwd ?? neutralCwd(),
       env,
       encoding: options.encoding ?? "utf8",
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", options.stderr ?? "pipe"],
@@ -470,7 +522,7 @@ const run = (argv: string[], env: Record<string, string>, options: ClientGitOpti
       ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
     }) ?? "";
   } catch (error) {
-    throw summarized(error, argv[argv.indexOf("-C") + 1] ?? "", subcommandOf(argv));
+    throw summarized(error, options.cwd ?? argv[argv.indexOf("-C") + 1] ?? "", subcommandOf(argv));
   }
 };
 
@@ -506,14 +558,377 @@ function reviewedArgv(root: string, args: readonly string[], reads: Readonly<Rec
   const write = subcommand === undefined || !Object.hasOwn(WRITES, subcommand) ? undefined : WRITES[subcommand];
   if (read === undefined && write === undefined) throw new Error(`client-git: \`${subcommand ?? "(none)"}\` is not a subcommand Harvey runs in a client checkout; add it to READS in src/client-git.ts (a command that only reads) with the flags that keep it from running client-named commands`);
   if (write !== undefined && !OWN_CLONES.some((clone) => within(real(root), clone))) throw new Error(`client-git: \`${subcommand}\` writes, and runs only in a repository Harvey cloned from the client (cloneClientRepository), never in the client's own`);
-  return ["--no-pager", "-C", root, subcommand!, ...(read ?? write)!, ...rest];
+  return ["--no-pager", subcommand!, ...(read ?? write)!, ...rest];
 }
 
-/** Everything a command needs before it starts: the refusals, then its argv and environment. Runs nothing it reads. */
-function prepare(repo: string, args: readonly string[]): { argv: string[]; env: Record<string, string> } {
+/** Everything a command needs before it starts: the refusals, then its argv, environment and working directory. Runs nothing it reads. */
+function prepare(repo: string, args: readonly string[], repository?: ClientGitOptions["repository"]): { argv: string[]; env: Record<string, string>; root: string } {
   const root = resolve(repo);
   const argv = reviewedArgv(root, args);
-  return { argv, env: repositoryEnv(root) };
+  if (repository === "work-tree-inventory" && !INVENTORY_READS.includes(args.join(" ").replace(/^ls-files( .*)?$/, "ls-files"))) throw new Error(`client-git: \`${args.slice(0, 2).join(" ")}\` is not a work-tree inventory read (the \`repository\` option): only ${INVENTORY_READS.join(", ")} run in a repository that is not the audited folder's own, so that no commit of it is read`);
+  const env = repositoryEnv(root);
+  // The one inventory read that asks only where a repository is kept: the fix tier compares that place with Harvey's own.
+  if (repository !== "work-tree-inventory" || args.join(" ") !== "rev-parse --git-common-dir") {
+    const refused = repository === "work-tree-inventory" ? inventoryRefusal(root, env) : ownRepositoryRefusal(root, env);
+    if (refused) throw Object.assign(new Error(refused.reason), { ownRepository: refused.kind });
+  }
+  return { argv, env, root };
+}
+
+/**
+ * GitLab #3114: the commands a caller may run in whatever repository holds the folder (`repository:
+ * "work-tree-inventory"`): where the repository is, and which files its index lists. None names a commit, so no
+ * history and no commit id is read from a repository that is not the audited folder's own. GitLab #3763: that repository
+ * may stand above the folder, never be one the folder only points to (inventoryRefusal).
+ */
+const INVENTORY_READS: readonly string[] = ["rev-parse --is-inside-work-tree", "rev-parse --show-toplevel", "rev-parse --git-common-dir", "ls-files"];
+
+/** The operator names here the one repository, by its top level, that a run may read although the audited folder does not hold it: the repository above a sub-folder target, or the main repository of a linked worktree. */
+export const REVIEWED_REPOSITORY_VARIABLE = "HARVEY_REVIEWED_REPOSITORY";
+
+/**
+ * 390-S2-1: a path held as its bytes, one character per byte (latin1), as `run` returns git's reply with that encoding. A
+ * name that is not UTF-8 decodes to replacement characters, which name another file or none, so the check below would
+ * judge a path git does not open. Every path of the check is one of these; only a file system call turns it to a Buffer.
+ */
+const bytePath = (path: string): string => Buffer.from(path, "utf8").toString("latin1");
+const toBuffer = (path: string): Buffer => Buffer.from(path, "latin1");
+const realByteTarget = (path: string): string => realpathSync.native(toBuffer(path), "buffer").toString("latin1");
+/** `path` resolved, or undefined when it does not resolve: such a path is not placed. */
+const realBytes = (path: string): string | undefined => {
+  try {
+    return realByteTarget(path);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * GitLab #3829: whether resolving `path` from the real folder `dir` enters `/proc` or `/dev`. Such a path can name
+ * another file in each process (`/proc/self/cwd` is the folder Harvey was started from here, and the audited folder in
+ * git's own process), so what it resolves to here is not what git opens. The chain is followed link by link, because the
+ * resolved path no longer shows the way. `/dev/shm` is an ordinary file system a checkout may lie on. A second proc file
+ * system mounted under another name is not recognised. Throws when a step is missing or not readable.
+ *
+ * Also true when `budget` is spent (390-S5-2): each step of the path, and of every link text on the way, takes one from
+ * it before anything resolves the path, so the work ends there when many links share one long chain.
+ */
+function resolvesPerProcess(dir: string, path: string, budget: { steps: number }): boolean {
+  const pending = path.split(sep).reverse();
+  let at = isAbsolute(path) ? "" : dir;
+  for (let links = 0; pending.length > 0; ) {
+    const step = pending.pop()!;
+    budget.steps -= 1;
+    if (budget.steps < 0) return true;
+    if (step === "" || step === ".") continue;
+    if (step === "..") {
+      at = at.slice(0, Math.max(0, at.lastIndexOf(sep)));
+      continue;
+    }
+    const next = `${at}${sep}${step}`;
+    if (/^\/(?:proc(?:\/|$)|dev\/(?!shm(?:\/|$)))/.test(next)) return true;
+    if (!lstatSync(toBuffer(next)).isSymbolicLink()) {
+      at = next;
+      continue;
+    }
+    links += 1;
+    if (links > 40) return true;
+    const target = readlinkSync(toBuffer(next), { encoding: "buffer" }).toString("latin1");
+    if (isAbsolute(target)) at = "";
+    pending.push(...target.split(sep).reverse());
+  }
+  return false;
+}
+
+/**
+ * 390-S5-1: a path git printed, resolved, or undefined when it is not placed. git before some version between 2.34.1 and
+ * 2.43.0 prints an alternates store as the file wrote it (MEASURED 2026-12-27 on both), so the path may still lead
+ * through a link or `/proc`, and is held to the same rule as a link the walk meets.
+ */
+const printedPath = (path: string, budget: { steps: number }): string | undefined => {
+  try {
+    return !isAbsolute(path) || resolvesPerProcess("", path, budget) ? undefined : realByteTarget(path);
+  } catch {
+    return undefined;
+  }
+};
+
+const sameDirectory = (a: string, b: string): boolean => {
+  const [realA, realB] = [realBytes(a), realBytes(b)];
+  if (realA !== undefined && realA === realB) return true;
+  // By device and inode as well (the rule of gitRepoRootStatus): git prints the case it recorded on a case-insensitive disk.
+  const [x, y] = [statSafe(toBuffer(a)), statSafe(toBuffer(b))];
+  return x !== undefined && y !== undefined && x.dev === y.dev && x.ino === y.ino;
+};
+
+/** How many entries, and how deep, the link walk below reads before it gives up and the repository is refused. */
+const LINK_WALK = { entries: 2_000_000, depth: 64 } as const;
+/** 390-S5-2: how many path steps one check resolves, over the paths git prints and every link of the walk together. A link inside the folder takes about as many as its text has parts. */
+const RESOLVE_STEPS = 1_000_000;
+/**
+ * 390-R2-1: what the walk leaves out, directly under the git directory and the common directory only: the hooks (never
+ * run here) and Git LFS's own files. git reads no commit from either, and an operator's template folder puts linked
+ * hooks into every clone. A folder of that name anywhere else, or reached through a link, is walked.
+ */
+const HOLDS_NO_HISTORY: readonly string[] = ["hooks", "lfs"];
+/** The most bytes of pack names read from one multi-pack index: over 300,000 names of the length git writes. */
+const PACK_NAMES_LIMIT = 16 * 1024 * 1024;
+
+/**
+ * 390-S2-2: whether the multi-pack index at `path` names a pack by anything but a file name. The override above keeps the
+ * launcher's children from reading the file, but a scanner's clone of the target starts an upload-pack that drops that
+ * setting (MEASURED 2026-12-26 on git 2.43.0: `git clone file://` gave the outside commits with it in the environment). git reads as many NUL-ended names as the header counts, from the start of the
+ * PNAM chunk. A file that does not start as a multi-pack index is one git ignores; one whose names are not read to
+ * their end is "unplaced".
+ */
+function packNamesLeaving(path: Buffer): "index" | "unplaced" | undefined {
+  // Without blocking, so that a FIFO of that name does not hang the audit.
+  const file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(file);
+    if (!stat.isFile()) return undefined;
+    const at = (offset: number, length: number): Buffer => {
+      const into = Buffer.alloc(Math.max(0, Math.min(length, stat.size - offset)));
+      let filled = 0;
+      for (let got = -1; filled < into.length && got !== 0; filled += got) got = readSync(file, into, filled, into.length - filled, offset + filled);
+      return into.subarray(0, filled);
+    };
+    const header = at(0, 12);
+    if (header.subarray(0, 4).toString("latin1") !== "MIDX") return undefined;
+    if (header.length < 12) return "unplaced";
+    const [chunks, packs] = [header[6]!, header.readUInt32BE(8)];
+    const table = at(12, chunks * 12);
+    if (table.length < chunks * 12) return "unplaced";
+    let named = false;
+    for (let row = 0; row < table.length; row += 12) {
+      if (table.subarray(row, row + 4).toString("latin1") !== "PNAM") continue;
+      named = true;
+      const offset = table.readBigUInt64BE(row + 4);
+      if (offset > BigInt(stat.size)) return "unplaced";
+      const names = at(Number(offset), PACK_NAMES_LIMIT);
+      let start = 0;
+      for (let name = 0; name < packs; name++) {
+        const end = names.indexOf(0, start);
+        if (end === -1) return "unplaced";
+        if (/[/\\]/.test(names.toString("latin1", start, end))) return "index";
+        start = end + 1;
+      }
+    }
+    return named ? undefined : "unplaced";
+  } finally {
+    closeSync(file);
+  }
+}
+
+/**
+ * Whether what lies below `gitDirs` (a git directory, a common directory) and `stores` (object stores) leads git out of
+ * `roots`: "outside" when a link does, "index" when a multi-pack index names a pack by a path, "unplaced" when an entry
+ * there was not readable or the walk passed LINK_WALK or spent `budget`, undefined when everything stays inside. git follows a link at
+ * `objects/pack`, at a pack or loose object file, at `refs`, `packed-refs`, `HEAD` or `shallow` like any path, so a git
+ * directory that lies inside the folder can still hand it another repository's commits (390-S1-2). Nothing is followed
+ * while listing; a link that stays inside and names a directory is walked in turn. A link that resolves to nothing here
+ * is "unplaced", as is one whose target's stat fails and one that resolves through /proc or /dev: that is another path in
+ * git's own process, so git may read through a link that is dead for Harvey (390-S3-1) or harmless for it (GitLab #3829).
+ * Every path is a bytePath.
+ */
+function linkLeaving(gitDirs: readonly string[], stores: readonly string[], roots: readonly string[], budget: { steps: number }): "outside" | "index" | "unplaced" | undefined {
+  const seen = new Set<string>();
+  const pending = [...gitDirs.map((dir) => ({ dir, depth: 0, top: true })), ...stores.map((dir) => ({ dir, depth: 0, top: false }))];
+  let entries = 0;
+  try {
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      // A git directory is listed once more when a link names it: only its own listing leaves anything out.
+      const key = `${next.top ? "top" : "any"}:${next.dir}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (next.depth > LINK_WALK.depth) return "unplaced";
+      const listed = readByteEntriesSafe(toBuffer(next.dir));
+      entries += listed.length;
+      if (entries > LINK_WALK.entries) return "unplaced";
+      for (const entry of listed) {
+        const name = entry.name.toString("latin1");
+        if (next.top && HOLDS_NO_HISTORY.includes(name)) continue;
+        const path = `${next.dir.endsWith(sep) ? next.dir : `${next.dir}${sep}`}${name}`;
+        let directory = entry.isDirectory;
+        let target = path;
+        if (entry.isSymbolicLink) {
+          try {
+            if (resolvesPerProcess(next.dir, name, budget)) return "unplaced";
+            target = realByteTarget(path);
+          } catch {
+            return "unplaced";
+          }
+          if (!roots.some((root) => within(target, root))) return "outside";
+          const stat = statSafe(toBuffer(target));
+          if (stat === undefined) return "unplaced";
+          directory = stat.isDirectory();
+        }
+        if (directory) pending.push({ dir: target, depth: next.depth + 1, top: false });
+        else if (/^multi-pack-index/i.test(name)) {
+          const names = packNamesLeaving(toBuffer(target));
+          if (names) return names;
+        }
+      }
+    }
+  } catch {
+    return "unplaced";
+  }
+  return undefined;
+}
+
+/**
+ * GitLab #3114: why the repository git resolves from the audited folder `root` is not that folder's own, or undefined
+ * when it is. `git -C <folder>` reads whatever repository it finds: one above the folder, one a `.git` file or link
+ * points at, the main repository of a linked worktree, or objects borrowed through an alternates file. Its history is
+ * then another repository's, and a report built on it states that repository's commits, paths and authors as the
+ * client's. So before a command runs:
+ *   - the repository's top level is the folder (`enclosing` when it is above it);
+ *   - its git directory, its common directory (a worktree's `commondir`), its object store and every other store git
+ *     says it reads (alternates, nested ones included) lie inside the folder, so does the target of every link below
+ *     them but the hooks and LFS files, and no multi-pack index there names a pack by a path (`redirected` otherwise).
+ * git's answers are read as bytes, and every path is compared and opened as bytes (390-S2-1).
+ * The one exception is a repository the operator names by its top level in REVIEWED_REPOSITORY_VARIABLE: it may be the
+ * top level, and its own `.git` may hold those directories. Each command pays three short git children and one
+ * listing of the git directory (lstat per entry; the only file read is a multi-pack index's list of names). The parent's GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_OBJECT_DIRECTORY
+ * and GIT_ALTERNATE_OBJECT_DIRECTORIES never reach a child (gitEnv builds its environment), and a moved core.worktree is
+ * refused in repositoryEnv. A repository this process cloned borrows the client's objects on purpose and is not judged.
+ * A folder that is no repository at all throws git's own answer, as before. The reasons name no path.
+ */
+function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind: "enclosing" | "redirected"; reason: string } | undefined {
+  if (OWN_CLONES.some((clone) => within(real(root), clone))) return undefined;
+  const unplaced = { kind: "redirected", reason: "client-git: git did not say where the audited folder's repository is kept, so it was not shown to be the folder's own; Harvey reads no repository it has not placed" } as const;
+  const folder = realBytes(bytePath(root));
+  let resolved: string;
+  try {
+    resolved = run(["--no-pager", "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--is-bare-repository", "--is-inside-git-dir", "--git-path", "objects"], env, { cwd: root, encoding: "latin1" });
+  } catch (error) {
+    // No repository: the caller's own command says so, under its own name. Any other failure is no answer, and nothing runs.
+    const { status, stderr } = error as { status?: unknown; stderr?: unknown };
+    if (status === 128 && String(stderr ?? "").trimStart().startsWith("fatal: not a git repository")) return undefined;
+    throw error;
+  }
+  // 390-S1-3: exactly the five answers, each on its own line. A git directory whose name holds line feeds would write
+  // the later answers itself, so a reply of any other shape is no answer.
+  const reply = /^([^\n]+)\n([^\n]+)\n(true|false)\n(true|false)\n([^\n]+)\n$/.exec(resolved);
+  if (!reply) return unplaced;
+  const [, gitDirText = "", commonDirText = "", bare, insideGitDir, objectsText = ""] = reply;
+  if (![gitDirText, commonDirText, objectsText].every((path) => isAbsolute(path))) return unplaced;
+  const budget = { steps: RESOLVE_STEPS };
+  const [gitDir, commonDir, objects] = [printedPath(gitDirText, budget), printedPath(commonDirText, budget), printedPath(objectsText, budget)];
+  if (folder === undefined || gitDir === undefined || commonDir === undefined || objects === undefined) return unplaced;
+  const named = process.env[REVIEWED_REPOSITORY_VARIABLE];
+  const namedTop = named && isAbsolute(named) ? realBytes(bytePath(named)) : undefined;
+  // What may be a top level, and what may hold the repository: of a named repository only its own git directory, so
+  // that another repository nested in its working tree is not read under its name.
+  const tops = [folder, ...(namedTop === undefined ? [] : [namedTop])];
+  const namedGitDir = namedTop === undefined ? undefined : realBytes(join(namedTop, ".git"));
+  const roots = [folder, ...(namedGitDir === undefined ? [] : [namedGitDir])];
+  // No path and no variable name in a reason: it reaches the client deliverable (398-S2-2).
+  const enclosing = { kind: "enclosing", reason: "client-git: the audited folder is inside a git repository that starts above it; Harvey reads no repository above the folder it was given unless the run names that repository as a reviewed input" } as const;
+  if (bare !== "true" && insideGitDir !== "true") {
+    const top = /^([^\n]+)\n$/.exec(run(["--no-pager", "rev-parse", "--show-toplevel"], env, { cwd: root, encoding: "latin1" }))?.[1];
+    if (top === undefined || printedPath(top, budget) === undefined) return unplaced;
+    if (!tops.some((allowed) => sameDirectory(top, allowed))) {
+      const realTop = realBytes(top);
+      if (realTop === undefined) return unplaced;
+      if (within(folder, realTop)) return enclosing;
+      return { kind: "redirected", reason: "client-git: git's working tree for the audited folder is another directory; Harvey reads no repository the delivery only points to" };
+    }
+  } else if (!roots.some((allowed) => within(gitDir, allowed)) && within(folder, gitDir)) return enclosing;
+  const redirected = { kind: "redirected", reason: "client-git: the audited folder's git directory, its common directory or an object store it names lies outside the folder (a `.git` file or link, a linked worktree's pointer, or an alternates file points at another repository); Harvey reads no repository the delivery only points to, unless the run names it as a reviewed input" } as const;
+  const inside = (path: string): boolean => roots.some((allowed) => within(path, allowed));
+  if (![gitDir, commonDir, objects].every(inside)) return redirected;
+  // 390-S1-1: which other stores git reads is git's own answer, never a second reading of the alternates files: it
+  // unquotes a line, stops at a NUL, follows a link before `..` and reads nested files by rules of its own. One
+  // `alternate:` line per store, nested ones included; a path git had to quote, or one that is not a directory here,
+  // is a store Harvey has not placed.
+  // git's warnings are dropped: one per stray file in the pack folder, each naming it, they passed the output limit.
+  const stores: string[] = [];
+  let counted: string;
+  try {
+    counted = run(["--no-pager", "count-objects", "-v"], env, { cwd: root, encoding: "latin1", stderr: "ignore" });
+  } catch {
+    return unplaced;
+  }
+  for (const line of counted.split("\n")) {
+    if (!line.startsWith("alternate: ")) continue;
+    const named = line.slice("alternate: ".length);
+    const store = printedPath(named, budget);
+    if (store === undefined) return unplaced;
+    if (!inside(store)) return redirected;
+    stores.push(store);
+  }
+  const link = linkLeaving([gitDir, commonDir], [objects, ...stores], roots, budget);
+  if (link === "index") return { kind: "redirected", reason: "client-git: a multi-pack index in the audited folder's object store names a pack by a path instead of a file name, so git would read a pack from another folder; Harvey reads no repository the delivery only points to" };
+  if (link === "unplaced") return { kind: "redirected", reason: "client-git: the audited folder's git directory was not read to its end (an entry in it is unreadable, or it holds more entries or deeper folders than Harvey walks), so its links were not shown to stay inside the folder; Harvey reads no repository it has not placed" };
+  if (link === "outside") return { kind: "redirected", reason: "client-git: a link inside the audited folder's git directory or object store leads outside the folder (for example a pack folder, a pack or object file, a ref or `HEAD`); Harvey reads no repository the delivery only points to, unless the run names it as a reviewed input" };
+  return undefined;
+}
+
+/**
+ * GitLab #3763: why the list of files git tracks is not asked of the repository git resolves from `root`, or undefined.
+ * A repository above the folder may answer, because a target is often a sub-folder of one. One the folder only points to
+ * may not: its index lists its own files, so a scan copy built from that list held none of the delivered files and
+ * nothing said so. Nor may one kept inside the folder that is another folder's (NESTED). The same pointer in a folder above the target is judged there. A linked worktree above the target
+ * keeps its list: git keeps an index for each worktree, and its registration names that worktree back.
+ */
+function inventoryRefusal(root: string, env: Record<string, string>): ReturnType<typeof ownRepositoryRefusal> {
+  const refused = ownRepositoryRefusal(root, env);
+  if (refused === undefined) return leadsToNestedRepository(root, env) && !isRegisteredWorktree(root, env) ? NESTED : undefined;
+  if (refused.kind !== "enclosing") return refused;
+  // Inside a git directory or a bare repository there is no work tree, and git's own answer says so.
+  if (run(["--no-pager", "rev-parse", "--is-inside-work-tree"], env, { cwd: root }).trim() !== "true") return undefined;
+  const topBytes = /^([^\n]+)\n$/.exec(run(["--no-pager", "rev-parse", "--show-toplevel"], env, { cwd: root, encoding: "latin1" }))?.[1] ?? "";
+  const top = toBuffer(topBytes).toString("utf8");
+  if (!isAbsolute(top) || bytePath(top) !== topBytes) return refused;
+  const above = ownRepositoryRefusal(top, env) ?? (leadsToNestedRepository(top, env) ? NESTED : undefined);
+  return above === undefined || isRegisteredWorktree(top, env) ? undefined : above;
+}
+
+const NESTED = { kind: "redirected", reason: "client-git: the list of tracked files git keeps for the audited folder is that of another folder in the delivery (a `.git` file or link, or an index that is a link, leads to it); Harvey lists no files from a repository the delivery only points to" } as const;
+
+/**
+ * Whether the index git reads for `top` is that of a repository kept inside it: the git directory is, or lies in, the
+ * `.git` of a folder below, or its index is a link into another git directory. A git directory kept anywhere else in the
+ * folder counts as its own. git is asked only when `top`'s `.git` is not a plain directory that holds its own index.
+ */
+function leadsToNestedRepository(top: string, env: Record<string, string>): boolean {
+  const base = realBytes(bytePath(top));
+  if (base === undefined) return false;
+  const entry = (path: string): Stats | undefined => lstatSync(toBuffer(path), { throwIfNoEntry: false });
+  const own = join(base, ".git"), found = entry(own);
+  if (found === undefined || (found.isDirectory() && !entry(join(own, "index"))?.isSymbolicLink())) return false;
+  const { gitDir } = gitDirectories(top, env);
+  if (gitDir === undefined) return true;
+  const index = realBytes(join(gitDir, "index"));
+  return (within(gitDir, base) && relative(base, gitDir).split(sep).indexOf(".git") > 0)
+    || (index !== undefined && dirname(index) !== gitDir && entry(join(dirname(index), "HEAD")) !== undefined);
+}
+
+/** The git directory and the common directory git names for `top`, resolved; undefined when git's answer names none. */
+function gitDirectories(top: string, env: Record<string, string>): { gitDir?: string; commonDir?: string } {
+  const reply = /^([^\n]+)\n([^\n]+)\n$/.exec(run(["--no-pager", "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir"], env, { cwd: top, encoding: "latin1" }));
+  return { gitDir: realBytes(reply?.[1] ?? ""), commonDir: realBytes(reply?.[2] ?? "") };
+}
+
+/** Whether `top` is a worktree git registered: its git directory is `worktrees/<name>` of the common directory, holds an index of its own (no link), and its `gitdir` file names `top`'s own `.git` file. */
+function isRegisteredWorktree(top: string, env: Record<string, string>): boolean {
+  const { gitDir, commonDir } = gitDirectories(top, env);
+  const entry = realBytes(bytePath(join(top, ".git")));
+  if (gitDir === undefined || commonDir === undefined || entry === undefined || dirname(gitDir) !== join(commonDir, "worktrees")) return false;
+  try {
+    const named = readFileSync(toBuffer(join(gitDir, "gitdir"))).toString("latin1").replace(/\r?\n$/, "");
+    const index = join(gitDir, "index");
+    return realBytes(isAbsolute(named) ? named : join(gitDir, named)) === entry && realBytes(index) === index;
+  } catch {
+    return false;
+  }
+}
+
+/** Which kind of ownRepositoryRefusal `error` is, when the launcher threw it: `enclosing` is a folder with no repository of its own. */
+export function ownRepositoryRefusalKind(error: unknown): "enclosing" | "redirected" | undefined {
+  const kind = (error as { ownRepository?: unknown } | null)?.ownRepository;
+  return kind === "enclosing" || kind === "redirected" ? kind : undefined;
 }
 
 /** The environment of a command in the repository at `root`, after the refusals that depend on its git and configuration. Runs nothing it reads. */
@@ -523,13 +938,13 @@ function repositoryEnv(root: string, keys: string = NAMED_KEYS): Record<string, 
   let named: string[] = [];
   try {
     // Without the operator's excludes override, which this read would otherwise list as a key of the client's.
-    named = [...new Set(run(["-C", root, "config", "--null", "--name-only", "--get-regexp", keys], gitEnv(operator, [], true)).split("\0").filter(Boolean))];
+    named = [...new Set(run(["config", "--null", "--name-only", "--get-regexp", keys], gitEnv(operator, [], true), { cwd: root }).split("\0").filter(Boolean))];
   } catch (error) {
     if ((error as { status?: number }).status !== 1) throw error;
   }
   const env = gitEnv(operator, named, named.includes("core.excludesfile"));
   if (named.includes("core.worktree")) {
-    const top = real(run(["--no-pager", "-C", root, "rev-parse", "--show-toplevel"], env).trim());
+    const top = real(run(["--no-pager", "rev-parse", "--show-toplevel"], env, { cwd: root }).trim());
     const checkout = checkoutOf(real(root));
     // No path in the message: it reaches the client deliverable as a git refusal (398-S2-2).
     if (checkout === undefined || top !== real(checkout)) throw new Error("client-git: the checkout's core.worktree moves git's working tree outside the checkout; Harvey reads and writes no directory a client's configuration names");
@@ -545,6 +960,11 @@ interface ClientGitOptions {
   stderr?: "pipe" | "ignore";
   /** GitLab #2665: "latin1" returns each byte of stdout as one character, so output that is not UTF-8 compares byte for byte. */
   encoding?: "latin1";
+  /**
+   * GitLab #3114: "work-tree-inventory" runs one of INVENTORY_READS (where the repository is, which files its index lists) in whatever repository holds
+   * the folder, or of one above it, and refuses one the folder only points to (GitLab #3763). src/client-git.test.ts lists every caller that passes it.
+   */
+  repository?: "work-tree-inventory";
 }
 
 /**
@@ -553,8 +973,8 @@ interface ClientGitOptions {
  * with a plain Error naming the reason when it refuses. `args` starts with the subcommand.
  */
 export function runClientGit(repo: string, args: readonly string[], options: ClientGitOptions = {}): string {
-  const { argv, env } = prepare(repo, args);
-  return run(argv, env, options);
+  const { argv, env, root } = prepare(repo, args, options.repository);
+  return run(argv, env, { ...options, cwd: root });
 }
 
 // GitLab #2639: a repository can change what git reads for an object without changing the object: a replace ref (under
@@ -637,12 +1057,90 @@ export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "
     const argv = reviewedArgv(root, args, GATE_READS);
     env ??= storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS));
     try {
-      return run(argv, env, { ...options, ...read });
+      return run(argv, env, { ...options, ...read, cwd: root });
     } catch (error) {
       if (typeof (error as { status?: unknown }).status === "number") return undefined;
       throw error;
     }
   };
+}
+
+/** What the fetch needs to reach a remote, beside the launcher's own environment: the ssh agent, the proxies and the certificate stores. No credential helper and no global configuration. */
+const FETCH_TRANSPORT = ["SSH_AUTH_SOCK", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR"] as const;
+/** Ranked after the launcher's overrides, which refuse every transport and ssh itself: https, ssh without a prompt, and a local path, and nothing a fetch does beside the one ref. */
+const FETCH_CONFIG: readonly (readonly [string, string])[] = [
+  ["protocol.https.allow", "always"],
+  ["protocol.ssh.allow", "always"],
+  ["protocol.file.allow", "always"],
+  ["core.sshCommand", "ssh -oBatchMode=yes"],
+  ["credential.interactive", "false"],
+  ["fetch.recurseSubmodules", "false"],
+  ["fetch.writeCommitGraph", "false"],
+];
+const FETCH_TIMEOUT_MS = 120_000;
+
+/**
+ * GitLab #2614 (operator ruling 2026-12-07): fetch `refs/heads/main` from the one URL the remote "origin" of `repo`
+ * names, for the review gate, where `repo` is the checkout the gate runs from, never the one under review. Returns the
+ * commit fetched; its objects are then in `repo`'s object store, and nothing else of `repo` changes.
+ *
+ * 394-S1-1: git obeys a configuration section whose remote NAME is the URL it is given (its own `url`, and an
+ * `uploadpack` program it starts through a shell), and a pull request's worktree shares `repo`'s configuration. So the
+ * fetch runs in an empty bare repository made here and removed before this returns, which has no configuration, hook or
+ * remote of its own and writes its objects to `repo`'s object directory (GIT_OBJECT_DIRECTORY); the two refs written
+ * (main as fetched, and the commit `repo` has checked out, so that only what `repo` lacks is sent) are that repository's. Of `repo`'s configuration only the value of `remote.origin.url` is read, as data: no
+ * `url.*.insteadOf` rule, no `remote.*` setting and no credential helper of `repo` applies, and the remote's program is
+ * named on the command line. A path that is not absolute is read from `repo`. The environment is storedObjectsGit's
+ * (no hook, no prompt, no global configuration) with https, ssh in batch mode and a local path as the only transports,
+ * and the fetch stops after FETCH_TIMEOUT_MS. 394-S1-2: that URL is still the shared configuration's, so what is
+ * fetched proves nothing about main; the caller holds a commit it was given (--main-sha) and uses this only to get its
+ * objects. Throws when the remote names no single URL or the fetch fails, with git's reason summarised as every launcher
+ * error is.
+ */
+export function fetchOriginMain(repo: string): string {
+  const root = resolve(repo);
+  const operator = operatorGit();
+  if (operator.refusal) throw new Error(operator.refusal);
+  let urls: string[] = [];
+  try {
+    urls = run(["config", "--null", "--get-all", "remote.origin.url"], gitEnv(operator, [], true), { cwd: root }).split("\0").filter(Boolean);
+  } catch (error) {
+    if ((error as { status?: number }).status !== 1) throw error;
+  }
+  if (urls.length !== 1 || urls[0]!.startsWith("-")) throw new Error(`client-git: the checkout's remote "origin" names ${urls.length === 0 ? "no" : urls.length === 1 ? "an option, not a" : "more than one"} URL, so there is no one place to fetch main from`);
+  const url = /^[A-Za-z][A-Za-z0-9+.-]*:|^[^/]*:/.test(urls[0]!) || isAbsolute(urls[0]!) ? urls[0]! : resolve(root, urls[0]!);
+  const objects = storedObjectsGit(root)(["rev-parse", "--path-format=absolute", "--git-path", "objects"])?.replace(/\n$/, "");
+  if (!objects || !isAbsolute(objects) || objects.includes("\n")) throw new Error("client-git: the checkout's object store was not found");
+  const scratch = mkdtempSync(join(tmpdir(), "harvey-fetch-"));
+  try {
+    run(["init", "--quiet", "--bare", "--template=", "--object-format=sha1", scratch], gitEnv(operator, [], false));
+    const env: Record<string, string> = { ...storedObjectsEnv(gitEnv(operator, [], false)), GIT_OBJECT_DIRECTORY: objects };
+    for (const name of FETCH_TRANSPORT) {
+      const value = process.env[name];
+      if (value) env[name] = value;
+    }
+    const start = Number(env.GIT_CONFIG_COUNT);
+    FETCH_CONFIG.forEach(([key, value], offset) => {
+      env[`GIT_CONFIG_KEY_${start + offset}`] = key;
+      env[`GIT_CONFIG_VALUE_${start + offset}`] = value;
+    });
+    env.GIT_CONFIG_COUNT = String(start + FETCH_CONFIG.length);
+    // 394-R2-1: a repository with no ref offers the remote nothing, and the remote then sends all of main, into a second
+    // full pack, on every run. One ref here, naming the commit `repo` has checked out, lets git offer what `repo`'s store
+    // holds. Not for a shallow `repo`: this repository does not know where that history stops, and the pack the remote
+    // then sends does not resolve; there the whole of main is fetched, as before.
+    // The shallow file is looked for by name: storedObjectsGit reads history with that file out of force.
+    const shallow = storedObjectsGit(root)(["rev-parse", "--path-format=absolute", "--git-path", "shallow"])?.replace(/\n$/, "");
+    const whole = shallow !== undefined && isAbsolute(shallow) && !existsSync(shallow);
+    const held = whole ? storedObjectsGit(root)(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?.trim() : undefined;
+    if (held && /^[0-9a-f]{40}$/.test(held)) run(["--no-pager", "-C", scratch, "update-ref", "--no-deref", "refs/harvey/held", held], env);
+    run(["--no-pager", "-C", scratch, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", "--upload-pack", "git-upload-pack", url, "+refs/heads/main:refs/harvey/main"], env, { timeout: FETCH_TIMEOUT_MS });
+    const tip = run(["--no-pager", "-C", scratch, "rev-parse", "--verify", "--quiet", "refs/harvey/main^{commit}"], env).trim();
+    if (!/^[0-9a-f]{40}$/.test(tip)) throw new Error("client-git: the fetch of main left no commit");
+    return tip;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -689,14 +1187,14 @@ export function automaticMergeDifference(repo: string, ours: string, theirs: str
  * runClientGit for a caller that must not block on the command itself. It rejects with an Error carrying `code` (the exit
  * status, or the signal's name), `stdout` and `stderr`, or with the spawn error (ENOENT when git is absent).
  */
-export function runClientGitAsync(repo: string, args: readonly string[], options: Pick<ClientGitOptions, "input" | "maxBuffer" | "timeout"> = {}): Promise<string> {
+export function runClientGitAsync(repo: string, args: readonly string[], options: Pick<ClientGitOptions, "input" | "maxBuffer" | "timeout" | "repository"> = {}): Promise<string> {
   return new Promise((done, fail) => {
-    const { argv, env } = prepare(repo, args);
+    const { argv, env, root } = prepare(repo, args, options.repository);
     // spawn, not execFile, which always opens a stdin pipe: with no input the child gets none (the hosted run of !398
     // crashed ending the stdin of a git that had already exited). With input, a child that exits before reading all of
     // it makes the write fail (EPIPE); that must not end this process, and the child's exit status decides the result.
     const child = spawn(GIT, argv, {
-      cwd: neutralCwd(),
+      cwd: root,
       env,
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
@@ -799,8 +1297,8 @@ export function buildFixCommit(clone: string, recipe: FixCommitRecipe): string {
   const { author, committer } = operatorIdentity();
   const scratch = mkdtempSync(join(tmpdir(), "harvey-fix-index-"));
   const own = (args: readonly string[], extra: Record<string, string>, options: ClientGitOptions = {}): string => {
-    const { argv, env } = prepare(clone, args);
-    return run(argv, { ...env, GIT_INDEX_FILE: join(scratch, "index"), ...extra }, options).trim();
+    const { argv, env, root } = prepare(clone, args);
+    return run(argv, { ...env, GIT_INDEX_FILE: join(scratch, "index"), ...extra }, { ...options, cwd: root }).trim();
   };
   try {
     const baseline = own(["rev-parse", "--verify", "--quiet", `${recipe.baseline}^{commit}`], {});
@@ -847,7 +1345,7 @@ const operatorEnv = (names: readonly string[], grants: Record<string, string | u
 function originPushTarget(repo: string, operator: OperatorGit): { url: string; host: string; path: string } {
   const values = (key: string): string[] => {
     try {
-      return run(["-C", resolve(repo), "config", "--null", "--get-all", key], gitEnv(operator, [], true)).split("\0").filter(Boolean);
+      return run(["config", "--null", "--get-all", key], gitEnv(operator, [], true), { cwd: resolve(repo) }).split("\0").filter(Boolean);
     } catch (error) {
       if ((error as { status?: number }).status !== 1) throw error;
       return [];
@@ -873,6 +1371,17 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
 }
 
 /**
+ * Whether git accepts `branch` as a branch name (git-check-ref-format). No accepted name holds a colon, so none names a
+ * second ref where it is written into a refspec, which git splits at its last colon.
+ */
+export function isGitBranchName(branch: string): boolean {
+  if (branch.startsWith("-") || branch.endsWith(".") || branch.includes("..") || branch.includes("@{")) return false;
+  // What git refuses: space, controls, DEL and these seven. `!-}` is printable ASCII but for `~`.
+  if (/[^!-}\u0080-\uffff]|[~^:?*[\\]/.test(branch)) return false;
+  return branch.split("/").every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+/**
  * Push the fix commit `fixCommit` to `refs/heads/<branch>` of the one push URL the client checkout's remote "origin"
  * names. The push runs in a clone Harvey makes, with the operator's credential and ssh setup, over https or ssh only; the
  * clone is removed afterwards. GitLab #2442: the clone the fix was verified in is gone, so the commit is rebuilt there from
@@ -880,7 +1389,8 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
  * execFileSync does, or with the reason it refuses.
  */
 export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCommitRecipe, branch: string): void {
-  if (recipe.baseline.startsWith("-") || branch.startsWith("-")) throw new Error("client-git: a push source or branch starting with '-' is refused");
+  if (recipe.baseline.startsWith("-")) throw new Error("client-git: a push source starting with '-' is refused");
+  if (!isGitBranchName(branch)) throw new Error(`client-git: refusing to push a branch name git would not accept or that names a second ref: ${redactTerminalLine(branch)}`);
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
   const { url } = originPushTarget(repo, operator);

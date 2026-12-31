@@ -288,6 +288,65 @@ export const importInbound = inngest.createFunction({ id: "import-inbound" }, { 
       });
     });
 
+    // GitLab #3755. MEASURED 2026-12-26 on main at b2728b186: every shape of the first list was a candidate, and so
+    // were the words of an import inside a comment or a string.
+    const TYPE_ONLY: Record<string, string> = {
+      "import type": 'import type { Job } from "bull";\nexport const a: Job | undefined = undefined;\n',
+      "every name marked type": 'import { type Job, type JobOptions } from "bull";\nexport const a: Job | JobOptions | undefined = undefined;\n',
+      "a default type import": 'import type Bull from "bull";\nexport type Q = Bull.Queue;\n',
+      "export type from": 'export type { Job } from "bull";\n',
+      "every exported name marked type": 'export { type Job, type JobOptions } from "bull";\n',
+      "import type = require": 'import type Bull = require("bull");\nexport type Q = Bull.Queue;\n',
+      "the words in a comment": '// moved away from "bull"\nexport const a = 1;\n',
+      "the words in a string": 'export const hint = `import { Queue } from "bullmq"`;\n',
+    };
+    const KEPT: Record<string, string> = {
+      "one value beside a type": 'import { type Job, Queue } from "bullmq";\nexport const q = new Queue("x");\nexport type J = Job;\n',
+      "a default beside types": 'import Bull, { type Job } from "bull";\nexport const q = new Bull("x");\nexport type J = Job;\n',
+      "a default import": 'import cron from "node-cron";\ncron.schedule("* * * * *", () => {});\n',
+      "a namespace import": 'import * as Bull from "bull";\nexport type S = Bull.JobStatus;\n',
+      "a value re-export": 'export { Queue } from "bullmq";\n',
+      "a star re-export": 'export * from "bullmq";\n',
+      "require": 'const { Queue } = require("bullmq");\nexport const q = new Queue("x");\n',
+      "import = require": 'import Bull = require("bull");\nexport const q = new Bull("x");\n',
+      // Counted on purpose, and the row says so: a Nest class takes its queue as the type of a constructor parameter.
+      "a plain import used only as a type": 'import { JobStatus } from "bull";\nexport interface Row { status: JobStatus }\n',
+      "a type import beside a value import of the same runtime": 'import type { Job } from "bullmq";\nimport { Worker } from "bullmq";\nexport const w = new Worker("x", async (job: Job) => job.id);\n',
+      "a type import of one runtime beside a value import of another": 'import type { Job } from "bull";\nimport { Inngest } from "inngest";\nexport const i = new Inngest({ id: "a" });\nexport type J = Job;\n',
+    };
+
+    it.each(Object.entries(TYPE_ONLY))("leaves out a file whose only import from a job runtime is %s (GitLab #3755)", (_name, text) => {
+      audit({ "src/lib/types.ts": text, "src/tasks/import-inbound.ts": unconventional }, (run) => {
+        const row = run.findings.find((f) => f.id === "M1-JOBPATH-00")!;
+        expect(row.title).toContain("1 file(s) in 1 directory");
+        expect(row.evidence).toContain("do not match that convention: src/tasks/ (1 file: import-inbound.ts).");
+        expect(row.evidence).not.toContain("src/lib/");
+      });
+      // Alone in the tree, it leaves no outside-file row at all.
+      audit({ "src/lib/types.ts": text }, (run) => expect(run.findings.filter((f) => f.id === "M1-JOBPATH-00")).toEqual([]));
+    });
+
+    it.each(Object.entries(KEPT))("keeps a file with %s (GitLab #3755)", (_name, text) => {
+      audit({ "src/lib/queue.ts": text }, (run) => {
+        const row = run.findings.find((f) => f.id === "M1-JOBPATH-00");
+        expect(row?.title).toContain("1 file(s) in 1 directory");
+        expect(row?.evidence).toContain("src/lib/ (1 file: queue.ts)");
+      });
+    });
+
+    it("counts each file once in one run, type-only files beside kept ones in either order, and the client reads the rule (GitLab #3755)", () => {
+      const files = { ...Object.fromEntries(Object.values(TYPE_ONLY).map((text, i) => [`src/types/t${i}.ts`, text])), ...Object.fromEntries(Object.values(KEPT).map((text, i) => [`src/queues-v2/k${i}.ts`, text])) };
+      for (const entries of [Object.entries(files), Object.entries(files).reverse()]) {
+        audit(Object.fromEntries(entries), (run) => {
+          const row = run.findings.find((f) => f.id === "M1-JOBPATH-00")!;
+          expect(row.title).toContain(`${Object.keys(KEPT).length} file(s) in 1 directory`);
+          expect(row.evidence).not.toContain("src/types/");
+          expect(row.evidence).toContain("an import written `import type`, or with every name marked `type`, is not counted, and a plain import is counted even where the file uses the name only as a type.");
+          expect(buildHtml(assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: false, dynamic: false, llm: false }, run.findings, reportMeta, undefined, {}))).toContain(esc(row.evidence));
+        });
+      }
+    });
+
     it("writes no outside-file row when every job file sits inside the convention", () => {
       audit({ "src/jobs/reconcile.ts": positive, "src/lib/plain.ts": plain }, (run) => {
         expect(jobRows(run)).toEqual(["AUTH-job-tenant-scope-gmail_inbound_messages-src-jobs-reconcile-ts"]);

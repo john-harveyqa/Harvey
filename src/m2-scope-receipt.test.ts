@@ -39,7 +39,7 @@ const identityRows: ScopeRow[] = [
   { surface: 'identity: tenant A member (role "member")', status: "probed", detail: "a" },
   { surface: 'identity: tenant B member (role "member")', status: "probed", detail: "b" },
 ];
-const FINDING = { id: "M2-IDOR-1", severity: "High", confidence: "High", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f" } as unknown as Finding;
+const FINDING = { id: "M2-IDOR-1", severity: "High", confidence: "Confirmed", title: "cross-tenant read", category: "security", taxonomy: "M2 — Tenant isolation", location: "orders/[id]", status: "open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 3, safety: 3 } as unknown as Finding;
 
 // The families a complete run must account for, with the wording the verdict gives each; the first test below holds this list to the
 // verdict, so a family added to or dropped from the module fails there.
@@ -217,7 +217,7 @@ describe("M2 reads ran from a recorded dynamic pass that accounts for every surf
     it.each(M2_REQUIRED_FAMILIES.map(({ id, label }) => [id, label] as const))("%s", (id, label) => {
       for (const state of STATES) {
         const project = rowsFor(id, state.outcome, state.units);
-        const gaps = m2ScopeVerdict({ version: 1, projects: [project] }).gaps.filter((g) => g.startsWith(`${label}:`));
+        const gaps = m2ScopeVerdict({ version: 1, projects: [project] }, String).gaps.filter((g) => g.startsWith(`${label}:`));
         // the reason: this state's wording, and none of the wordings of another state
         if (state.name === "assessed") expect(gaps, `${id} ${state.name}`).toEqual([]);
         else {
@@ -251,7 +251,7 @@ describe("M2 reads ran from a recorded dynamic pass that accounts for every surf
     for (const source of ["probed", "probed, not assessed in full"] as const) {
       const outcomes = ALL_ASSESSED.map((o) => (o.family === id ? { family: id, outcome: "not-assessed" as const } : o));
       const project = buildM2ScopeProject("a", "full", M2_REQUIRED_FAMILIES.map((f) => ({ surface: f.id === id ? surface : "x", status: f.id === id ? source : ("probed" as const) })), outcomes);
-      const gaps = m2ScopeVerdict({ version: 1, projects: [project] }).gaps.filter((g) => g.startsWith(`${label}:`));
+      const gaps = m2ScopeVerdict({ version: 1, projects: [project] }, String).gaps.filter((g) => g.startsWith(`${label}:`));
       expect(gaps, `${id} ${source}`).toHaveLength(1);
       expect(gaps[0]).toMatch(/: not probed on this run;/);
       expect(gaps[0]).not.toContain("probed on this run, not assessed in full");
@@ -823,7 +823,7 @@ describe("a pass recorded inside the audited tree is not accepted, whatever its 
 
 describe("readM2ScopeReceipt, m2ScopeVerdict and the writer's label (GitLab #3002)", () => {
   it("requires exactly the families this file's list names: a receipt with no rows is missing each one, in order", () => {
-    const verdict = m2ScopeVerdict({ version: 1, projects: [{ label: "app", coverage: "full", rows: [] }] });
+    const verdict = m2ScopeVerdict({ version: 1, projects: [{ label: "app", coverage: "full", rows: [] }] }, String);
     expect(verdict.gaps).toEqual(M2_REQUIRED_FAMILIES.map(({ label }) => `${label}: the run recorded nothing for it`));
   });
 
@@ -835,16 +835,16 @@ describe("readM2ScopeReceipt, m2ScopeVerdict and the writer's label (GitLab #300
   it("accepts the shape the writer produces and reads it complete", () => {
     const read = readM2ScopeReceipt(JSON.parse(JSON.stringify(full)));
     expect(read).toEqual(full);
-    expect(m2ScopeVerdict(read)).toEqual({ complete: true, gaps: [] });
+    expect(m2ScopeVerdict(read, String)).toEqual({ complete: true, gaps: [] });
   });
 
   it("treats a not-applicable surface as accounted for and an optional surface that was not assessed as a gap", () => {
     const na = structuredClone(full);
     na.projects[0]!.rows[0] = { family: na.projects[0]!.rows[0]!.family, status: "not applicable", outcome: "not-applicable" };
-    expect(m2ScopeVerdict(na).complete).toBe(true);
+    expect(m2ScopeVerdict(na, String).complete).toBe(true);
     const extra = structuredClone(full);
     extra.projects[0]!.rows.push({ family: "storage-seeding", status: "probed", outcome: "not-assessed" });
-    const verdict = m2ScopeVerdict(extra);
+    const verdict = m2ScopeVerdict(extra, String);
     expect(verdict.complete).toBe(false);
     expect(verdict.gaps[0]).toContain("storage object seeding");
   });
@@ -854,7 +854,7 @@ describe("readM2ScopeReceipt, m2ScopeVerdict and the writer's label (GitLab #300
     expect(row).toEqual({ family: "other", status: "not probed", outcome: "not-assessed" });
     const extra = structuredClone(full);
     extra.projects[0]!.rows.push(row);
-    const verdict = m2ScopeVerdict(extra);
+    const verdict = m2ScopeVerdict(extra, String);
     expect(verdict.gaps.join(" ")).not.toContain("IGNORE");
     expect(verdict.gaps[0]).toContain("an additional surface the run listed");
   });
@@ -871,7 +871,7 @@ describe("readM2ScopeReceipt, m2ScopeVerdict and the writer's label (GitLab #300
   });
 
   it("reads a missing receipt as incomplete, with a reason", () => {
-    const verdict = m2ScopeVerdict(undefined);
+    const verdict = m2ScopeVerdict(undefined, String);
     expect(verdict.complete).toBe(false);
     expect(verdict.gaps).toHaveLength(1);
   });

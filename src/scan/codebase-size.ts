@@ -25,7 +25,7 @@ import { relative, sep } from "node:path";
 import { isUnreadablePathError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, matchesGlob } from "../quality-scan.js";
 import { folderLinkLeavesTarget } from "./folder-link-outside-target.js";
-import { productSourceInventory, type ProductSourceInventory } from "../source-inventory.js";
+import { inventoryAsDeclared, productSourceInventory, type ProductSourceInventory } from "../source-inventory.js";
 
 export type SizeBand = "small" | "medium" | "large" | "enterprise";
 
@@ -36,6 +36,7 @@ export interface CodebaseSize {
   band: SizeBand;
   bandLabel: string; // the pricing table's own wording for this band
   definition: string; // how the number was produced — shipped WITH the number, never separately
+  notQuoted?: { loc: number; files: number }; // read by the scan, left out of the quote (GitLab #3941)
 }
 
 const SOURCE_FILE = /\.(m|c)?[jt]sx?$/;
@@ -53,12 +54,34 @@ const DEFINITION =
   "a regulated app is custom-quoted regardless of size, which is an operator judgement, not this " +
   "measurement.";
 
+/** What the scan read: the quoted lines and any it read without quoting them. */
+export function readPopulation(size: CodebaseSize): { loc: number; files: number } {
+  return { loc: size.loc + (size.notQuoted?.loc ?? 0), files: size.files + (size.notQuoted?.files ?? 0) };
+}
+
 /**
+ * The quoted size. While a configuration is unread the scan keeps what a configuration declares as output, which may be
+ * a compiled bundle, so the quote takes each declaration at its word and says how many files that left uncounted.
+ *
  * `disclosedUnreadable`: paths the caller's scan already named as unreadable (a directory with a trailing `/`); they
  * are left out instead of ending the measurement with EACCES (GitLab #2218). Any other path the audit may not read
  * still throws.
  */
 export function measureCodebaseSize(root: string, inventory: ProductSourceInventory = productSourceInventory(root), disclosedUnreadable: ReadonlySet<string> = new Set()): CodebaseSize {
+  const scanned = countSource(root, inventory, disclosedUnreadable);
+  const declared = inventoryAsDeclared(inventory);
+  if (!declared) return scanned;
+  const quoted = countSource(root, declared, disclosedUnreadable);
+  const files = scanned.files - quoted.files;
+  if (files === 0) return quoted;
+  return {
+    ...quoted,
+    notQuoted: { loc: scanned.loc - quoted.loc, files },
+    definition: `${DEFINITION} Also not counted: ${files.toLocaleString("en-US")} file(s) that a configuration marks as output or as a staged copy. The scan keeps them as candidate source because a TypeScript configuration may not have been read in full.`,
+  };
+}
+
+function countSource(root: string, inventory: ProductSourceInventory, disclosedUnreadable: ReadonlySet<string>): CodebaseSize {
   let loc = 0;
   let files = 0;
   let excludedFiles = 0;

@@ -103,7 +103,7 @@ describe("a notice's declared class changes the module row of the document Harve
     const all = [lighthouseScopeDisclosureFinding(), bundleNotRun(), divergedScopeFinding(27, 231), { ...bundleNotRun(), id: "SEC-BUNDLE-01" }];
     for (const order of [all, [...all].reverse(), [all[2]!, all[0]!, all[3]!, all[1]!]]) {
       const doc = document(order);
-      expect(AUDIT_MODULES.map((module) => statusOf(doc.coverage, module))).toEqual(["partial", "ran", "ran", "ran", "ran", "ran", "ran", "ran", "ran", "ran"]);
+      expect(AUDIT_MODULES.map((module) => statusOf(doc.coverage, module))).toEqual(["partial", ...AUDIT_MODULES.slice(1).map(() => "ran")]);
     }
   });
 
@@ -268,7 +268,7 @@ describe("one document, three readers", () => {
   it("gives the report banner, the investor summary and the validator the same reading of a client-path document", () => {
     const doc = document([bundleNotRun(), lighthouseScopeDisclosureFinding(), divergedScopeFinding(27, 231)]);
     const ran = doc.coverage!.filter((row) => row.status === "ran").length;
-    expect(ran).toBe(9);
+    expect(ran).toBe(AUDIT_MODULES.length - 1);
     expect(modulesFullyAssessed(completenessBanner(doc.coverage as CoverageRow[]))).toBe(ran);
     const figures = new Map(summaryFigures(doc).figures.map((f) => [f.key, f]));
     expect(figures.get("modules:ran")!.count).toBe(ran);
@@ -320,7 +320,7 @@ describe("the ledger run-audit prints and writes reads the statuses of the docum
     const text = printed(everyModuleRan(), [bundleNotRun()]);
     expect(lineOf(text, "M1")).toMatch(/^ {2}PART {2}M1 .*SEC-BUNDLE-00/);
     expect(lineOf(text, "M2")).toMatch(/^ {2}RAN /);
-    expect(text).toContain("9/10 modules ran in full.");
+    expect(text).toContain(`${AUDIT_MODULES.length - 1}/${AUDIT_MODULES.length} modules ran in full.`);
   });
 
   it("agrees with the assembled document on every module's status, whichever order the findings come in", () => {
@@ -336,7 +336,7 @@ describe("the ledger run-audit prints and writes reads the statuses of the docum
       }
       // The notice names the admin app: only that row is demoted, in the print and in the document.
       expect(doc.coverage!.filter((row) => row.module === "M5").map((row) => [row.instance, row.status])).toEqual([["web", "ran"], ["admin", "partial"]]);
-      expect(text).toContain("8/10 modules ran in full.");
+      expect(text).toContain(`${AUDIT_MODULES.length - 2}/${AUDIT_MODULES.length} modules ran in full.`);
     }
   });
 
@@ -350,7 +350,7 @@ describe("the ledger run-audit prints and writes reads the statuses of the docum
 
   it("prints a module that ran with only method or optional-scope notes as ran", () => {
     const text = printed(everyModuleRan(), [lighthouseScopeDisclosureFinding()]);
-    expect(text).toContain("10/10 modules ran in full.");
+    expect(text).toContain(`${AUDIT_MODULES.length}/${AUDIT_MODULES.length} modules ran in full.`);
   });
 });
 

@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
@@ -1254,7 +1254,10 @@ describe("dependency installation reaches the M5 client artifact (#2047)", () =>
     expect(findings.some((finding) => finding.id === "M5-00")).toBe(false);
     expect(html).toContain("ERR_INSTALL_2047");
     expect(html).toContain("dependency preparation incomplete");
-    expect(html).toContain("manager.cjs@9.9.9");
+    // GitLab #3814: the client still reads which manager failed, and none of the run's folders.
+    expect(html).toContain("npm@9.9.9 (executable [machine path withheld]");
+    expect(html).not.toContain(f.root);
+    expect(html).not.toContain(realpathSync(f.root));
     const out = process.env.HARVEY_2047_EVIDENCE_DIR;
     if (out) {
       const name = `${cached ? "cached" : "uncached"}-${sourceRoot === "." ? "root" : "nested"}`;

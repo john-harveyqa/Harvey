@@ -15,7 +15,7 @@ import { runClientGit } from "../client-git.js";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneComparison, type CloneSource, type ComparedToken } from "../clone-evidence.js";
 import { credentialFileName, dotenvFileName } from "../credential-name.js";
-import { boundedGlobFileSystem, readFileInside, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { boundedGlobFileSystem, readFileInside, readRegularFileText, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { type IgnoredCredentialFiles, JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
@@ -524,27 +524,33 @@ function reportedFiles(report: JscpdReport): string[] {
   ];
 }
 
+// A SyntaxError's message quotes the client's file (GitLab#3712).
+function configFailure(err: unknown): string {
+  if (err instanceof SyntaxError) return "not valid JSON";
+  return err instanceof Error ? err.message : String(err);
+}
+
 function readJscpdConfig(dir: string): Record<string, unknown> {
   let packageConfig: Record<string, unknown> = {};
   let fileConfig: Record<string, unknown> = {};
   const packagePath = join(dir, "package.json");
   try {
-    const pkg = JSON.parse(readFileSync(packagePath, "utf8")) as { jscpd?: unknown };
+    const pkg = JSON.parse(readRegularFileText(packagePath)) as { jscpd?: unknown };
     if (pkg.jscpd !== undefined) {
       if (typeof pkg.jscpd !== "object" || pkg.jscpd === null || Array.isArray(pkg.jscpd)) throw new Error("package.json#jscpd is not an object");
       packageConfig = pkg.jscpd as Record<string, unknown>;
     }
   } catch (err) {
-    if (existsSync(packagePath)) throw new Error(`Invalid package.json while reading jscpd configuration: ${err instanceof Error ? err.message : String(err)}`);
+    if (existsSync(packagePath)) throw new Error(`Invalid package.json while reading jscpd configuration: ${configFailure(err)}`);
   }
   const filePath = join(dir, ".jscpd.json");
   if (existsSync(filePath)) {
     try {
-      const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+      const parsed: unknown = JSON.parse(readRegularFileText(filePath));
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("configuration root is not an object");
       fileConfig = parsed as Record<string, unknown>;
     } catch (err) {
-      throw new Error(`Invalid .jscpd.json: ${err instanceof Error ? err.message : String(err)}`);
+      throw new Error(`Invalid .jscpd.json: ${configFailure(err)}`);
     }
   }
   return { ...packageConfig, ...fileConfig };

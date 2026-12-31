@@ -26,7 +26,7 @@ import { declarationNotUsed, findUndeclaredPackages, leftOutFolderNames, printed
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { heldRedactor, redactTerminalText } from "./terminal-controls.js";
+import { heldRedactor, redactTerminalText, redactTerminalLine } from "./terminal-controls.js";
 import { pathSpellings, relativizeRunPaths } from "./terminal-text.js";
 import { findFreshPass, type PassArtifact, passSlotCensus, recordedFor, type RecordedPass, shownPassName, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { otherStepsFinding } from "./scan/egress.js";
@@ -123,11 +123,11 @@ const isTyped = (r: ProbeReport): r is ProbeResult => "kind" in r;
 // for the same reason CALIBRATION_PLANTS/UNEXERCISED are: a half-migration nobody wrote down is
 // indistinguishable from a finished one, and "which probes are typed?" would become a grep instead
 // of a fact. Moving a module from UNTYPED to TYPED is the whole of the remaining work.
-// #1109 completed the migration: all ten probes return Examined | NotAssessed. UNTYPED_PROBES stays
+// #1109 completed the migration: every probe returns Examined | NotAssessed. UNTYPED_PROBES stays
 // (empty, and asserted empty-or-explained by the exhaustiveness check below) because it is the slot a
-// NEW module's probe lands in — an eleventh module added to AUDIT_MODULES without a typed probe has
-// to be written down here rather than quietly rejoining the untyped shape.
-export const TYPED_PROBES: AuditModule[] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"];
+// NEW module's probe lands in — a module added to AUDIT_MODULES without a typed probe has to be
+// written down here rather than quietly rejoining the untyped shape. M11 (GitLab #3499) arrived typed.
+export const TYPED_PROBES: AuditModule[] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"];
 
 export const UNTYPED_PROBES: { module: AuditModule; reason: string }[] = [];
 
@@ -136,7 +136,7 @@ export const UNTYPED_PROBES: { module: AuditModule; reason: string }[] = [];
   const missing = AUDIT_MODULES.filter((m) => !covered.has(m));
   if (missing.length) {
     throw new Error(
-      `The typed-result migration ledger does not account for ${missing.join(", ")} — every module of M1–M10 belongs in TYPED_PROBES or UNTYPED_PROBES with the reason it is not migrated yet (#1096). A module in neither is a half-migration nobody can see.`,
+      `The typed-result migration ledger does not account for ${missing.join(", ")} — every module of ${AUDIT_MODULES[0]}–${AUDIT_MODULES.at(-1)} belongs in TYPED_PROBES or UNTYPED_PROBES with the reason it is not migrated yet (#1096). A module in neither is a half-migration nobody can see.`,
     );
   }
   const both = TYPED_PROBES.filter((m) => UNTYPED_PROBES.some((u) => u.module === m));
@@ -183,6 +183,12 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
 const FOLDED_PACKAGE_MODULES: readonly AuditModule[] = ["M2", "M4", "M5", "M8", "M9", "M10"];
 const PER_APP_MODULES: readonly AuditModule[] = ["M4", "M9", "M10"];
 const NAMES_LISTED = 5;
+
+// The modules whose pass over the audited root reads the folders the other passes read; the wording is operator-approved.
+const ROOT_REPEAT_SENTENCES: Partial<Record<AuditModule, string>> = {
+  M4: "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name.",
+  M5: "The `root` pass also reads the other targets' folders, so a finding inside one of them can be listed more than once: under an id ending `@root` and under one ending `@` and that folder's name.",
+};
 
 // `failed` is a search that ended on an error, whose text is not printed: it can quote the audited repository.
 type FoldedRow = ReturnType<typeof findUndeclaredPackages>["packages"][number] & { parent?: string };
@@ -267,10 +273,9 @@ function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded
   const onThisRow = (pkg: FoldedRow): boolean => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance;
   const gaps = foldedPackageText(module, folded.packages.filter(onThisRow), (folded.leftOut ?? []).filter(onThisRow), folded, heldCredentials());
   const { downgrades } = gaps;
-  // GitLab#3554: the two passes are both delivered, so the row says why one duplicate can appear twice.
-  const twice = module === "M4" && (report.kind === "examined" || Boolean(report.findings?.length)) && folded.rootPass !== undefined && report.instance === folded.rootPass
-    ? "The `root` pass also reads the other targets' folders, so a duplicate inside one of them can be listed twice: under an id ending `@root` and under one ending `@` and that folder's name."
-    : "";
+  // GitLab#3554, GitLab#3678: the two passes are both delivered, so the row says why one result can repeat.
+  const repeat = ROOT_REPEAT_SENTENCES[module];
+  const twice = repeat && (report.kind === "examined" || Boolean(report.findings?.length)) && folded.rootPass !== undefined && report.instance === folded.rootPass ? repeat : "";
   const text = [gaps.text, twice].filter(Boolean).join(" ");
   if (!text) return report;
   if (report.kind === "not-assessed") return { ...report, reason: `${report.reason} ${text}` };
@@ -587,9 +592,11 @@ function disambiguateFindingIds(
 }
 
 export function formatIdCollisions(collisions: IdCollision[]): string {
+  const held = heldCredentials();
+  const shown = (id: string): string => redactTerminalLine(id, held);
   return [
     `⚠ ${collisions.length} finding id(s) were minted more than once this run and were disambiguated so the deliverable could still ship (#1470). A detector is deriving an id from something that is not unique per finding — fix it at the detector; the rename below is a safety net, not the answer:`,
-    ...collisions.map((c) => `  ${c.id} — ${c.count} distinct findings${c.modules.length ? ` (produced by ${c.modules.join(", ")})` : ""}; renamed: ${c.renamedTo.join(", ")}`),
+    ...collisions.map((c) => `  ${shown(c.id)} — ${c.count} distinct findings${c.modules.length ? ` (produced by ${c.modules.join(", ")})` : ""}; renamed: ${c.renamedTo.map(shown).join(", ")}`),
   ].join("\n");
 }
 
@@ -602,7 +609,7 @@ export function assertRegistryComplete(runners: ModuleRunner[]): void {
   if (missing.length) {
     const detail = missing.map((m) => `${m} (${MODULES[m].name})`).join(", ");
     throw new Error(
-      `Audit runner registry is incomplete — no runner for ${missing.length} module(s): ${detail}. Every module of M1–M10 needs a runner, even one that only reports why it cannot execute; a module with no runner is a module the audit cannot know it skipped (#229).`,
+      `Audit runner registry is incomplete — no runner for ${missing.length} module(s): ${detail}. Every module of ${AUDIT_MODULES[0]}–${AUDIT_MODULES.at(-1)} needs a runner, even one that only reports why it cannot execute; a module with no runner is a module the audit cannot know it skipped (#229).`,
     );
   }
   const duplicated = runners.map((r) => r.module).filter((m, i, all) => all.indexOf(m) !== i);

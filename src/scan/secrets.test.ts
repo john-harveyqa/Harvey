@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDirectorySafe } from "../fs-walk.js";
-import type { Finding } from "../findings.js";
+import type { Finding, ReportMeta } from "../findings.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // #950: trufflehog/gitleaks absent from PATH must degrade to a disclosed coverage gap, not an
@@ -54,6 +54,7 @@ import {
   untestedHitLines,
   bundleScanSkippedFinding,
   resolveBundleScan,
+  sameSpelling,
   scanSecrets,
   secretScanScopeFinding,
   deterministicSecretCandidateScopeFinding,
@@ -62,11 +63,15 @@ import {
   type TruffleHogResult,
 } from "./secrets.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
-import { buildQuickScanReport } from "../quick-scan.js";
+import { buildQuickScanReport, selectGradedFindings } from "../quick-scan.js";
 import { connectToHostDetectors, freeScanCredentialTesting } from "./trufflehog-verification-policy.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
 import { egressSentences, egressSnapshot, resetEgress } from "./egress.js";
 import { render } from "../cli/quick-scan.js";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { AUDIT_MODULES } from "../audit-coverage.js";
+import { buildHealthScorecard } from "../health-scorecard.js";
+import { buildHtml } from "../../report-template/render.mjs";
 
 // Real `gitleaks 8.30.1` output against Harvey's OWN custom ruleset, captured from a planted-secret
 // corpus — NOT hand-written. See __fixtures__/gitleaks/PROVENANCE.md for the command, the builder,
@@ -75,6 +80,12 @@ import { render } from "../cli/quick-scan.js";
 const GITLEAKS_CORPUS: GitleaksResult[] = JSON.parse(
   readFileSync(new URL("./__fixtures__/gitleaks/gitleaks-8.30.1-corpus.json", import.meta.url), "utf8"),
 ) as GitleaksResult[];
+
+/** Whether an argv is the run over made-up credentials (GitLab#3519): the only one that asks for every result. */
+const isCanaryRun = (args: readonly string[]): boolean => args.includes("--results=verified,unverified,unknown");
+/** What TruffleHog prints for that run: one record per made-up credential, verified for the detectors named. */
+const canaryOutput = (accepts: readonly string[], reports: readonly string[] = ["Github", "Gitlab"], errors: readonly string[] = []): string =>
+  reports.map((DetectorName) => `${JSON.stringify({ DetectorName, Verified: accepts.includes(DetectorName), ...(errors.includes(DetectorName) ? { VerificationError: "unexpected HTTP response status 429" } : {}) })}\n`).join("");
 
 // Every captured record whose File basename matches — throws (never silently empty) if a re-capture
 // drops a file a test relies on.
@@ -506,6 +517,31 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     ]);
   });
 
+  // Review 313-S1-1: a publishable key inside a private value does not make the value public.
+  it.each([
+    ["as its user name", ["https", "://", "pk_live_" + "0".repeat(24), ":", "x".repeat(12), "@", "db.example.test/x"].join("")],
+    ["at the end of its password", ["postgres", "://", "app", ":", "x".repeat(8) + "-", "pk_live_" + "0".repeat(24), "@", "db.example.test:5432/app"].join("")],
+    ["beside a second part TruffleHog reports", "pk_live_" + "0".repeat(24)],
+  ])("without agreement a value that carries a publishable key %s is not called public", (shape, raw) => {
+    const hit = (file: string): TruffleHogResult => ({ ...postgresHit(file), DetectorName: "URI", Raw: raw, ...(shape.startsWith("beside") ? { RawV2: `${raw}:${"x".repeat(12)}` } : {}) });
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(allow).toContain("1 credential-shaped match(es) in sample/template files were NOT graded");
+      expect(allow).not.toContain("public-by-design");
+      expect(findings.filter((f) => f.id.startsWith("SEC-TH-UNTESTED-")).map((f) => f.location)).toEqual([`[source] ${join(dir, "server", "db.js")}:${URI_LINE}`]);
+    }, (dir, file) => [hit(join(dir, "config", "db.env.template")), hit(file)]);
+  });
+
+  it("without agreement a whole anonymous-role token is still counted as public", () => {
+    const part = (claims: object): string => Buffer.from(JSON.stringify(claims)).toString("base64url");
+    const token = [part({ alg: "ES256" }), part({ role: "anon" }), "x".repeat(43)].join(".");
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      expect(findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence).toContain("1 match(es) were recognized as public-by-design credentials");
+    }, (_dir, file) => [{ ...postgresHit(file), DetectorName: "JWT", Raw: token }]);
+  });
+
   // GitLab #2898, review 286-R1-1: a keyword-near-a-hash match is listed, not graded, and nothing calls it verified.
   it.each([
     ["a lockfile integrity hash", "Circle", "yarn.lock"],
@@ -575,7 +611,7 @@ describe("free-scan credential testing (GitLab #2909)", () => {
       resetEgress();
       vi.mocked(spawnSync).mockClear();
       scanSecrets(dir, dir, undefined, { verificationTier: "paid" });
-      expect(truffleHogCalls()).toEqual([["--no-update", "filesystem", "--only-verified", "--json", dir]]);
+      expect(truffleHogCalls().filter((args) => !isCanaryRun(args))).toEqual([["--no-update", "filesystem", "--only-verified", "--json", dir]]);
       expect(egressSnapshot()["credential-test"]).toEqual(["paid"]);
     });
   });
@@ -659,7 +695,58 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
     expect(allow).toContain("Slack webhook URLs written as placeholders");
     expect(allow).toContain(`db.js:${URI_LINE} (slack-webhook-url)`);
+    // GitLab #3540: the scope row's list of what was left ungraded names this exception.
+    expect(findings.find((f) => f.id === "SEC-SCOPE-00")?.evidence).toContain("a publishable key or anonymous-role token, a Slack webhook URL written as a placeholder, or in a sample/template file, which is counted in SEC-GL-ALLOW-00 instead");
     expect(JSON.stringify(findings)).not.toContain(raw);
+  });
+
+  // GitLab #3541: a git repository reports a match from the history pass (path from the repository root), the working
+  // tree pass (path in the scanned copy) and gitleaks. Several matches share the run, so no one of them can stand for all.
+  it("one match at one file and line is counted once, whichever scanners and passes report it", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-repo-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const hook = webhook("services", `T${zeros}`, `B${zeros}`, "X".repeat(24));
+    const publishable = ["pk", "live", "51Habcdefgh12345678"].join("_");
+    const local = url("http", "admin", "admin" + "secret", "127.0.0.1:8080");
+    // [file, line, detector, value, the gitleaks rule when gitleaks reports the line too]
+    const matches: [string, number, string, string, string?][] = [
+      ["hooks.env", 1, "SlackWebhook", hook, "slack-webhook-url"],
+      ["hooks.env", 2, "SlackWebhook", hook, "slack-webhook-url"],
+      ["keys.env.template", 1, "Stripe", publishable, "stripe-access-token"],
+      ["local.env", 1, "URI", local],
+    ];
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        const stdout = matches.map(([file, line, DetectorName, Raw]) => {
+          const Data = args.includes("git") ? { Git: { file, line, commit: "abc123" } } : { Filesystem: { file: join(copy, file), line } };
+          return `${JSON.stringify({ DetectorName, Raw, SourceMetadata: { Data } })}\n`;
+        }).join("");
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report = matches.flatMap(([file, line, , raw, rule]): GitleaksResult[] => rule ? [{ RuleID: rule, Description: rule, File: join(copy, file), StartLine: line, Match: raw, Secret: raw }] : []);
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const evidence = scanSecrets(copy, repo).find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(evidence).toContain("2 match(es) are Slack webhook URLs written as placeholders");
+      expect(evidence).toContain("hooks.env:1 (slack-webhook-url), hooks.env:2 (slack-webhook-url).");
+      expect(evidence).toContain("1 match(es) were recognized as public-by-design credentials");
+      expect(evidence).toContain("keys.env.template:1 (stripe-access-token).");
+      expect(evidence).not.toContain("in sample/template files were NOT graded");
+      expect(evidence).toContain("1 connection credential(s) found and not tested name a local-only host");
+      expect(evidence).toContain("local.env:1 (TruffleHog URI, not tested).");
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
   });
 
   it("a Slack webhook with neither placeholder shape stays graded on both paths", () => {
@@ -668,6 +755,141 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     expect(findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
     expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
     expect(report.grade).toBe("F");
+  });
+
+  // Review 313-R1-1: the history pass reads values the working tree no longer holds, so file and line do not identify one.
+  it("values that differ at one file and line are each counted, and the history ones are listed as git history", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-history-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const dbUrl = (host: string): string => url("postgres", "app", "x".repeat(12), host);
+    const [now, before, older] = ["db.example.test", "old.example.test", "older.example.test"].map(dbUrl) as [string, string, string];
+    const hit = (Raw: string, Git?: { commit: string }, line = 1): string => {
+      const Data = Git ? { Git: { file: "db.env.template", line, ...Git } } : { Filesystem: { file: join(copy, "db.env.template"), line } };
+      return `${JSON.stringify({ DetectorName: "Postgres", Raw: `${Raw}:5432`, SourceMetadata: { Data } })}\n`;
+    };
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        // Two commits hold `before`, one holds `older` and one `now`; line 4 held a value the tree has dropped.
+        const stdout = args.includes("git")
+          ? hit(before, { commit: "bbbb" }) + hit(older, { commit: "aaaa" }) + hit(now, { commit: "cccc" }) + hit(before, { commit: "dddd" }) + hit(older, { commit: "aaaa" }, 4)
+          : hit(now);
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report: GitleaksResult[] = [{ RuleID: "harvey-db-uri-credentials", Description: "Database URI", File: join(copy, "db.env.template"), StartLine: 1, Match: now, Secret: now }];
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const findings = scanSecrets(copy, repo);
+      const evidence = findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence;
+      expect(evidence).toContain("4 credential-shaped match(es) in sample/template files");
+      expect(evidence).toContain("db.env.template:1 (TruffleHog Postgres, not tested, git history commit aaaa), db.env.template:1 (TruffleHog Postgres, not tested, git history commit bbbb), db.env.template:1 (harvey-db-uri-credentials), db.env.template:4 (TruffleHog Postgres, not tested, git history commit aaaa).");
+      for (const value of [now, before, older]) expect(JSON.stringify(findings)).not.toContain(value);
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
+  });
+
+  // Reviews 313-R2-1 and 313-R2-2. \`tree\` and \`history\` are what TruffleHog reports from each pass; \`gitleaks\` is the
+  // tree's match. Every file's line 1 is its own case, all in one run.
+  interface Case {
+    file: string;
+    tree: [string, string, string?][];
+    history: [string, string, string?][];
+    gitleaks?: [string, string];
+  }
+  const allowRow = (cases: Case[]): { evidence: string; findings: Finding[] } => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-3541-spelling-"));
+    const copy = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    const moduleSpawn = vi.mocked(spawnSync).getMockImplementation()!;
+    const moduleExec = vi.mocked(execFileSync).getMockImplementation()!;
+    try {
+      execFileSync("git", ["init", "-q", repo]);
+      vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "trufflehog") return moduleSpawn(bin, args, opts as never);
+        const git = args.includes("git");
+        const stdout = cases.flatMap((c) => (git ? c.history : c.tree).map(([DetectorName, Raw, RawV2]) => {
+          const Data = git ? { Git: { file: c.file, line: 1, commit: "abc123" } } : { Filesystem: { file: join(copy, c.file), line: 1 } };
+          return `${JSON.stringify({ DetectorName, Raw, RawV2, SourceMetadata: { Data } })}\n`;
+        })).join("");
+        return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+      }) as never);
+      vi.mocked(execFileSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+        if (bin !== "gitleaks") return moduleExec(bin, args, opts as never);
+        const report = cases.flatMap((c): GitleaksResult[] => c.gitleaks ? [{ RuleID: c.gitleaks[0], Description: c.gitleaks[0], File: join(copy, c.file), StartLine: 1, Match: c.gitleaks[1], Secret: c.gitleaks[1] }] : []);
+        writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(report));
+        return "";
+      }) as never);
+      const findings = scanSecrets(copy, repo);
+      return { evidence: findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence ?? "", findings };
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleSpawn);
+      vi.mocked(execFileSync).mockImplementation(moduleExec);
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(copy, { recursive: true, force: true });
+    }
+  };
+
+  it("a replaced private half is listed from history although the public half stays on the line", () => {
+    const id = "AKIA" + "Q".repeat(16);
+    const pair = (half: string): [string, string, string] => ["AWS", id, `${id}:${half.repeat(40)}`];
+    const { evidence } = allowRow([
+      { file: "rotated.env.template", tree: [pair("b")], history: [pair("a"), pair("b")], gitleaks: ["aws-access-token", id] },
+      { file: "gone.env.template", tree: [], history: [pair("a")], gitleaks: ["aws-access-token", id] },
+      { file: "same.env.template", tree: [pair("b")], history: [pair("b")], gitleaks: ["aws-access-token", id] },
+    ]);
+    expect(evidence).toContain("5 credential-shaped match(es)");
+    for (const file of ["rotated", "gone"]) expect(evidence).toContain(`${file}.env.template:1 (TruffleHog AWS, not tested, git history commit abc123)`);
+    expect(evidence).not.toContain("same.env.template:1 (TruffleHog");
+  });
+
+  it("one credential the scanners spell differently is counted once", () => {
+    const body = ["M".repeat(64), "Q".repeat(64)];
+    const pemLines = ["-----BEGIN " + "PRIVATE KEY-----", ...body, "-----END " + "PRIVATE KEY-----"];
+    const [pem, crlf, written] = [pemLines.join("\n"), pemLines.join("\r\n"), pemLines.join("\\n")];
+    const secret = "x".repeat(12);
+    const db = url("postgresql", "app", secret, "db.example.test");
+    const short = url("postgresql", "app", "abcd", "db.example.test:5432");
+    const encoded = url("postgres", "app", "xxxx%40yyyyyyyy", "db.example.test");
+    const decoded = url("postgres", "app", "xxxx@yyyyyyyy", "db.example.test:5432");
+    const same = (detector: string, raw: string): Pick<Case, "tree" | "history"> => ({ tree: [[detector, raw]], history: [[detector, raw]] });
+    const cases: Case[] = [
+      { file: "key.pem.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", pem] },
+      { file: "indented.yaml.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", pemLines.join("\n  ")] },
+      { file: "crlf.pem.sample", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", crlf] },
+      { file: "oneline.env.template", ...same("PrivateKey", `${pem}\n`), gitleaks: ["private-key", written] },
+      { file: "jdbc.env.template", ...same("JDBC", `jdbc:${db}:5432/app`), gitleaks: ["harvey-db-uri-credentials", db] },
+      { file: "encoded.env.template", ...same("Postgres", decoded), gitleaks: ["harvey-db-uri-credentials", encoded] },
+      // No gitleaks match on a short password: the two TruffleHog detectors are compared with each other.
+      { file: "short.env.template", tree: [["JDBC", `jdbc:${short}/app`], ["Postgres", short]], history: [["JDBC", `jdbc:${short}/app`], ["Postgres", short]] },
+    ];
+    const { evidence, findings } = allowRow(cases);
+    expect(evidence).toContain("7 credential-shaped match(es)");
+    expect(evidence).not.toContain("git history");
+    expect(evidence).not.toContain("not tested), crlf");
+    for (const value of [body[0]!, secret, "xxxx"]) expect(JSON.stringify(findings)).not.toContain(value);
+  });
+
+  // These values reach Harvey as written. A scanner that decodes one first is not stood in for here (GitLab #3599).
+  it("values that reach Harvey differing by more than spelling stay two", () => {
+    const secret = "x".repeat(12);
+    const db = (user: string, password: string): string => url("postgres", user, password, "db.example.test");
+    const pemOf = (letter: string): string => ["-----BEGIN " + "PRIVATE KEY-----", letter.repeat(64), "-----END " + "PRIVATE KEY-----"].join("\n");
+    const { evidence } = allowRow([
+      // An encoded colon belongs to the user name in one and the colon after it starts the password in the other.
+      { file: "colon.env.template", tree: [["Postgres", db("app%3Ax", secret)]], history: [["Postgres", db("app", `x%3A${secret}`)]], gitleaks: ["harvey-db-uri-credentials", db("app%3Ax", secret)] },
+      { file: "percent.env.template", tree: [["Postgres", db("app", `${secret}%2540`)]], history: [["Postgres", db("app", `${secret}%40`)]], gitleaks: ["harvey-db-uri-credentials", db("app", `${secret}%2540`)] },
+      { file: "key.pem.sample", tree: [["PrivateKey", pemOf("M")]], history: [["PrivateKey", pemOf("Q")]], gitleaks: ["private-key", pemOf("M")] },
+    ]);
+    expect(evidence).toContain("6 credential-shaped match(es)");
   });
 
   it("free: a hit in a sample/template file is counted in SEC-GL-ALLOW-00, not graded", () => {
@@ -708,6 +930,183 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     withTree((dir) => {
       expect(scanSecrets(dir, dir, undefined, { verificationTier: "free" }).find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High" });
     }, (_dir, file) => [shaped(file, "JDBC", ["jdbc:postgresql", "://localhost:5432/app?user=app&password=", "x"].join(""))]);
+  });
+});
+
+// GitLab#3519 (operator ruling 2026-12-25): a machine whose network signs requests in makes TruffleHog call any string
+// live, so a run that tests credentials first tests made-up ones. The fake answers three kinds of TruffleHog run: the
+// made-up credentials, the verifying run over the client's tree, and the run that tests nothing.
+describe("credential testing is checked with made-up credentials before it is trusted (GitLab#3519)", () => {
+  const RAW: Record<string, string> = {
+    Gitlab: ["glpat", "Q7r2".repeat(5)].join("-"),
+    Github: ["ghp", "a1B2".repeat(9)].join("_"),
+    Stripe: ["sk", "live", "a1B2".repeat(6)].join("_"),
+  };
+  type Answer = "accepted" | "refused" | "errored" | "unreported";
+  interface Setup { accepts: string[]; reports?: string[]; errors?: string[]; answer?: (detector: string, n: number) => Answer; canaryStatus?: number; hits: [detector: string, file: string, raw?: string][]; tier?: "none" | "free" | "paid"; git?: boolean; bundle?: boolean }
+  interface Ran { findings: Finding[]; argvs: string[][]; canaries: Record<string, string[]>[]; dir: string; canaryDirs: string[] }
+
+  const scan = ({ accepts, reports = ["Github", "Gitlab"], errors = [], answer, canaryStatus = 0, hits, tier = "free", git = false, bundle = false }: Setup): Ran => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-canary-test-"));
+    const bundleDir = join(dir, "dist");
+    mkdirSync(bundleDir);
+    if (git) execFileSync("git", ["init", "-q", dir]);
+    const argvs: string[][] = [];
+    const canaries: Record<string, string[]>[] = [];
+    const canaryDirs: string[] = [];
+    const moduleFake = vi.mocked(spawnSync).getMockImplementation()!;
+    vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+      if (bin !== "trufflehog") return moduleFake(bin, args, opts as never);
+      argvs.push([...args]);
+      const reply = (stdout: string, status = 0) => ({ status, signal: null, stdout, stderr: "", pid: 1, output: [] });
+      if (isCanaryRun(args)) {
+        canaryDirs.push(args.at(-1)!);
+        const sent: Record<string, string[]> = { Github: [], Gitlab: [] };
+        for (const [name, values] of Object.entries(sent)) {
+          for (let n = 1; existsSync(join(args.at(-1)!, `${name}-${n}.txt`)); n++) values.push(readFileSync(join(args.at(-1)!, `${name}-${n}.txt`), "utf8").trim().split(" = ")[1]!);
+        }
+        canaries.push(sent);
+        const usual = (name: string): Answer => !reports.includes(name) ? "unreported" : accepts.includes(name) ? "accepted" : errors.includes(name) ? "errored" : "refused";
+        return reply(Object.entries(sent).flatMap(([name, values]) => values.map((_, at) => {
+          const said = answer?.(name, at + 1) ?? usual(name);
+          return said === "unreported" ? "" : canaryOutput(said === "accepted" ? [name] : [], [name], said === "errored" ? [name] : []);
+        })).join(""), canaryStatus);
+      }
+      if (args.includes("--no-verification")) return reply("");
+      const root = args.at(-1)!;
+      return reply(hits.map(([DetectorName, file, Raw = RAW[DetectorName]], at) => {
+        const place = { file: args.includes("git") ? file : join(root, file), line: at + 1 };
+        return `${JSON.stringify({ DetectorName, Verified: true, Redacted: "", Raw, SourceMetadata: { Data: args.includes("git") ? { Git: { ...place, commit: "abc123" } } : { Filesystem: place } } })}\n`;
+      }).join(""));
+    }) as never);
+    try {
+      resetEgress();
+      const findings = scanSecrets(dir, dir, bundle ? bundleDir : undefined, { verificationTier: tier });
+      return { findings, argvs, canaries, canaryDirs, dir };
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleFake);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const row = (findings: Finding[]): Finding | undefined => findings.find((f) => f.id === "SEC-TH-CANARY-00");
+  const titles = (findings: Finding[]): string[] => findings.filter((f) => /^(Verified secret|Credential found, not tested):/.test(f.title)).map((f) => `${f.location.split("]")[0]!.slice(1)} ${f.title}`).sort();
+  const meta: ReportMeta = {
+    client: "C", subtitle: "s", date: "2026-12-25", commit: "x", auditor: "a", confidential: true, overallHealth: 7,
+    tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
+  };
+
+  it.each(["free", "paid"] as const)("%s: a machine that accepts a made-up credential delivers the hit as found, not tested, with the reason in both reports", (tier) => {
+    const { findings, canaries } = scan({ accepts: ["Gitlab"], hits: [["Gitlab", "app.js"]], tier });
+    expect(titles(findings)).toEqual(["source Credential found, not tested: Gitlab"]);
+    const hit = findings.find((f) => f.title.endsWith(": Gitlab"))!;
+    expect(hit).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
+    expect(hit.evidence).toContain("the scanning machine's Gitlab test did not refuse a made-up credential");
+    expect(row(findings)?.evidence).toContain("1 match called working by a test that could not be trusted is reported as found, not tested, instead of verified.");
+    expect(row(findings)?.evidence).toContain("For Github, a made-up credential was refused, as expected.");
+    expect(egressSentences(egressSnapshot(), true)[0]).toContain("This run confirmed none as working.");
+
+    const report = buildQuickScanReport(findings);
+    const scorecard = buildHealthScorecard({ m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: 0, findings: selectGradedFindings(findings), coverageRows: findings.filter((f) => f.confidence === "N/A") }, sources: [], kloc: 0, handrolledClasses: 0, handrolledTotal: 0 });
+    const free = render(report, scorecard).replace(/\s+/g, " ");
+    expect(free).toContain("Credential found, not tested: Gitlab");
+    expect(free).toContain("Credential testing could not be trusted on the scanning machine for Gitlab");
+    const doc = assembleEngagementDocument(AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: `ran ${module}` })), { connected: false, dynamic: false, llm: false }, findings, meta);
+    expect(doc.coverage!.find((entry) => entry.module === "M1")).toMatchObject({ status: "partial" });
+    const paid = buildHtml(doc);
+    expect(paid).toContain("Credential found, not tested: Gitlab");
+    expect(paid).toContain("The scanning machine reported a made-up Gitlab credential as working.");
+    for (const text of [free, paid, JSON.stringify(findings)]) {
+      expect(text).not.toContain("Verified secret: Gitlab");
+      for (const value of [...Object.values(canaries[0]!).flat(), RAW.Gitlab!]) expect(text).not.toContain(value);
+    }
+  });
+
+  it("a machine that refuses every made-up credential reports what it reported before, with no added row", () => {
+    const { findings } = scan({ accepts: [], hits: [["Gitlab", "app.js"], ["Github", "b.js"], ["Stripe", "c.js"]] });
+    expect(titles(findings)).toEqual(["source Verified secret: Github", "source Verified secret: Gitlab", "source Verified secret: Stripe"]);
+    expect(findings.filter((f) => f.title.startsWith("Verified")).every((f) => f.severity === "Critical")).toBe(true);
+    expect(row(findings)).toBeUndefined();
+    expect(egressSentences(egressSnapshot(), true)[0]).toContain("This run confirmed 3 matches as working.");
+  });
+
+  it("with credential testing off, no made-up credential is sent", () => {
+    const { argvs, findings } = scan({ accepts: ["Gitlab", "Github"], hits: [], tier: "none" });
+    expect(argvs.length).toBeGreaterThan(0);
+    expect(argvs.every((args) => args.includes("--no-verification"))).toBe(true);
+    expect(row(findings)).toBeUndefined();
+    vi.mocked(spawnSync).mockClear();
+    const dir = mkdtempSync(join(tmpdir(), "harvey-canary-candidates-"));
+    try {
+      scanSecrets(dir, dir, undefined, { providerVerification: "deterministic-candidates", candidateIdentity: "id", verificationTier: "paid" });
+      expect(vi.mocked(spawnSync).mock.calls.some(([bin]) => bin === "trufflehog")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Several detectors and all three passes in one run, in both orders: only the affected detector's hits move, and every hit is delivered once.
+  it.each([["affected first", ["Gitlab", "Stripe", "Github", "Gitlab"]], ["affected last", ["Github", "Stripe", "Gitlab", "Gitlab"]]])("moves only the affected detector's hits across the source, history and bundle passes (%s)", (_label, order) => {
+    const { findings, argvs } = scan({ accepts: ["Gitlab"], hits: order.map((name, at) => [name, `f${at}.js`]), git: true, bundle: true });
+    const expected = ["bundle", "git-history", "source"].flatMap((scope) => [
+      ...Array<string>(2).fill(`${scope} Credential found, not tested: Gitlab`), `${scope} Verified secret: Github`, `${scope} Verified secret: Stripe`,
+    ]);
+    expect(titles(findings)).toEqual(expected.sort());
+    expect(findings.filter((f) => f.id === "SEC-TH-CANARY-00")).toHaveLength(1);
+    expect(row(findings)?.evidence).toContain("6 matches called working by a test that could not be trusted are reported as found, not tested");
+    expect(row(findings)?.evidence).toContain("Tests for every other service were not checked this way, including the ones behind the verified Stripe matches in this report.");
+    expect(argvs.filter(isCanaryRun)).toHaveLength(1);
+    expect(isCanaryRun(argvs[0]!)).toBe(true);
+  });
+
+  it("does not grade a keyword-only match whose answer was discarded, and still delivers one in a template file", () => {
+    const { findings } = scan({ accepts: ["Gitlab"], hits: [["Gitlab", "yarn.lock", "0123456789abcdef0123"], ["Gitlab", "deploy.template"]] });
+    const hits = findings.filter((f) => f.title === "Credential found, not tested: Gitlab");
+    expect(hits.map((f) => [f.severity, f.precisionTier]).sort()).toEqual([["Low", "high"], ["Medium", "review"]]);
+    expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
+  });
+
+  // MEASURED 2026-12-25 in a cloud session: GitLab answered the check with HTTP 429, then the scan's request with 200.
+  it.each([
+    ["the check run failed", { accepts: ["Gitlab"], canaryStatus: 1 }],
+    ["the provider answered the made-up credential with an error", { accepts: [], errors: ["Gitlab"] }],
+    ["TruffleHog did not report the made-up credential back", { accepts: [], reports: ["Github"] }],
+  ])("does not trust a verified answer when %s, and adds no row when nothing depended on it", (_label, setup) => {
+    const { findings } = scan({ ...setup, hits: [["Gitlab", "app.js"], ["Stripe", "b.js"]] });
+    expect(titles(findings)).toEqual(["source Credential found, not tested: Gitlab", "source Verified secret: Stripe"]);
+    expect(row(findings)?.title).toBe("Credential testing could not be trusted on the scanning machine for Gitlab");
+    expect(row(findings)?.evidence).toMatch(/The check did not finish for (Github and )?Gitlab/);
+    expect(row(findings)?.evidence).not.toContain("reported a made-up");
+    const clean = scan({ ...setup, hits: [["Stripe", "app.js"]] }).findings;
+    expect(titles(clean)).toEqual(["source Verified secret: Stripe"]);
+    expect(row(clean)).toBeUndefined();
+  });
+
+  const oneValue = (which: number, said: Answer, otherwise: Answer) => (_detector: string, n: number): Answer => n === which ? said : otherwise;
+  it.each([
+    ["TruffleHog leaves the first value of each service out", oneValue(1, "unreported", "refused")],
+    ["only one value of each service is answered and the rest are rate limited", oneValue(3, "refused", "errored")],
+  ])("trusts a test that refused a made-up credential when %s", (_label, answer) => {
+    const { findings } = scan({ accepts: [], answer, hits: [["Gitlab", "app.js"], ["Github", "b.js"]] });
+    expect(titles(findings)).toEqual(["source Verified secret: Github", "source Verified secret: Gitlab"]);
+    expect(row(findings)).toBeUndefined();
+  });
+
+  it("does not trust a test that accepted any one of the made-up credentials", () => {
+    const { findings } = scan({ accepts: [], answer: (name, n) => name === "Gitlab" && n === 3 ? "accepted" : "refused", hits: [["Gitlab", "app.js"]] });
+    expect(titles(findings)).toEqual(["source Credential found, not tested: Gitlab"]);
+    expect(row(findings)?.evidence).toContain("reported a made-up Gitlab credential as working");
+  });
+
+  it("makes new values each run, keeps them out of the argv, and removes them", () => {
+    const [a, b] = [scan({ accepts: [], hits: [] }), scan({ accepts: [], hits: [] })];
+    expect(a.canaries[0]!.Gitlab).toHaveLength(3);
+    expect(a.canaries[0]!.Github).toHaveLength(3);
+    for (const value of a.canaries[0]!.Gitlab!) expect(value).toMatch(/^glpat-[A-Za-z0-9]{20}$/);
+    for (const value of a.canaries[0]!.Github!) expect(value).toMatch(/^ghp_[A-Za-z0-9]{36}$/);
+    const values = [a, b].flatMap((ran) => Object.values(ran.canaries[0]!).flat());
+    expect(new Set(values).size).toBe(12);
+    for (const value of values) expect(JSON.stringify([a.argvs, a.findings])).not.toContain(value);
+    expect([...a.canaryDirs, ...b.canaryDirs].filter((dir) => isDirectorySafe(dir))).toEqual([]);
   });
 });
 
@@ -1399,9 +1798,11 @@ describe("an incomplete trufflehog run is never a complete secret report (#1754)
   const ndjson = capturedTruffleHog.map((r) => JSON.stringify({ ...r, Verified: true })).join("\n") + "\n";
   const err = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`spawnSync trufflehog ${code}`), { code });
 
-  /** Runs scanSecrets against a throwaway (non-git) dir with trufflehog's FIRST pass faked. */
+  /** Runs scanSecrets against a throwaway (non-git) dir with trufflehog's FIRST pass over it faked. */
   const scanWith = async (result: Record<string, unknown>): Promise<Finding[]> => {
     const cp = await import("node:child_process");
+    // The run over made-up credentials comes first (GitLab#3519); here it finds nothing wrong with the machine.
+    vi.mocked(cp.spawnSync).mockImplementationOnce((() => ({ status: 0, signal: null, stdout: canaryOutput([]), stderr: "", pid: 1, output: [] })) as never);
     vi.mocked(cp.spawnSync).mockImplementationOnce(((bin: string) => {
       expect(bin).toBe("trufflehog");
       return { stderr: "", pid: 1, output: [], ...result };
@@ -1475,5 +1876,56 @@ describe("truffleHogUnavailableFinding / gitleaksUnavailableFinding (#950)", () 
     expect(finding.severity).toBe("Info");
     expect(finding.confidence).toBe("N/A");
     expect(finding.impact).toContain("not a finding of zero secrets");
+  });
+});
+
+// GitLab#3470, security review 439-S1-1: matches are now respelled on every scan that lists an untested match.
+describe("sameSpelling — the text two scanners' values are compared as", () => {
+  // The line-break respelling as it was, a pattern whose time grows with the square of a run of blanks.
+  const before = (text: string): string => text.replace(/\\r|\r/g, "").replace(/\\n/g, "\n").replace(/[ \t]*\n[ \t]*/g, "\n").trim();
+
+  it("spells every short text around a line break as before", () => {
+    const pieces = [" ", "\t", "\n", "\r", "\\n", "\\r", "a", "\u00a0"];
+    let texts = [""];
+    for (let length = 0; length < 5; length++) texts = ["", ...texts.flatMap((text) => pieces.map((piece) => text + piece))];
+    for (const text of texts) {
+      const key = `PRIVATE KEY${text}PRIVATE KEY`;
+      for (const input of [key, `${text}PRIVATE KEY`, `PRIVATE KEY${text}`]) if (sameSpelling(input) !== before(input)) expect.fail(`differs on ${JSON.stringify(input)}`);
+    }
+  });
+
+  it.each(["  -----BEGIN PRIVATE KEY-----  \r\n\tbody \t\r\n\r\n  -----END PRIVATE KEY-----\t ", "PRIVATE KEY\n \t \n \t\n", " \t \n \t PRIVATE KEY", "   ", ""])("spells %j as before", (text) => {
+    expect(sameSpelling(text)).toBe(before(text));
+  });
+
+  // Linear by construction: the line breaks are trimmed by character, so no pattern over the text starts with a run of blanks.
+  it("runs no other pattern over a private key than the four that read each character a bounded number of times", () => {
+    const original = RegExp.prototype[Symbol.replace];
+    const ran: string[] = [];
+    RegExp.prototype[Symbol.replace] = function (this: RegExp, ...args: Parameters<typeof original>) {
+      ran.push(this.source);
+      return original.apply(this, args);
+    } as typeof original;
+    try {
+      sameSpelling(`PRIVATE KEY${" ".repeat(50)}x\n y`);
+    } finally {
+      RegExp.prototype[Symbol.replace] = original;
+    }
+    expect(ran).toEqual([String.raw`\bjdbc:(?=[a-z0-9+]+:\/\/)`, String.raw`\\r|\r`, String.raw`\\n`, String.raw`:\/\/([^\s/?#"'`+"`"+String.raw`:]*):([^\s/?#"'`+"`"+String.raw`]*)@`]);
+  });
+
+  it.each([[0, new Set<string>()], [1, new Set(["another row"])]])("respells a gitleaks match %i time(s) when the listed set is %o", (times, listed) => {
+    const original = RegExp.prototype[Symbol.replace];
+    let respelled = 0;
+    RegExp.prototype[Symbol.replace] = function (this: RegExp, ...args: Parameters<typeof original>) {
+      if (this.source.startsWith(String.raw`\bjdbc:`)) respelled++;
+      return original.apply(this, args);
+    } as typeof original;
+    try {
+      parseGitleaksFindings([{ RuleID: "generic-api-key", File: "a.ts", StartLine: 1, Secret: "value" }], "source", undefined, undefined, undefined, undefined, "none", listed);
+    } finally {
+      RegExp.prototype[Symbol.replace] = original;
+    }
+    expect(respelled).toBe(times);
   });
 });

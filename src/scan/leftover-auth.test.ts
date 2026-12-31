@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { collectPathAliases } from "../detectors/app-router.js";
+import { parseFresh, withSourceParseCache } from "../detectors/common.js";
 import { authModuleCheck, classifyLeftoverAuth } from "./leftover-auth.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
+import { EXPORT_FORMS } from "../cli/export-forms-test-support.js";
 
 describe("classifyLeftoverAuth", () => {
   it("flags a TODO: auth comment", () => {
@@ -2780,5 +2782,234 @@ describe("leftover-auth: MR !354 round 3 twins and siblings", () => {
     ["W sib module object literal given a setter", H("o.port = SERVICES.p;", 'const o = {};\nObject.defineProperty(o, "port", { set: SERVICES.f });\n')],
   ] as [string, string, string?][])("reports %s (MR !354 round 3)", (_label, content, path) => {
     expect(row(content, path)).toBeDefined();
+  });
+});
+
+// GitLab #2355: Supabase's `auth.getSession()` reads the cookie and verifies nothing (operator ruling on
+// GitLab #2283), so a debug/admin route whose only session read it is has no auth check. Run through the
+// registry, which builds the reader over the scanned tree.
+describe("a sensitive route whose only session read is Supabase auth.getSession() (GitLab #2355)", () => {
+  const FACTORY = { "lib/supabase.ts": `import { createServerClient } from "@supabase/ssr";\nexport async function createClient() { return createServerClient("u", "k", { cookies: {} }); }\n` };
+  const route = (imports: string, body: string) => `${imports}\nexport async function GET() {\n  ${body}\n  return Response.json(await db.all());\n}\n`;
+  const deny = (call: string) => `const { data } = await ${call};\n  if (!data) return new Response(null, { status: 401 });`;
+  const scan = (files: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-leftover-getsession-"));
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(join(dir, rel, ".."), { recursive: true });
+      writeFileSync(join(dir, rel), text);
+    }
+    const context = new MechanicalScanContext(dir);
+    try {
+      const detector = MECHANICAL_DETECTORS.find((d) => d.id === "leftover-auth")!;
+      return detector.invoke(context, detector.applicableFiles.select(context)).filter((f) => f.id.startsWith("AUTH-sensitive-route-"));
+    } finally {
+      context.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const INLINE = `import { createServerClient } from "@supabase/ssr";`;
+  const SHAPES: Record<string, (method: string) => string> = {
+    "a client built in the route": (m) => route(INLINE, `const supabase = createServerClient("u", "k", { cookies: {} });\n  ${deny(`supabase.auth.${m}()`)}`),
+    "a client from an application factory": (m) => route(`import { createClient } from "../../../lib/supabase";`, `const supabase = await createClient();\n  ${deny(`supabase.auth.${m}()`)}`),
+    "a helper in the route named like a check": (m) => route(`import { createClient } from "../../../lib/supabase";\nasync function requireAuth() {\n  const supabase = await createClient();\n  const { data } = await supabase.auth.${m}();\n  if (!data) throw new Error("no");\n}`, "await requireAuth();"),
+  };
+
+  it("reports it, names the call and says why it is no check, and clears the getUser and getClaims twins", () => {
+    const routes = (m: string) => ({ ...FACTORY, ...Object.fromEntries(Object.values(SHAPES).map((shape, i) => [`app/api/admin/r${i}/route.ts`, shape(m).replaceAll("../../../lib", "../../../../lib")])) });
+    const reported = scan(routes("getSession"));
+    expect(reported.map((f) => f.location)).toEqual(["app/api/admin/r0/route.ts", "app/api/admin/r1/route.ts", "app/api/admin/r2/route.ts"]);
+    for (const f of reported) expect.soft(f.evidence, f.location).toMatch(/It reads the session with Supabase `supabase\.auth\.getSession\(\)` at app\/api\/admin\/r\d\/route\.ts:\d+, which this pass does not count as a check/);
+    expect(scan(routes("getUser"))).toEqual([]);
+    expect(scan(routes("getClaims"))).toEqual([]);
+  });
+
+  it("is not cleared by a comment or an import that names a check", () => {
+    const named = route(`import { createClient } from "../../../lib/supabase";\nimport { getUser } from "../../../lib/users";`, `// TODO: getUser() here\n  const supabase = await createClient();\n  ${deny("supabase.auth.getSession()")}`);
+    expect(scan({ ...FACTORY, "app/api/admin/route.ts": named })).toHaveLength(1);
+  });
+
+  it("keeps next-auth's getSession, and a getSession on a client the scan cannot trace, as hints", () => {
+    expect(scan({ "app/api/admin/route.ts": route(`import { getSession } from "next-auth/react";`, deny("getSession()")) })).toEqual([]);
+    expect(scan({ "app/api/admin/route.ts": route(`import { createClient } from "../../../lib/missing";`, deny("createClient().auth.getSession()")) })).toEqual([]);
+  });
+
+  it("reports a route that only builds a Supabase client", () => {
+    const [f, ...rest] = scan({ "app/api/admin/route.ts": route(INLINE, `const supabase = createServerClient("u", "k", { cookies: {} });`) });
+    expect(rest).toEqual([]);
+    expect(f?.evidence).not.toContain("getSession");
+  });
+
+  it("clears a route that builds a Supabase client and calls a guard helper it does not know by name", () => {
+    const BUILD = `const supabase = createServerClient("u", "k", { cookies: {} });`;
+    const guard = (name: string, method: string) => ({ "lib/guard.ts": `export async function ${name}(sb) {\n  const { data } = await sb.auth.${method}();\n  if (!data.user) throw new Error("no");\n}\n` });
+    const guarded = (name: string, extra = "") => ({ "app/api/admin/route.ts": route(`${INLINE}\nimport { ${name} } from "../../../lib/guard";`, `${BUILD}\n  ${extra}await ${name}(supabase);`) });
+    for (const name of ["requireAdmin", "requireUser", "ensureStaff"]) {
+      expect.soft(scan({ ...guard(name, "getUser"), ...guarded(name) }), name).toEqual([]);
+      expect.soft(scan({ ...guard(name, "getUser"), ...guarded(name, "await supabase.auth.getSession();\n  ") }), `${name}, beside a session read`).toEqual([]);
+      expect.soft(scan({ ...guard(name, "getSession"), ...guarded(name) }), `${name}, only reading the session`).toHaveLength(1);
+    }
+    const wrapper = { "lib/guard.ts": `export const withStaff = (handler) => async (req) => {\n  const { data } = await client().auth.getUser();\n  return data.user ? handler(req) : new Response(null, { status: 401 });\n};\n` };
+    expect.soft(scan({ ...wrapper, "app/api/admin/route.ts": `${INLINE}\nimport { withStaff } from "../../../lib/guard";\nexport const GET = withStaff(async () => {\n  ${BUILD}\n  return Response.json(await supabase.from("t").select());\n});\n` }), "a wrapper").toEqual([]);
+    // A helper that looks nobody up is no guard, whatever it is called.
+    expect.soft(scan({ "lib/guard.ts": `export async function requireAdmin(sb) {\n  if (!sb) throw new Error("no client");\n}\n`, ...guarded("requireAdmin") }), "requireAdmin that checks nobody").toHaveLength(1);
+  });
+
+  // The base cleared these routes by the name `createServerClient`, so following a guard here gives no new credit.
+  it("follows the guard of such a route through every form an app exports it in", () => {
+    const BUILD = `const supabase = createServerClient("u", "k", { cookies: {} });`;
+    for (const [form, build] of Object.entries(EXPORT_FORMS)) {
+      const at = (method: string) => {
+        const { files, from } = build("ensureStaff", "sb", `const { data } = await sb.auth.${method}();\n  if (!data.user) throw new Error("no");`, "");
+        return scan({ ...files, "app/api/admin/route.ts": route(`${INLINE}\n${from("../../../")}`, `${BUILD}\n  await ensureStaff(supabase);`) });
+      };
+      expect.soft(at("getUser"), form).toEqual([]);
+      expect.soft(at("getSession"), `${form}, only reading the session`).toHaveLength(1);
+    }
+  });
+
+  it("clears such a route by a check it makes inline, and only when the check decides something", () => {
+    const BUILD = `const supabase = createServerClient("u", "k", { cookies: {} });`;
+    const SESSION = `${BUILD}\n  await supabase.auth.getSession();`;
+    const at = (body: string, imports = "", start = BUILD) => scan({ "app/api/admin/route.ts": `${INLINE}\n${imports}\nexport async function GET(req: Request) {\n  ${start}\n  ${body}\n  return Response.json(await db.all());\n}\n` });
+    const deny = "return new Response(null, { status: 401 });";
+    const CLERK = `import { currentUser } from "@clerk/nextjs/server";`;
+    const checks: Record<string, [string, string?]> = {
+      "Clerk's currentUser()": [`const user = await currentUser();\n  if (!user) ${deny}`, CLERK],
+      "a scheduled job's header": ["if (req.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) " + deny],
+      "an is_admin function": [`const { data: ok } = await supabase.rpc("is_admin");\n  if (!ok) ${deny}`],
+    };
+    for (const [name, [body, imports]] of Object.entries(checks)) {
+      expect.soft(at(body, imports), name).toEqual([]);
+      expect.soft(at(body, imports, SESSION), `${name}, beside a session read`).toEqual([]);
+    }
+    const none: Record<string, string> = {
+      "a header nobody compares": `log(req.headers.get("authorization"), process.env.CRON_SECRET);`,
+      "an rpc whose answer is not used": `await supabase.rpc("is_admin");`,
+      "an rpc that asks something else": `const { data } = await supabase.rpc("list_rows");\n  log(data);`,
+    };
+    for (const [name, body] of Object.entries(none)) {
+      expect.soft(at(body), name).toHaveLength(1);
+      expect.soft(at(body, "", SESSION), `${name}, beside a session read`).toHaveLength(1);
+    }
+    const own = { "lib/me.ts": `export async function currentUser(sb) {\n  const { data } = await sb.auth.getSession();\n  return data.session?.user;\n}` };
+    expect.soft(scan({ ...own, "app/api/admin/route.ts": route(`${INLINE}\nimport { currentUser } from "../../../lib/me";`, `${BUILD}\n  if (!(await currentUser(supabase))) ${deny}`) }), "a currentUser() of its own that reads the cookie").toHaveLength(1);
+  });
+
+  it("names the guard it could not read on a route that builds a Supabase client", () => {
+    const [f] = scan({ "app/api/admin/route.ts": route(`${INLINE}\nimport { Staff } from "@acme/staff";`, `const supabase = createServerClient("u", "k", { cookies: {} });\n  await Staff.check(supabase);`) });
+    expect(f?.evidence).toContain("could not read what these calls do, so a check made in one of them is not counted: `Staff.check()` at app/api/admin/route.ts:5.");
+  });
+});
+
+// GitLab #3692: comments were removed by regular expression, so a `/*` or `//` inside a literal
+// deleted the code after it and the three checks that read comment-free code saw nothing.
+describe("comment markers inside literals", () => {
+  const reports = (path: string, content: string, taxonomy: string) => classifyLeftoverAuth({ path, content }).some((f) => f.taxonomy === taxonomy);
+  const LIMITER = "In-memory rate limiter (per-instance, resets on cold start)";
+  const HOST = "Host header trusted in URL construction";
+  const AUTHZ = "Client-side authorization decision";
+
+  const counter = "const attempts = new Map();\nexport function allow(ip) { const n = (attempts.get(ip) ?? 0) + 1; attempts.set(ip, n); return n < 5; }";
+  const between = (code: string) => `const a = "src/*";\n${code}\nconst b = "*/x";\n`;
+
+  it("reads a process-local rate limiter that sits between /* and */ in two strings", () => {
+    expect(reports("lib/limit.ts", counter, LIMITER)).toBe(true);
+    expect(reports("lib/limit.ts", between(counter), LIMITER)).toBe(true);
+  });
+
+  it.each([
+    ["a template", "lib/limit.ts", "const a = `src/*`;", "const b = `*/x`;"],
+    ["a template after a substitution", "lib/limit.ts", "const a = `${1}/*`;", "const b = `${1}*/`;"],
+    ["a regular expression", "lib/limit.ts", "const a = /[/*]/;", "const b = /[*/]/;"],
+    ["JSX text in .tsx", "lib/limit.tsx", "const a = <p>src/*</p>;", "const b = <p>*/x</p>;"],
+    ["JSX text in .js", "lib/limit.js", "const a = <p>src/*</p>;", "const b = <p>*/x</p>;"],
+    ["a file with a syntax error", "lib/limit.ts", `const a = "src/*";\nconst = ;`, `const b = "*/x";`],
+  ])("keeps the code between comment markers in %s", (_name, path, before, after) => {
+    expect(reports(path, `${before}\n${counter}\n${after}\n`, LIMITER)).toBe(true);
+  });
+
+  it("keeps the rest of a line after // in a string", () => {
+    expect(reports("lib/limit.ts", `const hits = new Map();\nexport const f = (k) => { log("// x"); return hits.get(k) < 5; };`, LIMITER)).toBe(true);
+  });
+
+  it("still removes real comments, so their words are not limiter intent", () => {
+    const memo = (note: string) => `const cache = new Map();\n${note}\nexport const get = (k) => cache.size < 500 && cache.get(k);`;
+    for (const note of ["// not a rate limiter", "/* no throttle here */", `const r = /"/; // no quota`, "const t = `${1}`; /* attempts */"]) {
+      expect.soft(reports("lib/memo.ts", memo(note), LIMITER), note).toBe(false);
+    }
+    expect(reports("app/memo.tsx", memo("export const P = () => <p>{/* rate limit */}</p>;"), LIMITER)).toBe(false);
+  });
+
+  it("reads a Host header built into a URL between /* and */ in two strings", () => {
+    const build = "export const link = (req) => `https://${req.headers.host}/reset`;";
+    expect(reports("pages/api/r.ts", between(build), HOST)).toBe(true);
+  });
+
+  it("reads a protocol-relative URL, whose // is inside a template", () => {
+    expect(reports("pages/api/r.ts", "export const link = (req) => `//${req.headers.host}/reset`;", HOST)).toBe(true);
+    expect(reports("pages/api/r.ts", "// `//${req.headers.host}/reset`\nexport const link = 1;", HOST)).toBe(false);
+  });
+
+  it("sees the browser signal between /* and */ in two strings, so a route-shaped client file is judged", () => {
+    const gate = `export function useGate(user) { const [ok] = useState(user.role === "admin"); return ok; }`;
+    expect(reports("middleware.ts", between(gate), AUTHZ)).toBe(true);
+    expect(reports("middleware.ts", `/* useState */\nexport const f = (user) => (user.role === "admin" ? 1 : () => { return null; });`, AUTHZ)).toBe(false);
+  });
+
+  // Flow's exact object type is a syntax error to the parser, so there is no tree to read comments from.
+  const flow = "// @flow\ntype Opts = {| max: number |};\n";
+
+  it("reads a Host header built into a URL after a scheme substitution in a Flow file", () => {
+    const build = "export const link = (req, proto) => `${proto}://${req.headers.host}/reset`;";
+    expect(reports("pages/api/r.js", flow + build, HOST)).toBe(true);
+  });
+
+  it.each([
+    ["a regular expression", "const r = /[/*]/;"],
+    ["JSX text", "const a = <p>src/*</p>;"],
+    ["a template tail", "const a = `${1}/*`;"],
+  ])("keeps the code after an unclosed /* in %s of a Flow file", (_name, before) => {
+    expect(reports("lib/limit.js", `${flow}${before}\n${counter}\n`, LIMITER)).toBe(true);
+  });
+
+  it("keeps the code between comment markers in quoted strings of a Flow file", () => {
+    expect(reports("lib/limit.js", flow + between(counter), LIMITER)).toBe(true);
+    expect(reports("lib/limit.js", `${flow}const hits = new Map();\nexport const f = (k) => { log('\\' // x'); return hits.get(k) < 5; };`, LIMITER)).toBe(true);
+  });
+
+  it("removes real comments in a Flow file after a template substitution, a quote in a regex or an apostrophe", () => {
+    const memo = (note: string) => `${flow}const cache = new Map();\n${note}\nexport const get = (k) => cache.size < 500 && cache.get(k);`;
+    for (const note of ["const t = `${1}`; /* not a rate limiter */", "const t = `${1}`; // no throttle", `const r = /"/; // no quota`, "const p = <p>don't {/* limit */} won't</p>;"]) {
+      expect.soft(reports("lib/memo.js", memo(note), LIMITER), note).toBe(false);
+    }
+    const gate = `export const f = (user) => (user.role === "admin" ? 1 : () => { return null; });`;
+    expect(reports("middleware.js", `${flow}const t = \`\${1}\`; /* useState */\n${gate}`, AUTHZ)).toBe(false);
+  });
+
+  it("searches a Flow file for each comment or string closer once", () => {
+    const counted = (content: string) => {
+      const indexOf = vi.spyOn(String.prototype, "indexOf");
+      const test = vi.spyOn(RegExp.prototype, "test");
+      try {
+        classifyLeftoverAuth({ path: "lib/x.js", content });
+        return indexOf.mock.calls.filter(([needle]) => needle === "*/").length + test.mock.contexts.filter((r) => (r as RegExp).sticky).length;
+      } finally {
+        indexOf.mockRestore();
+        test.mockRestore();
+      }
+    };
+    expect(counted(`${flow}const m = new Map();\n${"x(/*".repeat(5000)}`)).toBeLessThan(5);
+    expect(counted(`${flow}const m = new Map();\n"${'\\"'.repeat(5000)}`)).toBeLessThan(5);
+  });
+
+  it("parses a file only when a check that reads comment-free code could report on it", () => {
+    const parses = (content: string) => {
+      let count = 0;
+      withSourceParseCache({ parse: (path, text) => (count++, parseFresh(path, text)) }, () => classifyLeftoverAuth({ path: "lib/x.ts", content }));
+      return count;
+    };
+    expect(parses("export const add = (a, b) => a + b; // sum")).toBe(0);
+    expect(parses(between(counter))).toBe(1);
+    expect(parses(`const a = "/*".repeat(2);\n`.repeat(2000))).toBe(0);
   });
 });

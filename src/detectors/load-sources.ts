@@ -154,7 +154,7 @@ export interface SourceInventoryScope {
    * Paths the audited tree has and this copy of it does not hold. A pnpm-workspace.yaml among them still stands between
    * a manifest and any file higher up (GitLab #3305).
    */
-  unheldPaths?: ReadonlySet<string>;
+  unheldPaths?: Pick<ReadonlySet<string>, "has">;
   /**
    * Files the caller declined under the target-path identity contract and discloses as not assessed: the loader
    * leaves these unopened, so the report gives one answer about them (GitLab #2116, #2117).
