@@ -140,7 +140,7 @@ The `detectorBefore`/`detectorAfter` pair goes verbatim into the PR body — bef
 
 ### 3.1 Hard rules (violation ⇒ abort, always)
 
-1. **Never push a protected branch.** Push targets are `harvey/fix/<finding-id>` branches only; `main`/`master`/anything in the repo's protected set is refused at the git-wrapper level, not by convention.
+1. **Never push a protected branch.** Push targets are the branches named by `fixBranch` only; `main`/`master`/anything in the repo's protected set is refused at the git-wrapper level, not by convention.
 2. **Never modify secrets, env, or CI-credential files.** Built-in denylist, non-overridable: `.env*`, `**/secrets*`, `**/*.pem|*.key|*credentials*`, `.github/workflows/**`, `.git/**`, deploy configs that carry tokens. A fix whose correct implementation requires touching these (e.g. "rotate the leaked key") is *by definition* recommend-only.
 3. **Path allowlist per engagement.** The client scopes each engagement to a path set (e.g. `apps/main/src/**`, `supabase/**` excluded). The implementer's write surface is the allowlist minus the denylist; a write outside it aborts the fix and logs a rail-violation event.
 4. **Max-diff-size guard per PR.** Default: 300 changed lines / 10 files (operator-tunable per engagement, never per finding). Exceeded ⇒ abort and downgrade; a "small mechanical fix" that grows past this was mis-planned, and a big diff defeats the reviewability the whole system depends on.
@@ -164,7 +164,7 @@ Downgrades are not failures of the engagement — they're the honest half of the
 
 ## 4. Parallelism
 
-- **Worktree per node.** `git worktree add .harvey/wt/<finding-id> <baseline-commit>` inside the operator's client checkout; branch `harvey/fix/<finding-id>` created at the baseline. Worktrees are disposable: green ⇒ push branch + open draft PR + remove worktree; failed ⇒ preserve worktree for operator autopsy until end of engagement.
+- **Worktree per node.** `git worktree add .harvey/wt/<finding-id> <baseline-commit>` inside the operator's client checkout; the branch named by `fixBranch` created at the baseline. Worktrees are disposable: green ⇒ push branch + open draft PR + remove worktree; failed ⇒ preserve worktree for operator autopsy until end of engagement.
 - **Concurrency cap:** default **4** concurrent implement/verify slots (Phase 1 is a laptop; the binding constraint is the client's test suite runtime, not tokens). Verification slots are the scarce resource — implementation can overlap freely, but at most 2 full client-check runs execute at once to keep timings honest.
 - **File-conflict detection** happens twice: statically at batch time (blast-radius overlap, §1.3), and dynamically at completion — before pushing, diff the worktree's changed-file set against every already-pushed fix branch. Late-discovered overlap ⇒ the later fix rebases onto the earlier fix branch *only for local conflict assessment*; if it conflicts, it re-queues to run serially after the earlier PR's disposition. PRs are always cut against the client's default branch, never stacked.
 - **Merge-order suggestion:** the handoff summary emits a suggested order — severity desc within each conflict component, components ordered by highest contained severity — with an explicit "PRs #a and #b touch `<file>`; merge #a first, then re-run CI on #b" note wherever dynamic overlap was detected. It's advice to the client, not automation.
@@ -197,7 +197,7 @@ export interface FixResult {
   findingId: string;
   outcome: FixOutcome;
   plan: FixPlan;
-  branch?: string;              // harvey/fix/<finding-id>
+  branch?: string;              // the branch named by fixBranch
   prUrl?: string;               // draft PR
   evidence?: VerificationEvidence;
   tiersUsed: EscalationTier[];  // e.g. ["cheap","standard"] — cost/quality telemetry
