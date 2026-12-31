@@ -70,6 +70,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
@@ -91,6 +93,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
@@ -182,6 +186,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
@@ -233,6 +239,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
@@ -353,6 +361,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
@@ -399,6 +409,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/mutation-sandbox.ts"
       ]
@@ -439,6 +451,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/scan/duplication.ts",
         "src/scan/jscpd-primed.mjs",
@@ -475,6 +489,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts"
       ]
     },
@@ -524,6 +540,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/sandbox-reports-test-support.ts"
       ]
@@ -570,6 +588,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts"
       ]
     },
@@ -699,6 +719,8 @@
         "src/run-group-end.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "report-template/",
         "src/credential-value.ts",
@@ -848,6 +870,8 @@
         "src/run-group-end.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "report-template/",
         "src/credential-value.ts",
@@ -926,6 +950,8 @@
         "src/process-tree.ts",
         "src/port-hold.ts",
         "src/client-install.ts",
+        "src/client-run-sync.ts",
+        "src/client-run-sync-runner.ts",
         "src/client-sandbox.ts",
         "src/client-git.ts"
       ]
