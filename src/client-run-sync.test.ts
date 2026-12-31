@@ -147,5 +147,5 @@ installInRunCopy(clientSandbox(), ${JSON.stringify(copy)}, ${JSON.stringify(copy
     } finally {
       if (!exited) harvey.kill("SIGKILL");
     }
-  }, 40_000);
+  });
 });
