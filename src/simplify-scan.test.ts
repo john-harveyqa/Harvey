@@ -272,11 +272,11 @@ describe("parseUnreadableSidecar (479-R2-1)", () => {
 
 describe("notRegularFileFinding (479-R2-1)", () => {
   it("says what the files are and that none was opened, with no permission advice", () => {
-    const [row] = notRegularFileFinding(["src/p.ts", "src/t.ts"]);
+    const [row] = notRegularFileFinding(["src/p.ts", "src/t.ts"], []);
     expect(row).toMatchObject({ id: "M6-UNREAD-01", severity: "Info", category: "Coverage" });
     expect(row!.title).toBe("2 files that are not regular files not assessed");
     expect(JSON.stringify(row)).not.toMatch(/chmod|not permitted|refused it|Grant/i);
-    expect(notRegularFileFinding([])).toEqual([]);
+    expect(notRegularFileFinding([], [])).toEqual([]);
   });
 });
 

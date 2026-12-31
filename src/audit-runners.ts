@@ -43,8 +43,7 @@ import { detectOrm, mayHoldSupabase, ORM_LABELS, type TargetOrm } from "./scan/f
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { printedPath } from "./scan/evidence-label.js";
-import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding, type PacketOmissions } from "./simplify-scan.js";
+import { notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
@@ -1983,7 +1982,11 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
 const M6_PATHS_NAMED = 10;
 // The M6 reason sentences name as many paths as their coverage rows do (GitLab #2942).
-const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(printedPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+function namedPaths(paths: readonly string[]): string {
+  const held = heldCredentials();
+  const shown = [...paths].sort().slice(0, M6_PATHS_NAMED).map((path) => shownPath(path, held)).join(", ");
+  return `${shown}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+}
 
 // The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
 // M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.
@@ -2014,18 +2017,23 @@ function unresolvedReason(paths: readonly string[]): string {
 
 // GitLab #2942: what the reviewed packet left out, as M6 reason sentences and coverage rows; the packet and verdict paths share it.
 function packetGaps(left: PacketOmissions): { reason: string; findings: Finding[] } {
+  const held = heldCredentials();
   return {
     reason: (left.unreadable.length ? unreadableReason(left.unreadable) : "") + (left.notRegular.length ? notRegularReason(left.notRegular) : "") + (left.outsideTarget.length ? outsideTargetReason(left.outsideTarget) : "") + (left.unresolved.length ? unresolvedReason(left.unresolved) : ""),
-    findings: [...checkUnreadablePaths(left.unreadable, "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(left.notRegular), ...outsideTargetLinkFinding(left.outsideTarget), ...unresolvedLinkFinding(left.unresolved)],
+    findings: [...checkUnreadablePaths(left.unreadable, "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(left.notRegular, held), ...outsideTargetLinkFinding(left.outsideTarget, held), ...unresolvedLinkFinding(left.unresolved, held)],
   };
 }
+
+const REBUILD_PACKET = "Rebuild the packet with simplify-scan --out, have it reviewed, and record the verdict again with --packet-omissions.";
 
 // GitLab #2942: the lists are the ones recorded with each verdict, not re-derived now: the tree can have changed since the
 // reviewers' packet was built, so only the record says what they were not shown.
 // GitLab #3424: that includes a packet scoped to part of the target's source files.
-function verdictGaps(passes: readonly RecordedPass[]): { reason: string; findings: Finding[]; scoped: boolean } {
+// GitLab #3998: and each file the indicator layer examined this run is looked for in every recorded packet. `examined` is
+// null where the layer did not run, and undefined where it gave no list.
+function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[] | null | undefined): { reason: string; findings: Finding[]; partOnly: boolean } {
   const recorded = passes.map((pass) => parseUnreadableSidecar(pass.packetOmissions));
-  const all = (key: Exclude<keyof PacketOmissions, "scope">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
+  const all = (key: Exclude<keyof PacketOmissions, "scope" | "population">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
   const gaps = packetGaps({ unreadable: all("unreadable"), notRegular: all("notRegular"), outsideTarget: all("outsideTarget"), unresolved: all("unresolved") });
   const partScopes = new Map(recorded.flatMap((lists) => (lists?.scope && lists.scope.packaged < lists.scope.total ? [[`${lists.scope.packaged}/${lists.scope.total}`, lists.scope] as const] : [])));
   const scoped = [...partScopes].sort(([a], [b]) => a.localeCompare(b)).map(([, { packaged, total }]) =>
@@ -2036,7 +2044,18 @@ function verdictGaps(passes: readonly RecordedPass[]): { reason: string; finding
   const unscoped = recorded.some((lists) => lists !== undefined && !lists.scope)
     ? " Not assessed: a recorded M6 verdict does not say how many of the source files its review packet covered, so whether the reviewers judged the whole target is not known."
     : "";
-  return { reason: (scoped + gaps.reason + unknown + unscoped).trim(), findings: gaps.findings, scoped: partScopes.size > 0 };
+  const current = recorded.filter((lists): lists is PacketOmissions & { population: PacketPopulation } => lists?.population?.rule === PACKET_FILE_RULE);
+  const olderRule = current.length < recorded.length
+    ? ` Not assessed: the review packet behind a recorded M6 verdict was built under an older file rule, or its record does not say which rule built it, so source files the indicator layer reads may not have been put before those reviewers. ${REBUILD_PACKET}`
+    : "";
+  const unheld = [...new Set(current.flatMap((lists) => (examined ? unheldByPacket(examined, lists) : [])))];
+  const added = unheld.length
+    ? ` Not assessed: the M6 indicator layer examined ${unheld.length} source file${unheld.length === 1 ? "" : "s"} (${namedPaths(unheld)}) that the review packet behind a recorded M6 verdict neither held nor listed as left out, so ${unheld.length === 1 ? "it was" : "they were"} not put before those reviewers. ${REBUILD_PACKET}`
+    : "";
+  const unlisted = current.length && examined === undefined
+    ? " Not assessed: the M6 indicator layer gave no readable list of the files it examined, so whether a recorded verdict's review packet held each of them is not known."
+    : "";
+  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + unlisted).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 };
 }
 
 const m6: ModuleRunner = {
@@ -2050,10 +2069,10 @@ const m6: ModuleRunner = {
     // free indicator layer also scanned every population it identified; otherwise it is partial (GitLab #3018).
     // GitLab #3018: the free indicator layer runs on both paths, so a paid report lists the mechanical candidates beside the
     // reviewers' verdict. The no-verdict path below runs it exactly as before, in the same order.
-    const runIndicatorLayer = async () => {
+    const runIndicatorLayer = async (examinedOut?: string) => {
       const indicatorOutPath = captureOut(ctx, "M6");
       const indicatorCommand = `pnpm detect-static ${ctx.targetDir}`;
-      const indicatorRun = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(indicatorOutPath ? ["--out", indicatorOutPath] : [])]);
+      const indicatorRun = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(indicatorOutPath ? ["--out", indicatorOutPath] : []), ...(examinedOut ? ["--m6-examined-out", examinedOut] : [])]);
       const indicatorScanned = indicatorRun.ok ? productFilesScanned(indicatorRun.output) : undefined;
       const indicatorReceipt = indicatorRun.ok ? parseSourcePopulationReceipt(indicatorRun.output, "M6") : undefined;
       const indicatorGap = indicatorReceipt ? populationGap(indicatorReceipt) : indicatorRun.ok ? undefined : noReceiptReason(ctx, "M6 indicator tier", indicatorRun);
@@ -2063,12 +2082,16 @@ const m6: ModuleRunner = {
     const pass = findFreshPass(ctx, "M6");
     if (pass.fresh) {
       const ran = ranFromPass(pass.artifact, "pnpm simplify-scan (packet)", ctx.now ?? Date.now());
-      const layer = await runIndicatorLayer();
+      // A run that keeps no capture folder still compares.
+      const examinedOut = join(ctx.captureDir ?? mkdtempRemovedOnExit("harvey-m6-"), "M6.examined.json");
+      const layer = await runIndicatorLayer(examinedOut);
+      let examined: string[] | undefined;
+      try { examined = parseUnreadableList(ctx.readArtifact?.(examinedOut)); } catch { /* unparsable: unknown, said by verdictGaps */ }
       const verdictFindings = ran.findings ?? [];
       const fresh = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh;
       const recordedAt = fresh.map((p) => shownTimestamp(p.generatedAt)).join(", ");
-      const gaps = verdictGaps(fresh);
-      const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of ${gaps.scoped ? "part of " : ""}the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
+      const gaps = verdictGaps(fresh, layer.indicatorScanned ? examined : null);
+      const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of ${gaps.partOnly ? "part of " : ""}the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
       if (!layer.indicatorScanned) {
         // The verdict still stands, but the indicator tier did not execute, so the row says so rather than reading as a full run.
         return {
