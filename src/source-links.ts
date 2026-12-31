@@ -28,6 +28,8 @@ export interface TreeFolder {
   base: string;
   /** Folders, links and TypeScript configurations, in listing order. */
   readonly entries: Map<string, TreeEntry>;
+  /** The names of its files that are not links, for those too long to open under some name of the folder (GitLab #4104). */
+  files?: string[];
 }
 
 /** What configurations declared, by the name each was declared at. */
@@ -243,8 +245,8 @@ export class FolderNames {
   }
 
   /**
-   * The names that are too long of folders that are there, each met in a folder whose own name is not. `room`: the shortest
-   * that may be, in bytes. The first `list` met are given by name and `more` counts the others. Links that double at each
+   * The names that are too long of folders and files that are there, each met in a folder whose own name is not. `room`: the
+   * shortest that may be, in bytes. The first `list` met are given by name, a folder's with a trailing `/`, and `more` counts the others. Links that double at each
    * level give exponentially many, so the walk ends past `look` entries, and `all` is then false (GitLab #4104).
    */
   overlong(room: number, list: number, look: number): { names: string[]; more: number; all: boolean } {
@@ -253,22 +255,30 @@ export class FolderNames {
     let looked = 0;
     const longest = this.longestBelow();
     const passed = new Set<TreeFolder>();
+    const tooLong = (at: string): void => {
+      if (found.length < list) found.push(at);
+      else more++;
+    };
     // Answers whether to go on.
     const walk = (folder: TreeFolder, name: string, links: number): boolean => {
       if (Buffer.byteLength(name) + longest.get(folder)! < room) return true;
       passed.add(folder);
       for (const entry of folder.entries.values()) {
         if (++looked > look) return false;
-        if ((!entry.folder && !entry.overlong) || (entry.folder && passed.has(entry.folder))) continue;
+        if ((!entry.folder && !entry.overlong && entry.file === undefined) || (entry.folder && passed.has(entry.folder))) continue;
         const at = childName(name, entry.name);
         const through = links + (entry.link ? 1 : 0);
         // A link the system does not follow is taken for one to nothing, by this walk and every other (src/fs-walk.ts).
         if (!this.refused(at, through)) {
           if (entry.folder && !walk(entry.folder, at, through)) return false;
-        } else if (!entry.link) {
-          if (found.length < list) found.push(at);
-          else more++;
-        }
+        } else if (entry.file !== undefined) tooLong(at);
+        else if (!entry.link) tooLong(`${at}/`);
+      }
+      for (const file of folder.files ?? []) {
+        if (++looked > look) return false;
+        const at = childName(name, file);
+        // With no link on the name, it is the file's own path: the scratch copy and quality-scan's reader name that one.
+        if (links > 0 && this.refused(at, links)) tooLong(at);
       }
       passed.delete(folder);
       return true;
@@ -426,10 +436,11 @@ export class FolderNames {
       const into = new Map<TreeFolder, number>();
       let beyond = 0;
       for (const folder of folders) {
+        for (const file of folder.files ?? []) beyond = Math.max(beyond, Buffer.byteLength(file) + 1);
         for (const { name, folder: to } of folder.entries.values()) {
-          if (!to) continue;
           const bytes = Buffer.byteLength(name) + 1;
-          if (this.component(to) === number) into.set(to, Math.max(into.get(to) ?? 0, bytes));
+          if (!to) beyond = Math.max(beyond, bytes);
+          else if (this.component(to) === number) into.set(to, Math.max(into.get(to) ?? 0, bytes));
           else beyond = Math.max(beyond, bytes + longest.get(to)!);
         }
       }

@@ -523,6 +523,14 @@ describe("more too-long names than can be listed (GitLab #4104)", () => {
     expect(asked).toBeLessThanOrEqual(1_000);
   });
 
+  // A file's own path is already named by the scratch copy and by quality-scan's reader, and no link gave it its length.
+  it("lists a file only by a name that passes a link", () => {
+    const leaf: TreeFolder = { path: "d", home: "d", base: ".", entries: new Map(), files: ["deep"] };
+    const root: TreeFolder = { path: ".", home: ".", base: ".", entries: new Map([["l", { name: "l", link: true, folder: leaf }]]), files: ["deep"] };
+
+    expect(new FolderNames(root, [root, leaf], (name) => name.endsWith("deep")).overlong(0, 5, 100).names).toEqual(["l/deep"]);
+  });
+
   const INNER = "s".repeat(34);
 
   function tooLongNames(levels: number, inner: number): { root: string; names: string[] } {
@@ -582,16 +590,24 @@ describe("more too-long names than can be listed (GitLab #4104)", () => {
     expect(nonNextWorkspaces(root, { root, inventory, disclosedUnreadable })).toEqual([]);
   });
 
-  // 536-R1-2: the row counts folders, so passing over a file would leave it out of the report with nothing to say so.
-  it("still ends a walk on a file whose name is too long, which the count does not stand for", () => {
-    const { root } = tooLongNames(5, 40);
-    const file = `${"f".repeat(40)}.ts`;
-    writeFileSync(join(root, "x/.pnpm-store/real", file), "export const a = 1;\n");
+  // 536-R1-2: a file passed over has to be in the rows, by name or in the count, or the report leaves it out silently.
+  it.each([
+    // 32 names each for the file and for the link to a file beside it.
+    ["names each file and file link too long to open", 3, 64, undefined],
+    // 1,280 folders and 64 files, of which 1,000 are listed.
+    ["counts the files past the names it lists", 40, undefined, "(344 more names too long to open, not listed)"],
+  ])("%s and reads the rest of the tree", (_title, folders, named, counted) => {
+    const { root } = tooLongNames(5, folders);
+    writeFileSync(join(root, "x/.pnpm-store/real", `${"f".repeat(60)}.ts`), "export const a = 1;\n");
+    symlinkSync("z.ts", join(root, "x/.pnpm-store/real", `${"l".repeat(60)}.ts`));
     const inventory = productSourceInventory(root);
-    const disclosedUnreadable = withUnlistedNames(inventory, root, listedUnreadable(inventory));
+    const rows = [...listedUnreadable(inventory)];
+    const disclosedUnreadable = withUnlistedNames(inventory, root, new Set(rows));
 
-    expect(() => measureCodebaseSize(root, inventory, disclosedUnreadable)).toThrow("ENAMETOOLONG");
-    expect(() => loadSourceInventory(root, { root, inventory, disclosedUnreadable })).toThrow("ENAMETOOLONG");
+    if (named !== undefined) expect(rows.filter((path) => /\/(f{60}|l{60})\.ts$/.test(path))).toHaveLength(named);
+    if (counted !== undefined) expect(rows).toContain(counted);
+    expect(() => measureCodebaseSize(root, inventory, disclosedUnreadable)).not.toThrow();
+    expect(() => loadSourceInventory(root, { root, inventory, disclosedUnreadable })).not.toThrow();
   });
 });
 

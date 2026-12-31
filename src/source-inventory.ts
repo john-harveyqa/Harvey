@@ -930,7 +930,7 @@ function unlistedGap(path: string, listed: number, more: number, all: boolean): 
     kind: "unreadable",
     unlisted: true,
     path,
-    cause: [`links give folders names too long for the system to open. ${listed} of those names are listed, each in its own row, and ${all
+    cause: [`links give folders or files names too long for the system to open. ${listed} of those names are listed, each in its own row, and ${all
       ? `${more} more were counted and are not listed`
       : `${more > 0 ? `at least ${more} more were met and are not listed; ` : ""}the audit stopped looking for them after ${LOOKED_ENTRIES} entries, so there may be more, and how many is not known`}. Nothing was read by any name that is not listed, and the inventory used its defaults for whatever it holds`],
   };
@@ -1412,6 +1412,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       }
       candidateFiles.push(entry.path);
       if (held.link) held.file = target;
+      else (folder.files ??= []).push(name);
       if (TSCONFIG_NAME.test(name)) {
         held.tsconfig = true;
         listedConfigs.set(rel, entry.path);
@@ -1580,7 +1581,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     for (const held of unheld.get(folder) ?? []) unheldConfigs.push(join(root, childName(name, held)));
   });
   const overlong = openedByLink.length + closed.size > 0 ? names.overlong(pathRoom - Math.max(rootBytes, longestLink), LISTED_NAMES, LOOKED_ENTRIES) : undefined;
-  for (const name of overlong?.names ?? []) unreadableDirectories.push(`${name}/`);
+  const unopenedFiles: string[] = [];
+  for (const name of overlong?.names ?? []) (name.endsWith("/") ? unreadableDirectories : unopenedFiles).push(name);
   const unlistedPath = overlong && (overlong.more > 0 || !overlong.all) ? unlistedLabel(overlong.more, overlong.all) : undefined;
   // What is said of a folder's configuration is said again under each other name of the folder.
   const perName = new Map<TreeFolder, Array<(name: string) => void>>();
@@ -1926,6 +1928,9 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   for (const path of unreadableDirectories) {
     gaps.push({ kind: "unreadable", path, cause: ["the audit could not list this directory, so no configuration or source file beneath it was read and the inventory used its defaults for whatever it holds"] });
   }
+  for (const path of unopenedFiles) {
+    gaps.push({ kind: "unreadable", path, cause: ["links give this file a name too long for the system to open, so the audit did not read it"] });
+  }
   if (unlistedPath) gaps.push(unlistedGap(unlistedPath, overlong!.names.length, overlong!.more, overlong!.all));
   for (const { path, what, folder } of retained) {
     if (exclusionsFor(folder).length > 0) continue;
@@ -2202,14 +2207,13 @@ function inventoryFrom(
 
 /**
  * The paths a walk of `root` may leave out as disclosed: those `listed` by name and, where the inventory counted too-long
- * names without listing them (GitLab #4104), each folder (asked with its trailing `/`) the system refuses for its length.
- * Without it a walk meets a name that has no row of its own and ends the scan. A file is not one the row counts, so one
- * too long to open still ends it. A scope on a member asks through this rather than copying what is listed.
+ * names without listing them (GitLab #4104), each path the system refuses for its length. Without it a walk meets a name
+ * that has no row of its own and ends the scan. A scope on a member asks through this rather than copying what is listed.
  */
 export function withUnlistedNames(inventory: ProductSourceInventory, root: string, listed: ReadonlySet<string>): Pick<ReadonlySet<string>, "has"> & Iterable<string> {
   if (!inventoryOrigins().get(inventory)?.gaps.some((gap) => gap.unlisted)) return listed;
   return {
-    has: (path) => listed.has(path) || (path.endsWith("/") && pathIsTooLong(join(root, path))),
+    has: (path) => listed.has(path) || pathIsTooLong(join(root, path)),
     [Symbol.iterator]: () => listed[Symbol.iterator](),
   };
 }
