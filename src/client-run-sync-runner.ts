@@ -11,6 +11,11 @@ const HARVEY_POLL_MS = 200;
 // A process that left the group can hold the run's output open for as long as it lives; what the run itself wrote has
 // arrived by the time its group is ended.
 const DRAIN_MS = 2_000;
+// How long a run asked to stop at its output limit has before it is killed.
+const STOP_GRACE_MS = 5_000;
+// The socket Harvey passed this process, if the request says so. Node marked it close-on-exec when this process started, so
+// only the run, which names it below, gets it: neither `ps` nor the group's watcher does.
+const SOCKET_FD = 3;
 
 let group: ReturnType<typeof ownRunGroup> | undefined;
 let abandoned = false;
@@ -24,12 +29,24 @@ async function abandon(): Promise<void> {
 async function runOwned(request: OwnedRunRequest): Promise<OwnedRunReport> {
   let child: ChildProcess;
   try {
-    child = spawn(request.file, request.args, { cwd: request.cwd, env: request.env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    child = spawn(request.file, request.args, { cwd: request.cwd, env: request.env, stdio: ["ignore", "pipe", "pipe", ...(request.suite?.socket ? [SOCKET_FD] : [])], detached: true });
   } catch (thrown) {
-    return { status: null, error: (thrown as NodeJS.ErrnoException).code ?? "error", stdout: "", stderr: "", end: { state: "none" } };
+    return { status: null, signal: null, error: (thrown as NodeJS.ErrnoException).code ?? "error", stdout: "", stderr: "", end: { state: "none" } };
   }
   group = ownRunGroup(child);
   let error: string | undefined;
+  const overflow = (): void => {
+    if (error !== undefined) return;
+    error = "ENOBUFS";
+    if (request.suite === undefined) {
+      child.kill("SIGKILL");
+      return;
+    }
+    child.kill(request.suite.stopSignal);
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+  };
   const collect = (stream: NodeJS.ReadableStream): Buffer[] => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -39,24 +56,23 @@ async function runOwned(request: OwnedRunRequest): Promise<OwnedRunReport> {
         chunks.push(chunk);
         return;
       }
-      error ??= "ENOBUFS";
-      child.kill("SIGKILL");
+      overflow();
     });
     return chunks;
   };
   const stdout = collect(child.stdout!);
   const stderr = collect(child.stderr!);
   const closed = new Promise<void>((done) => child.once("close", () => done()));
-  const status = await new Promise<number | null>((done) => {
+  const { status, signal } = await new Promise<Pick<OwnedRunReport, "status" | "signal">>((done) => {
     child.once("error", (failed: NodeJS.ErrnoException) => {
       error ??= failed.code ?? "error";
-      done(null);
+      done({ status: null, signal: null });
     });
-    child.once("exit", (code) => done(code));
+    child.once("exit", (code, ended) => done({ status: code, signal: ended }));
   });
   const end = await group.end();
   await Promise.race([closed, new Promise((done) => setTimeout(done, DRAIN_MS))]);
-  return { status, ...(error === undefined ? {} : { error }), stdout: Buffer.concat(stdout).toString("base64"), stderr: Buffer.concat(stderr).toString("base64"), end };
+  return { status, signal, ...(error === undefined ? {} : { error }), stdout: Buffer.concat(stdout).toString("base64"), stderr: Buffer.concat(stderr).toString("base64"), end };
 }
 
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void abandon());
