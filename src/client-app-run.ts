@@ -59,7 +59,7 @@ export function describeStepNetwork(ports: LocalPorts): string {
  * app's own.
  */
 export function sandboxStepNote(step: string, reads: StepReads, ports: LocalPorts): string {
-  return `${step} ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: it read only that copy, ${READS[reads]} and named toolchain folders, and wrote only the copy and a folder made for the run. ${describeStepNetwork(ports)} Harvey ends what a build or command-line step leaves running in its process group when that step ends; a process that moved to a process group of its own is not found or ended, and keeps that access. A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox, in the checkout itself.`;
+  return `${step} ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: it read only that copy, ${READS[reads]} and named toolchain folders, and wrote only the copy and a folder made for the run. ${describeStepNetwork(ports)} Harvey ends what a build or command-line step leaves running in its process group when that step ends, and says here when it could not; a process that moved to a process group of its own is not found or ended, and keeps that access. A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox, in the checkout itself.`;
 }
 
 /**
@@ -136,6 +136,14 @@ function stepRequest(sandbox: ClientSandbox, access: AppStepAccess, bin: string,
   };
 }
 
+interface ClientStepResult { ok: boolean; output: string; notRun?: true; leftover?: string; unended?: "after-success" | "after-failure" }
+
+/** Why nothing was run after `command`, a step that was not ok; `said` is its output as the caller quotes it. */
+export function stepFailure(command: string, step: ClientStepResult, said: string): string {
+  if (step.unended === "after-success") return `${command} itself worked, but Harvey could not end every process it left running, so nothing else was run after it`;
+  return `${command} ${step.notRun ? "was not run" : "failed"}: ${said}`;
+}
+
 /**
  * `bin args` (a build, the Prisma CLI) run to completion in `cwd`, inside the copy under the sandbox where the host has one.
  * The child's environment is the operator's cut to the client allowlist plus `grants`. Its stdout on success, else its
@@ -144,8 +152,9 @@ function stepRequest(sandbox: ClientSandbox, access: AppStepAccess, bin: string,
  * GitLab #4049: no step here is meant to leave a process running (the app's server is startClientApp's), so what one leaves
  * in its process group is ended before this returns, and `leftover` says so, client-facing. When Harvey could not end all of
  * it the step is not ok, whatever its exit status: the app is served and probed where such a process still reads and writes.
+ * `unended` then says whether the step itself had worked, so its caller does not report a build that worked as a failed one.
  */
-export function runClientStep(sandbox: ClientSandbox, access: AppStepAccess, bin: string, args: readonly string[], cwd: string, grants: Record<string, string>): { ok: boolean; output: string; notRun?: true; leftover?: string } {
+export function runClientStep(sandbox: ClientSandbox, access: AppStepAccess, bin: string, args: readonly string[], cwd: string, grants: Record<string, string>): ClientStepResult {
   const step = stepRequest(sandbox, access, bin, cwd);
   if ("refused" in step) return { ok: false, output: step.refused, notRun: true };
   let launch: ReturnType<typeof sandboxedClientRun>;
@@ -158,13 +167,16 @@ export function runClientStep(sandbox: ClientSandbox, access: AppStepAccess, bin
   let run: SuiteRun;
   try {
     run = ownedRunSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }), suite: { streamBytes: 32 * 1024 * 1024 } });
+  } catch (error) {
+    // A malformed HARVEY_CLIENT_ENV_PASSTHROUGH throws here. It is the step's failure, so the caller redacts and records it.
+    return { ok: false, output: (error as Error).message };
   } finally {
     launch.cleanup();
   }
   const leftover = leftoverNote(`the ${bin} step`, [run.end]);
   if (leftover !== undefined) console.error(`GitLab #4049: ${leftover}`);
-  const left = leftover === undefined ? {} : { leftover };
   const failure = runFailure(run);
+  const left: Pick<ClientStepResult, "leftover" | "unended"> = { ...(leftover === undefined ? {} : { leftover }), ...(run.end.state === "not-stopped" ? { unended: failure === undefined ? "after-success" : "after-failure" } : {}) };
   if (failure !== undefined) return { ok: false, output: run.stderr || run.stdout || `${bin} ${failure}`, ...left };
   if (run.end.state === "not-stopped") return { ok: false, output: `${bin} itself ended, but Harvey could not end every process it left running, so nothing else was run after it`, ...left };
   return { ok: true, output: run.stdout, ...left };

@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
-import { environmentSourcesRow, recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner } from "./dynamic-validate.js";
+import { environmentSourcesRow, recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner, withLeftovers } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { buildScopeLedger, prismaIdentityRows, prismaPathRows, type ScopeRow } from "./pentest/scope-ledger.js";
@@ -184,7 +184,7 @@ export function assessPrismaStandUp(layout: PrismaLayout): PrismaStandUpVerdict 
 export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
   // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908; installNote: 438-S6-1 (checkoutRootCopyNote), GitLab #4049
-  runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string };
+  runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string; leftovers?: string[] };
   pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[]; sourcesNotRead?: string }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786; sourcesNotRead: GitLab #2946, as the Supabase runner's
   credentialEnvironment?: StandUpRunner["credentialEnvironment"]; // GitLab #2082: as the Supabase runner's
 }
@@ -262,6 +262,7 @@ function prismaOutcome(opts: {
   let coverage = verdict.coverage;
   const limitations = [...verdict.limitations];
   const notes: string[] = [db.output];
+  const leftovers = [...(db.leftovers ?? [])];
   const seedSkips = (db.seedSkips ?? []).map((s) => `seed: table "${s.table}" was SKIPPED — its INSERT violated ${s.constraint || "a constraint"} (${s.reason}); a generic two-tenant seed can't satisfy this table's bespoke invariant`);
   limitations.push(...seedSkips);
   // GitLab #3953: why no app route was probed, held by name because other limitations follow it in the list.
@@ -270,6 +271,7 @@ function prismaOutcome(opts: {
   if (coverage === "full") {
     const app = runner.runApp(targetDir);
     if (app.installNote) notes.push(app.installNote);
+    leftovers.push(...(app.leftovers ?? []));
     if (!app.ok) {
       // No PostgREST fallback on a Prisma app — a failed boot means no dynamic surface probed. Honest.
       coverage = "none";
@@ -282,7 +284,7 @@ function prismaOutcome(opts: {
 
   const pt = runner.pentest(coverage);
   if (!pt.ok) {
-    return { ...base, coverage, reason: `app-route pen-test failed against the local stack: ${pt.output}`, limitations, notes };
+    return { ...base, coverage, reason: withLeftovers(`app-route pen-test failed against the local stack: ${pt.output}`, leftovers), limitations, notes };
   }
   notes.push(pt.output);
   const findings = [...pt.findings];
@@ -306,6 +308,7 @@ function prismaOutcome(opts: {
       coverage,
       // GitLab #1675 — every Supabase-path suite this path does not run gets its own row.
       rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? []), ...environmentSourcesRow(pt.sourcesNotRead)],
+      standUpNotes: leftovers,
       dataResidueProbed: false,
       driftPass: readDriftPassEvidence(artifactsDir, targetDir, Date.parse(now())),
     });
@@ -329,7 +332,7 @@ function prismaOutcome(opts: {
       ? `Prisma dynamic validation ran (app-route probing; RLS matrix not-applicable)`
       // The not-assessed record carries this string alone, so a skipped table is disclosed in it. It goes first: a long
       // reason is cut from the front (recordM2NotAssessed), which must not take the cause.
-      : `${seedSkips.map((skip) => `${skip}. `).join("")}Prisma DB stood up but no app-route surface was probed — ${notProbedReason}`,
+      : withLeftovers(`${seedSkips.map((skip) => `${skip}. `).join("")}Prisma DB stood up but no app-route surface was probed — ${notProbedReason}`, leftovers),
     limitations, notes, artifactPath, findings,
   };
 }

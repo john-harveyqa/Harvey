@@ -8,11 +8,11 @@ import type { ClientSandbox } from "./client-sandbox.js";
 const run = vi.hoisted(() => ({ ownedRunSync: vi.fn() }));
 vi.mock("./client-run-sync.js", async (original) => ({ ...(await original<typeof import("./client-run-sync.js")>()), ...run }));
 
-const { runClientStep, sandboxStepNote } = await import("./client-app-run.js");
+const { runClientStep, sandboxStepNote, stepFailure } = await import("./client-app-run.js");
 
 let logged: ReturnType<typeof vi.spyOn>;
 beforeEach(() => { logged = vi.spyOn(console, "error").mockImplementation(() => {}); });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 const NONE: ClientSandbox = { kind: "none", reason: "made up for this test" };
 const LIMIT = "A process that moved to a process group of its own is not found or ended";
@@ -38,7 +38,24 @@ it("is not ok when a process the step left may still run where the app is served
     ok: false,
     output: "npm itself ended, but Harvey could not end every process it left running, so nothing else was run after it",
     leftover: `processes the npm step left may still be running (a made-up reason). ${LIMIT}`,
+    unended: "after-success",
   });
+});
+
+it("tells a step that worked, but whose leftovers could not be ended, from one that failed", () => {
+  const stuck = { state: "not-stopped", reason: "a made-up reason" } as const;
+  const said = (ended: Partial<SuiteRun>): string => { const ran = step(ended); return stepFailure("npm run build", ran, ran.output); };
+  expect(said({ end: stuck })).toBe("npm run build itself worked, but Harvey could not end every process it left running, so nothing else was run after it");
+  expect(step({ status: 1, end: stuck }).unended).toBe("after-failure");
+  expect(said({ status: 1, stderr: "it broke", end: stuck })).toBe("npm run build failed: it broke");
+  expect(said({ status: 1, stderr: "it broke" })).toBe("npm run build failed: it broke");
+  expect(stepFailure("npm run build", { ok: false, output: "", notRun: true }, "no npm")).toBe("npm run build was not run: no npm");
+});
+
+it("is a failed step, not a throw, when the operator's list of passed-through names is malformed", () => {
+  vi.stubEnv("HARVEY_CLIENT_ENV_PASSTHROUGH", "not a name");
+  expect(step({})).toEqual({ ok: false, output: expect.stringMatching(/^HARVEY_CLIENT_ENV_PASSTHROUGH lists "not a name"/) });
+  expect(run.ownedRunSync).not.toHaveBeenCalled();
 });
 
 it("keeps the step's own failure as the reason when it also left a process", () => {
@@ -59,6 +76,6 @@ it("says how a step that printed nothing failed", () => {
 
 it("tells the client that what a step leaves is ended, and which process is not found", () => {
   const note = sandboxStepNote("The target's build", "checkout-packages", { connect: [], registry: true });
-  expect(note).toContain("Harvey ends what a build or command-line step leaves running in its process group when that step ends; a process that moved to a process group of its own is not found or ended, and keeps that access.");
+  expect(note).toContain("Harvey ends what a build or command-line step leaves running in its process group when that step ends, and says here when it could not; a process that moved to a process group of its own is not found or ended, and keeps that access.");
   expect(note).not.toContain("is not ended when that step ends");
 });

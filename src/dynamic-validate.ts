@@ -644,7 +644,12 @@ export interface StandUpResult {
   // #907 — scoped tables with a soft-delete column the data-residue probe received; when present the
   // scope ledger's DATA_RESIDUE_ROW flips from "not probed" to "probed" for the soft-delete class.
   softDeleteTables?: string[];
+  // GitLab #4049 — what the steps of a stand-up that worked left running; a failed one says it in `output` (carryLeftovers).
+  leftovers?: string[];
 }
+
+/** `text` followed by what the stand-up's steps left running. Last, because a long reason keeps its end (joinedExcerpt). */
+export const withLeftovers = (text: string, left: readonly string[]): string => (left.length === 0 ? text : `${text.trimEnd().replace(/\.$/, "")}. ${left.join(". ")}`);
 
 export interface StandUpRunner {
   standUpDb: (targetDir: string, plan: ProvisioningPlan) => StandUpResult;
@@ -652,7 +657,7 @@ export interface StandUpRunner {
   // GitLab #1908 — `refused`: the app served, and Harvey refused it unprobed (see app-bind.ts).
   // 438-S6-1 — `installNote`: --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote), or
   // the install left processes running (GitLab #4049).
-  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string };
+  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string; leftovers?: string[] };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
   // GitLab #2946 — `sourcesNotRead`: example environment files or source folders the stand-up found and refused (a link
   // out of the audited tree); the M2 row carries the sentence as a limitation.
@@ -786,11 +791,13 @@ function probeOneProject(opts: {
   let prunedDeps: PrunedDep[] = [];
   let appNotRun = coverage === "full" ? undefined : described.join("; ") || `the stand-up verdict was ${coverage}`;
   let appRefused = false;
+  const leftovers = [...(db.leftovers ?? [])];
   if (coverage === "full") {
     const app = runner.runApp(appDir);
     prunedDeps = app.prunedDeps ?? [];
     appRefused = app.refused === true;
     if (app.installNote) notes.push(app.installNote);
+    leftovers.push(...(app.leftovers ?? []));
     // GitLab #1784 — on a failed run the unreadable-manifest note joins the NOT ASSESSED reason that
     // M2-APP-ROUTE-COVERAGE carries into M2.pass.json. MEASURED 2026-11-08 (npm 11): every shape
     // readAppManifest refuses fails there, at `npm install` (EJSONPARSE) or `npm run build` (null:
@@ -806,7 +813,7 @@ function probeOneProject(opts: {
 
   const pt = runner.pentest(appDir, coverage);
   if (!pt.ok) {
-    return { standUp: false, coverage, reason: `pen-test failed against the local stack: ${scrub(pt.output)}`, limitations, notes, findings: [], producedEvidence: false };
+    return { standUp: false, coverage, reason: withLeftovers(`pen-test failed against the local stack: ${scrub(pt.output)}`, leftovers), limitations, notes, findings: [], producedEvidence: false };
   }
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
   const sourcesNotRead = pt.sourcesNotRead ? scrub(pt.sourcesNotRead) : undefined;
@@ -842,7 +849,7 @@ function probeOneProject(opts: {
     coverage,
     rows: [...identityRows, ...(pt.scopeRows ?? []), ...refusedSourcesRows(layout), ...environmentSourcesRow(sourcesNotRead)], // #1833: a door's own outcome overrides the seed-time "probed"
     ...(pt.surfaceOutcomes || db.surfaceOutcomes ? { surfaceOutcomes } : {}), // a runner that reports no outcomes leaves the ledger as given; the receipt then records none, which is not assessed
-    standUpNotes: db.reconstructionNotes,
+    standUpNotes: [...(db.reconstructionNotes ?? []), ...leftovers],
     softDeleteProbed: db.softDeleteTables,
     driftPass,
     appBehaviorProbed: pt.appBehaviorProbed, // #1686 — flips the race/business-logic/upload rows when probed

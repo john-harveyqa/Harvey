@@ -379,6 +379,19 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(run().notes.some((line) => line.includes("--checkout-root"))).toBe(false);
   });
 
+  // GitLab #4049: the report is built from the written pass, so what a step that worked left running is looked for there.
+  it("writes what the stand-up's steps left running into the pass's scope statement", () => {
+    const left = "Harvey ended 1 process the npm step left running";
+    const written = (over: Partial<StandUpRunner>): string => {
+      const r = run({ runner: runner(over) });
+      return (JSON.parse(readFileSync(r.artifactPath as string, "utf8")) as { findings: Finding[] }).findings.map((f) => f.evidence).join("\n");
+    };
+    expect(written({ runApp: () => ({ ok: true, output: "app booted", leftovers: [left] }) })).toContain(left);
+    expect(written({})).not.toContain("left running");
+    const failed = run({ runner: runner({ runApp: () => ({ ok: true, output: "app booted", leftovers: [left] }), pentest: () => ({ ok: false, findings: [], output: "it broke." }) }) });
+    expect(failed.reason).toBe(`pen-test failed against the local stack: it broke. ${left}`);
+  });
+
   // GitLab #2946: what the stand-up's environment readers refused reaches the M2 row as a limitation, on a run that probed.
   it("carries the probe step's sources-not-read sentence into the run's limitations (GitLab #2946)", () => {
     const note = "example environment files or source folders of the target were found and not read, so no name or value behind them was given to the app or used to sign a session: .env.example (a link that resolves outside the audited tree; not followed or read)";
