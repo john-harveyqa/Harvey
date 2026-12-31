@@ -164,7 +164,7 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     const absent = (name: string) => findings.filter((f) => /^M8-0[04]/.test(f.id) && `${f.location} ${f.evidence}`.includes(name === "smoke" ? "test/pay.test.js" : "packages/helped"));
     const helped = rows.find((row) => row.id === "workspace:packages/helped")!;
     expect([helped.state, helped.receipts, absent("helped")]).toEqual(["tests-not-assessed", [], []]);
-    expect(helped.reason).toMatch(/^Not assessed, not absent: the only test file .*check\.js/);
+    expect(helped.reason).toMatch(/^Not assessed, not absent: the only test file .*uses a local file that may hold its checks/);
     expect(findings.filter((f) => /^M8-0[04]/.test(f.id)).map((f) => f.evidence)).toEqual([expect.stringContaining("placeholder")]);
   });
 

@@ -920,7 +920,8 @@ function localFile(from: string, specifier: string, read: (path: string) => stri
 
 /**
  * GitLab #3985: why a lone test file that reads as a placeholder may still check something, through a local file it
- * loads. `undefined` when every local file it uses was read and none holds a check. A `throw` counts only in a file
+ * loads. That file is not named: its path comes from the test's own text.
+ * `undefined` when every local file it uses was read and none holds a check. A `throw` counts only in a file
  * named or placed as a test: production code under test throws too.
  */
 export function helperCheckGapReason(testFiles: readonly { path: string; text: string }[], read: (path: string) => string | undefined, subject: "project" | "package" = "project"): string | undefined {
@@ -938,8 +939,8 @@ export function helperCheckGapReason(testFiles: readonly { path: string; text: s
     if (tooMany) return gap(`loads more local files than the ${HELPER_LIMIT} Harvey follows`);
     if (seen.has(path)) continue;
     seen.add(path);
-    if (text === undefined) return gap(`uses a local file (${projectPath(path)}) that Harvey did not read`);
-    if (hasLiveAssertion(text) || ASSERTION_LIBRARY.test(text) || (inTestLocation(path) && /\bthrow\b/.test(text))) return gap(`uses a local file (${projectPath(path)}) that may hold its checks`);
+    if (text === undefined) return gap(`uses a local file that Harvey did not read`);
+    if (hasLiveAssertion(text) || ASSERTION_LIBRARY.test(text) || (inTestLocation(path) && /\bthrow\b/.test(text))) return gap(`uses a local file that may hold its checks`);
     for (const loaded of new Set([...text.matchAll(ANY_LOCAL_LOAD)].map((m) => m[1]!))) pending.push({ from: path, specifier: loaded });
   }
   return undefined;

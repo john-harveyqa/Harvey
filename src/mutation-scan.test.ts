@@ -2453,7 +2453,7 @@ describe("the not-assessed record of the command (#3612)", () => {
       expect(run.status).toBe(0);
       const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: unknown; moduleRecord: { note: string } };
       expect(artifact.finding).toBeUndefined();
-      expect(artifact.moduleRecord.note).toMatch(/^Not assessed, not absent: the only test file \(test\/pay\.test\.js\).*test\/check\.js/);
+      expect(artifact.moduleRecord.note).toMatch(/^Not assessed, not absent: the only test file \(test\/pay\.test\.js\).*uses a local file that may hold its checks/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
