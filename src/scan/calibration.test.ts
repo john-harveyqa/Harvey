@@ -640,11 +640,9 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
     // GitLab #2248: axios@1.8.2 clears GHSA-jr5f-v2jv-69x6 but is inside the 1.x ranges of two axios advisories
     // published 2026-11-24 (fixed 1.21.0, curated because OSV had no record), so they are later advisories too.
     // GitLab #2387: five more axios advisories published 2026-11-28 (fixed 1.21.0), all with 1.8.2 inside a 1.x range.
-    // GitLab #2856: ws@7.4.6 is inside the 7.x range of two ws advisories published 2026-12-09 (fixed 7.5.15, curated
-    // because OSV had no record): GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr.
     // GitLab #3255: next@16.4.1 is inside the 16.x range of five next advisories published 2026-12-15 (fixed 16.5.2,
-    // curated because OSV had no record), and ws@7.4.6 inside the 7.x range of two ws advisories published 2026-12-18
-    // (fixed 7.5.16, likewise): later advisories again.
+    // curated because OSV had no record): later advisories again. The ws advisories of December 2026 that ws@7.4.6 is
+    // inside are no longer curated (GitLab #4108): OSV delivers them.
     // GitLab #3261: axios@1.8.2 is also inside the 1.x range of GHSA-vwp8-gcp6-rrjw (CVE-2026-144328, published 2026-12-21,
     // fixed 1.22.0, curated because OSV had no record): a later advisory again.
     // GitLab #2646: undici@6.29.1 clears the two 2026-10 undici clusters but sits inside the 6.x ranges of three advisories
@@ -660,15 +658,11 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
       "DEP-CVE-2026-154800#fixtures/b10-patched-deps/package.json",
       "DEP-CVE-2026-154801#fixtures/b10-patched-deps/package.json",
       "DEP-CVE-2026-154808#fixtures/b10-patched-deps/package.json",
-      "DEP-GHSA-25qv-j4h4-x525#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-2m9r-3c99-8x45#fixtures/b10-patched-deps/package.json",
-      "DEP-GHSA-8862-65x6-997w#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-96x6-9jq2-jqcp#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-g987-ghpm-49w8#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-hxh7-q3v4-r388#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-r7r7-378m-mqq3#fixtures/b10-patched-deps/package.json",
-      "DEP-GHSA-rx28-c24h-x234#fixtures/b10-patched-deps/package.json",
-      "DEP-GHSA-w7p6-25gg-jppr#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-wwgw-vggh-5g74#fixtures/b10-patched-deps/package.json",
     ]);
     expect(findings.filter((f) => f.location.includes("b10-patched-deps/package-lock.json")).map((f) => f.id).sort()).toEqual([

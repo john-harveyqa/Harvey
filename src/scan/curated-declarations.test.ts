@@ -64,7 +64,6 @@ const rowsFor = (manifest: string, name: string, version: string): string[] => c
 // Each package the curated check covers: a pin inside an advisory, and a release outside the ones that pin is in.
 const PACKAGES = [
   ["next", "15.5.28", "16.5.2"],
-  ["ws", "7.4.6", "8.23.4"],
   ["axios", "1.7.9", "1.22.0"],
   ["undici", "7.0.0", "8.14.1"],
   ["jsonwebtoken", "8.5.1", "9.0.2"],
@@ -131,13 +130,13 @@ describe.each(PACKAGES)("curated advisories judge every manifest's own %s declar
 
 describe("several packages and manifests in one run (GitLab #3259)", () => {
   it("delivers every manifest's rows to the document and the rendered page, with no duplicate id or unit", async () => {
-    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: { next: "15.5.28", ws: "8.23.4" } });
-    put("apps/a/package.json", { name: "a", dependencies: { next: "16.5.2", ws: "7.4.6", axios: "1.7.9" } });
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: { next: "15.5.28", undici: "8.14.1" } });
+    put("apps/a/package.json", { name: "a", dependencies: { next: "16.5.2", undici: "7.0.0", axios: "1.7.9" } });
     put("apps/b/package.json", { name: "b", devDependencies: { axios: "1.22.0", jsonwebtoken: "8.5.1" } });
     put("sub/package.json", { name: "sub", dependencies: { undici: "7.0.0", next: "15.5.28" } });
     put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
     const all = await earlyRun(true);
-    const expected = [["package.json", "next", "15.5.28"], ["apps/a/package.json", "ws", "7.4.6"], ["apps/a/package.json", "axios", "1.7.9"], ["apps/b/package.json", "jsonwebtoken", "8.5.1"], ["sub/package.json", "undici", "7.0.0"], ["sub/package.json", "next", "15.5.28"]]
+    const expected = [["package.json", "next", "15.5.28"], ["apps/a/package.json", "undici", "7.0.0"], ["apps/a/package.json", "axios", "1.7.9"], ["apps/b/package.json", "jsonwebtoken", "8.5.1"], ["sub/package.json", "undici", "7.0.0"], ["sub/package.json", "next", "15.5.28"]]
       .flatMap(([manifest, name, version]) => rowsFor(manifest!, name!, version!)).sort();
     expect(curatedIds(all)).toEqual(expected);
     const ids = all.findings.map((f) => f.id);
@@ -182,7 +181,7 @@ const LOCK_SHAPES: { shape: string; write: (name: string, specifier: string, ins
 
 describe.each(LOCK_SHAPES)("a member dependency moved across a major by $shape (219-R1-1)", ({ write }) => {
   it.each([
-    ["axios", "0.21.1", "1.22.0"], ["axios", "^0.21.1", "1.22.0"], ["axios", "0.21.1", "1.7.9"], ["ws", "^7.4.6", "8.18.0"],
+    ["axios", "0.21.1", "1.22.0"], ["axios", "^0.21.1", "1.22.0"], ["axios", "0.21.1", "1.7.9"], ["undici", "^6.0.0", "7.0.0"],
   ])("%s declared %s: only the recorded %s is judged, once", async (name, specifier, installed) => {
     write(name, specifier, installed);
     put("apps/a/package.json", { name: "a", dependencies: { [name]: specifier } });
@@ -684,7 +683,7 @@ const LAYOUTS_224: Layout[] = [
     remedy: { files: peerDeclared("axios", "^0.27.0"), rows: ["axios advisories at package.json"] } },
   { id: "A3 a supported peer range the only copy is outside", files: peerOutside("next", "^15.0.0", "16.5.2", "16.5.2"), rows: ["DEP-CURATED-01 Info"], status: "partial", says: [PEER_SAYS],
     remedy: { files: peerDeclared("next", "^16.0.0"), rows: [] } },
-  { id: "J1 a yarn library root's own peer", files: { "package.json": { ...workspaces, peerDependencies: { ws: "^7.0.0" } }, "apps/b/package.json": app({ ws: "^8.0.0" }), "yarn.lock": yarn({ "ws@^8.0.0": "8.23.4" }) }, rows: [] },
+  { id: "J1 a yarn library root's own peer", files: { "package.json": { ...workspaces, peerDependencies: { undici: "^7.0.0" } }, "apps/b/package.json": app({ undici: "^8.0.0" }), "yarn.lock": yarn({ "undici@^8.0.0": "8.14.1" }) }, rows: [] },
   { id: "E1 a nested pnpm root's peer-only next", files: nestedPnpm({ name: "sub", peerDependencies: { next: ">=13" } }, "sub/"), rows: [] },
   { id: "E2 the same at the scanned root", files: nestedPnpm({ ...single, peerDependencies: { next: ">=13" } }, ""), rows: [] },
   { id: "M1 a range-keyed override already applied, caret", files: patched("axios@>=1.0.0 <1.22.0", "^1.7.9"), rows: [] },

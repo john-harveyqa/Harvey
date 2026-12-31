@@ -632,44 +632,14 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     source: "https://github.com/nodejs/undici/security/advisories/GHSA-w33r-f3gw-3gch",
     repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-w33r-f3gw-3gch",
   },
-  // GitLab #2856: two ws advisories published by websockets/ws on 2026-12-09, no CVE id yet. Ranges are each
-  // repository advisory's own `vulnerable_version_range`, verbatim (MEASURED 2026-12-12,
-  // api.github.com/repos/websockets/ws/security-advisories): GHSA-rx28-c24h-x234 "< 5.2.9, >= 6.0.0 < 6.2.8,
-  // >= 7.0.0 < 7.5.15, >= 8.0.0 < 8.23.2" and GHSA-w7p6-25gg-jppr ">= 5.0.0 < 5.2.9, >= 6.0.0 < 6.2.8,
-  // >= 7.0.0 < 7.5.15, >= 8.0.0 < 8.23.2"; both patched 5.2.9, 6.2.8, 7.5.15 and 8.23.2; both high, CVSS 3.1 7.5
-  // (network, no privileges, availability high). Kept `osv-missing`: neither was in OSV on 2026-12-12 and a
-  // waiver (which must name an advisory OSV delivers) would hide two High advisories from every client.
-  // Retire each once OSV serves it; osv-staleness fails the entry the day it does.
-  {
-    name: "ws",
-    ranges: [{ introduced: "0", fixed: "5.2.9" }, { introduced: "6.0.0", fixed: "6.2.8" }, { introduced: "7.0.0", fixed: "7.5.15" }, { introduced: "8.0.0", fixed: "8.23.2" }],
-    id: "GHSA-rx28-c24h-x234",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Memory exhaustion denial of service via retained backing buffers (GHSA-rx28-c24h-x234, CVSS 7.5): a peer sends an incomplete message in fragments, each a small view into a much larger backing buffer of which only a few bytes count toward `maxPayload`, so the receiver keeps every one of those buffers alive until the message completes or memory is exhausted. Affects ws below 5.2.9, 6.x below 6.2.8, 7.x below 7.5.15 and 8.x below 8.23.2.",
-    fix: "Upgrade ws to >= 8.23.2 (or >= 7.5.15 on the 7.x line, >= 6.2.8 on 6.x, >= 5.2.9 on 5.x). Until then, only where the `maxFragments` option exists (ws 5.2.5, 6.2.4, 7.5.11 and 8.21.0 and later) set it to a limit, never to 0, which removes the limit; older versions ignore the option, so there is no interim mitigation and the upgrade is the fix.",
-    source: "https://github.com/websockets/ws/security/advisories/GHSA-rx28-c24h-x234",
-    repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-rx28-c24h-x234",
-  },
-  {
-    name: "ws",
-    ranges: [{ introduced: "5.0.0", fixed: "5.2.9" }, { introduced: "6.0.0", fixed: "6.2.8" }, { introduced: "7.0.0", fixed: "7.5.15" }, { introduced: "8.0.0", fixed: "8.23.2" }],
-    id: "GHSA-w7p6-25gg-jppr",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Denial of service via an uncaught TypeError when parsing WebSocket frames (GHSA-w7p6-25gg-jppr, CVSS 7.5): a peer can crash the other peer's process by sending properly timed frames, for example a compressed text frame followed by one with invalid UTF-8, that trigger a bug resulting in an uncaught `TypeError`. Affects ws 5.x below 5.2.9 (from 5.0.0), 6.x below 6.2.8, 7.x below 7.5.15 and 8.x below 8.23.2.",
-    fix: "Upgrade ws to >= 8.23.2 (or >= 7.5.15 on the 7.x line, >= 6.2.8 on 6.x, >= 5.2.9 on 5.x). Until then, outside ws 8.17.0 to 8.23.1, disable the `permessage-deflate` extension, which a server leaves off by default; on 8.17.0 to 8.23.1 disabling it does not prevent the crash, so there is no interim mitigation and the upgrade is the fix.",
-    source: "https://github.com/websockets/ws/security/advisories/GHSA-w7p6-25gg-jppr",
-    repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-w7p6-25gg-jppr",
-  },
-  // GitLab #3255: seven High advisories published by the vendors on 2026-12-15 (next) and 2026-12-18 (ws) that OSV
-  // did not carry. Ranges are each repository advisory's own `vulnerable_version_range` and patched versions,
-  // transcribed (MEASURED 2026-12-20, api.github.com/repos/{vercel/next.js,websockets/ws}/security-advisories). The
-  // next advisories state an inclusive upper bound (`<= 15.5.29`, `<= 16.5.1`), kept as `lastAffected` beside the
-  // patched version (15.5.30 was never published, MEASURED 2026-12-20, `npm view next versions`). Kept `osv-missing`: a waiver must name an advisory OSV delivers, and these were not in OSV
-  // on 2026-12-20. Retire each once OSV serves it; osv-staleness fails the entry the day it does.
+  // GitLab #3255: five High advisories published by vercel/next.js on 2026-12-15 that OSV did not carry (the ws rows
+  // curated beside them, and the two of GitLab #2856, were retired under GitLab #4108 once OSV carried them). Ranges
+  // are each repository advisory's own `vulnerable_version_range` and patched versions, transcribed (MEASURED
+  // 2026-12-20, api.github.com/repos/vercel/next.js/security-advisories). The next advisories state an inclusive upper
+  // bound (`<= 15.5.29`, `<= 16.5.1`), kept as `lastAffected` beside the patched version (15.5.30 was never published,
+  // MEASURED 2026-12-20, `npm view next versions`). Kept `osv-missing`: a waiver must name an advisory OSV delivers,
+  // and these were not in OSV on 2026-12-20. Retire each once OSV serves it; osv-staleness fails the entry the day it
+  // does.
   {
     name: "next",
     ranges: [{ introduced: "13.0.0", lastAffected: "15.5.29", fixed: "15.5.31" }, { introduced: "16.0.0", lastAffected: "16.5.1", fixed: "16.5.2" }],
@@ -729,30 +699,6 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     fix: "Upgrade next to >= 15.5.31 on the 15.x line or >= 16.5.2 on 16.x. Until then do not set `distDir` to a location inside `public/` or inside any other statically served directory.",
     source: "https://github.com/vercel/next.js/security/advisories/GHSA-rq6j-fh97-5944",
     repoAdvisory: "https://github.com/vercel/next.js/security/advisories/GHSA-rq6j-fh97-5944",
-  },
-  {
-    name: "ws",
-    ranges: [{ introduced: "2.0.0", fixed: "5.2.10" }, { introduced: "6.0.0", fixed: "6.2.9" }, { introduced: "7.0.0", fixed: "7.5.16" }, { introduced: "8.0.0", fixed: "8.23.4" }],
-    id: "GHSA-25qv-j4h4-x525",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Denial of service by blocking the event loop when parsing WebSocket frames (GHSA-25qv-j4h4-x525, CVSS 3.1 7.5): a peer that delivers a large number of tiny buffered chunks, which TLS makes easy because each record surfaces as its own chunk, drives quadratic work in the receiver and blocks its event loop for seconds to tens of seconds; it can also be triggered over plain TCP, where it is impractical. Affects ws 2.0.0 up to 5.2.10 (exclusive), 6.x below 6.2.9, 7.x below 7.5.16 and 8.x below 8.23.4.",
-    fix: "Upgrade ws to >= 8.23.4 (or >= 7.5.16 on the 7.x line, >= 6.2.9 on 6.x, >= 5.2.10 on 5.x). Until then, only where the `maxBufferedChunks` option exists (ws 5.2.5, 6.2.4, 7.5.11 and 8.21.0 and later, checked in each release's lib/receiver.js) lower it; older versions ignore the option, so there is no interim mitigation and the upgrade is the fix.",
-    source: "https://github.com/websockets/ws/security/advisories/GHSA-25qv-j4h4-x525",
-    repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-25qv-j4h4-x525",
-  },
-  {
-    name: "ws",
-    ranges: [{ introduced: "2.0.0", fixed: "5.2.10" }, { introduced: "6.0.0", fixed: "6.2.9" }, { introduced: "7.0.0", fixed: "7.5.16" }, { introduced: "8.0.0", fixed: "8.23.4" }],
-    id: "GHSA-8862-65x6-997w",
-    severity: "High",
-    tier: "high",
-    kept: "osv-missing",
-    summary: "Denial of service through decompression that continues after the payload limit is exceeded (GHSA-8862-65x6-997w, CVSS 3.1 7.5): with `permessage-deflate` enabled, a peer sends compact frames (under 5% of the maximum message size in wire bytes) whose zlib inflation keeps running after `maxPayload` is exceeded, costing gigabytes of work per frame, holding shared concurrency slots and starving other connections and the process. Affects ws 2.0.0 up to 5.2.10 (exclusive), 6.x below 6.2.9, 7.x below 7.5.16 and 8.x below 8.23.4.",
-    fix: "Upgrade ws to >= 8.23.4 (or >= 7.5.16 on the 7.x line, >= 6.2.9 on 6.x, >= 5.2.10 on 5.x). Until then disable the `permessage-deflate` extension, which a server leaves off by default.",
-    source: "https://github.com/websockets/ws/security/advisories/GHSA-8862-65x6-997w",
-    repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-8862-65x6-997w",
   },
   // GitLab #3261: one High axios advisory published by axios/axios on 2026-12-21 that OSV did not carry (api.osv.dev
   // answered 404 for GHSA-vwp8-gcp6-rrjw on 2026-12-21). Ranges are the repository advisory's own

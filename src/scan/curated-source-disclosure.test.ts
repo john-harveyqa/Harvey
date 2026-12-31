@@ -300,7 +300,7 @@ describe("the two disclosure rows", () => {
     expect(curated!.evidence).toContain("undici in package-lock.json, installed from github:acme/undici#abc1234");
     expect(curated!.evidence).toContain("axios in services/api/pnpm-lock.yaml, installed from file:../axios");
     expect(curated!.evidence).toContain("next in package-lock.json, installed from https://example.test/…/next.tgz");
-    expect(curated!.evidence).toContain("axios, jsonwebtoken, next, undici, ws");
+    expect(curated!.evidence).toContain("axios, jsonwebtoken, next, undici");
     expect(eol!.evidence).toContain("next in package-lock.json, installed from https://example.test/…/next.tgz");
     expect(eol!.evidence).not.toContain("undici");
   });
