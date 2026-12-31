@@ -16,6 +16,7 @@ import type { DependencyReachability, Finding, Severity } from "./findings.js";
 import { SEVERITIES } from "./findings.js";
 import type { DiagnosisFinding } from "./quick-scan.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
+import { printedLocation } from "./scan/evidence-label.js";
 import { instanceSource, instanceVersion } from "./scan/dep-review-queue.js";
 import { BERRY_DISCLOSURE } from "./scan/lockfile-artifact-source.js";
 import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, EXACT_PIN_UNCHECKED_LEFT_OUT, upgradeTarget, type UpgradeTarget } from "./scan/osv-remediation.js";
@@ -98,7 +99,7 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
     const rollup: DependencyAdvisoryRollup = {
       package: worst.dependency!,
       version: instanceVersion(worst),
-      source: instanceSource(worst),
+      source: printedLocation(instanceSource(worst)),
       advisoryCount: members.length,
       worstSeverity: worst.severity,
       severityCounts,

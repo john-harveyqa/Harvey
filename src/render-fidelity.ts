@@ -46,10 +46,12 @@
 // suites. `reviewFlagSection` IS covered, at the granularity that section renders: location plus
 // each flagged column, because it deliberately does not restate evidence.
 
+import { printedLedger } from "../report-template/render.mjs";
 import { esc } from "../report-template/sections.mjs";
 import { assertsFinding, coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
 import { findingIdAttribute } from "../report-template/navigation.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
+import { printedLocations } from "./scan/evidence-label.js";
 import { assessmentFor, ledgerWithinBudget, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 
 interface FidelityBreach {
@@ -124,7 +126,8 @@ function regionsById(html: string): Map<string, string> {
  * missed the defect that motivated it.
  */
 export function renderFidelityBreaches(doc: FindingsDocument, html: string): FidelityBreach[] {
-  doc = { ...doc, findings: prepareFindings(doc.findings) };
+  const recorded = prepareFindings(doc.findings);
+  doc = { ...doc, findings: printedLocations(recorded) };
   const breaches: FidelityBreach[] = [];
   const population = populationSummary(doc.findings);
   const actionable = doc.findings.filter((f) => assertsFinding({ ...f, assessment: assessmentFor(f) }) && !f.reviewFlagOnly);
@@ -136,7 +139,7 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
   const regions = regionsById(html);
   if (doc.conservation) {
     const accounting = /<section class="conservation">[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
-    const ledger = doc.conservation;
+    const ledger = printedLedger(doc.conservation, recorded)!;
     const summary = `Produced ${ledger.produced} = delivered ${ledger.deliveredFromProduced} + deduplicated ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not applicable ${ledger.notApplicable} + within budget ${ledgerWithinBudget(ledger)}`;
     if (!accounting.includes(summary) || ledger.rows.some((row) => !rendered(accounting, row.reason))) breaches.push({ id: "raw-occurrences", kind: "reason-dropped", detail: "Raw occurrence accounting or a non-delivery reason did not reach the report." });
   }

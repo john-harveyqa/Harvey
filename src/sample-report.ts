@@ -38,8 +38,8 @@ import { companionPhrase } from "./sample-page-counts.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { conservationIntegrityErrors, findingModule } from "../report-template/dispositions.mjs";
-import { conservationSection } from "../report-template/render.mjs";
+import { conservationIntegrityErrors, findingModule, prepareFindings } from "../report-template/dispositions.mjs";
+import { conservationSection, printedLedger } from "../report-template/render.mjs";
 import { builtBundleSection, readinessSection, testQualityBlock } from "../report-template/sections.mjs";
 import { auditTargetId } from "./audit-diff.js";
 import { affectsRow, foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
@@ -1575,20 +1575,21 @@ function measuredBlockText(document: FindingsDocument): [string, string][] {
 }
 
 /** The sections whose every printed value a render of this document must carry: what each prints from the document's own blocks. */
-function boundSections(document: FindingsDocument): [what: string, html: string][] {
+function boundSections(document: FindingsDocument, ledger: FindingsDocument["conservation"]): [what: string, html: string][] {
   return [
     ["the Audit Readiness section", readinessSection(document.readiness)],
     ["the built client assets section", builtBundleSection(document.builtBundle as Parameters<typeof builtBundleSection>[0], document.readiness)],
-    ["the raw occurrence accounting", conservationSection(document.conservation, { publicSample: true })],
+    ["the raw occurrence accounting", conservationSection(ledger, { publicSample: true })],
   ];
 }
 
 /** The texts each bound section prints for a document and how many times a render holds each, read again only when the bound blocks change. */
 let boundValues: { key: string; sections: (readonly [string, Map<string, PrintedValue>])[]; expected: Map<string, number> } | undefined;
 function boundValuesOf(document: FindingsDocument) {
-  const key = JSON.stringify([document.readiness ?? null, document.builtBundle ?? null, document.conservation ?? null]);
+  const ledger = printedLedger(document.conservation, prepareFindings(document.findings));
+  const key = JSON.stringify([document.readiness ?? null, document.builtBundle ?? null, ledger ?? null]);
   if (boundValues?.key !== key) {
-    const sections = boundSections(document).map(([what, html]) => [what, printedValues(html)] as const);
+    const sections = boundSections(document, ledger).map(([what, html]) => [what, printedValues(html)] as const);
     boundValues = { key, sections, expected: expectedOccurrences(sections.map(([, printed]) => printed)) };
   }
   return boundValues;

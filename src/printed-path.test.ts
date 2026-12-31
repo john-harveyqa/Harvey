@@ -1,17 +1,32 @@
 // GitLab #2800: a credential in a client file or folder name must not reach a row that names the path. Each value is built
 // at run time, so this file holds no token shape of its own.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildHtml } from "../report-template/render.mjs";
+import { buildHtml, conservationSection } from "../report-template/render.mjs";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { runAudit, type RunContext } from "./audit-runner.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { render as renderQuickScan } from "./cli/quick-scan.js";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
-import { jscpdIgnoreScopeFinding } from "./quality-scan.js";
-import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { targetRelativeName } from "./pentest/target-links.js";
+import { clientSurfaceFindings, surveyClientSurface } from "./pentest/client-surface.js";
+import { detectCustomAuth } from "./pentest/custom-auth.js";
+import { discoverTargets } from "./pentest/targets.js";
+import { jscpdIgnoreScopeFinding, knipToFindings } from "./quality-scan.js";
+import { buildQuickScanReport } from "./quick-scan.js";
+import { renderFidelityBreaches } from "./render-fidelity.js";
+import { pdfProblems } from "./sample-report.js";
+import { toSarif } from "./sarif.js";
+import { distinctPrinted, printedLocations, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { MechanicalScanContext } from "./scan/mechanical-context.js";
+import { runRegisteredConfigurationDetectors } from "./scan/mechanical-configuration-registry.js";
+import { resolveScanScope } from "./scan/scan-scope.js";
 import { supabaseSigns } from "./scan/framework-detect.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
 import { gitHistoryInput } from "./scan/git-probe.js";
@@ -20,6 +35,7 @@ import { outwardLinkRefusal, outwardReferenceSentence } from "./scan/knip-sandbo
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { withLeftOutDirectories } from "./scan/polyglot-quality.js";
+import { semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
 import { detectSsrSanitizerFindings } from "./scan/ssr-sanitizer.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
@@ -246,5 +262,331 @@ describe("the reason on an M4 scope row is masked whole", () => {
     const row = jscpdIgnoreScopeFinding([{ glob: "password/**", count: 1, reason: `compiler output declared by ${folder}/tsconfig.json` }]);
     expect(row?.evidence).toContain("compiler output declared by");
     expect(row?.evidence).not.toContain("Zq9hunterTwo7xLm4");
+  });
+});
+
+// GitLab #3970, #4046, #4053. The space form joins the two shapes above.
+const CLIENT_SHAPES: readonly [string, string, string][] = [...SHAPES, ["a spaced assignment", `password ${VALUE}`, VALUE]];
+const META = { client: "C", subtitle: "s", date: "2026-07-16", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
+const REPO = fileURLToPath(new URL("..", import.meta.url));
+const tsxArgs = (cli: string, args: readonly string[]): string[] => [join(REPO, "tools", "harvey-tsx"), join(REPO, "src", "cli", cli), ...args];
+const occurrences = (text: string, part: string): number => text.split(part).length - 1;
+
+describe("a finding's printed location", () => {
+  const rows = (...locations: string[]): { location: string }[] => locations.map((location) => ({ location }));
+
+  it("keeps the line, leaves ordinary names and URLs as recorded, and keeps digits that are the value masked", () => {
+    const ordinary = ["src/auth/token.ts:12", "src/password.ts:3:7", "public.users (password, token)", "http://h/auth/v1/token?grant_type=password", "GET /resetPassword (measure) at http://127.0.0.1:3000"];
+    expect(printedLocations(rows(...ordinary))).toEqual(rows(...ordinary));
+    expect(printedLocations(rows(`src/password=${VALUE}.ts:12-20`, `src/password=${VALUE}.ts:44`, "a/password:48151623"))).toEqual(rows("src/password=[REDACTED]:12-20", "src/password=[REDACTED]:44", "a/password:[REDACTED]"));
+  });
+
+  it.each(CLIENT_SHAPES)("masks %s in the report, its M5-01 title included, keeps two files two rows, and leaves the real path to SARIF", (_label, name, secret) => {
+    const files = [`src/${name}/a.ts`, `src/${name.slice(0, -1)}Q/a.ts`];
+    const unused = knipToFindings({ files, issues: [] });
+    const flagged: Finding = { ...unused[0]!, id: "FLAG-1", title: "nested", confidence: "Review", location: `src/${name}/b.ts:12`, reviewFlagColumns: ["payload"], reviewFlagOnly: true };
+    const found = [...unused, flagged];
+    const document: FindingsDocument = { meta: META, findings: found };
+    const html = buildHtml(document);
+    expect(html).not.toContain(secret);
+    expect(html).not.toContain(secret.slice(0, -1) + "Q");
+    expect(html).toContain("REDACTED");
+    expect(new Set(printedLocations(unused).map((row) => row.location)).size).toBe(2);
+    for (const row of printedLocations(found)) expect(html).toContain(row.location);
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    // The stored rows and the machine export keep the path the file is read by.
+    expect(found[0]!.location).toBe(files[0]);
+    expect(JSON.stringify(toSarif(found, { coverageAbsent: "fixture" }))).toContain(`"uri":"${files[0]!.split("/").map(encodeURIComponent).join("/")}"`);
+  });
+
+  it("masks a prior audit's unresolved row", () => {
+    const [row] = knipToFindings({ files: [`src/password=${VALUE}.ts`], issues: [] });
+    const html = buildHtml({ meta: META, findings: [], baseline: { priorLabel: "prior", counts: { new: 0, persistent: 0, resolved: 0 }, resolved: [], unresolved: [{ ...row!, baselineReason: "not compared" }] } } as unknown as FindingsDocument);
+    expect(html).toContain("src/password=[REDACTED]");
+    expect(html).not.toContain(VALUE);
+  });
+
+  it.each(CLIENT_SHAPES)("masks %s in the free report, as text and as JSON", (_label, name, secret) => {
+    const [row] = knipToFindings({ files: [`src/${name}/a.ts`], issues: [] });
+    const report = buildQuickScanReport([{ ...row!, category: "Security", taxonomy: "M1 — fixture", title: "Fixture row", precisionTier: "high" }]);
+    expect(report.findings).toHaveLength(1);
+    for (const text of [renderQuickScan({ ...report, dataSent: [] }), JSON.stringify(report)]) {
+      expect(text).toContain("REDACTED");
+      expect(text).not.toContain(secret);
+    }
+  });
+});
+
+describe.each(CLIENT_SHAPES)("the M2 rows that name a client folder holding %s", (_label, name, secret) => {
+  it("mask it", () => {
+    const report = { app: name, embeddedSecrets: [{ file: "a.js", rule: "r" }], unreadableFiles: [], outsideLinks: [], permissions: [] } as unknown as Parameters<typeof clientSurfaceFindings>[0];
+    for (const row of clientSurfaceFindings(report)) {
+      expect(`${row.id}\n${row.title}`).not.toContain(secret);
+    }
+    const root = tree({});
+    expect(targetRelativeName(root, join(root, "apps", name))).not.toContain(secret);
+  });
+});
+
+describe.each(CLIENT_SHAPES)("a nested repository in a folder holding %s", (_label, name, secret) => {
+  const git = (dir: string, ...commands: string[][]): void => {
+    for (const args of commands) execFileSync("git", ["-C", dir, "-c", "user.email=a@example.test", "-c", "user.name=a", ...args], { stdio: "ignore" });
+  };
+
+  // The M6 reason keeps the end of a long child output, so what the child printed is returned too.
+  async function m6(root: string): Promise<{ reason: string; html: string; printed: string }> {
+    let printed = "";
+    const context: RunContext = {
+      targetDir: root, env: { connected: false, dynamic: false, llm: true }, captureDir: tree({}), exists: existsSync, readFindings: () => [],
+      readArtifact: (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined),
+      exec: async (_command, argv) => {
+        if (!argv.includes("simplify-scan")) return { ok: true, output: "loaded 2 source files (1 product source, 1 test)" };
+        const [command, ...args] = tsxArgs("simplify-scan.ts", argv.slice(argv.indexOf("simplify-scan") + 1));
+        const run = spawnSync(command!, args, { cwd: REPO, encoding: "utf8" });
+        printed = `${run.stdout}${run.stderr}`;
+        return { ok: run.status === 0, output: printed };
+      },
+    };
+    const runners = AUDIT_RUNNERS.map((runner) => (runner.module === "M6" ? runner : { ...runner, run: async () => ({ kind: "not-assessed" as const, reason: "Outside this M6 fixture", provenance: "TRIED" as const, falsifier: "pnpm run-audit" }) }));
+    const delivered = await runAudit(runners, context);
+    const html = buildHtml(assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, META));
+    return { reason: String(delivered.recorded.find((row) => row.module === "M6")?.reason), html, printed };
+  }
+
+  function nested(): string {
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": "export const a = 1;\n", [`${name}/.gitignore`]: "build/\n", [`${name}/lib.ts`]: "export const l = 1;\n" });
+    git(join(root, name), ["init", "-q"], ["add", "."], ["commit", "-qm", "n"]);
+    git(root, ["init", "-q"], ["add", "package.json", "src/a.ts", name]);
+    return root;
+  }
+
+  const expectMasked = ({ reason, html, printed }: { reason: string; html: string; printed: string }): void => {
+    expect(reason).toContain("no review packet was built");
+    expect(printed).toContain("REDACTED");
+    for (const text of [printed, reason, html]) expect(text).not.toContain(secret);
+  };
+
+  it("is masked in the M6 reason for build output its own git does not list", async () => {
+    const root = nested();
+    mkdirSync(join(root, name, "build"));
+    writeFileSync(join(root, name, "build", "z.ts"), "export const z = 1;\n");
+    const delivered = await m6(root);
+    expect(delivered.printed).toContain("git does not list");
+    expect(delivered.reason).toContain("REDACTED");
+    expectMasked(delivered);
+  });
+
+  it("is masked in the M6 reason when it holds no repository of its own", async () => {
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": "export const a = 1;\n", [`${name}/build/z.ts`]: "export const z = 1;\n" });
+    git(join(root, name), ["init", "-q"], ["add", "."], ["commit", "-qm", "n"]);
+    git(root, ["init", "-q"], ["add", "package.json", "src/a.ts", name]);
+    rmSync(join(root, name, ".git"), { recursive: true });
+    const delivered = await m6(root);
+    expect(delivered.printed).toContain("lists no files of its own");
+    expectMasked(delivered);
+  });
+
+  it("is masked in the lines for links and special files the packet leaves out", () => {
+    const outside = tree({ "o.ts": "export const o = 1;\n" });
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": "export const a = 1;\n" });
+    mkdirSync(join(root, name));
+    execFileSync("mkfifo", [join(root, name, "p.ts")]);
+    symlinkSync(join(outside, "o.ts"), join(root, name, "o.ts"));
+    symlinkSync("gone.ts", join(root, name, "g.ts"));
+    const [command, ...args] = tsxArgs("simplify-scan.ts", [root]);
+    const run = spawnSync(command!, args, { cwd: REPO, encoding: "utf8" });
+    expect(occurrences(run.stderr, "NOT REVIEWED")).toBe(3);
+    expect(run.stderr).not.toContain(secret);
+    expect(run.stdout).not.toContain(secret);
+  });
+
+  it("is masked in M1-ALIAS-00 where it holds a declaration that was not read", () => {
+    const root = tree({ "node_modules/linked/package.json": `{"name":"linked"}`, [`${name}/package.json`]: "{ not json" });
+    mkdirSync(join(root, "apps"));
+    symlinkSync("../node_modules/linked", join(root, "apps", "linked"));
+    git(root, ["init", "-q"], ["add", "-A"], ["commit", "-qm", "f"]);
+    const { scanDir, cleanup, unassessedAliases, unreadablePaths } = resolveScanScope(root, { skipUnreadable: true, leaveOutWideDirectories: true });
+    try {
+      const context = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths });
+      const found = runRegisteredConfigurationDetectors({ context }).findings.filter((row) => row.id === "M1-ALIAS-00");
+      const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, found, META));
+      expect(html).toContain("was not read");
+      expect(html).toContain("REDACTED");
+      expect(html).not.toContain(secret);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+// Root reads a mode-000 file, so a run as root drops the two capabilities that let it.
+function refusedLauncher(): string[] | undefined {
+  const closed = mkdtempSync(join(tmpdir(), "harvey-printed-path-closed-"));
+  chmodSync(closed, 0o000);
+  const drop = ["setpriv", "--bounding-set=-dac_override,-dac_read_search", "--inh-caps=-dac_override,-dac_read_search"];
+  try {
+    const refuses = (launcher: string[]): boolean => {
+      const [command, ...args] = [...launcher, "ls", closed];
+      const run = spawnSync(command!, args);
+      return run.error === undefined && run.status !== 0;
+    };
+    if (refuses([])) return [];
+    return refuses(drop) ? drop : undefined;
+  } finally {
+    // Node 24 lists a folder while removing it, so a user other than root needs it open again.
+    chmodSync(closed, 0o700);
+    rmSync(closed, { recursive: true });
+  }
+}
+const REFUSED = refusedLauncher();
+
+describe("the paid M5 rows for a file the audit could not read", () => {
+  it.skipIf(REFUSED === undefined).each(CLIENT_SHAPES)("mask %s in M5-00 and M5-01 on the page (skipped where the process may open everything and setpriv cannot stop it)", (_label, name, secret) => {
+    const root = tree({ "package.json": `{"name":"x","main":"src/index.ts"}`, "src/index.ts": "export const a = 1;\n", "src/orphan.ts": "export const o = 1;\n", [`src/${name}.ts`]: "export const s = 1;\n" });
+    chmodSync(join(root, "src", `${name}.ts`), 0o000);
+    const out = join(tree({}), "quality.json");
+    const [command, ...args] = [...REFUSED!, ...tsxArgs("quality-scan.ts", [root, "--out", out])];
+    execFileSync(command!, args, { cwd: REPO, stdio: "pipe" });
+    const found = (JSON.parse(readFileSync(out, "utf8")) as Finding[]).filter((row) => row.taxonomy.startsWith("M5"));
+    expect(found.map((row) => row.id)).toContain("M5-00");
+    const orphan = found.find((row) => row.location === "src/orphan.ts")!;
+    for (const field of [orphan.evidence, orphan.impact, orphan.fix]) expect(field).toContain("REDACTED");
+    const html = buildHtml({ meta: META, findings: found });
+    expect(html).toContain("could not read this file");
+    expect(html).not.toContain(secret);
+  });
+});
+
+const htmlSection = (html: string, open: string): string => html.slice(html.indexOf(open)).split("</section>")[0]!;
+
+// Review findings 513-S1-3 and 513-R1-1: two client names that mask alike are still two files to every count and id.
+describe.each(CLIENT_SHAPES)("M2 names that mask alike, each holding %s", (_label, name, secret) => {
+  const other = `${secret.slice(0, -1)}Q`;
+  const twins = [name, name.replace(secret, other)];
+  const absent = (text: string): void => {
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain(other);
+  };
+
+  it("are two delivered rows for two client-only apps that ship a key", async () => {
+    const encode = (claims: object): string => Buffer.from(JSON.stringify(claims)).toString("base64url");
+    const jwt = `${encode({ alg: "HS256" })}.${encode({ role: "service_role" })}.signature000`;
+    const members = Object.fromEntries(twins.flatMap((twin) => [
+      [`apps/${twin}/manifest.json`, `{"manifest_version":3,"name":"x","version":"1"}`],
+      [`apps/${twin}/package.json`, `{"name":"x"}`],
+      [`apps/${twin}/bg.js`, `const k = "${jwt}";\n`],
+    ]));
+    const root = tree({ "package.json": `{"name":"x","workspaces":["apps/*"]}`, ...members });
+    const apps = (await discoverTargets(root)).apps.filter((app) => app.kind === "client");
+    expect(apps).toHaveLength(2);
+    const rows = apps.map((app) => surveyClientSurface(app, root)).flatMap(clientSurfaceFindings);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+    expect(new Set(rows.map((row) => row.title)).size).toBe(2);
+    expect(new Set(rows.map((row) => row.location)).size).toBe(2);
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, rows, META);
+    expect(document.findings.filter((row) => row.id.startsWith("M2-SURFACE"))).toHaveLength(2);
+    expect(document.conservation!.deduped).toBe(0);
+    const html = buildHtml(document);
+    for (const row of rows) expect(html).toContain(row.location);
+    absent(html);
+  });
+
+  it("are counted as two refused links by the client-surface survey and by custom-auth detection", () => {
+    const outside = tree({ "o.ts": "export const o = 1;\n" });
+    const root = tree({ "app/src/a.ts": "export const a = 1;\n" });
+    for (const twin of twins) symlinkSync(join(outside, "o.ts"), join(root, "app", "src", `${twin}.ts`));
+    const report = surveyClientSurface({ name: "app", path: join(root, "app"), kind: "client" } as Parameters<typeof surveyClientSurface>[0], root);
+    expect(report.outsideLinks).toHaveLength(2);
+    const [row] = clientSurfaceFindings(report);
+    expect(row!.evidence).toContain("2 link(s)");
+    const auth = detectCustomAuth(join(root, "app"), root);
+    expect(auth.outsideLinks).toHaveLength(2);
+    expect(auth.reason).toContain("2 link(s)");
+    absent(`${JSON.stringify(row)}\n${auth.reason}`);
+  });
+});
+
+// Review findings 513-S1-1 and 513-R1-2: the scorecard and the dependency section are printed beside the report body.
+describe.each(CLIENT_SHAPES)("the free report on a folder holding %s", (_label, name, secret) => {
+  const other = `${secret.slice(0, -1)}Q`;
+  const absent = (text: string): void => {
+    expect(text).not.toContain(secret);
+    expect(text).not.toContain(other);
+  };
+
+  it("is masked in the whole output of the real quick-scan command, as text and as JSON", () => {
+    const page = `"use client";\nimport { useEffect, useState } from "react";\nexport default function Page() {\n  const [rows, setRows] = useState([]);\n  useEffect(() => { fetch("/api/rows").then((r) => r.json()).then(setRows); }, []);\n  const width = window.innerWidth;\n  return <ul style={{ width }}>{rows.length}</ul>;\n}\nexport async function loadAll(ids: string[]) {\n  const out = [];\n  for (const id of ids) {\n    out.push(await fetch(\`/api/rows/\${id}\`));\n  }\n  return out;\n}\n`;
+    const root = tree({ "package.json": `{"name":"x"}`, [`app/${name}/page.tsx`]: page, [`app/${name.replace(secret, other)}/page.tsx`]: page });
+    const [command, ...args] = tsxArgs("quick-scan.ts", ["--dir", root]);
+    const text = execFileSync(command!, args, { cwd: REPO, encoding: "utf8", stdio: "pipe" });
+    absent(text);
+    expect(text).toContain("REDACTED");
+    const json = execFileSync(command!, [...args, "--json"], { cwd: REPO, encoding: "utf8", stdio: "pipe" });
+    const parsed = JSON.parse(json.slice(json.indexOf("{"))) as { scorecard: { dimensions: { evidence?: { examples: { location: string }[] } }[] } };
+    expect(parsed.scorecard.dimensions.flatMap((d) => d.evidence?.examples ?? []).some((e) => e.location.includes("REDACTED"))).toBe(true);
+    // A finding's title and sentences that name its file are GitLab #4065; every other field is checked here.
+    absent(JSON.stringify(parsed, (key, value: unknown) => (["title", "risk", "evidence", "fix"].includes(key) && typeof value === "string" ? undefined : value)));
+  });
+
+  it("prints a location the same way, number included, in the report body, the scorecard and the dependency section", () => {
+    const [unused] = knipToFindings({ files: ["src/a.ts"], issues: [] });
+    const at = (folder: string, id: string): Finding => ({ ...unused!, id, category: "Security", taxonomy: `M1 — ${id}`, title: id, precisionTier: "high", location: `svc/${folder}/a.ts:3` });
+    const rows = [at(name, "A"), at(name.replace(secret, other), "B")];
+    const lockfile = `svc/${name}/package-lock.json`;
+    const advisory: Finding = { ...unused!, id: "DEP-1", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", title: "p@1.0.0: x", dependency: "p", severity: "High", precisionTier: "high", location: lockfile, evidence: "OSV match." };
+    const report = buildQuickScanReport([...rows, advisory]);
+    const body = report.findings.map((row) => row.location);
+    expect(new Set(body).size).toBe(2);
+    const card = buildHealthScorecard({
+      m1: { grade: "B", score: 80, gradedCount: 2, indicatorCount: 0, findings: rows, coverageRows: rows.map((row) => ({ ...row, confidence: "N/A" as const, coverageClass: "core-not-run" as const })) },
+      sources: [{ path: "a.ts", text: "export const a = 1;\n" }], kloc: 10, handrolledClasses: 0, handrolledTotal: 0, nonNextWorkspaces: [{ rel: `svc/${name}`, framework: "vite" }],
+    } as ScorecardInput);
+    const m1 = card.dimensions[0]!;
+    expect(m1.evidence!.examples.map((e) => e.location).sort()).toEqual([...body].sort());
+    for (const place of body) expect(m1.reason).toContain(`${place}: `);
+    expect(report.dependencyRollups.map((rollup) => rollup.source)).toEqual(printedLocations([{ location: lockfile }]).map((row) => row.location));
+    for (const out of [renderQuickScan({ ...report, dataSent: [] }, card), JSON.stringify({ report, card: card.dimensions.map(({ reason, scope, evidence }) => ({ reason, scope, locations: evidence?.examples.map((e) => e.location) })) })]) {
+      expect(out).toContain("REDACTED");
+      absent(out);
+    }
+  });
+});
+
+// Review finding 513-S1-2: the accounting section quotes the locations of folded and withheld results.
+describe.each(CLIENT_SHAPES)("the raw occurrence accounting for a folder holding %s", (_label, name, secret) => {
+  const other = `${secret.slice(0, -1)}Q`;
+
+  it("prints each location as the finding cards do", () => {
+    const places = [`acc/${name}/a.ts:4`, `acc/${name.replace(secret, other)}/a.ts:9`];
+    const [unused] = knipToFindings({ files: ["src/a.ts"], issues: [] });
+    const rows: Finding[] = places.map((location, i) => ({
+      ...unused!, id: `FOLD-${i}`, title: `t${i}`, location, evidence: "e", impact: "i", fix: "f",
+      absorbed: [{ ruleId: "r.two", location, disposition: "deduped", reason: `Rule r.two matched at ${location} and was folded.`, by: "foldSubsumedResults" }],
+    }));
+    const withheld = semgrepSuppressionFinding([{ check_id: "r.one", path: `/x/${places[0]!.slice(0, -2)}`, start: { line: 7 } } as Parameters<typeof semgrepSuppressionFinding>[0][number]], "/x");
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [...rows, ...withheld], { ...META, client: "Fixture client" });
+    expect(new Set(document.conservation!.rows.map((row) => row.disposition))).toEqual(new Set(["deduped", "suppressed"]));
+    const html = buildHtml(document);
+    const accounting = htmlSection(html, '<section class="conservation">');
+    expect(accounting).not.toContain(secret);
+    expect(accounting).not.toContain(other);
+    const [first, second] = printedLocations(rows).map((row) => row.location);
+    expect(first).not.toBe(second!.replace(/:9$/, ":4"));
+    for (const place of [first!, second!]) {
+      expect(accounting).toContain(`r.two@${place}</b>`);
+      expect(accounting).toContain(`matched at ${place} and was folded. Declared on`);
+      expect(accounting).toContain(`at ${place} — by foldSubsumedResults`);
+    }
+    expect(accounting).toContain(`r.one@${first!.replace(/:4$/, ":7")}</b>`);
+
+    // Review findings 513-S2-1 and 513-R2-1: the checks of a render read the ledger the render prints.
+    const unmasked = html.replace(accounting, htmlSection(conservationSection(document.conservation), '<section class="conservation">'));
+    expect(unmasked).toContain(secret);
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    expect(renderFidelityBreaches(document, unmasked).map((breach) => breach.id)).toEqual(["raw-occurrences"]);
+    const sampleProblems = (page: string): string[] => pdfProblems(page.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&"), document).filter((problem) => problem.includes("raw occurrence accounting"));
+    const sample = buildHtml(document, {}, { publicSample: true });
+    expect(sampleProblems(sample)).toEqual([]);
+    expect(sampleProblems(sample.replace(htmlSection(sample, '<section class="conservation">'), htmlSection(conservationSection(document.conservation, { publicSample: true }), '<section class="conservation">')))).toHaveLength(1);
   });
 });
