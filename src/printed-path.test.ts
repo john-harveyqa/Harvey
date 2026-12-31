@@ -1179,7 +1179,7 @@ describe("the names a tree holds", () => {
 
   it("puts a row in the report when a folder could not be listed", () => {
     const root = tree({ "src/a.ts": "" });
-    // A folder path past the system's length limit cannot be listed by any user, root included.
+    // A folder path past the system's length limit fails to list for every user, root included.
     execFileSync("bash", ["-c", `for i in $(seq 1 24); do mkdir ${"d".repeat(200)} && cd ${"d".repeat(200)} || exit 1; done`], { cwd: root });
     try {
       expect(entryNamesUnder(root).unreadable).toHaveLength(1);

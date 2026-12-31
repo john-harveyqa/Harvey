@@ -372,7 +372,7 @@ export function recordMaskedNames(document: { maskedNames?: MaskedName[] }, cand
 // ordinary names print as they did. Ids are masked here, at printing, so the stored row keeps the id other files match it by.
 // The name step of one document. `listed` is its maskedNames; `step.listed` applies only those, for a text that another rule
 // prints next (a location). `step.prior` applies them and the ones held for prior evidence only.
-export type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string; prior?: <T>(value: T) => T };
+type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string; prior?: <T>(value: T) => T };
 
 // Fields that hold Harvey's own vocabulary: no name step reads them.
 const FIXED_FIELDS = new Set(["severity", "status", "confidence", "module", "taxonomy", "class", "coverageClass", "category", "disposition", "evidenceKind", "reviewStatus", "baselineStatus", "tier"]);
