@@ -102,6 +102,7 @@ Model-tier labels `haiku`, `sonnet`, `opus`, and `fable` on issues map natively 
 - If a broken tool, prerequisite, or harness stalls a task, repair that in-scope blocker when safe. Never bypass a quality gate. Never silently raise a baseline: explain each added row and the changed count.
 - Simplicity first and surgical changes: minimum code that solves the problem, no speculative abstractions, no refactoring what is not broken, match existing style. Before committing, re-read your diff and delete comments that say what instead of why, single-call helpers, rethrow-only try/catch, and TODOs with no owner or issue.
 - Every bug found and every deferral gets an issue, specific enough to pick up cold, before the session ends (trivial fixes go inline). Do not close an issue on "the PR looks right": check each acceptance criterion against the merged diff with file:line or test-name evidence, and split a partial instead of closing it.
+- Every issue is filed with exactly one priority label (P1, P2 or P3) and one model-tier label, and a one-line harm; the rubric is `.claude/issue-priority-rubric.md` (GitLab #2592).
 - "Not required" is not "not important", and "required" is not "executed": read what a check actually ran, not its rollup color.
 
 Rationale and incident history for all of the above: `docs/runbooks/agent-doctrine.md`.
