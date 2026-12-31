@@ -517,7 +517,7 @@ describe("bounded guard shards through the production CLI (#1891)", () => {
     mkdirSync(bundle, { recursive: true }); const alias = join(p.dir, "bundle-alias"); symlinkSync(bundle, alias);
     const aliased = await run(["--bundle-dir", alias, "--normalized-out", join(bundle, "manifest.json")], process.env, p.cli, p.dir);
     expect(aliased.status, aliased.output).toBe(1); expect(aliased.output).toContain("bundle output would overwrite");
-    expect(readEntriesSafe(bundle)).toEqual({ entries: [], dangling: [] });
+    expect(readEntriesSafe(bundle)).toEqual({ entries: [], dangling: [], costly: [] });
   });
 });
 

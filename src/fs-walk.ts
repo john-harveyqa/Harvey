@@ -198,15 +198,17 @@ export function isCostlyLink(path: string | Buffer): boolean {
           continue;
         }
         const child = join(folder, part);
+        // Past PATH_MAX lstat answers nothing, and the system would still follow what is there.
+        if (child.length >= 4096) return true;
         if (lstatSync(call(child)).isSymbolicLink()) next = child;
         else folder = child;
       }
       link = next;
     }
     return false;
-  } catch (error) {
-    // Anything else fails the same way for the call that follows, which reports it.
-    return (error as NodeJS.ErrnoException).code === "ENAMETOOLONG" && steps > 0;
+  } catch {
+    // The call that follows fails the same way, and reports it.
+    return false;
   }
 }
 

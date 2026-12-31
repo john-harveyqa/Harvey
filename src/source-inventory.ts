@@ -191,6 +191,8 @@ interface TargetReads {
   classify(path: string): CompilerPathKind;
   /** The first component of `path` that is a link out of the boundary, if any. */
   escapingLink(path: string): string | undefined;
+  /** Set once the walk of the tree meets a costly link (GitLab#4079); the compiler's file listings then go through Harvey's. */
+  holdsCostlyLink?: true;
 }
 
 function targetReads(boundary: string): TargetReads {
@@ -420,7 +422,10 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
       if ((keptIncludes?.length ?? 0) < (includes?.length ?? 0) || (keptExcludes?.length ?? 0) < (excludes?.length ?? 0)) unapplied?.({ holder: undefined });
       if (keptIncludes?.length === 0 && includes!.length > 0) return [];
       try {
-        return listedByPattern(directory, extensions, keptExcludes, keptIncludes, depth).filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
+        const listed = reads.holdsCostlyLink
+          ? listedByPattern(directory, extensions, keptExcludes, keptIncludes, depth)
+          : sys.readDirectory(directory, extensions, keptExcludes, keptIncludes, depth);
+        return listed.filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
       } catch (error) {
         // Many patterns together can pass what a regular expression holds; the error quotes every one, under the
         // operator's absolute path (GitLab #3941).
@@ -1265,6 +1270,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     for (const name of listing.dangling) if (TSCONFIG_NAME.test(name)) unheldConfigs.push(join(dir, name));
     // GitLab#4079: not followed, so what it names is not known and no walk below reads through it.
     for (const name of listing.costly) {
+      if (Object.hasOwn(alwaysExcluded, name)) continue;
+      reads.holdsCostlyLink = true;
       const rel = posix(relative(root, join(dir, name)));
       const [lead, rest] = ["Source alias ", ` was not followed: ${COSTLY_LINK_REASON}`];
       sourceAliases.push({ path: rel, directory: true, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
