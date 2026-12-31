@@ -284,6 +284,16 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
     },
   );
 
+  // GitLab #4017: the added anchor spellings excuse the link alone, never a shape listed above beside it.
+  it.each(["10.12", "1-install", "oauth2-flow", "release-v1.4.0", "build--test", "L12C5-L20C9", "r1234567890"])("refuses every listed shape beside a link to #%s", (anchor) => {
+    const link = `https://docs.example.com/guide#${anchor}`;
+    for (const [, value] of [...shapes, ...assignedShapes, ...NUMBERED]) {
+      for (const body of [`see ${link} where the child printed ${value} at startup`, `the log held ${value} and see ${link}`]) {
+        expect(() => publishable([{ id: "9-R1-1", body }], []), body).toThrow(/refusing to publish/);
+      }
+    }
+  });
+
   // Main's own assignment expression, copied here as the oracle: whatever it reads under a credential name, the check refuses.
   // A seeded generator (names with quotes, dots, dashes, numbers, brackets and prefixes; operators and blanks; values) runs every
   // body through the oracle and the whole check and asserts oracle-refused is a subset of refused (GitLab #2744, round 4).
@@ -537,7 +547,7 @@ describe("public bodies (519-S1-1, 519-S2-1, 519-R2-1, 519-S3-1, 519-S4-1, 519-S
       try { postFindingsGithub(g.api, REPO, 9, v, dryRun, NO_SECRETS); } catch (e) { message = (e as Error).message; }
       expect(writes(g.calls)).toEqual([]);
       expect(message).toMatch(/^refusing to publish to GitHub; nothing was sent/);
-      expect(message.split("\n").slice(1)).toEqual([expect.stringMatching(/^ {2}9-R1-2: vendor key prefix(, [a-z0-9 +-]+)*: "[^"]*wrote \[local path\] holding \[hidden: [^\]]+\](?: on line 3)?"$/)]);
+      expect(message.split("\n").slice(1)).toEqual([expect.stringMatching(/^ {2}9-R1-2: vendor key prefix(, [a-z0-9 +-]+)*: "[^"]*wrote \[local path\] holding \[hidden: [^\]]+\](?: on line 3)?"$/), "  field findings[1].why of 9-R1-2 holds the refused text"]);
       expect(message).not.toContain(token);
       expect(message).not.toContain("/Users/someone");
     }

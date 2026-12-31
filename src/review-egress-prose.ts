@@ -345,11 +345,17 @@ const blank = (text: string, spans: readonly (readonly [number, number])[], fill
 // GitLab #3976: the redactor reads a `#fragment` as it reads a query, so a link to a section of a page was
 // refused. A fragment is excused only when it is spelled like a section or a line anchor: words of one case
 // pattern, short numbers that are not side by side, or a comment id of this host. Anything with `=`, `&`, `%`,
-// `@`, a slash, mixed case inside a word or letters joined to digits stays with the redactor. Still sent: a
-// secret written as hyphen-joined plain words, as it already is in a URL path.
-const SECTION_WORD = "(?:[a-z]{1,24}|[A-Z][a-z]{1,23}|L\\d{1,6})";
-const SECTION_PART = `(?:${SECTION_WORD}|\\d{1,4}(?![-_]\\d))`;
-const SECTION = new RegExp(`^(?:(?:issuecomment-|pullrequestreview-|discussion_r|note_)\\d{1,12}|${SECTION_WORD}(?:[-_]${SECTION_PART})*)[)\\]}>"'\`.,;:!?*_]*$`);
+// `@`, a slash, mixed case inside a word or other letters joined to digits stays with the redactor. Still sent:
+// a secret written as hyphen-joined plain words, as it already is in a URL path.
+// GitLab #4017: letters join digits only in the names listed here; any other such word is how a password is spelled.
+const NAMED_WITH_DIGITS = "(?:oauth[12]|utf(?:8|16|32)|sha(?:1|256|384|512)|md5|base(?:32|64)|ipv[46]|http[23]|s3|ec2|es6|2fa|a11y|i18n|k8s|(?:step|section|part|chapter|phase)\\d{1,2})";
+const SECTION_WORD = `(?:${NAMED_WITH_DIGITS}|[a-z]{1,24}|[A-Z][a-z]{1,23}|L\\d{1,6}(?:C\\d{1,4})?)`;
+// A number, a dotted section number (`10.12`) or a version (`v2`, `v1.4.0`): no other number may stand beside it.
+const SECTION_NUMBER = "(?:v\\d{1,2}(?:\\.\\d{1,2}){0,2}|\\d{1,2}(?:\\.\\d{1,2}){1,2}|\\d{1,4})(?![-_]+\\d)";
+const SECTION_PART = `(?:${SECTION_WORD}|${SECTION_NUMBER})`;
+const COMMENT_ID = "(?:(?:issuecomment-|pullrequestreview-|commitcomment-|discussion_r|note_)\\d{1,12}|r\\d{6,12}|discussion-diff-\\d{1,12}[LR]\\d{1,6})";
+// A number of three or four digits alone is not excused: with no word beside it, it reads as a code.
+const SECTION = new RegExp(`^(?:${COMMENT_ID}|(?!\\d{3,4}(?![-_.]*[A-Za-z0-9]))${SECTION_PART}(?:(?:_|-{1,3})${SECTION_PART})*)[)\\]}>"'\`.,;:!?*_]*$`);
 const LONGEST_SECTION = 100;
 // 487-S1-1: a link may itself be the name in a name and value (`"…#auth": <value>`), and no rule reads a name that
 // stands behind a `#` and in front of a closing quote. So a link is not excused when a colon or an equals sign follows

@@ -197,3 +197,158 @@ describe("how much the section reading reads", () => {
     expect(calls(`${PAGE}#${"a-".repeat(5000)}`)).toBeLessThanOrEqual(one);
   });
 });
+
+// GitLab #4017. Anchor spellings that are told from a credential value by their shape alone.
+const ALLOWED: [string, string][] = [
+  ["a dotted section number", "section-10.12"],
+  ["a dotted number alone", "10.12"],
+  ["a three-part dotted number", "4.2.1-limits"],
+  ["a short number alone", "7"],
+  ["a section that opens with a number", "1-install"],
+  ["a section that opens with a long number", "2026-changes"],
+  ["a listed name with digits", "oauth2-flow"],
+  ["several listed names with digits", "sha256-and-utf8-on-ipv6"],
+  ["a numbered step", "step3"],
+  ["a version marker", "v2"],
+  ["a full version marker", "release-v1.4.0-notes"],
+  ["a double hyphen", "build--and--test"],
+  ["a triple hyphen", "setup---linux"],
+  ["a column range", "L12C5-L20C9"],
+  ["a review comment in the files view", "r1234567890"],
+  ["a commit comment", "commitcomment-4567890123"],
+  ["a diff discussion", "discussion-diff-4567890123R45"],
+];
+
+// Refused by decision: each is also how a credential value is spelled.
+const KEPT: [string, string][] = [
+  ["a camelCase name", "createServer"],
+  ["a word joined to digits", "hunter2"],
+  ["a word and a year", "Summer2024"],
+  ["digits inside a word", "pass4word-reset"],
+  ["a percent-encoded name", "caf%C3%A9"],
+  ["a number of four digits alone", "4815"],
+  ["two numbers side by side", "key-4815-1623"],
+  ["two numbers either side of a double hyphen", "key-4815--1623"],
+  ["a dotted number beside a number", "10.12-1623"],
+  ["a version beside a number", "v2-1623"],
+  ["a long dotted run", "48.15.16.23.42"],
+  ["a long run of digits", "4815162342"],
+  ["a short review comment id", "r48151"],
+];
+
+const BESIDE = (anchor: string, text: string): string[] => [
+  `${PAGE}#${anchor} then ${text}`,
+  `${text} then ${PAGE}#${anchor}`,
+  `${PAGE}#${anchor}: ${text}`,
+  `${PAGE}#${anchor}=${text}`,
+  `"${PAGE}#${anchor}": "${text}"`,
+  `${PAGE}#${anchor}-${text}`,
+  `${PAGE}#${anchor}--${text}`,
+  `${PAGE}#${anchor}.${text}`,
+];
+const refused = (body: string): boolean => { try { publishable([{ id: "p", body }], []); return false; } catch { return true; } };
+
+describe("an anchor told from a value by its shape (GitLab #4017)", () => {
+  it.each(ALLOWED)("posts %s, #%s, unchanged, alone and beside others", (_name, anchor) => {
+    for (const summary of [`see ${PAGE}#${anchor} for this`, `see ${PAGE}#history, (${PAGE}#${anchor}) and ${PAGE}#L3.`, `see ${PAGE}#${anchor} and ${PAGE}#history`]) {
+      expect(refusalOf(verdict({ summary })), summary).toBe("");
+    }
+  });
+
+  it("posts every allowed anchor in one text, in either order", () => {
+    const links = ALLOWED.map(([, anchor]) => `${PAGE}#${anchor}`);
+    for (const order of [links, [...links].reverse()]) expect(refusalOf(verdict({ summary: order.join(" "), notes: order }))).toBe("");
+  });
+
+  it.each(ALLOWED)("still refuses %s when a colon or an equals sign and a value follow", (_name, anchor) => {
+    for (const text of [`"${PAGE}#${anchor}": ${LETTERS_ONLY}`, `${PAGE}#${anchor} = ${LETTERS_ONLY}`, `${PAGE}#${anchor}: ${LETTERS_ONLY}`]) {
+      const said = refusalOf(verdict({ summary: text }));
+      expect(said, text).toMatch(/refusing to publish/);
+      expect(said, text).not.toContain(LETTERS_ONLY);
+    }
+  });
+
+  it.each(KEPT)("keeps %s, #%s, refused and says to drop the fragment", (_name, anchor) => {
+    const said = refusalOf(verdict({ summary: `see ${PAGE}#${anchor} for this` }));
+    expect(said).toContain("drop the fragment from the link");
+  });
+
+  it("says to drop the fragment for a section link followed by a colon, which stays refused", () => {
+    expect(refusalOf(verdict({ summary: `see ${PAGE}#history: the rule says` }))).toContain("drop the fragment from the link");
+  });
+
+  it("does not say it when the refused text is no fragment", () => {
+    const said = refusalOf(verdict({ summary: `the key is ${VENDOR}` }));
+    expect(said).toMatch(/refusing to publish/);
+    expect(said).not.toContain("drop the fragment");
+  });
+
+  // Each value on its own as the anchor, and beside each allowed anchor.
+  const VALUES: [string, string][] = [
+    ["a mixed random run", MIXED],
+    ["a provider key", VENDOR],
+    ["a letter and digit password", WORD_PASSWORD],
+    ["a password ending in digits", "sunshine" + "99"],
+    ["a base64 run", "QUJDREVGR0hJSktMTU5PUFFS" + "U1RVVldYWVo0"],
+    ["a hex key", "9f86d081884c7d659a2feaa0c55ad015".repeat(2)],
+    ["a signed token", "eyJ" + "hbGciOiJub25lIn0.eyJhIjoiYmNkZWZnIn0.c2lnbmF0dXJlMTI"],
+    ["a percent-encoded value", "pass%20word"],
+    ["digit groups", "4815-1623-4108"],
+  ];
+  it.each(VALUES)("refuses %s as the anchor itself", (_name, value) => {
+    expect(refused(`see ${PAGE}#${value}`)).toBe(true);
+  });
+  it.each(VALUES)("refuses %s joined into any allowed anchor", (_name, value) => {
+    for (const [, anchor] of ALLOWED) for (const url of [`${PAGE}#${anchor}-${value}`, `${PAGE}#${value}-${anchor}`, `${PAGE}#${anchor}#${value}`]) {
+      expect(refused(`see ${url}`), url.slice(0, PAGE.length + anchor.length + 1)).toBe(true);
+    }
+  });
+  // Where the value alone is refused as text, it is refused with any allowed anchor beside it.
+  it.each(VALUES)("refuses %s beside an allowed anchor wherever the same words are refused without the link", (_name, value) => {
+    for (const [, anchor] of ALLOWED) {
+      const plain = BESIDE("", value).map((t) => t.replaceAll(`${PAGE}#`, "page "));
+      BESIDE(anchor, value).forEach((body, i) => { if (refused(plain[i]!)) expect(refused(body), `${anchor} shape ${i}`).toBe(true); });
+    }
+  });
+});
+
+describe("a refused review thread names the field (GitLab #4017)", () => {
+  const api: GhApi = { graphql: (document) => (document === "threads" ? { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } : {}) };
+  const saidFor = (verdictFile: Record<string, unknown>): string => {
+    try { postFindingsGithub(api, REPO, 9, parseVerdict({ mr: 9, pass: "defect", ...verdictFile }), true, []); return ""; } catch (e) { return (e as Error).message; }
+  };
+  const finding = (id: string, over: Record<string, unknown>): Record<string, unknown> => ({ id, class: "c", severity: "important", why: "fine", ...over });
+  const bad = `token = ${MIXED}`;
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ["class", { class: bad }, "class"],
+    ["why", { why: bad }, "why"],
+    ["fix", { fix: bad }, "fix"],
+    ["confirmation", { confirmation: bad }, "confirmation"],
+    ["instances", { instances: [{ file: `a/${VENDOR}`, line: 1 }] }, "instances"],
+  ])("names %s", (_name, over, field) => {
+    const said = saidFor({ findings: [finding("9-R1-1", {}), finding("9-R1-2", over)] });
+    expect(said).toContain(`field findings[1].${field} of 9-R1-2 holds the refused text`);
+    expect(said).not.toContain("9-R1-1");
+    expect(said).not.toContain(MIXED);
+    expect(said).not.toContain(VENDOR);
+  });
+
+  it("names every refused field of every finding, keeping the index of the verdict file", () => {
+    const said = saidFor({ findings: [finding("9-R1-1", { severity: "pre-existing", why: bad }), finding("9-R1-2", { why: bad, fix: bad }), finding("9-R1-3", { fix: bad })] });
+    expect(said).toContain("field findings[1].why, field findings[1].fix of 9-R1-2 holds");
+    expect(said).toContain("field findings[2].fix of 9-R1-3 holds");
+  });
+
+  it("names a concern and a criterion's evidence in an acceptance verdict", () => {
+    const said = saidFor({ blocking_concerns: ["fine", bad], issues: [{ number: 1, criteria: [{ index: 1, verdict: "unmet", text: "t", evidence: bad }] }] });
+    expect(said).toContain("field blocking_concerns[1] of ");
+    expect(said).toContain("field issues[0].criteria[0].evidence of ");
+  });
+
+  it("says so when no field is refused on its own", () => {
+    // The name ends one field and its value opens the next.
+    const said = saidFor({ findings: [finding("9-R1-1", { why: "password:", fix: undefined, instances: [{ file: LETTERS_ONLY, line: 1 }] })] });
+    expect(said).toContain("no field of 9-R1-1 is refused on its own");
+  });
+});
