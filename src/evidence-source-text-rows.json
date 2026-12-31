@@ -6591,8 +6591,6 @@
     ["src/scan/secret-rotation.ts#detectSecretRotationFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/common.ts#walkSourceFiles: full]", "unread"],
     ["src/scan/secret-rotation.ts#detectSecretRotationFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/framework-detect.ts#detectWorkspaceFrameworks: app.path]", "unread"],
     ["src/scan/secret-rotation.ts#detectSecretRotationFindings <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk via src/scan/prisma-app-perf.ts#loadManifests: full]", "unread"],
-    ["src/scan/secrets.ts#gitHistorySecretsUnavailableFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk]", "unread"],
-    ["src/scan/secrets.ts#gitHistorySecretsUnavailableFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"],
     ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/detectors/asset-weight.ts#walk: full]", "unread"],
     ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/detectors/load-sources.ts#walk: full]", "unread"],
     ["src/scan/secrets.ts#gitleaksAllowlistDisclosure <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk via src/fs-walk.ts#readNamesSafe: readEntriesSafe(dir).entries]", "unread"],
@@ -9928,9 +9926,7 @@
     ["src/stub-check.ts#stubCheckInterruptedModuleRecord <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk]", "unread"],
     ["src/stub-check.ts#stubCheckInterruptedModuleRecord <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"],
     ["src/terminal-text.ts#relativizeFindingProse <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk]", "unread"],
-    ["src/terminal-text.ts#relativizeFindingProse <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"],
-    ["src/vitals-history.ts#vitalsAvailabilityFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk]", "unread"],
-    ["src/vitals-history.ts#vitalsAvailabilityFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"]
+    ["src/terminal-text.ts#relativizeFindingProse <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"]
   ],
   "src/journey-discovery.ts": [
     ["src/audit-diff.ts#diffAgainstBaseline <- staticValue: node.text: node.text [wider walk]", "unread"],
