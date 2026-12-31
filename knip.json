@@ -12,6 +12,7 @@
         "src/local-verify.ts",
         "src/owasp-ack-watch.ts",
         "src/workflow-alert.ts",
+        "src/client-run-sync-runner.ts",
         "src/cli/*.ts",
         "src/**/*.test.ts",
         "report-template/render.mjs",
