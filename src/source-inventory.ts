@@ -906,7 +906,7 @@ interface InventoryAnswers {
 // in it or beneath it, and a try at an entry unless it opened (504-R4-1). What is not counted is bounded by the tree: an
 // entry is opened once, a real folder is listed and reopened at most once, and each of those leaves no more folders
 // uncounted than are on one path.
-const UNTOLD_NAMES = 10_000;
+const UNTOLD_NAMES = 50_000;
 
 interface StaticCopyStep {
   source: string;
@@ -1235,7 +1235,7 @@ function declaresCoverage(scriptText: string): boolean {
   return false;
 }
 
-function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], inheritedUnread: readonly string[], plans: TypeScriptOutputPlans, reads: TargetReads, asDeclared: boolean): ConfiguredSourceBoundaries {
+function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], inheritedUnread: readonly string[], plans: TypeScriptOutputPlans, reads: TargetReads, asDeclared: boolean, untoldNames: number): ConfiguredSourceBoundaries {
   const exclusions = pathTable<Boundary>();
   const exactFiles = pathTable<string>();
   const gaps: RawGap[] = [];
@@ -1449,7 +1449,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     return base;
   };
-  let namesLeft = UNTOLD_NAMES;
+  let namesLeft = untoldNames;
   const settle = (): boolean => {
     // Each name a walk gives the folder, as a walk on disk would try them, until one opens it.
     const ask = (folder: TreeFolder, name: string, kind: "folder" | "file" | "link", within: string): boolean => {
@@ -2162,23 +2162,24 @@ export function inventoryAsDeclared(inventory: ProductSourceInventory): ProductS
 }
 
 /** Build the explicit product boundary from package and tool configuration. A scan copy passes what its original tree did not read in full, relative to that tree. */
-export function productSourceInventory(root: string, inheritedInputs: readonly string[] = [], unreadInOriginal: readonly string[] = []): ProductSourceInventory {
-  return buildProductSourceInventory(root, inheritedInputs, new Map(), root, unreadInOriginal.map((path) => under(root, path)));
+/** `fewerNames` lets a test reach the limit on the search for shorter names in a small tree. It can lower the limit and not raise it, and src/source-inventory-search-limit.test.ts fails on a caller outside the tests that gives it. */
+export function productSourceInventory(root: string, inheritedInputs: readonly string[] = [], unreadInOriginal: readonly string[] = [], fewerNames = UNTOLD_NAMES): ProductSourceInventory {
+  return buildProductSourceInventory(root, inheritedInputs, new Map(), root, unreadInOriginal.map((path) => under(root, path)), false, fewerNames < UNTOLD_NAMES ? fewerNames : UNTOLD_NAMES);
 }
 
 // `boundary` is the outermost directory known to be the client's: this root, or the workspace root that declares it as
 // a member. A gap reason names a file above `root` by a `../` chain only inside it (GitLab #2223, 335-S3-3). Every
 // read of a file inside it is held to it (GitLab #2219).
-function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, boundary = root, inheritedUnread: readonly string[] = [], asDeclared = false): ProductSourceInventory {
+function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, boundary = root, inheritedUnread: readonly string[] = [], asDeclared = false, untoldNames = UNTOLD_NAMES): ProductSourceInventory {
   const reads = targetReads(boundary);
   const pkg = readJson(join(root, "package.json"), reads.text);
-  const configured = configuredOutputDirectories(root, pkg, inheritedInputs, inheritedUnread, plans, reads, asDeclared);
+  const configured = configuredOutputDirectories(root, pkg, inheritedInputs, inheritedUnread, plans, reads, asDeclared, untoldNames);
   // A file read under one name is read under the others, so only one with a gap is tried under each.
   const withGaps = configured.sourceFiles.filter((file) => configurationGaps(root, [file], reads).length > 0);
   const gaps = configurationGaps(root, [...withGaps, ...configured.otherNames(withGaps)], reads);
   const inventory = inventoryFrom(configured, uniqueGaps([...gaps, ...configured.gaps]), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unread);
   if (configured.unread.length > 0) {
-    inventoryOrigins().get(inventory)!.asDeclared = () => buildProductSourceInventory(root, inheritedInputs, plans, boundary, [], true);
+    inventoryOrigins().get(inventory)!.asDeclared = () => buildProductSourceInventory(root, inheritedInputs, plans, boundary, [], true, untoldNames);
   }
   return inventory;
 }

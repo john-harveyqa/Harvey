@@ -30,6 +30,9 @@ vi.mock("./fs-walk.js", async (importOriginal) => {
   return { ...actual, statSafe };
 });
 
+// The limit on the search for shorter names, lowered so that a tree of this size reaches it.
+const LOWER = 10_000;
+
 const bounded = createQuickScanTestHarness({ cpuBound: { budgetMs: 20_000, stallMs: 15_000, wallCeilingMs: 27_000 } });
 const dirs: string[] = [];
 afterEach(async () => {
@@ -51,6 +54,10 @@ function workOf(shape: TreeShape): { written: number; realpath: number; inventor
 }
 
 const leftOut = (inventory: ProductSourceInventory, path: string): string | undefined => inventory.excludedDirectoryFor(path)?.reason;
+
+// Two links to the deep folder. What the first says it leads to is made longer, so names of more than 33 bytes in the folder
+// open by the second alone.
+const twoLinks = (base: string): TreeShape["links"] => [["0/l", `../${"./".repeat(Math.floor((Buffer.byteLength(join(base, "root")) + 18) / 2))}<deep>`], ["y/l", "../<deep>"]];
 
 describe("growth with links (GitLab #3908)", () => {
   it("writes each declared folder once, however many links lead to it", () => {
@@ -133,7 +140,7 @@ describe("growth with links (GitLab #3908)", () => {
     });
     // The one name that opens the link is gone while the inventory looks, and back to remove the tree by.
     rmSync(join(root, "short"));
-    const inventory = productSourceInventory(root);
+    const inventory = productSourceInventory(root, [], [], LOWER);
     symlinkSync(deep, join(root, "short"));
     rmSync(join(root, "short", long));
 
@@ -166,7 +173,7 @@ describe("growth with links (GitLab #3908)", () => {
     Object.assign(calls, { tried: 0, trying: `/${outward}` });
     let inventory!: ProductSourceInventory;
     try {
-      expect(() => { inventory = productSourceInventory(root); }).not.toThrow();
+      expect(() => { inventory = productSourceInventory(root, [], [], LOWER); }).not.toThrow();
     } finally {
       calls.trying = "";
       for (const name of [inward, outward]) rmSync(join(root, "y/l", name));
@@ -198,7 +205,7 @@ describe("growth with links (GitLab #3908)", () => {
     Object.assign(calls, { tried: 0, trying: `/${outward}` });
     let inventory: ProductSourceInventory;
     try {
-      inventory = productSourceInventory(root);
+      inventory = productSourceInventory(root, [], [], LOWER);
     } finally {
       calls.trying = "";
       for (const name of [outward, ...files]) rmSync(join(root, "y/l", name));
@@ -230,7 +237,7 @@ describe("growth with links (GitLab #3908)", () => {
     let inventory: ProductSourceInventory;
     let ignored: readonly string[];
     try {
-      inventory = productSourceInventory(root);
+      inventory = productSourceInventory(root, [], [], LOWER);
       ignored = inventory.jscpdIgnoreGlobs;
     } finally {
       for (const name of [inner, ...files]) rmSync(join(root, "y/l", name), { recursive: true });
@@ -257,7 +264,7 @@ describe("growth with links (GitLab #3908)", () => {
     for (const name of files) writeFileSync(join(root, "0/l", name), "");
     let inventory: ProductSourceInventory;
     try {
-      inventory = productSourceInventory(root);
+      inventory = productSourceInventory(root, [], [], LOWER);
     } finally {
       for (const name of [inner, ...files]) rmSync(join(root, "0/l", name), { recursive: true });
     }
@@ -281,7 +288,7 @@ describe("growth with links (GitLab #3908)", () => {
     }
     let inventory: ProductSourceInventory;
     try {
-      inventory = productSourceInventory(root);
+      inventory = productSourceInventory(root, [], [], LOWER);
     } finally {
       for (const name of folders) rmSync(join(root, "0/l", name), { recursive: true });
     }
@@ -320,7 +327,11 @@ describe("growth with links (GitLab #3908)", () => {
     });
     let inventory: ProductSourceInventory;
     try {
-      inventory = productSourceInventory(root);
+      inventory = productSourceInventory(root, [], [], LOWER);
+      // The names go on past the limit a scan has too, and a test cannot raise that one.
+      const before = walks.length;
+      productSourceInventory(root, [], [], Infinity);
+      expect(walks[before]!.entered).toBe(50_001);
     } finally {
       spy.mockRestore();
       calls.trying = "";
@@ -333,6 +344,46 @@ describe("growth with links (GitLab #3908)", () => {
     expect(files.filter((name) => inventory.exclusionsFor(`0/l/${name}`).length > 0)).toEqual([]);
     expect(leftOut(inventory, `y/l/${outward}/lib.ts`)).toContain("resolves outside");
     expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(outward)).map((gap) => gap.kind)).toEqual(["source-alias"]);
+  });
+
+  // The limit a scan has. Each of these is read by `main`, and was left out while the limit was 10,000.
+  it.runIf(process.platform === "darwin")("reads more than ten thousand files that only the second link opens", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const files = Array.from({ length: 10_500 }, (_, index) => `${"f".repeat(30)}${String(index).padStart(6, "0")}.ts`);
+    const { root } = writeShape(base, { files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42, links: twoLinks(base) });
+    for (const name of files) writeFileSync(join(root, "y/l", name), "");
+    let inventory: ProductSourceInventory;
+    try {
+      inventory = productSourceInventory(root);
+    } finally {
+      for (const name of files) rmSync(join(root, "y/l", name));
+    }
+
+    expect(files.filter((name) => inventory.exclusionsFor(`y/l/${name}`).length > 0)).toEqual([]);
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
+  });
+
+  it.runIf(process.platform === "darwin")("reads a file that only the second link opens, in the last of more than ten thousand folders", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const folders = Array.from({ length: 10_500 }, (_, index) => `${"d".repeat(16)}${String(index).padStart(6, "0")}`);
+    const last = `${folders.at(-1)}/${"g".repeat(14)}.ts`;
+    const { root } = writeShape(base, { files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42, links: twoLinks(base) });
+    for (const name of folders) {
+      mkdirSync(join(root, "y/l", name));
+      writeFileSync(join(root, "y/l", name, "a.ts"), "");
+    }
+    writeFileSync(join(root, "y/l", last), "");
+    let inventory: ProductSourceInventory;
+    try {
+      inventory = productSourceInventory(root);
+    } finally {
+      for (const name of folders) rmSync(join(root, "y/l", name), { recursive: true });
+    }
+
+    expect([...folders.map((name) => `${name}/a.ts`), last].filter((name) => inventory.exclusionsFor(`y/l/${name}`).length > 0)).toEqual([]);
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
   });
 
   it("does not double its work with each level of a doubling chain", () => {
