@@ -352,3 +352,55 @@ describe("a refused review thread names the field (GitLab #4017)", () => {
     expect(said).toContain("no field of 9-R1-1 is refused on its own");
   });
 });
+
+// 527-S1-1: a login value that holds a number sign, in an address whose host is cut off, reads as a page anchor.
+const LOGIN = "https://admin:" + LETTERS_ONLY;
+const CUT_OFF: [string, (tail: string) => string][] = [
+  ["the host cut off", (tail) => `${LOGIN}#${tail} is what it printed`],
+  ["ended with three dots", (tail) => `${LOGIN}#${tail}... was logged`],
+  ["closed with a backtick", (tail) => `\`${LOGIN}#${tail}\` was logged`],
+  ["closed with a bracket", (tail) => `(${LOGIN}#${tail}) was logged`],
+  ["closed with a square bracket", (tail) => `[${LOGIN}#${tail}] was logged`],
+  ["a line break before the at sign", (tail) => `${LOGIN}#${tail}\n@db.example.com`],
+  ["digits and a slash in the value", (tail) => `https://admin:12/${LETTERS_ONLY}#${tail} was logged`],
+  ["behind another address", (tail) => `${PAGE},${LOGIN}#${tail} was logged`],
+  ["behind another address and a slash", (tail) => `${PAGE},${LOGIN}/x#${tail} was logged`],
+  ["a value holding a scheme separator", (tail) => `${LOGIN}://zz#${tail} was logged`],
+];
+const EVERY_ANCHOR = [...ALLOWED.map(([, anchor]) => anchor), ...SECTIONS];
+const threadsApi: GhApi = { graphql: (document) => (document === "threads" ? { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } : {}) };
+const PATHS: [string, (body: string) => void][] = [
+  ["a verdict", (body) => { postVerdict(memory().api, REPO, 7, verdict({ summary: body }), []); }],
+  ["a review thread", (body) => { postFindingsGithub(threadsApi, REPO, 9, parseVerdict({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why: body }] }), true, []); }],
+  ["a handoff", (body) => { postHandoff(memory().api, REPO, 7, `HANDOFF 2026-12-31 A\n${body}`, []); }],
+];
+
+describe("a login value holding a number sign, in an address with its host cut off (527-S1-1)", () => {
+  it.each(CUT_OFF)("is refused for every allowed anchor: %s", (_name, shape) => {
+    for (const anchor of EVERY_ANCHOR) expect(refused(shape(anchor)), anchor).toBe(true);
+  });
+  it.each(PATHS)("is refused when posting %s", (_name, post) => {
+    for (const [, shape] of CUT_OFF) for (const tail of ["7", "12", "v2", "1-install", "history"]) expect(() => post(shape(tail)), shape(tail)).toThrow(/refusing to publish/);
+  });
+});
+
+// Which hosts a section link may have. A port needs a slash and a dotted, local or bracketed host.
+describe("the host of a section link (527-S1-1)", () => {
+  it.each([
+    "https://docs.example.com/guide", "https://docs.example.com", "https://docs.example.com/", "http://localhost", "http://localhost/guide",
+    "http://localhost:3000/guide", "http://127.0.0.1/guide", "http://127.0.0.1:8080/guide", "http://10.0.0.5", "http://[::1]:3000/guide",
+    "https://docs.example.com:8443/guide", "http://intranet/guide", "http://intranet",
+  ])("posts a section of %s", (url) => {
+    expect(refused(`see ${url}#adding-a-test for this`)).toBe(false);
+  });
+  it.each([
+    ["a port with no slash behind it", "https://docs.example.com:8443"],
+    ["a local port with no slash behind it", "http://localhost:3000"],
+    ["a one-word host with a port", "http://devbox:3000/guide"],
+    ["a port of six digits", "https://docs.example.com:844312/guide"],
+    ["a user name before the host", "https://git@docs.example.com/guide"],
+    ["an underscore in the host", "https://my_host.example.com/guide"],
+  ])("refuses a section behind %s", (_name, url) => {
+    expect(refused(`see ${url}#adding-a-test for this`)).toBe(true);
+  });
+});
