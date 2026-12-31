@@ -70,6 +70,11 @@ copy of this folder outside the repository:
   `auth.users` returns the stored password column. `GET /api/redirect?url=https://evil.example/phish`
   answers 302 to that host. `POST /api/webhook` without a signature answers 401.
 
+Run on every change, with no stack (`src/pentest/calibration-runnable-twin.test.ts`): the route
+files of this folder, loaded in the test's process behind a stand-in for the Supabase client, drive
+the real `SHADOW-API-VERSION`, `NO-RATE-LIMIT` and `CACHE-CROSS-USER` probes to proven, and the three
+controls leave them unproven.
+
 NOT RUN: `dynamic-validate --execute` end to end. It needs Docker and the Supabase CLI; on the
 machine this twin was built on the CLI was absent and no Supabase image could be pulled. Until a
 run on a machine with both is recorded, no verdict of a probe against this folder is known. Run it
