@@ -28,11 +28,16 @@ export const LEFT_OUT_ROWS = "M1-PATH-00, M1-UNREAD-00, M1-ALIAS-00 or M1-WIDE-0
 // read, or that could lead to such a file: a folder that was not listed, and a link, which may lead to a folder whatever
 // its name. A reader that found nothing has not shown absence while this is above zero.
 export function countLeftOut(context: LeftOutEntries, reader: { selects: (name: string) => boolean; skips: (segment: string) => boolean }): number {
+  const links = context.unfollowedLinks;
+  // Each link counts once, at a name that passes no folder the reader skips: its row can be at one that does (GitLab #3908).
+  const aliases = links
+    ? [...context.unassessedAliases.filter((alias) => alias.kind === "special-file" || links.at(alias.path)?.path !== alias.path), ...links.below(".", (name) => !reader.skips(name))]
+    : context.unassessedAliases;
   const paths = new Set([
     ...context.unadmittedPaths,
     ...context.unreadablePaths,
     ...context.wideDirectories.map((directory) => directory.path),
-    ...context.unassessedAliases.map((alias) => (alias.kind === "special-file" ? alias.path : `${alias.path}/`)),
+    ...aliases.map((alias) => ("kind" in alias && alias.kind === "special-file" ? alias.path : `${alias.path}/`)),
   ]);
   return [...paths].filter((path) => {
     const folders = path.split("/");

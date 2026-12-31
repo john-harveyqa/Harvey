@@ -87,6 +87,7 @@ import {
   touchesSecurityPath,
   touchesTenantSupabasePath,
   unlistedImportNeedsResolvedConfig,
+  gapsInTarget,
   type JscpdGlobMatch,
   type JscpdReport,
   type KnipReport,
@@ -1110,7 +1111,7 @@ function sourceFilePaths(dir: string, inventory: ProductSourceInventory, rel = "
 // outside dependency stores and git metadata, generated or not, so M5-00's method note is said only of a tree with none.
 let javaScriptFilesInTree = 0;
 function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
-  const configured = sourceInventory.excludedDirectories
+  const configured = sourceInventory.exclusionsByName()
     .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
     .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason, path: entry.path, match: entry.match }));
   // Configured directories are the primary allocation. A generated filename inside a package store
@@ -1281,9 +1282,8 @@ for (const run of knipRuns) {
     : productSourceInventoryForTarget(run.dir);
   // !367 367-S2-1: a run from a graph root above the target reads that repository's inventory; a gap elsewhere in it is
   // counted, not named, because its path and reason belong to folders outside the audit target.
-  const elsewhere = run.stripPrefix ? runInventory.unresolvedConfigurations.filter((gap) => !`${gap.path}/`.startsWith(run.stripPrefix!)) : [];
-  for (const gap of runInventory.unresolvedConfigurations) {
-    if (elsewhere.includes(gap)) continue;
+  const { named, elsewhere } = gapsInTarget(runInventory, run.stripPrefix);
+  for (const gap of named) {
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}` });
   }
   if (elsewhere.length > 0) {

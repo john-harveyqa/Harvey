@@ -1,7 +1,7 @@
 // GitLab#3526: replay text for an open security issue, or one that asks to be withheld, is refused before it is published.
 import { describe, expect, it } from "vitest";
 import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
-import { asksToWithhold, readIssueStatuses, recordingIssues, withheldEntries, type IssueStatus } from "./review-replay-withheld.js";
+import { asksToWithhold, readIssueStatuses, recordingIssues, checkNewText, withheldEntries, type IssueStatus } from "./review-replay-withheld.js";
 
 describe("asksToWithhold", () => {
   it.each([
@@ -215,5 +215,38 @@ describe("withheldEntries", () => {
   it("reports an issue with no status, once, and never treats it as clear", () => {
     const set = { cases: [{ id: "a", kind: "positive", issue: 7, intent: "#8" }, { id: "b", kind: "positive", issue: 7, intent: "#8" }], escapeExclusions: [] };
     expect(withheldEntries(set, new Map(), null)).toEqual({ refused: [], published: [], unread: [7, 8] });
+  });
+});
+
+describe("checkNewText (GitLab#4064)", () => {
+  const api = (asked: string[]) => (path: string): unknown => {
+    asked.push(path);
+    return [...path.matchAll(/iids\[\]=(\d+)/g)].map((m) => ({ iid: Number(m[1]), state: Number(m[1]) >= 990000 ? "opened" : "closed", confidential: false, labels: ["security"], description: "" }));
+  };
+  const file = (more: object) => ({ cases: [], escapeExclusions: [], ...more });
+
+  it("asks GitLab nothing for a file that says nothing main does not", () => {
+    const set = file({ about: "rules, GitLab #990001", notReplayable: [{ source: "s", reason: "GitLab #990002", falsifier: "f" }] });
+    const asked: string[] = [];
+    expect(checkNewText([set], set, api(asked))).toEqual({ refused: [], unread: [], issuesRead: 0 });
+    expect(asked).toEqual([]);
+  });
+
+  it("counts an entry any published version holds, and refuses a non-number before any request", () => {
+    const old = file({ about: "rules", notReplayable: [{ source: "s", reason: "GitLab #990002", falsifier: "f" }] });
+    const asked: string[] = [];
+    expect(checkNewText([old], [file({ about: "rules" }), old], api(asked)).issuesRead).toBe(0);
+    const injected = { cases: [{ id: "c", kind: "positive", issue: "1&x=y" as unknown as number }], escapeExclusions: [] };
+    expect(() => checkNewText([injected], null, api(asked))).toThrow("is not a positive integer");
+    expect(asked).toEqual([]);
+  });
+
+  it("reads a new notReplayable entry, and only the numbers an edited about adds", () => {
+    const main = file({ about: "rules, GitLab #990001", notReplayable: [] });
+    const set = file({ about: "rules, GitLab #990001 and #990003", notReplayable: [{ source: "s", reason: "GitLab #990002", falsifier: "f" }] });
+    expect(checkNewText([set], main, api([])).refused).toEqual([
+      "notReplayable[0]: its text names #990002, which is open and labelled security; take the reference and what it says about that issue out",
+      "about: its text names #990003, which is open and labelled security; take the reference and what it says about that issue out",
+    ]);
   });
 });

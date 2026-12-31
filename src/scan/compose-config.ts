@@ -249,7 +249,7 @@ interface UnreadTarget {
 }
 
 /** The audited tree's own record of what it left out, when the caller passes the scan context (a link out of the tree, a path the process may not read). */
-type ComposeTarget = AdmittedFiles & Partial<Pick<MechanicalScanContext, "unassessedAliases" | "unreadablePaths">>;
+type ComposeTarget = AdmittedFiles & Partial<Pick<MechanicalScanContext, "unassessedAliases" | "unfollowedLinks" | "unreadablePaths">>;
 
 /** How many reaching services an unread `extends` target names in the evidence; the count of all of them is kept. */
 const MAX_REACHED_FROM = 5;
@@ -767,7 +767,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     const special = target.unassessedAliases?.find((alias) => alias.kind === "special-file" && within(alias.path));
     if (special) return { cause: "inside", reason: "inside the audited project, but it is a FIFO, socket or device the scan did not open (listed in M1-ALIAS-00)" };
     if (target.unassessedAliases?.some((alias) => alias.kind === "left-out" && within(alias.path))) return { cause: "inside", reason: "inside the audited project, but the scan left out the link on that path for what it names (listed in M1-ALIAS-00)" };
-    if (target.unassessedAliases?.some((alias) => within(alias.path))) return { cause: "outside", reason: "a link that leads out of the audited folder (listed in M1-ALIAS-00)" };
+    if (target.unassessedAliases?.some((alias) => within(alias.path)) || target.unfollowedLinks?.at(resolved)) return { cause: "outside", reason: "a link that leads out of the audited folder (listed in M1-ALIAS-00)" };
     if (target.unreadablePaths?.some(within)) return { cause: "inside", reason: "inside the audited project, but the process could not read it (listed in M1-UNREAD-00)" };
     if (target.paths.some((listed) => listed.startsWith(`${resolved}/`))) return { cause: "inside", reason: "inside the audited project, but it is a directory, not a file" };
     if (target.paths.includes(resolved)) return { cause: "inside", reason: "inside the audited project, but it is not a regular file the scan could read" };

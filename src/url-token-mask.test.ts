@@ -2,7 +2,7 @@
 // every helper that prints a source (lockfileSourceForReport, declaredSpecForReport, redactDependencyRange), by one rule
 // (src/sbom.ts, maskSourceTokens), judged per whole part. Main's redaction runs first and this only hides more.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { redactDependencyRange, validateFindings } from "./findings.js";
 import { checkNonRegistryDependencies } from "./scan/supply-chain.js";
 import { declaredSpecForReport, lockfileSourceForReport, maskSourceTokens } from "./sbom.js";
@@ -174,7 +174,11 @@ describe("the ruled positions: a token as the last path segment or a host label 
         const token = draw(next, length, URLSAFE);
         const bodies = [`git+https://github.com/acme/${token}.git`, `file:./vendor/${token}`, `github:acme/${token}`, `acme/${token}`, `https://reg.example/dl/${token}.tgz`, `https://reg.example/${token}/acme/x/-/x-1.0.0.tgz`];
         for (const body of bodies) {
-          for (const [, print] of HELPERS) if (ngrams(token, 6).some((gram) => print(body).includes(gram))) printedGrams++;
+          for (const [, print] of HELPERS) {
+            // Printed once per row, not once per 6-character window: GitLab#4099.
+            const printed = print(body);
+            if (ngrams(token, 6).some((gram) => printed.includes(gram))) printedGrams++;
+          }
         }
       }
       expect(printedGrams).toBe(0);
@@ -377,7 +381,7 @@ describe("round 2: the tarball address prints in the strip's form, a helper's wo
 });
 
 describe("the strip is idempotent, and the three changes to main's own outputs are each right", () => {
-  it("prints a printed source again unchanged over a grid of generated sources, in every helper", () => {
+  const generatedSources = (): string[] => {
     const prefixes = ["", "git+", "GIT+", " ", "\t"];
     const schemes = ["https://", "http://", "ssh://", "git://", "file:", "github:", "link:", "workspace:", "npm:", "//", "HTTPS://", "https:/"];
     const auths = ["", "user@", `user:${T1}@`, "git@"];
@@ -385,18 +389,25 @@ describe("the strip is idempotent, and the three changes to main's own outputs a
     const paths = ["", "/", "/a/b", "/a/b.git", "/a//b", "/a b/c", `/${T1}`, `/${T1}.git`, `/a/${T1}/b.tgz`, "/…/b", "/a/b/", `/tar.gz/${SHA}`, "/%41%42", "/x#y", `/tar.gz/${SHA.slice(0, 32)}`, `/1.2.3/${SHA.slice(0, 16)}.tgz`, `/…/${SHA.slice(0, 16)}`, `/archive/${SHA}.tar.gz`];
     const queries = ["", "?token=abc"];
     const fragments = ["", "#0123456", `#${T1}`, "#semver:^1.2.0", "#v1.2.3", "#", `#${SHA}`, `#${SHA.slice(0, 13)}`, `#commit=${SHA}`, `#semver:${T1}`, "#semver:>=1.0.0 <2.0.0", "#https://example.invalid/repo"];
+    const bodies: string[] = [];
     let index = 0;
-    let rows = 0;
     for (const prefix of prefixes) for (const scheme of schemes) for (const auth of auths) for (const host of hosts) for (const path of paths) for (const query of queries) for (const fragment of fragments) {
-      if (index++ % 23 !== 0) continue;
-      const body = `${prefix}${scheme}${auth}${host}${path}${query}${fragment}`;
-      rows++;
+      if (index++ % 23 === 0) bodies.push(`${prefix}${scheme}${auth}${host}${path}${query}${fragment}`);
+    }
+    return bodies;
+  };
+
+  // Every row of the grid, split over several tests so that no one of them runs near the timeout (GitLab#4099).
+  const PARTS = 4;
+  it.each(Array.from({ length: PARTS }, (_, part) => part))("prints a printed source again unchanged over a grid of generated sources, in every helper (part %i of 4)", (part) => {
+    const bodies = generatedSources();
+    expect(bodies.length).toBe(36_063);
+    for (const body of bodies.filter((_, row) => row % PARTS === part)) {
       for (const [helper, print] of HELPERS) {
         const once = print(body);
         expect(print(once), `${helper} twice for ${JSON.stringify(body)}`).toBe(once);
       }
     }
-    expect(rows).toBeGreaterThan(1500);
   });
 
   it("lists the rows where this changes main's own output: a repository URL with no .git keeps git+, a URL with no path has no ellipsis, an npm: alias with a junk or token-word range is read as the kind or the alias", () => {
@@ -440,32 +451,32 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
   const VERSIONS = ["1.2.3", "v1.2.3", "2024.10", "v2", "10.0.1", "0.28.2"];
   const OWNER_REPOS = ["github:acme/x", "acme/lib", "gitlab:acme/lib", "git+https://github.com/acme/lib.git", "https://gitlab.com/acme/lib.git", "git+ssh://host.example/acme/lib.git"];
 
-  it("prints no more than the first 12 characters of a random 32, 40 or 64 character hex value in a fragment, after each commit route and after a version folder, in every helper, and prints that prefix again unchanged", () => {
-    const next = randomness(2773);
+  // Drawn in one sequence, so each length keeps its values when it runs as a test of its own (GitLab#4099).
+  const hexDraws = randomness(2773);
+  const HEX_VALUES = [32, 40, 64].map((length) => [length, Array.from({ length: 120 }, () => draw(hexDraws, length, HEX))] as const);
+
+  it.each(HEX_VALUES)("prints no more than the first 12 characters of a random %i character hex value in a fragment, after each commit route and after a version folder, in every helper, and prints that prefix again unchanged", (length, hexes) => {
     let rows = 0;
     const printedLong: string[] = [];
     const notShortened: string[] = [];
     const notFixed: string[] = [];
-    for (const length of [32, 40, 64]) {
-      for (let i = 0; i < 120; i++) {
-        const hex = draw(next, length, HEX);
-        const bodies = [...OWNER_REPOS.map((repo) => `${repo}#${hex}`), ...ROUTES.flatMap((route) => [`https://h.example/acme/lib/${route}/${hex}`, `https://h.example/acme/lib/${route}/${hex}.tar.gz`, `https://h.example/acme/lib/${route}/${hex}.zip`]),
-          ...VERSIONS.flatMap((version) => [`https://h.example/dl/lib/${version}/${hex}`, `https://h.example/dl/lib/${version}/${hex}.tgz`])];
-        for (const body of bodies) {
-          for (const [helper, print] of HELPERS) {
-            rows++;
-            const printed = print(body);
-            if (ngrams(hex, 13).some((gram) => printed.includes(gram))) printedLong.push(`${helper} ${body}`);
-            // The strip keeps a fragment only up to 40 characters; a longer one is dropped whole, which prints nothing of it.
-            // Main hid a bare 32-character key after a route or a version folder, and still does (43-S1-1); every other row main printed whole prints as its prefix.
-            const hiddenByMain = length === 32 && !body.includes("#") && !/\.(?:tar\.gz|zip|tgz)$/.test(body);
-            if ((helper === "range" || length <= 40 || !body.includes("#")) && (hiddenByMain ? !printed.includes("redacted") : !printed.includes(`${hex.slice(0, 12)}…`))) notShortened.push(`${helper} ${body} -> ${printed}`);
-            if (print(printed) !== printed) notFixed.push(`${helper} ${body}`);
-          }
+    for (const hex of hexes) {
+      const bodies = [...OWNER_REPOS.map((repo) => `${repo}#${hex}`), ...ROUTES.flatMap((route) => [`https://h.example/acme/lib/${route}/${hex}`, `https://h.example/acme/lib/${route}/${hex}.tar.gz`, `https://h.example/acme/lib/${route}/${hex}.zip`]),
+        ...VERSIONS.flatMap((version) => [`https://h.example/dl/lib/${version}/${hex}`, `https://h.example/dl/lib/${version}/${hex}.tgz`])];
+      for (const body of bodies) {
+        for (const [helper, print] of HELPERS) {
+          rows++;
+          const printed = print(body);
+          if (ngrams(hex, 13).some((gram) => printed.includes(gram))) printedLong.push(`${helper} ${body}`);
+          // The strip keeps a fragment only up to 40 characters; a longer one is dropped whole, which prints nothing of it.
+          // Main hid a bare 32-character key after a route or a version folder, and still does (43-S1-1); every other row main printed whole prints as its prefix.
+          const hiddenByMain = length === 32 && !body.includes("#") && !/\.(?:tar\.gz|zip|tgz)$/.test(body);
+          if ((helper === "range" || length <= 40 || !body.includes("#")) && (hiddenByMain ? !printed.includes("redacted") : !printed.includes(`${hex.slice(0, 12)}…`))) notShortened.push(`${helper} ${body} -> ${printed}`);
+          if (print(printed) !== printed) notFixed.push(`${helper} ${body}`);
         }
       }
     }
-    expect(rows).toBeGreaterThan(30_000);
+    expect(rows).toBe(15_120);
     expect({ printedLong: printedLong.slice(0, 3), notShortened: notShortened.slice(0, 3), notFixed: notFixed.slice(0, 3) }).toEqual({ printedLong: [], notShortened: [], notFixed: [] });
   });
 
@@ -691,21 +702,35 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
     }
   });
 
-  it("masks a deep nest of URLs written as fragments in bounded time and without overflowing the stack, and hides what the second level holds (43-S1-2)", () => {
-    const started = Date.now();
-    for (const unit of ["https://a.example/x#", `https://a.example/${T1}#`, "git+https://a.example/x.git#"]) {
-      for (const depth of [2, 3, 50, 2000, 5000]) {
-        const body = `https://safe.invalid/repo#${unit.repeat(depth)}end`;
-        for (const [helper, print] of HELPERS) {
-          const printed = print(body);
-          expect(printed.length, `${helper} ${depth}`).toBeLessThan(body.length + 100);
-          expect(printed.includes(T1), `${helper} ${depth}`).toBe(false);
-          expect(print(printed), `${helper} twice ${depth}`).toBe(printed);
+  // Work is counted, not timed (GitLab#4099): every read of a part goes through decodeURIComponent. Only the first URL written as a
+  // fragment goes through the rule again, so the number of reads does not grow with the depth of the nest, and the text read stays
+  // within a small multiple of the source.
+  it("masks a deep nest of URLs written as fragments with work that does not grow with the depth and without overflowing the stack, and hides what the second level holds (43-S1-2)", () => {
+    const decode = vi.spyOn(globalThis, "decodeURIComponent");
+    try {
+      for (const unit of ["https://a.example/x#", `https://a.example/${T1}#`, "git+https://a.example/x.git#"]) {
+        const reads = new Map<string, number>();
+        for (const depth of [2, 3, 50, 2000, 5000]) {
+          const body = `https://safe.invalid/repo#${unit.repeat(depth)}end`;
+          for (const [helper, print] of [...HELPERS, ["mask", maskSourceTokens]] as const) {
+            decode.mockClear();
+            const printed = print(body);
+            const calls = decode.mock.calls.length;
+            const characters = decode.mock.calls.reduce((sum, [text]) => sum + String(text).length, 0);
+            if (!reads.has(helper)) reads.set(helper, calls);
+            expect(calls, `${helper} reads at depth ${depth}`).toBe(reads.get(helper));
+            expect(calls, `${helper} reads at depth ${depth}`).toBeGreaterThan(0);
+            expect(characters, `${helper} characters read at depth ${depth}`).toBeLessThan(3 * body.length);
+            expect(printed.length, `${helper} ${depth}`).toBeLessThan(body.length + 100);
+            expect(printed.includes(T1), `${helper} ${depth}`).toBe(false);
+            expect(print(printed), `${helper} twice ${depth}`).toBe(printed);
+          }
         }
       }
+    } finally {
+      decode.mockRestore();
     }
     expect(redactDependencyRange(`https://safe.invalid/repo#https://a.example/x#${"https://a.example/x#".repeat(2000)}`)).toContain("#redacted");
-    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it("does not skip the masking of a source when its fragment holds a space (a semver range), in every helper", () => {
