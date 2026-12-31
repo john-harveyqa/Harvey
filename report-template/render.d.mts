@@ -8,11 +8,11 @@ import type { ReadinessDeliveryV1 } from "../src/audit-readiness-delivery.js";
 
 export declare function buildHtml(data: FindingsDocument, validationContext?: FindingsValidationContext, options?: { publicSample?: boolean; treeRoots?: readonly string[] }): string;
 export declare function admitStoredReport(raw: unknown): Promise<{ ok: boolean; errors: string[]; document: unknown; changed: number; notice?: string; data?: FindingsDocument }>;
-export declare function renderReport(data: FindingsDocument, options?: { htmlPath?: string; pdfPath?: string; screenshotPath?: string; validationContext?: FindingsValidationContext; publicSample?: boolean; treeRoots?: readonly string[] }): Promise<void>;
+export declare function renderReport(data: FindingsDocument, options?: { htmlPath?: string; pdfPath?: string; screenshotPath?: string; validationContext?: FindingsValidationContext; publicSample?: boolean; treeRoots?: readonly string[] }): Promise<{ html: string; checked: string }>;
 /** `footer` is HTML: escape it before passing it, as footerLabel does. */
 export declare function printHtml(html: string, options: { pdfPath?: string; screenshotPath?: string; footer: string }): Promise<void>;
-export declare function reconcileBuiltBundleFindingsHtml(original: ReadinessBuiltBundleDocumentV1, readiness: ReadinessDeliveryV1 | undefined, findings: Finding[], html: string, options?: { treeRoots?: readonly string[]; baseline?: FindingsDocument["baseline"] }): { ok: boolean; errors: string[] };
-export declare function printedLedger(ledger: FindingsDocument["conservation"], findings: Finding[], names?: <T>(value: T) => T): FindingsDocument["conservation"];
+export declare function reconcileBuiltBundleFindingsHtml(original: ReadinessBuiltBundleDocumentV1, readiness: ReadinessDeliveryV1 | undefined, findings: Finding[], html: string, options?: { treeRoots?: readonly string[]; baseline?: FindingsDocument["baseline"]; maskedNames?: FindingsDocument["maskedNames"] }): { ok: boolean; errors: string[] };
+export declare function printedLedger(ledger: FindingsDocument["conservation"], findings: Finding[], names?: import("../src/scan/evidence-label.js").NameStep): FindingsDocument["conservation"];
 export declare function conservationSection(ledger: FindingsDocument["conservation"], options?: { publicSample?: boolean }): string;
 export declare function healthGauge(v: number): string;
 export declare function severityDonut(counts: Record<string, number>): string;

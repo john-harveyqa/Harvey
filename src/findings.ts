@@ -683,6 +683,12 @@ export interface LegalTerms {
   approvedBy?: string;
 }
 
+// GitLab#4095: one file or folder name of the audited tree that the assembling run judged secret, and how that run printed it.
+export interface MaskedName {
+  name: string;
+  shown: string;
+}
+
 export interface FindingsDocument {
   meta: ReportMeta;
   findings: Finding[];
@@ -695,6 +701,11 @@ export interface FindingsDocument {
   /** The run that assembled this replaced its own machine folders (src/machine-paths.ts). */
   machinePathPass?: "exact-machine-folders/v1";
   identityMigrations?: IdentityMigration[];
+  /**
+   * The audited tree's names that the assembling run judged secret and that this document holds, each with the form it prints in
+   * (GitLab#4095). Stored sentences and locations keep the name; every printed text replaces it, without judging it again.
+   */
+  maskedNames?: MaskedName[];
   populations?: { total: number; counts: Record<FindingDisposition, number> };
   conservation?: ReturnType<typeof import("./conservation-ledger.js").conservationLedger>;
   // The derived per-module coverage ledger (#349). Optional for back-compat with hand-authored
@@ -1738,6 +1749,10 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     }
   }
   if (data.identityMigrations !== undefined && !Array.isArray(data.identityMigrations)) errors.push("identityMigrations: expected an array");
+  // The message names no entry: the values are what the field keeps out of print.
+  if (data.maskedNames !== undefined && (!Array.isArray(data.maskedNames) || data.maskedNames.some((entry) => !isRecord(entry) || typeof entry.name !== "string" || !entry.name || typeof entry.shown !== "string" || !entry.shown || entry.shown.includes(entry.name)))) {
+    errors.push("maskedNames: expected entries of a non-empty name and a shown form that does not hold it");
+  }
   // #1156: membership is decided before any seam reads the document. An undeclared key is refused
   // here rather than passing admission and being dropped or rendered by a consumer that never knew it.
   for (const decision of findingsAdmissionDecisions(data)) {

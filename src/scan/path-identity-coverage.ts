@@ -46,6 +46,38 @@ export function leftOutCountNote(unread: number): string {
   return ` These counts are of the files this run read: ${unread === 1 ? "1 path that holds or could lead to such source was not read and is" : `${unread} paths that hold or could lead to such source were not read and are`} in none of them (listed in ${LEFT_OUT_ROWS}), and M1 reads partial for that whatever the share here is.`;
 }
 
+export const NAME_LISTING_ID = "M1-NAMES-00";
+
+// GitLab#4095: the report masks a credential-shaped or held file or folder name from a listing of the audited tree. When that
+// listing was not complete, the client report says so: a name it did not reach can print where only a sentence gives it.
+export function nameListingDisclosure({ stopped, unreadable }: { stopped: boolean; unreadable: readonly string[] }): Finding | undefined {
+  if (!stopped && unreadable.length === 0) return undefined;
+  const folders = distinctPrinted(unreadable.slice(0, SHOWN), printedPath).join("; ");
+  const more = unreadable.length > SHOWN ? `; and ${unreadable.length - SHOWN} more` : "";
+  const reasons = [
+    ...(stopped ? ["the tree holds more entries than the listing reads, so it stopped early"] : []),
+    ...(unreadable.length > 0 ? [`${unreadable.length} folder(s) could not be listed (${folders}${more})`] : []),
+  ].join(", and ");
+  return {
+    id: NAME_LISTING_ID,
+    title: "Name masking incomplete: not every file and folder name of the audited tree was read",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — credential-shaped name masking incomplete",
+    coverageClass: "method-limit",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Reason: ${reasons}. Provenance: the name listing this run made of the audited tree. Falsifier: run again on a tree this process can list completely, within the listing's entry limit; this row is then absent.`,
+    impact: "A credential-shaped or held file or folder name among those not read can appear readable in this report where only a finding's sentence gives it.",
+    fix: "Give the audit process permission to list every folder, or exclude generated folders so the tree is within the limit, then run again. Until then, read the report's sentences for such names before sharing it.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  };
+}
+
 export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN)

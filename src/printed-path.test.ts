@@ -26,7 +26,7 @@ import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { render as renderQuickScan } from "./cli/quick-scan.js";
-import type { Finding, FindingsDocument } from "./findings.js";
+import { validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
 import { targetRelativeName } from "./pentest/target-links.js";
@@ -38,7 +38,12 @@ import { buildQuickScanReport } from "./quick-scan.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
 import { pdfProblems } from "./sample-report.js";
 import { toSarif } from "./sarif.js";
-import { distinctPrinted, printedList, printedLocations, printedPath, redactedPath, treeNameMarker } from "./scan/evidence-label.js";
+import { distinctPrinted, printedList, printedLocations, printedNames, printedPath, redactedPath, treeSecretNames } from "./scan/evidence-label.js";
+import { buildResidualScopeInventory } from "./residual-scope.js";
+import { loadSources } from "./detectors/load-sources.js";
+import { AST_ENGINES } from "./fix/rerun-engines.js";
+import { emitFixPrompt } from "./fix/interactive.js";
+import { prTitle, renderPrBody } from "./fix/result.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { runRegisteredConfigurationDetectors } from "./scan/mechanical-configuration-registry.js";
 import { resolveScanScope } from "./scan/scan-scope.js";
@@ -50,7 +55,7 @@ import { gitHistoryInput } from "./scan/git-probe.js";
 import { checkInfrastructureScope } from "./scan/infra-scope.js";
 import { outwardLinkRefusal, outwardReferenceSentence } from "./scan/knip-sandbox.js";
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
-import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
+import { checkUnadmittedTargetPaths, nameListingDisclosure, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { withLeftOutDirectories } from "./scan/polyglot-quality.js";
 import { semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
@@ -928,23 +933,30 @@ describe.each(CLIENT_SHAPES)("two Supabase project folders holding %s", (_label,
   });
 });
 
-// GitLab #4095: a name only a sentence mentions, which holds a space, or has neither a slash nor a listed extension. The run
-// that assembles the report knows the names its tree holds, and marks them in the sentences for the name step to read.
+// GitLab#4095: a name only a sentence mentions, which holds a space, or has neither a slash nor a listed extension. The run
+// that assembles the report knows the names its tree holds, and records on the document the ones it judges secret.
 const SENTENCE_SHAPES: readonly [string, string, string][] = [...CLIENT_SHAPES, ["a spaced equals assignment", `password = ${VALUE}`, VALUE]];
+const OFFLINE = { connected: false, dynamic: false, llm: false };
+type Assembly = Parameters<typeof assembleDeliveredDocument>;
+const assembled = (root: string, findings: Finding[], extra: Partial<Assembly[0]> = {}, options: Partial<Assembly[1]> = {}) =>
+  assembleDeliveredDocument({ recorded: [], env: OFFLINE, findings, findingsByModule: {}, meta: META, ...extra }, { treeRoots: [root], baselineRoot: root, ...options });
+const delivered = (root: string, findings: Finding[]): FindingsDocument => assembled(root, findings).document;
+const sentenceRow = (name: string, over: Partial<Finding> = {}): Finding =>
+  ({ id: "BARE-1", severity: "High", confidence: "Confirmed", category: "Security", title: `Folder ${name} is served`, location: "(repo-wide)", evidence: `The folder ${name} is served as written.`, impact: `Anyone reads ${name}.`, fix: `Rename ${name}.`, taxonomy: "t", status: "Open", value: 3, ease: 3, safety: 3, ...over }) as Finding;
+const sentences = (rows: readonly Finding[]) => rows.map(({ id, title, location, evidence, impact, fix }) => ({ id, title, location, evidence, impact, fix }));
 
 describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_label, name, secret) => {
-  const delivered = (root: string, findings: Finding[]): FindingsDocument =>
-    assembleDeliveredDocument({ recorded: [], env: { connected: false, dynamic: false, llm: false }, findings, findingsByModule: {}, meta: META }, { treeRoots: [root], baselineRoot: root }).document;
-
-  // The page, its check and the planned tickets, all read from the one delivered document.
-  function expectMasked(document: FindingsDocument, id: RegExp): void {
+  // The page, its check and the planned tickets, all read from the one delivered document, whose sentences are the producer's.
+  function expectMasked(document: FindingsDocument, found: readonly Finding[], id: RegExp): void {
+    expect(sentences(document.findings).filter((row) => id.test(row.id))).toEqual(sentences(found).filter((row) => id.test(row.id)));
     expect(JSON.stringify(document.findings)).toContain(name);
+    expect(document.maskedNames?.map((entry) => entry.name)).toContain(name);
+    expect(validateFindings(document).errors).toEqual([]);
     const html = buildHtml(document);
     expect(html).not.toContain(secret);
-    expect(html).not.toMatch(/[⟨⟩]/);
     expect(html).toContain("REDACTED");
     expect(renderFidelityBreaches(document, html)).toEqual([]);
-    const tickets = planTickets(document.findings.filter((row) => id.test(row.id)), { paid: true, documentRows: document.findings }).tickets;
+    const tickets = planTickets(document.findings.filter((row) => id.test(row.id)), { paid: true, documentRows: document.findings, maskedNames: document.maskedNames }).tickets;
     for (const ticket of tickets) {
       expect(`${ticket.title}\n${ticket.body}`).not.toContain(secret);
       expect(ticket.marker).toBe(findingMarker(ticket.finding, "harvey", {}));
@@ -955,7 +967,7 @@ describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_
     const root = tree({ [`svc/${name}/docker-compose.yml`]: "services: [\n" });
     const found = checkComposeFiles(new MechanicalScanContext(root));
     expect(found.map((row) => row.id)).toContain("COMPOSE-PARSE-00");
-    expectMasked(delivered(root, found), /^COMPOSE-PARSE/);
+    expectMasked(delivered(root, found), found, /^COMPOSE-PARSE/);
   });
 
   it("is masked in the M8 happy-path-only row, its covering test list included", () => {
@@ -966,7 +978,7 @@ describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_
     const root = tree(Object.fromEntries(files.map((file) => [file.path, file.text])));
     const found = detectTestIntentFindings(files).filter((row) => row.taxonomy.includes("Happy-path"));
     expect(found).toHaveLength(1);
-    expectMasked(delivered(root, found), /^TESTINT/);
+    expectMasked(delivered(root, found), found, /^TESTINT/);
   });
 
   it("is masked in the M8 survives-deletion row and its ticket", () => {
@@ -974,18 +986,68 @@ describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_
     const found = stubSurvivalFindings([{ file: "src/audit.ts", exportName: "log", line: 1, coveringTests: [`tests/${name}/audit.test.ts`], verdict: "survived", suitePassed: true, receipt: {} as never }]);
     const document = delivered(root, found);
     expect(planTickets(document.findings, { paid: true }).tickets.map((ticket) => ticket.finding.id)).toContain("M8-01-01");
-    expectMasked(document, /^M8-01/);
+    expectMasked(document, found, /^M8-01/);
   });
 
-  it("is masked in a prior audit's row that the re-audit carries over", () => {
+  it("is masked where the sentence gives the bare name, with no slash and no extension", () => {
     const root = tree({ [`svc/${name}/keep`]: "" });
-    const row = { id: "OLD-1", severity: "High", confidence: "Confirmed", category: "Security", title: `Folder ${name} is served`, location: "(repo-wide)", evidence: `The folder ${name} is served.`, impact: "i", fix: "f", taxonomy: "t", status: "Open", value: 3, ease: 3, safety: 3 } as unknown as Finding;
-    const document = assembleDeliveredDocument({ recorded: [], env: { connected: false, dynamic: false, llm: false }, findings: [], findingsByModule: {}, meta: META }, { treeRoots: [root], baselineRoot: root, baseline: { prior: { meta: META, findings: [row] }, withheld: new Set() } }).document;
-    const carried = [...(document.baseline?.resolved ?? []), ...(document.baseline?.unresolved ?? [])];
-    expect(carried.map((prior) => prior.id)).toContain("OLD-1");
+    const row = sentenceRow(name);
+    expectMasked(delivered(root, [row]), [row], /^BARE/);
+  });
+
+  it("is masked in a prior audit's row that the re-audit carries over, the folder gone from the tree but recorded before", () => {
+    const row = sentenceRow(name, { id: "OLD-1" });
+    const prior = delivered(tree({ [`svc/${name}/keep`]: "" }), [row]);
+    const gone = tree({ x: "" });
+    for (const held of [prior, { meta: META, findings: [row], maskedNames: prior.maskedNames }]) {
+      const document = assembled(gone, [], {}, { baseline: { prior: held, withheld: new Set() } }).document;
+      const carried = [...(document.baseline?.resolved ?? []), ...(document.baseline?.unresolved ?? [])];
+      expect(carried.map((entry) => entry.id)).toContain("OLD-1");
+      const html = buildHtml(document);
+      expect(html).toContain("OLD-1");
+      expect(html).not.toContain(secret);
+    }
+  });
+
+  it("is masked in every section of a page with each section filled", () => {
+    const root = tree({ [`svc/${name}/docker-compose.yml`]: "services: [\n" });
+    const document = delivered(root, checkComposeFiles(new MechanicalScanContext(root)));
+    const text = `The folder ${name} was read.`;
+    document.residualScope = buildResidualScopeInventory(root, { revision: META.commit, priorFindings: document.findings });
+    document.coverage = [{ module: "M1", name: text, status: "partial", reason: text, detail: text, notes: [text], notices: [{ id: "N-1", text, class: "core-not-run" }] }];
+    Object.assign(document, { fixHandoff: { client: text, baselineCommit: "x", rows: [] } });
+    document.meta = { ...document.meta, client: text, headline: text, scope: text, methodology: text, outOfScope: text };
+    document.legalTerms = { text };
     const html = buildHtml(document);
-    expect(html).toContain("OLD-1");
+    expect(html).toContain("Residual assessment scope");
+    expect(html).toContain("Module coverage");
+    expect(html).toContain("was read.");
     expect(html).not.toContain(secret);
+  });
+
+  // The baseline banner prints the prior run's label outside the name step: the pass over the finished page covers it.
+  it("is masked in a section that prints a value without the name step", () => {
+    const root = tree({ [`svc/${name}/keep`]: "" });
+    const prior = { meta: { ...META, commit: name }, findings: [sentenceRow(name, { id: "OLD-1" })] };
+    const document = assembled(root, [], {}, { baseline: { prior, withheld: new Set() } }).document;
+    expect(document.baseline?.priorLabel).toContain(name);
+    expect(buildHtml(document)).not.toContain(secret);
+  });
+
+  it("is masked in a fix pull request and in the write-back comment, and kept in the fix session's prompt", () => {
+    const root = tree({ [`svc/${name}/keep`]: "" });
+    const document = delivered(root, [sentenceRow(name, { id: "F-9", location: "src/a.ts:1" })]);
+    const finding = document.findings[0]!;
+    const plan = { findingId: finding.id, tier: "haiku", approach: `Rename ${name}.`, blastRadius: { files: [`svc/${name}/keep`], createdFiles: [] } } as never;
+    const result = { findingId: finding.id, outcome: "pr-opened", plan, tiersUsed: [], railEvents: [] } as never;
+    const body = renderPrBody(result, finding, "op", document.maskedNames);
+    expect(body).toContain("REDACTED");
+    expect(body).not.toContain(secret);
+    expect(prTitle(finding, finding.title, document.maskedNames)).not.toContain(secret);
+    const planned = planWriteback({ commit: "c", results: [{ findingId: "F-9", marker: "m", status: "regressed", taxonomy: "t", location: "src/a.ts:1", detail: `still firing in ${name}` }] } as never, document.maskedNames);
+    expect(planned[0]!.comment).toContain("still firing in");
+    expect(planned[0]!.comment).not.toContain(secret);
+    expect(emitFixPrompt({ finding, plan, baselineCommit: "c", allowlist: ["svc/**"], sources: [] })).toContain(name);
   });
 
   it("is masked in the free report's row for a lockfile that could not be parsed, and held as written in the export", () => {
@@ -996,45 +1058,112 @@ describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_
     const report = readFileSync(join(out, "report.txt"), "utf8");
     expect(report).toContain("package-lock.json: could not be parsed");
     expect(report).not.toContain(secret);
-    expect(report).not.toMatch(/[⟨⟩]/);
-    const held = readFileSync(join(out, "findings.json"), "utf8");
-    expect(held).toContain(`svc/${name}/package-lock.json`);
-    expect(held).not.toMatch(/[⟨⟩]/);
+    expect(readFileSync(join(out, "findings.json"), "utf8")).toContain(`svc/${name}/package-lock.json`);
+  });
+});
+
+// A row that moved is compared with what the detector prints today, and a reviewed migration with the key a prior document
+// stored: both need the stored sentences to be the producer's.
+describe("recording the names leaves every comparison of stored text as it was", () => {
+  const name = `password = ${VALUE}`;
+
+  it("keeps a moved defect under such a folder unverifiable", async () => {
+    const bad = 'import { cookies } from "next/headers";\nexport async function GET() {\n  const c = await cookies();\n  const s = c.get("session");\n  return new Response(JSON.stringify({ s }), { headers: { "Cache-Control": "public, max-age=60" } });\n}\n';
+    const pkg = '{"name":"x","dependencies":{"next":"15.0.0","react":"19.0.0"}}';
+    const before = tree({ "package.json": pkg, [`app/${name}/route.ts`]: bad });
+    const after = tree({ "package.json": pkg, [`app/${name}/route.ts`]: "export async function GET() { return new Response('ok'); }\n", "app/other/route.ts": bad });
+    const engine = AST_ENGINES.find((entry) => entry.id === "app-router")!;
+    const rows = engine.run(loadSources(before), before).filter((row) => row.taxonomy === "M9 — Cross-user cache bleed");
+    expect(rows).toHaveLength(1);
+    const document = delivered(before, rows);
+    expect(document.maskedNames?.map((entry) => entry.name)).toContain(name);
+    const report = await runGate(document.findings, after);
+    expect(report.results[0]!.status).toBe("unverifiable");
+    expect(planWriteback(report, document.maskedNames)[0]!.intent).toBe("none");
   });
 
-  it("is masked where the sentence gives the bare name, with no slash and no extension", () => {
-    const root = tree({ [`svc/${name}/keep`]: "" });
-    const row = { id: "BARE-1", severity: "High", confidence: "Confirmed", category: "Security", title: `Folder ${name} is served`, location: "(repo-wide)", evidence: `The folder ${name} is served as written.`, impact: `Anyone reads ${name}.`, fix: `Rename ${name}.`, taxonomy: "t", status: "Open", value: 3, ease: 3, safety: 3 } as unknown as Finding;
-    expectMasked(delivered(root, [row]), /^BARE/);
+  it("applies a reviewed identity migration from a prior document written without the field", () => {
+    const row = sentenceRow(name, { id: "A-1", location: "src/a.ts:3" });
+    const context = (revision: string): Assembly[0]["auditContext"] => ({ engagementId: revision, kind: "client-audit", target: { id: "target:1", revision }, schemaVersion: "finding-dispositions/1", producerVersions: { a: "1" }, assessedScope: ["s"], scopeComplete: true });
+    const prior = assembled(tree({ x: "" }), [row], { auditContext: context("r1") }).document;
+    expect(prior.maskedNames).toBeUndefined();
+    const root = tree({ [`${name}/k`]: "" });
+    const moved = [{ ...row, location: "src/z.ts:9" }];
+    const current = assembled(root, moved, { auditContext: context("r2") }).document;
+    const identityMigrations = [{ priorContentKey: prior.findings[0]!.origin!.contentKey, currentContentKey: current.findings[0]!.origin!.contentKey, reason: "moved", reviewedBy: "op" }];
+    const document = assembled(root, moved, { auditContext: context("r2"), meta: { ...META, identityMigrations } }, { baseline: { prior, withheld: new Set() } }).document;
+    expect(document.maskedNames).toHaveLength(1);
+    expect(document.findings[0]!.baselineStatus).toBe("persistent");
   });
 });
 
 describe("the names a tree holds", () => {
-  const rows = [{ id: "A-1", title: "t", evidence: "Read the folder.", impact: "i", fix: "f", location: "(repo-wide)" }];
+  const name = `password = ${VALUE}`;
+  const shownText = (text: string, listed = [{ name, shown: "password = [REDACTED]" }]): string => printedNames([], listed)(text);
 
-  it("leaves every row as it was where no name in the tree prints masked", () => {
-    const root = tree({ "src/auth/password.ts": "", "docs/reset password flow.md": "", "node_modules/x/index.js": "" });
-    const warnings: string[] = [];
-    expect(treeNameMarker([root], (message) => warnings.push(message))(rows)).toBe(rows);
-    expect(warnings).toEqual([]);
+  it("adds no field where no name in the tree prints masked, or the document holds none that does", () => {
+    const row = sentenceRow("src/auth", { title: "Read the folder." });
+    expect(delivered(tree({ "src/auth/password.ts": "", "docs/reset password flow.md": "" }), [row])).not.toHaveProperty("maskedNames");
+    expect(delivered(tree({ [`${name}/a`]: "" }), [row])).not.toHaveProperty("maskedNames");
   });
 
-  it("stops at its entry limit and says so", () => {
+  it("masks a held name in a process that does not hold the credential", () => {
+    const held = ["Orchid7", "Falcon2", "Marble9"].join("");
+    const root = tree({ [`svc/${held}/keep`]: "" });
+    let document: FindingsDocument;
+    setDeclaredCredentials([held]);
+    try {
+      document = delivered(root, [sentenceRow(held, { location: `svc/${held}/a.ts:2` })]);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    expect(document.maskedNames).toHaveLength(1);
+    expect(buildHtml(document)).not.toContain(held);
+    const [ticket] = planTickets(document.findings, { paid: true, maskedNames: document.maskedNames }).tickets;
+    expect(`${ticket!.title}\n${ticket!.body}`).not.toContain(held);
+  });
+
+  it("masks a name holding any character, as written, as a JSON string holds it and percent-encoded", () => {
+    for (const odd of [`⟨password = ${VALUE}`, `password = ${VALUE}⟩`, `p "q" password ${VALUE}`, `<b> & password=${VALUE}`]) {
+      const listed = [{ name: odd, shown: "[REDACTED]" }];
+      expect(shownText(`a ${odd} b ${JSON.stringify(odd)} c ${encodeURIComponent(odd)}`, listed)).not.toContain(VALUE);
+      const root = tree({ [`${odd}/k`]: "" });
+      expect(buildHtml(delivered(root, [sentenceRow(odd)]))).not.toContain(VALUE);
+    }
+  });
+
+  it("replaces the recorded characters only, inside a longer word too", () => {
+    for (const lookalike of [`password = ${VALUE.slice(0, -1)}`, `password=${VALUE}`, `Password = ${VALUE}`, "reset password", "password = [id]"]) expect(shownText(`read ${lookalike} here`)).toBe(`read ${lookalike} here`);
+    expect(shownText(`x${name}-old/${name}.bak`)).toBe("xpassword = [REDACTED]-old/password = [REDACTED].bak");
+  });
+
+  it("refuses an entry whose shown form holds the name, without printing either", () => {
+    const document = delivered(tree({ [`${name}/a`]: "" }), [sentenceRow(name)]);
+    document.maskedNames = [{ name, shown: name }];
+    const { errors } = validateFindings(document);
+    expect(errors).toEqual(["maskedNames: expected entries of a non-empty name and a shown form that does not hold it"]);
+  });
+
+  it("puts a row in the report when a folder could not be listed", () => {
+    const root = tree({ "src/a.ts": "" });
+    // A folder path past the system's length limit cannot be listed by any user, root included.
+    execFileSync("bash", ["-c", `for i in $(seq 1 24); do mkdir ${"d".repeat(200)} && cd ${"d".repeat(200)} || exit 1; done`], { cwd: root });
+    try {
+      expect(entryNamesUnder(root).unreadable).toHaveLength(1);
+      const document = delivered(root, []);
+      expect(document.findings.map((row) => row.id)).toContain("M1-NAMES-00");
+      expect(validateFindings(document).errors).toEqual([]);
+      expect(buildHtml(document)).toContain("Name masking incomplete");
+    } finally {
+      execFileSync("rm", ["-rf", join(root, "d".repeat(200))]);
+    }
+  });
+
+  it("stops at its entry limit, and the row says so", () => {
     const root = tree({ a: "", b: "", c: "", d: "" });
-    const warnings: string[] = [];
-    treeNameMarker([root], (message) => warnings.push(message), 2);
-    expect(warnings.join()).toContain("NAME MASKING incomplete");
     expect(entryNamesUnder(root, 2)).toMatchObject({ stopped: true, names: { size: 2 } });
     expect(entryNamesUnder(root, 4)).toMatchObject({ stopped: false, names: { size: 4 } });
-  });
-
-  it("marks a name once however often it is run, and keeps a client's own brackets", () => {
-    const name = `password = ${VALUE}`;
-    const root = tree({ [`${name}/a`]: "" });
-    const mark = treeNameMarker([root]);
-    const once = mark([{ ...rows[0]!, evidence: `Read ${name} and ⟨x⟩.` }]);
-    expect(once[0]!.evidence).toBe(`Read ⟨${name}⟩ and ⟨x⟩.`);
-    expect(mark(once)[0]!.evidence).toBe(once[0]!.evidence);
-    expect(printedLocations(once)[0]!.evidence).toBe("Read password = [REDACTED] and ⟨x⟩.");
+    expect(nameListingDisclosure(treeSecretNames([root], 2))?.evidence).toContain("stopped early");
+    expect(nameListingDisclosure(treeSecretNames([root], 4))).toBeUndefined();
   });
 });

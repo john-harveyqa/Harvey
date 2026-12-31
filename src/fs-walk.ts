@@ -697,11 +697,12 @@ interface NamedEntryWalk {
 
 /**
  * The name of every file, folder and link below `root`, read without following a link. `.git` and `node_modules` are named and not
- * entered. A folder the process may not list is passed over, and its own name is still given. Past `limit` entries the walk stops
- * and says so (`stopped`), for the caller to report.
+ * entered. A folder the process may not list is passed over (its own name is still given) and returned in `unreadable`, relative
+ * to `root`. Past `limit` entries the walk stops and says so (`stopped`). The caller reports both.
  */
-export function entryNamesUnder(root: string, limit = NAMED_ENTRY_WALK_LIMIT): { names: Set<string>; stopped: boolean } {
+export function entryNamesUnder(root: string, limit = NAMED_ENTRY_WALK_LIMIT): { names: Set<string>; stopped: boolean; unreadable: string[] } {
   const names = new Set<string>();
+  const unreadable: string[] = [];
   const pending = [root];
   let visited = 0;
   for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
@@ -709,16 +710,17 @@ export function entryNamesUnder(root: string, limit = NAMED_ENTRY_WALK_LIMIT): {
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      if (!isUnreadablePathError(error) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (isUnreadablePathError(error)) unreadable.push(relative(root, dir) || ".");
+      else if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       continue;
     }
     for (const entry of entries) {
-      if (++visited > limit) return { names, stopped: true };
+      if (++visited > limit) return { names, stopped: true, unreadable };
       names.add(entry.name);
       if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules") pending.push(join(dir, entry.name));
     }
   }
-  return { names, stopped: false };
+  return { names, stopped: false, unreadable };
 }
 
 /**

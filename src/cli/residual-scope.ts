@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildResidualScopeInventory } from "../residual-scope.js";
-import { admitStoredFindings, validateFindings } from "../findings.js";
+import { admitStoredFindings, validateFindings, type FindingsDocument } from "../findings.js";
+import { recordMaskedNames, treeSecretNames } from "../scan/evidence-label.js";
 import { redactTerminalLine } from "../terminal-controls.js";
 
 try {
@@ -28,6 +29,9 @@ try {
   const inventory = buildResidualScopeInventory(resolve(target), { revision, label: value("--label"), priorFindings: findingsInput?.findings as never[] | undefined, vitalsArtifact: vitalsBytes ? JSON.parse(vitalsBytes.toString("utf8")) : undefined, vitalsArtifactSha256: vitalsBytes ? createHash("sha256").update(vitalsBytes).digest("hex") : undefined });
   const attached = findingsInput ? { ...findingsInput, residualScope: inventory } : inventory;
   if (findingsInput) {
+    // GitLab#4095: the rows added here name the target's paths, so the names the report masks are read again from that tree.
+    const held = attached as FindingsDocument;
+    recordMaskedNames(held, new Map([...(held.maskedNames ?? []).map((entry) => [entry.name, entry.shown] as const), ...treeSecretNames([resolve(target)]).names]));
     const validation = validateFindings(attached);
     if (!validation.ok) throw new Error(`Residual findings document is invalid: ${validation.errors.map((e) => redactTerminalLine(e)).join("; ")}`);
   }

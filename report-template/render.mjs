@@ -31,7 +31,7 @@ const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/mach
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
 const { mayDeclareWithinBudget } = await loadTs("../src/findings.ts", import.meta.url);
-const { documentRows, printedList, printedLocation, printedLocations, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
+const { documentRows, maskListedInHtml, printedList, printedLocation, printedLocations, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
 const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -399,10 +399,12 @@ export function printedLedger(ledger, findings, names = printedNames(findings)) 
     .reduce((parts, place) => parts.flatMap((part) => (part.done ? [part] : part.text.split(place).flatMap((piece, i) => [...(i ? [{ text: printedLocation(place), done: true }] : []), { text: piece }]))), [{ text }])
     .map((part) => (part.done ? part.text : redactedPath(part.text)))
     .join("");
+  // GitLab#4095: the recorded names leave the row and its places first, so the rule below never masks part of one.
+  const listed = names.listed ?? ((text) => text);
   const rows = ledger.rows.map((row) => {
     if (measured.has(row.id)) return names(row);
-    const places = [...(quoted.get(row.id) ?? [])].filter((place) => typeof place === "string" && printedLocation(place) !== place).sort((a, b) => b.length - a.length);
-    return names({ ...row, id: shown(row.id, places), reason: shown(row.reason, places) });
+    const places = [...(quoted.get(row.id) ?? [])].filter((place) => typeof place === "string").map(listed).filter((place) => printedLocation(place) !== place).sort((a, b) => b.length - a.length);
+    return names({ ...row, id: shown(listed(row.id), places), reason: shown(listed(row.reason), places) });
   });
   return { ...ledger, rows };
 }
@@ -632,12 +634,12 @@ function reportBuiltBundle(data, validationContext) {
 }
 
 /** Compare the actual normal cards with separately held original candidate observations. */
-export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [], baseline } = {}) {
+export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [], baseline, maskedNames } = {}) {
   const errors = [];
   const held = withholdReportMachinePaths({ findings, baseline }, { treeRoots }).document;
   const recorded = prepareFindings(held.findings);
   const associations = reconcileReadinessBuiltBundleFindingsV1(original, recorded, readiness);
-  const prepared = printedLocations(recorded, printedNames(documentRows(recorded, held.baseline)));
+  const prepared = printedLocations(recorded, printedNames(documentRows(recorded, held.baseline), maskedNames));
   const cardsByOpening = new Map();
   for (const match of html.matchAll(/(<article class="finding"[^>]*>)[\s\S]*?<\/article>/g)) {
     const cards = cardsByOpening.get(match[1]) ?? [];
@@ -672,9 +674,15 @@ export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, 
 
 // `publicSample` (GitLab #3003): the published sample report is read by people with no access to Harvey's tracker, so its
 // capped-table notes leave out the issue number. A client report keeps it.
-export function buildHtml(input, validationContext = {}, { publicSample = false, treeRoots = [] } = {}) {
+export function buildHtml(input, validationContext = {}, options = {}) {
+  return buildPage(input, validationContext, options).html;
+}
+
+// `checked` is the page the sections' own checks read; `html` is that page with the document's recorded names (GitLab#4095)
+// masked wherever one is still written, and the footer's metadata is read the same way.
+function buildPage(input, validationContext, { publicSample = false, treeRoots = [] }) {
   // GitLab #3416, #3536: everything below reads the document from this copy only.
-  const { document: data } = withholdReportMachinePaths(input, { treeRoots });
+  let { document: data } = withholdReportMachinePaths(input, { treeRoots });
   const builtBundle = reportBuiltBundle(data, validationContext);
   const bundleHtml = builtBundleSection(builtBundle, data.readiness);
   const readinessHtml = readinessSection(data.readiness);
@@ -688,8 +696,14 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   // GitLab #3970: locations are masked in one pass over every row printed, so two that mask alike print apart.
   const resolvedRows = data.baseline?.resolved ?? [];
   const rowsPrinted = documentRows(recorded, data.baseline);
-  const names = printedNames(rowsPrinted);
+  const names = printedNames(rowsPrinted, data.maskedNames);
   const printed = printedLocations(rowsPrinted, names);
+  // GitLab#4095: the sections outside the finding rows print through the same name step.
+  for (const key of ["meta", "coverage", "residualScope", "auditContext", "testQuality", "auditEvidence", "legalTerms"]) {
+    const value = data[key];
+    const shown = value === undefined ? value : names(value);
+    if (shown !== value) data = { ...data, [key]: shown };
+  }
   const bundleIds = new Set(bundleAssociations.map((association) => printed[association.findingIndex].id));
   const all = printed.slice(0, recorded.length).map((x) => ({ ...x, _bftb: bftb(x) }));
   const resolved = printed.slice(recorded.length, recorded.length + resolvedRows.length);
@@ -954,13 +968,13 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${quoted(readinessDiffCheck.errors)}`);
   const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html);
   if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${quoted(bundleCheck.errors)}`);
-  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html, { baseline: data.baseline });
+  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html, { baseline: data.baseline, maskedNames: data.maskedNames });
   if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${quoted(candidateCheck.errors)}`);
   const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html);
   if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${quoted(journeyCheck.errors)}`);
   const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html);
   if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${quoted(effectivenessCheck.errors)}`);
-  return html;
+  return { html: maskListedInHtml(html, data.maskedNames), checked: html, meta: data.meta };
 }
 
 function sevRank(f) {
@@ -977,12 +991,13 @@ function canonicalPath(file) {
 }
 const isMain = Boolean(process.argv[1]) && canonicalPath(fileURLToPath(import.meta.url)) === canonicalPath(process.argv[1]);
 export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {}, publicSample = false, treeRoots = [] } = {}) {
-  const html = buildHtml(data, validationContext, { publicSample, treeRoots });
+  const { html, checked, meta } = buildPage(data, validationContext, { publicSample, treeRoots });
   const { withheld } = withholdReportMachinePaths(data, { treeRoots });
   if (withheld.length) console.error(`WITHHELD from the report: ${withheldNotice(withheld)}`);
   if (htmlPath) fs.writeFileSync(htmlPath, html);
-  if (!pdfPath && !screenshotPath) return;
-  await printHtml(html, { pdfPath, screenshotPath, footer: footerLabel(data.meta) });
+  if (!pdfPath && !screenshotPath) return { html, checked };
+  await printHtml(html, { pdfPath, screenshotPath, footer: footerLabel(meta) });
+  return { html, checked };
 }
 
 /**
