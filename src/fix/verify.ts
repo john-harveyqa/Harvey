@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { clientChildEnv } from "../client-child-env.js";
+import { type Leftover, ownRunGroup } from "../client-run-group.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, sandboxedClientRun } from "../client-sandbox.js";
 import type { DenialObservation, SandboxedFailureCause } from "../sandbox-denials.js";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
@@ -27,6 +28,11 @@ export interface CommandRun {
   skipped?: "needs-ci" | "pre-existing-failure-on-baseline" | "not-verified-in-sandbox";
   /** The command ran inside the client-code sandbox. */
   sandboxed?: true;
+  /**
+   * GitLab #2510: what became of the processes left running, absent when none were. In the evidence it covers every run
+   * made for this check (src/fix/verify-harness.ts), each named, not only the one whose result the record holds.
+   */
+  leftovers?: Leftover[];
   /** Harvey did not start the command, and why. */
   notRun?: string;
   /** What the sandbox denied this run, when the caller watched it (verify-harness `observeDenials`); never in the evidence. */
@@ -213,12 +219,15 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
   liveClientCommands++;
   peakClientCommands = Math.max(peakClientCommands, liveClientCommands);
   return new Promise<CommandRun>((resolve) => {
-    // Keep the suite in the caller's foreground process group so Ctrl-C reaches it naturally.
+    // GitLab #2510: the command leads a process group of its own, so that Harvey ends what it leaves running before the
+    // run copy is touched again. A terminal's interrupt reaches Harvey's group only; when Harvey ends, however it ends,
+    // the command's group is killed (ownRunGroup).
     // The timeout does not wait for `close`: a self-detaching descendant can leave the wrapper's
     // group while retaining its stdout/stderr fds, and `close` then waits until that descendant
     // exits. The timer below stops waiting, closes Harvey's pipe readers, and settles the evidence
     // row itself, settling the evidence at the timer boundary (#1797).
-    const child = spawn(sandboxed.file, sandboxed.args, { cwd, env: clientChildEnv(process.env, { ...sandboxed.env, HARVEY_CLIENT_VERIFY_COMMAND: command }) });
+    const child = spawn(sandboxed.file, sandboxed.args, { cwd, env: clientChildEnv(process.env, { ...sandboxed.env, HARVEY_CLIENT_VERIFY_COMMAND: command }), detached: true });
+    const group = ownRunGroup(child);
     let captured = "";
     let timedOut = false;
     let settled = false;
@@ -244,13 +253,15 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       child.stdout.destroy();
       child.stderr.destroy();
       child.unref();
-      finish(1);
+      void finish(1);
     }, timeoutMs);
-    const finish = (exitCode: number) => {
+    const finish = async (exitCode: number): Promise<void> => {
       if (settled) return;
       settled = true;
-      liveClientCommands--;
+      const durationMs = Date.now() - start;
       clearTimeout(timer);
+      const end = await group.end();
+      liveClientCommands--;
       sandboxed.cleanup();
       // Review 317-R1-4: scrubbed before the 50-line cut, so a private-key block whose BEGIN line falls above the cut is
       // still read as one; cut first, its body lines printed. GitLab #2188: scrubbing all of a 32 MiB capture took
@@ -260,14 +271,19 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       const outputTail = timedOut
         ? `${scrubbedTail(captured, 49)}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
         : scrubbedTail(captured, 50);
-      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail, ...(sandboxed.sandboxed ? { sandboxed: true as const } : {}) });
+      resolve({ command, cwd, exitCode, durationMs, outputTail, ...(sandboxed.sandboxed ? { sandboxed: true as const } : {}), ...(end.state === "none" ? {} : { leftovers: [{ run: "this command", end }] }) });
     };
     child.on("error", (err) => {
       capture(err.message);
-      finish(1);
+      void finish(1);
     });
-    child.on("close", (code, signal) => finish(code ?? (signal !== null ? 1 : 0)));
+    child.on("close", (code, signal) => void finish(code ?? (signal !== null ? 1 : 0)));
   });
+}
+
+/** Whether Harvey could not end every process the runs made for this check left. */
+export function leftRunning(check: CommandRun): boolean {
+  return check.leftovers?.some(({ end }) => end.state === "not-stopped") ?? false;
 }
 
 // The DETECTOR half of the §2 contract on its own: the finding's detector re-ran, and it is clean.
@@ -287,11 +303,16 @@ export function detectorHalfClean(detectorAfter: DetectorRun): boolean {
 // not merely go unrun — it silently PASSED, and a fix that broke the client's own suite could be
 // reported verified. The contract says both halves must have actually executed; nothing discovered
 // and nothing run is a reason to withhold green, not to grant it.
+//
+// GitLab #2510 (511-R1-1): a process Harvey could not end, whichever run of whichever check left it, may have run beside
+// a check that decides this. On the fix it can change what a check reads; on the baseline it can make a check fail that
+// is then excused as the client's own. So green is withheld.
 export function computeGreen(ev: Pick<VerificationEvidence, "detectorAfter" | "clientChecks">): boolean {
   if (!detectorHalfClean(ev.detectorAfter)) return false;
   if (ev.clientChecks.length === 0) return false;
   // 410-R1-3: a check Harvey's sandbox stopped, or may have stopped, verified nothing. Counting it as a passing skip
   // reported a fix that broke the client's suite as green.
   if (ev.clientChecks.some((c) => c.skipped === "not-verified-in-sandbox")) return false;
+  if (ev.clientChecks.some(leftRunning)) return false;
   return ev.clientChecks.every((c) => c.skipped !== undefined || c.exitCode === 0);
 }
