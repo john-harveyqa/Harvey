@@ -77,7 +77,8 @@ controls leave them unproven.
 
 NOT RUN: `dynamic-validate --execute` end to end. It needs Docker and the Supabase CLI; on the
 machine this twin was built on the CLI was absent and no Supabase image could be pulled. Until a
-run on a machine with both is recorded, no verdict of a probe against this folder is known. Run it
+run on a machine with both is recorded (GitLab #4143), no verdict of a probe against this folder is
+known. Run it
 on a copy outside this repository, as the recorded run of `targets/vuln-seam-app` is made
 (`src/effectiveness-m2-dynamic.ts`): where the host has a client-code sandbox, a target inside a
 checkout whose lockfile does not list it is not installed (`src/client-install.test.ts`).
