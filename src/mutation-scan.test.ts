@@ -2373,6 +2373,9 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
       "names bound from requires": "const { check } = require('./assertions');\nmodule.exports = { check };\n",
       "an export from a package too": "export * from '@testing-library/react';\nexport * from './assertions';\n",
     }).map(([name, index]) => [`an index outside the test places: ${name}`, "import { check } from '../test-utils';\ncheck(1);\n", { "test-utils/index.ts": index, "test-utils/assertions.ts": "export const check = (a) => expect(a).toBe(1);\n", "test-utils/render.ts": "export const other = 1;\n", "test-utils/types.ts": "export type Check = number;\n" }] as const),
+    ...["../support/", "../support/.", "../support//"].map((specifier) => [`a folder loaded as \`${specifier}\` beside a file of its name`, `const { check } = require('${specifier}');\ncheck(1);\n`, { "support.js": "exports.check = () => {};\n", "support/index.js": "module.exports = require('./verify');\n", "support/verify.js": "exports.check = (a) => expect(a).toBe(1);\n" }] as const),
+    ["a folder passed on with a slash beside a file of its name", "const { check } = require('../support');\ncheck(1);\n", { "support/index.js": "export * from './lib/';\n", "support/lib.js": "exports.check = () => {};\n", "support/lib/index.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
+    ["a file beside a folder of its name, loaded without the slash", "const { check } = require('../support');\ncheck(1);\n", { "support.js": "exports.check = (a) => expect(a).toBe(1);\n", "support/index.js": "exports.check = () => {};\n" }],
     ["a helper behind a re-export", CALLS, { "test/check.js": "module.exports = require('./deeper');\n", "test/deeper.js": "const assert = require('assert');\n" }],
     ["a helper Harvey does not read", CALLS, {}],
     ["a helper outside the scanned folder", "const { check } = require('../../shared/check');\ncheck(1);\n", {}],
@@ -2394,6 +2397,7 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["an app file that loads and then does something", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "const db = require('./db');\ndb.connect();\nmodule.exports = { start: () => db };\n", "src/db.js": "require('assert');\n" }],
     ["an app file too long to be a list of exports", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": `${"// line\n".repeat(10_000)}module.exports = require('./db');\n`, "src/db.js": "require('assert');\n" }],
     ["an app file nested past what the parser takes", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": `module.exports = ${"{a:".repeat(20_000)}`, "src/db.js": "require('assert');\n" }],
+    ["an app file the parser throws on", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "@log\nawait init();\n" }],
     ["an app object made by a call", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "module.exports = { db: require('./db')(), start: () => 1 };\n", "src/db.js": "require('assert');\n" }],
     ["an import that is never used", "const { check } = require('./check');\nit('x', () => {});\n", { "test/check.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
   ] as const)("is still a placeholder with %s", (_name, test, files) => {
@@ -2403,7 +2407,7 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
   // 538-R2-2: the work is bounded by the files, however the loads spell them.
   it("reads and looks into each file once, under any spelling", () => {
     const reads: string[] = [];
-    const specifiers = Array.from({ length: 600 }, (_, i) => `${i % 2 ? "../src" : `../x${i % 7}/../src`}/${"./".repeat(i % 40)}app${["", ".js", "/", "/."][i % 4]}`);
+    const specifiers = Array.from({ length: 600 }, (_, i) => `${i % 2 ? "../src" : `../x${i % 7}/../src`}/${"./".repeat(i % 40)}app${["", ".js", ".cjs", ".mjs"][i % 4]}`);
     const test = `${specifiers.map((specifier) => `require('${specifier}').start();`).join("\n")}\n`;
     const files: Record<string, string> = { "src/app.js": "exports.start = () => 1;\n" };
     expect(helperCheckGapReason([{ path: "test/pay.test.js", text: test }], (path) => (reads.push(path), files[path]))).toBeUndefined();

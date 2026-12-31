@@ -949,22 +949,25 @@ function passedOn(text: string): string[] {
     const [onto, ...from] = expression.arguments;
     return onto !== undefined && exported(onto) && from.every(value);
   };
+  let source: ts.SourceFile;
   try {
-    const { statements } = ts.createSourceFile("passed-on.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    return statements.every(statement) && targets.size <= HELPER_LIMIT ? [...targets] : [];
-  } catch (error) {
-    // Nesting deep enough to overflow the parser is no list of exports.
-    if (error instanceof RangeError) return [];
-    throw error;
+    source = ts.createSourceFile("passed-on.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  } catch {
+    // The parser throws on some malformed text (`@log await`) and on deep nesting; neither is a list of exports.
+    return [];
   }
+  return source.statements.every(statement) && targets.size <= HELPER_LIMIT ? [...targets] : [];
 }
 
 // The file a local specifier names, as node and TypeScript resolve it; `text` is absent for one Harvey does not read.
 function localFile(from: string, specifier: string, read: (path: string) => string | undefined): { path: string; text?: string } {
   const path = posix.join(posix.dirname(from), specifier).replace(/(?<!\/)\/+$/, "");
   if (path === ".." || path.startsWith("../")) return { path: specifier };
-  const stem = path.replace(/\.[cm]?jsx?$/, "");
-  const tried = [path, ...[stem, posix.join(path, "index")].flatMap((base) => SOURCE_EXTENSIONS.map((extension) => `${base}.${extension}`))];
+  // A specifier that ends at a folder (`./lib/`, `..`) loads that folder, never a file of the same name.
+  const folder = /(?:^|\/)\.{0,2}$/.test(specifier);
+  const index = posix.join(path, "index");
+  const bases = folder ? [index] : [path.replace(/\.[cm]?jsx?$/, ""), index];
+  const tried = [...(folder ? [] : [path]), ...bases.flatMap((base) => SOURCE_EXTENSIONS.map((extension) => `${base}.${extension}`))];
   for (const candidate of tried) {
     const text = read(candidate);
     if (text !== undefined) return { path: candidate, text };
