@@ -612,6 +612,24 @@ describe("parseDefinerFunctions over several declarations in one file", () => {
     expect(read(order.map((u) => u.sql).join("\n"))).toEqual(expected);
   });
 
+  // The names go into a finding's id and location, so a default's text must never come out as one.
+  it.each([
+    ["a quoted default holding commas", `p_a jsonb default '{"a":1,"k":"PLANTED"}', p_b int`, ["p_a", "p_b"]],
+    ["a dollar-quoted default", `p_a text default $d$x,PLANTED$d$, p_b int`, ["p_a", "p_b"]],
+    ["an escape string", `p_a text default E'x\\',PLANTED', p_b int`, ["p_a", "p_b"]],
+    ["an unnamed parameter whose default follows with no space", `text='PLANTED'`, ["text"]],
+    ["a default cut by a closing bracket", `p_a text default 'x),PLANTED'`, ["p_a"]],
+    ["empty string defaults", `p_a text default '', p_b text default ''`, ["p_a", "p_b"]],
+  ])("takes no name from %s", (_, params, names) => {
+    const [fn] = parseDefinerFunctions(`create function public.f(${params}) returns void as $$ select 1 $$ language sql security definer;`);
+    expect(fn!.argNames).toEqual(names);
+  });
+
+  it("takes no name from a default inside a declaration that stands in a string", () => {
+    const [fn] = parseDefinerFunctions("select run('create function public.f(p_a text default ''x,PLANTED'', p_b int) returns void security definer as $b$ select 1 $b$');");
+    expect(fn!.argNames).toEqual(["p_a", "p_b"]);
+  });
+
   it("judges a body with comments removed by the quoting PostgreSQL uses", () => {
     const [fn] = parseDefinerFunctions("create function public.f() returns void security definer as $$\nbegin\n  perform g($c$a--b$c$); /* it's /* nested */ */ update t set a = 1; -- auth.uid()\n  perform h($c$/*$c$, E'\\'--', \"--\"); delete from u;\nend $$ language plpgsql;");
     expect(fn!.body).not.toMatch(/auth\.uid|it's|nested/);
@@ -640,6 +658,7 @@ describe("parseDefinerFunctions over several declarations in one file", () => {
     ["a string left open in every dollar quote", (i: number) => `$t${i}$ ' $t${i}$ `],
     ["bodies that close only at the end of the file", (i: number) => `create function f() security definer as $t${i}$ `],
     ["nested comment openers", () => "/* "],
+    ["plain functions written inside each other", (i: number) => `create function f${i}() as $t${i}$ `],
   ])("steps over a file in proportion to its size: %s", (_, part) => {
     const parts = Array.from({ length: 2000 }, (_, i) => part(i));
     const sql = parts.join("") + Array.from({ length: 2000 }, (_, i) => `$t${1999 - i}$ `).join("") + "x".repeat(20_000);

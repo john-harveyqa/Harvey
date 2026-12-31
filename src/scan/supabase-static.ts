@@ -25,7 +25,7 @@ import { readEntriesSafe, readNamesSafe, WalkedFolders } from "../fs-walk.js";
 import { classifyMigrationSql, type TableDataMapEntry } from "../../tools/pii-classify.mjs";
 import { definerReviewFindings, needsAuthzReview } from "../definer-review.js";
 import type { Finding } from "../findings.js";
-import { parseDefinerFunctions, parseLivePolicies } from "../migration-sql-parse.js";
+import { parseDefinerFunctions, parseLivePolicies, sqlWithoutComments } from "../migration-sql-parse.js";
 import { classifySqlPlacement } from "../residual-scope.js";
 import { isUsingTrueGated, policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
 import { reviewFinding } from "../review-tier.js";
@@ -890,9 +890,17 @@ const ASSUMED_DEFAULT_FUNCTION_EXPOSURE = ["anon", "authenticated"];
 // A `revoke execute on function <name> ... from <role>` for THIS function — the one static signal
 // that contradicts the PUBLIC-grant default above. Only the roles a client can actually hold
 // matter; a revoke from some other role leaves the function client-reachable.
-function revokedFromClient(sql: string): (name: string) => boolean {
-  const lookup = executeGrantLookup(sql, "revoke", "from");
-  return (name) => lookup(name)?.client === true;
+// A revoke written as `all`, or on a quoted name, does not count once a later grant gives a client role back: a dump
+// revokes from public and then grants anon and authenticated what they still hold (GitLab #3860).
+function revokedFromClient(sql: string): (name: string, schema: string) => boolean {
+  const code = sqlWithoutComments(sql);
+  const revoke = executeGrantLookup(code, "revoke", "from");
+  const grant = executeGrantLookup(code, "grant", "to");
+  return (name, schema) => {
+    const revoked = revoke(name, schema);
+    if (!revoked?.client) return false;
+    return revoked.at === undefined || (grant(name, schema)?.at ?? -1) < revoked.at;
+  };
 }
 
 
@@ -926,7 +934,7 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
 
   for (const { file, sql } of migrations) {
     const revoked = revokedFromClient(sql);
-    const parsed = parseDefinerFunctions(sql).filter((fn) => !revoked(fn.name));
+    const parsed = parseDefinerFunctions(sql).filter((fn) => !revoked(fn.name, fn.schema));
 
     // One finding for each writer, in order: overloads share a name, and each takes its own signature and line.
     const writers = parsed.map((fn) => ({ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE })).filter(needsAuthzReview);
@@ -1054,9 +1062,9 @@ const DEFINER_CALLER_AUTH = /auth\.(uid|jwt)\s*\(\)/i;
 const PRIVILEGED_WRITE_BODY = /\b(update|insert\s+into|delete\s+from|grant)\b/i;
 const RETURNS_DATA = /returns\s+(setof|table|record)\b/i;
 
-function grantedToAnon(sql: string): (name: string) => boolean {
-  const lookup = executeGrantLookup(sql, "grant", "to");
-  return (name) => lookup(name)?.anon === true;
+function grantedToAnon(sql: string): (name: string, schema: string) => boolean {
+  const lookup = executeGrantLookup(sqlWithoutComments(sql), "grant", "to");
+  return (name, schema) => lookup(name, schema)?.anon === true;
 }
 
 export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
@@ -1065,7 +1073,7 @@ export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
   for (const { file, sql } of readMigrations(target)) {
     const granted = grantedToAnon(sql);
     for (const fn of parseDefinerFunctions(sql)) {
-      if (!granted(fn.name)) continue;
+      if (!granted(fn.name, fn.schema)) continue;
       // The write case is the authz pass's job; here we surface the READ/dump case it misses.
       if (PRIVILEGED_WRITE_BODY.test(fn.body)) continue;
       // A definer reader that checks its caller (auth.uid()/auth.jwt()) can be legitimately anon-scoped.

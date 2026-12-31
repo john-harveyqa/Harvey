@@ -619,16 +619,21 @@ function dollarTagAt(sql: string, at: number): string | undefined {
   return DOLLAR_TAG.exec(sql)?.[0];
 }
 
+// The index of the first of `sorted` at or after `from`.
+function firstAtOrAfter(sorted: readonly number[], from: number): number {
+  let low = 0;
+  for (let high = sorted.length; low < high;) {
+    const mid = (low + high) >> 1;
+    if (sorted[mid]! < from) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 // The first `tag` at or after `from`.
 function nextTag(tags: ReadonlyMap<string, number[]>, tag: string, from: number): number | undefined {
   const at = tags.get(tag) ?? [];
-  let low = 0;
-  for (let high = at.length; low < high;) {
-    const mid = (low + high) >> 1;
-    if (at[mid]! < from) low = mid + 1;
-    else high = mid;
-  }
-  return at[low];
+  return at[firstAtOrAfter(at, from)];
 }
 
 // The delimiter that opens a dollar quote at `at`, and where it closes: one not run into the word before it.
@@ -698,24 +703,30 @@ function blankSqlComments(sql: string, tags: ReadonlyMap<string, number[]>, work
   return out.join("");
 }
 
+/** The text with every comment blanked, position for position, as the definer reader judges it. */
+export function sqlWithoutComments(sql: string): string {
+  return blankSqlComments(sql, dollarTags(sql), { characters: 0 });
+}
+
 // A schema and a name may each be quoted, as `supabase db dump` writes them.
 const FUNCTION_HEADER = /create\s+(?:or\s+replace\s+)?function\s+(?:"?(\w+)"?\.)?"?(\w+)"?\s*\(([^)]*)\)/gi;
 
 // One `create function` statement from the `(` of its parameters: to its `;`, and never into the next declaration.
-// `SECURITY DEFINER` can stand before or after the body, so the whole statement is read.
-function readDeclaration(clean: string, from: number, headers: readonly number[], next: number, tags: ReadonlyMap<string, number[]>, work: ReadWork): { declaration: string; body?: [number, number] } {
+// `SECURITY DEFINER` can stand before or after the body, so the whole statement is read. A declaration written inside a
+// body ends with that body, at `limit`, so each stretch of text is read for one declaration.
+function readDeclaration(clean: string, from: number, headers: readonly number[], next: number, limit: number, tags: ReadonlyMap<string, number[]>, work: ReadWork): { declaration: string; body?: [number, number] } {
   let declaration = "";
   let recent = "";
   let body: [number, number] | undefined;
   let depth = 0;
-  for (let i = from; i < clean.length; i++) {
+  for (let i = from; i < limit; i++) {
     work.characters++;
     // A header the body holds was jumped over with it.
-    while (next < headers.length && headers[next]! < i) next++;
+    if (next < headers.length && headers[next]! < i) next = firstAtOrAfter(headers, i);
     if (i === headers[next]) break;
     const c = clean[i]!;
     const quoted = c === "$" ? dollarQuoteAt(clean, i, tags) : undefined;
-    if (quoted) {
+    if (quoted && quoted.close < limit) {
       if (!body && /(?:^|[\s)])as ?$/i.test(recent)) body = [i + quoted.tag.length, quoted.close];
       declaration += " ";
       recent = " ";
@@ -723,7 +734,7 @@ function readDeclaration(clean: string, from: number, headers: readonly number[]
       continue;
     }
     if (c === "'" || c === '"') {
-      const end = quoteEnd(clean, i, clean.length);
+      const end = quoteEnd(clean, i, limit);
       work.characters += end - i;
       declaration += " ";
       recent = " ";
@@ -740,12 +751,27 @@ function readDeclaration(clean: string, from: number, headers: readonly number[]
   return { declaration, body };
 }
 
+// GitLab #3860: the names go into a finding's id and location, so no part of a default may be taken for one. The list is
+// split at the commas outside quotes. A list written inside a string has its quotes doubled, and those are undone first.
 function parseArgNames(argsRaw: string): string[] {
-  return argsRaw
-    .split(",")
-    .map((a) => a.trim())
-    .filter(Boolean)
-    .map((a) => a.split(/\s+/)[0]!);
+  const args = /(?:^|[\s=(,])''[^\s,):']/.test(argsRaw) ? argsRaw.replaceAll("''", "'") : argsRaw;
+  const parts: string[] = [];
+  let from = 0;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "'" || args[i] === '"') i = quoteEnd(args, i, args.length) - 1;
+    else if (args[i] === "$") {
+      const tag = dollarTagAt(args, i);
+      if (!tag) continue;
+      const close = args.indexOf(tag, i + tag.length);
+      i = close === -1 ? args.length : close + tag.length - 1;
+    } else if (args[i] === ",") {
+      parts.push(args.slice(from, i));
+      from = i + 1;
+    }
+  }
+  parts.push(args.slice(from));
+  // A name stops at a default written against it.
+  return parts.flatMap((part) => /^("(?:[^"]|"")*"|[^\s='"$]+)/.exec(part.trim())?.[0] ?? []);
 }
 
 // Each declaration is read on its own, so a finding is named for the function that holds the body (GitLab #3860).
@@ -757,10 +783,14 @@ export function parseDefinerFunctions(sql: string, work: ReadWork = { characters
   let line = 1;
   let counted = 0;
   let reported = 0;
+  // Where the bodies the current header stands in close, innermost last.
+  const enclosing: number[] = [];
   return matches.flatMap((m, n) => {
+    while (enclosing.length > 0 && enclosing.at(-1)! <= m.index) enclosing.pop();
     // A declaration written inside a reported body is part of that function, so no two bodies overlap.
     if (m.index < reported) return [];
-    const { declaration, body } = readDeclaration(clean, m.index + m[0].indexOf("("), headers, n + 1, tags, work);
+    const { declaration, body } = readDeclaration(clean, m.index + m[0].indexOf("("), headers, n + 1, enclosing.at(-1) ?? clean.length, tags, work);
+    if (body) enclosing.push(body[1]);
     if (!body || !/\bsecurity\s+definer\b/i.test(declaration)) return [];
     reported = body[1];
     const at = m.index + m[0].search(/function/i);

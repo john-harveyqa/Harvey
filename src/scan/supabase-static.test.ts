@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
+import { toSarif } from "../sarif.js";
 import {
   checkEdgeFunctionVerifyJwt,
   checkMigrationDefinerAnonGrant,
@@ -1426,5 +1427,74 @@ describe("SECURITY DEFINER functions of one migration file (GitLab #3860)", () =
     const findings = checkMigrationDefinerAuthz(migration(body(statements)));
     expect(findings).toHaveLength(1);
     expect(JSON.stringify(findings)).not.toContain("bWFkZVVwVmFsdWUwMDAwUGxhbnRlZA");
+  });
+});
+
+// GitLab #3860: the statements that decide who may call a function, as migrations and `pg_dump` write them.
+describe("execute revokes and grants on the definer functions of a migration (GitLab #3860)", () => {
+  let root: string;
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  function migration(sql: string): string {
+    root = mkdtempSync(join(tmpdir(), "harvey-definer-grant-"));
+    const dir = join(root, "supabase", "migrations");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "0001.sql"), sql);
+    return root;
+  }
+  const writer = 'CREATE FUNCTION "public"."w"("p" "uuid") RETURNS "void"\n    LANGUAGE "sql" SECURITY DEFINER\n    AS $$ delete from t $$;\n';
+  const reader = 'CREATE FUNCTION "public"."r"() RETURNS SETOF "uuid"\n    LANGUAGE "sql" SECURITY DEFINER\n    AS $$ select 1 $$;\n';
+  const names = [
+    ["quoted", '"public"."w"("p" "uuid")', '"public"."r"()', '"anon"', '"authenticated"', '"service_role"'],
+    ["plain", "public.w(p uuid)", "public.r()", "anon", "authenticated", "service_role"],
+  ] as const;
+
+  it.each(names)("reads a dump's revoke and grant of all, %s", (_, w, r, anon, authenticated, service) => {
+    const locked = `REVOKE ALL ON FUNCTION ${w} FROM PUBLIC;\nGRANT ALL ON FUNCTION ${w} TO ${service};\n`;
+    expect(checkMigrationDefinerAuthz(migration(writer + locked))).toEqual([]);
+    rmSync(root, { recursive: true, force: true });
+    expect(checkMigrationDefinerAuthz(migration(writer + locked.replace("ALL", "ALL PRIVILEGES")))).toEqual([]);
+    rmSync(root, { recursive: true, force: true });
+    for (const role of [anon, authenticated]) {
+      expect(checkMigrationDefinerAuthz(migration(`${writer}${locked}GRANT ALL ON FUNCTION ${w} TO ${role};\n`))).toHaveLength(1);
+      rmSync(root, { recursive: true, force: true });
+    }
+    const exposed = `REVOKE ALL ON FUNCTION ${r} FROM PUBLIC;\nGRANT ALL ON FUNCTION ${r} TO ${service};\nGRANT ALL ON FUNCTION ${r} TO ${anon};\n`;
+    expect(checkMigrationDefinerAnonGrant(migration(reader + exposed))).toHaveLength(1);
+  });
+
+  const plain = "create function public.w() returns void language sql security definer as $$ delete from t $$;\n";
+
+  it.each([
+    ["on a quoted function of another schema", 'revoke execute on function "app"."w"() from public;'],
+    ["on a plain function of another schema", "revoke all on function app.w() from public;"],
+    ["commented out, quoted", '-- revoke execute on function "public"."w"() from public;'],
+    ["commented out, plain", "/* revoke all on function public.w() from public; */"],
+  ])("is not cleared by a revoke %s", (_, statement) => {
+    expect(checkMigrationDefinerAuthz(migration(`${plain}${statement}\n`))).toHaveLength(1);
+  });
+
+  it("finds an anon grant that follows another role's grant in a newly read form", () => {
+    const grants = "grant all on function public.r() to service_role;\ngrant execute on function public.r() to anon;\n";
+    expect(checkMigrationDefinerAnonGrant(migration(reader + grants))).toHaveLength(1);
+    rmSync(root, { recursive: true, force: true });
+    expect(checkMigrationDefinerAnonGrant(migration(`${reader}grant execute on function "public"."r"() to "authenticated";\ngrant execute on function public.r() to anon;\n`))).toHaveLength(1);
+  });
+
+  // The findings file is the findings as JSON; the SARIF export is the other file a client is sent.
+  const planted = "madeUpValue0000Planted";
+  const params = `p_c jsonb default '{"a":1,"k":"${planted}"}'`;
+  const after = (name: string, body: string, returns = "void") => `create function ${name}(${params}) returns ${returns} as $$ ${body} $$ language sql security definer;\n`;
+  it.each([
+    ["with SECURITY DEFINER after the body", after("public.f", "delete from t")],
+    ["with a quoted name", `create function "public"."f"(${params}) returns void language sql security definer as $$ delete from t $$;\n`],
+    ["as the first of two overloads", `create function public.f(${params}) returns void security definer as $$ delete from t $$;\ncreate function public.f() returns void security definer as $$ delete from t $$;\n`],
+    ["as a reader granted to anon", `${after("public.f", "select 1", "setof int")}grant execute on function public.f(jsonb) to anon;\n`],
+  ])("prints no part of a parameter default in the findings or SARIF of a function %s", (_, sql) => {
+    const dir = migration(sql);
+    const findings = [...checkMigrationDefinerAuthz(dir), ...checkMigrationDefinerAnonGrant(dir)];
+    expect(findings.length).toBeGreaterThan(0);
+    expect(JSON.stringify(findings)).not.toContain(planted);
+    expect(JSON.stringify(toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }))).not.toContain(planted);
   });
 });
