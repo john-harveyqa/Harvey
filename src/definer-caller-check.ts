@@ -1,7 +1,8 @@
 // GitLab #1245: does a SECURITY DEFINER body constrain its caller, or only mention auth.uid()/auth.jwt()?
 // The body is read as tokens, so a comment or a string holds no reference, and then in execution order. A read or a
 // write counts as constrained in two ways: its own WHERE ties its rows to the caller on every OR arm, or an earlier IF
-// stopped everyone who failed a check of the caller. Whatever does not read as one of those is unproved.
+// stopped everyone who failed a check of the caller. Whatever does not read as one of those is unproved, and so is a
+// body that names no caller at all: there the reader is not asked, and any word that writes puts the body up for review.
 
 interface CallerCheckInput {
   name: string;
@@ -21,12 +22,17 @@ export interface CallerCheck {
   code: string;
   /** Something is constrained by the caller, and nothing is read, returned or written outside a constraint. */
   proven: boolean;
-  /** The body writes or grants something no caller check covers. */
+  /** The body writes or grants something, and it is not shown that a caller check covers it. */
   unprovenWrite: boolean;
 }
 
 type Kind = "word" | "name" | "string" | "number" | "param" | "caller" | "sign";
-interface Token { kind: Kind; text: string }
+interface Token {
+  kind: Kind;
+  text: string;
+  /** For an opening bracket, CASE or BEGIN: how many tokens on its partner is. */
+  span?: number;
+}
 type Tokens = readonly Token[];
 /**
  * caller: is the caller's id. derived: a column of the caller's own rows. held: the same, from a query that also asks for
@@ -52,7 +58,7 @@ interface State {
 
 type Node =
   | { type: "leaf"; tokens: Tokens; declares: boolean }
-  | { type: "if"; branches: { cond?: Tokens; body: Node[] }[] }
+  | { type: "if"; operand?: Tokens; branches: { cond?: Tokens; body: Node[] }[] }
   | { type: "block"; body: Node[]; handlers: Node[][] }
   | { type: "loop"; header: Tokens; body: Node[] };
 
@@ -65,12 +71,12 @@ const WORK_BASE = 200_000;
 // Copying one entry of a map costs about this many token steps.
 const COPY_WORK = 8;
 const WRITE_TEXT = /\b(update|insert\s+into|delete\s+from|grant)\b/i;
-const WRITE_STATEMENT_TEXT = /\b(update\s+\S+\s+set|insert\s+into|delete\s+from|grant\s+\S[\s\S]*?\sto)\b/i;
+// main's rule for a mention of the caller. A body it does not match is never cleared.
+const CALLER_TEXT = /auth\.(uid|jwt)\s*\(\)/i;
 const words = (list: string): Set<string> => new Set(list.split(" "));
 const JOIN_WORDS = words("natural inner left right full cross outer");
 const OUTER_WORDS = words("left right full");
 const COMPARISONS = words("= <> != < > <= >=");
-const SET_FUNCTIONS = words("generate_series unnest json_array_elements jsonb_array_elements json_array_elements_text jsonb_array_elements_text json_each jsonb_each json_each_text jsonb_each_text json_to_recordset jsonb_to_recordset json_populate_recordset jsonb_populate_recordset regexp_split_to_table string_to_table");
 // Functions that hand back only what they are given, and the words that can stand before a bracket.
 const PLAIN_CALLS = words("and or not in as on any all some exists values over filter then else when case select from where by distinct is like ilike between using union intersect except coalesce nullif greatest least now count sum min max avg bool_or bool_and every lower upper trim btrim ltrim rtrim length substring substr left right concat concat_ws replace split_part md5 round floor ceil abs mod date_trunc extract to_char to_jsonb to_json row_to_json json_build_object jsonb_build_object json_build_array jsonb_build_array json_agg jsonb_agg json_object_agg jsonb_object_agg array_agg string_agg array_length cardinality format row array cast row_number rank dense_rank gen_random_uuid interval");
 
@@ -172,6 +178,41 @@ const isName = (token: Token | undefined): boolean => token?.kind === "word" || 
 const opens = (token: Token): boolean => isSign(token, "(") || isSign(token, "[") || isWord(token, "case");
 const closes = (token: Token): boolean => isSign(token, ")") || isSign(token, "]") || isWord(token, "end");
 
+/**
+ * Gives each opening bracket the way to its partner, so that no later step scans for it. Every recursion over an
+ * expression goes one bracket deeper, so the nesting limit here also bounds the call stack.
+ */
+function pair(tokens: Tokens): void {
+  const open: number[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    const ended = isWord(tokens[i - 1], "end");
+    if (opens(token) ? !(ended && token.text === "case") : isWord(token, "begin")) {
+      if (open.push(i) > MAX_NESTING) throw new Unreadable();
+      continue;
+    }
+    if (!closes(token)) continue;
+    const top = open.length > 0 ? tokens[open.at(-1)!]! : undefined;
+    if (token.text === "end") {
+      // END IF and END LOOP close a statement that opens nothing here.
+      if (top?.kind !== "word" || isWord(tokens[i + 1], "if") || isWord(tokens[i + 1], "loop")) continue;
+    } else if (!isSign(top, token.text === ")" ? "(" : "[")) throw new Unreadable();
+    top!.span = i - open.pop()!;
+  }
+  if (open.some((i) => tokens[i]!.kind === "sign")) throw new Unreadable();
+}
+
+/** Whether `tokens[i]` starts a statement that writes, wherever it stands: a row lock and ON CONFLICT DO UPDATE do not. */
+function writesAt(tokens: Tokens, i: number): boolean {
+  const token = tokens[i]!;
+  const next = tokens[i + 1];
+  if (token.kind !== "word" || isSign(tokens[i - 1], ".")) return false;
+  if (token.text === "grant") return true;
+  if (token.text === "insert" || token.text === "merge") return isWord(next, "into");
+  if (token.text === "delete") return isWord(next, "from");
+  return token.text === "update" && isName(next) && !["set", "of", "nowait", "skip"].includes(next!.text) && !["for", "key", "do"].includes(tokens[i - 1]?.text ?? "");
+}
+
 // ---------------------------------------------------------------- statements
 
 function parse(tokens: Tokens): Node[] {
@@ -188,14 +229,14 @@ function parse(tokens: Tokens): Node[] {
   };
   const expect = (text: string): void => { if (!isWord(tokens[at++], text)) throw new Unreadable(); };
   const endStatement = (): void => { until((t) => isSign(t, ";")); at++; };
-  const branches = (first: string, next: readonly string[], depth: number, operand: boolean): Node => {
+  const branches = (first: string, next: readonly string[], depth: number, operand?: Tokens): Node => {
     const found: { cond?: Tokens; body: Node[] }[] = [];
     let word = first;
     do {
       expect(word);
       const cond = until((t) => isWord(t, "then"));
       expect("then");
-      found.push({ cond: operand ? undefined : cond, body: sequence([...next, "else", "end"], depth) });
+      found.push({ cond, body: sequence([...next, "else", "end"], depth) });
       word = tokens[at]?.text ?? "";
     } while (next.includes(word));
     if (word === "else") { at++; found.push({ body: sequence(["end"], depth) }); }
@@ -204,7 +245,7 @@ function parse(tokens: Tokens): Node[] {
     // END CASE closes the statement; it opens no expression.
     if (isWord(tokens[at], "case")) at++;
     endStatement();
-    return { type: "if", branches: found };
+    return { type: "if", operand, branches: found };
   };
   const sequence = (stops: readonly string[], depth: number): Node[] => {
     if (depth > MAX_NESTING) throw new Unreadable();
@@ -240,11 +281,11 @@ function parse(tokens: Tokens): Node[] {
         nodes.push({ type: "block", body, handlers });
         continue;
       }
-      if (isWord(token, "if")) { nodes.push(branches("if", ["elsif", "elseif"], depth + 1, false)); continue; }
+      if (isWord(token, "if")) { nodes.push(branches("if", ["elsif", "elseif"], depth + 1)); continue; }
       if (isWord(token, "case")) {
         at++;
         const operand = until((t) => isWord(t, "when"));
-        nodes.push(branches("when", ["when"], depth + 1, operand.length > 0));
+        nodes.push(branches("when", ["when"], depth + 1, operand.length > 0 ? operand : undefined));
         continue;
       }
       if (token.kind === "word" && ["loop", "while", "for", "foreach"].includes(token.text)) {
@@ -272,8 +313,11 @@ const isQuery = (tokens: Tokens): boolean => tokens[0]?.kind === "word" && ["sel
 function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "proven" | "unprovenWrite"> {
   const params = new Set(input.argNames.map((n) => n.toLowerCase()));
   const functionName = input.name.toLowerCase();
-  const dynamic = tokens.some((t) => isWord(t, "execute"));
-  const result = { proof: false, open: false, write: false, unprovenWrite: false };
+  // EXECUTE runs SQL kept in strings, and so do the dblink and pg_cron functions.
+  const dynamic = tokens.some((t) => t.kind === "word" && /^(execute$|dblink|cron$)/.test(t.text));
+  const result = { proof: false, open: false, unprovenWrite: false };
+  /** The writes and the strings the walk below has judged. */
+  const judged = new Set<Token>();
 
   // Client SQL is read again at each level it is nested, so the work is counted and a body that costs more is unproved.
   let work = WORK_BASE + tokens.length * WORK_PER_TOKEN;
@@ -282,11 +326,9 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
   // --- token helpers
 
   const closing = (t: Tokens, open: number): number => {
-    for (let i = open, depth = 0; i < t.length; i++) {
-      if (opens(t[i]!)) depth++;
-      else if (closes(t[i]!) && --depth === 0) return i;
-    }
-    throw new Unreadable();
+    const at = open + (t[open]?.span ?? t.length);
+    if (at >= t.length) throw new Unreadable();
+    return at;
   };
   const strip = (t: Tokens): Tokens => {
     while (isSign(t[0], "(")) {
@@ -298,12 +340,12 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
   };
   /** The index of each top-level token `match` accepts. */
   const topLevel = (t: Tokens, match: (token: Token, i: number) => boolean): number[] => {
-    spend(t.length);
     const found: number[] = [];
-    for (let i = 0, depth = 0; i < t.length; i++) {
-      if (depth === 0 && match(t[i]!, i)) found.push(i);
-      if (opens(t[i]!)) depth++;
-      else if (closes(t[i]!)) depth--;
+    let i = 0;
+    for (; i < t.length; i++) {
+      spend(1);
+      if (match(t[i]!, i)) found.push(i);
+      if (opens(t[i]!)) i = closing(t, i);
     }
     return found;
   };
@@ -610,7 +652,8 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       return { name: alias(t.slice(end + 1), ""), scoped: isQuery(inner) && isScoped(query(inner, st)) };
     }
     const call = callName(t);
-    if (call) return { name: alias(t.slice(closing(t, call.open) + 1), call.name), scoped: SET_FUNCTIONS.has(call.name) };
+    // Rows a function makes are whatever it was given, such as unnest(p_ids): never the caller's by themselves.
+    if (call) return { name: alias(t.slice(closing(t, call.open) + 1), call.name), scoped: false };
     const length = isSign(t[1], ".") ? 3 : 1;
     const own = t[length - 1]?.text ?? "";
     return { name: alias(t.slice(length), own), scoped: length === 1 && st.ctes.has(own) };
@@ -778,19 +821,37 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     if (st.guarded || isScoped(outcome)) result.proof = true;
     else if (outcome === "open") result.open = true;
   };
-  const write = (outcome: Outcome, st: State): void => {
-    result.write = true;
+  const write = (statement: Token, outcome: Outcome, st: State): void => {
+    judged.add(statement);
     record(outcome, st);
     if (!st.guarded && !isScoped(outcome)) result.unprovenWrite = true;
   };
   /** Every write in a statement, those in its WITH list included. */
   const writes = (t: Tokens, st: State): void => {
-    const { main, st: inner } = withList(t, st, (body, own) => { if (isWrite(body)) write(statementOutcome(body, own), own); });
-    if (isWrite(main)) write(statementOutcome(main, inner), inner);
+    const { main, st: inner } = withList(t, st, (body, own) => { if (isWrite(body)) write(body[0]!, statementOutcome(body, own), own); });
+    if (isWrite(main)) write(main[0]!, statementOutcome(main, inner), inner);
   };
-  /** SQL kept in a string is run by EXECUTE, or by a function such as cron.schedule. */
+  /** Whether a string holds SQL that writes. Any word that writes will do where the body runs strings. */
+  const writesInText = (text: string): boolean => {
+    if (dynamic) return WRITE_TEXT.test(text);
+    let update = -Infinity;
+    let grant = false;
+    let last = "";
+    let at = 0;
+    for (const [word] of text.toLowerCase().matchAll(/\w+/g)) {
+      spend(1);
+      if ((last === "insert" && word === "into") || (last === "delete" && word === "from") || (grant && word === "to")) return true;
+      // The table's name, in up to a few parts, stands between UPDATE and SET.
+      if (word === "set" && at - update <= 6) return true;
+      if (word === "update") update = at;
+      else if (word === "grant") grant = true;
+      last = word;
+      at++;
+    }
+    return false;
+  };
   const writtenInText = (t: Tokens, st: State): void => {
-    if (t.some((token) => token.kind === "string" && (dynamic ? WRITE_TEXT : WRITE_STATEMENT_TEXT).test(token.text))) write("open", st);
+    for (const token of t) if (token.kind === "string") { judged.add(token); if (writesInText(token.text)) write(token, "open", st); }
   };
 
   // One field that holds the caller's id does not make the rest of a record the caller's.
@@ -868,7 +929,13 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       return st;
     }
     const first = t[0]!.kind === "word" ? t[0]!.text : "";
-    if (first === "raise") return ["notice", "warning", "info", "log", "debug"].includes(t[1]?.text ?? "") ? st : null;
+    if (first === "raise") {
+      // The message is printed, not run; what fills it in is evaluated.
+      const message = t.find((x) => x.kind === "string");
+      if (message) judged.add(message);
+      writtenInText(t.filter((x) => x !== message), st);
+      return ["notice", "warning", "info", "log", "debug"].includes(t[1]?.text ?? "") ? st : null;
+    }
     writtenInText(t, st);
     if (first === "return") {
       if (isWord(t[1], "query")) {
@@ -882,6 +949,8 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       record(value(t.slice(next ? 2 : 1), st), st);
       return next ? st : null;
     }
+    // EXIT with a label goes on after the block or loop of that name, which is not followed here.
+    if (first === "exit" && isName(t[1]) && !isWord(t[1], "when")) throw new Unreadable();
     if (first === "exit" || first === "continue") return t.some((x) => isWord(x, "when")) ? st : null;
     if (first === "null" || first === "close") return st;
     if (first === "get") {
@@ -984,9 +1053,11 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       } else {
         let after: State | null = null;
         const rest: State = st;
+        if (node.operand) writtenInText(node.operand, rest);
         for (const { cond, body } of node.branches) {
+          if (cond) writtenInText(cond, rest);
           const own = clone(rest);
-          if (cond) {
+          if (cond && !node.operand) {
             assume(cond, { value: true, maybe: false }, own);
             assume(cond, { value: false, maybe: true }, rest);
           }
@@ -1010,24 +1081,32 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
   };
 
   run(parse(tokens), { guarded: false, nonNull: !input.exposedTo.includes("anon"), vars: new Map(), links: new Set(), ctes: new Set() });
-  // A write the walk above did not reach as a statement is not one it can vouch for.
-  if (!result.write && WRITE_STATEMENT_TEXT.test(codeOf(tokens))) result.unprovenWrite = true;
+  // What the walk did not come to, such as code after a RETURN, is not something it can vouch for.
+  tokens.forEach((token, i) => {
+    if (!judged.has(token) && (token.kind === "string" ? writesInText(token.text) : writesAt(tokens, i))) result.unprovenWrite = true;
+  });
   return { proven: result.proof && !result.open && !result.unprovenWrite, unprovenWrite: result.unprovenWrite };
 }
 
 const codeOf = (tokens: Tokens): string => tokens.map((t) => (t.kind === "caller" ? `auth.${t.text}()` : t.kind === "string" ? "''" : t.text)).join(" ");
 
 export function checkCaller(input: CallerCheckInput): CallerCheck {
-  let tokens: Tokens | undefined;
+  // Nothing is proved about a body that names no caller, does not parse, or costs too much to follow.
+  const unproved = { proven: false, unprovenWrite: WRITE_TEXT.test(input.body) };
+  const inText = CALLER_TEXT.test(input.body);
+  let code = input.body;
+  let mentionsCaller = inText;
   try {
-    tokens = normalize(tokenize(input.body));
+    let tokens: Tokens = normalize(tokenize(input.body));
     // pg_get_functiondef gives a SQL-standard body (BEGIN ATOMIC, RETURN) as part of the whole CREATE statement.
     if (isWord(tokens[0], "create")) tokens = tokens.slice(Math.max(0, tokens.findIndex((t) => isWord(t, "begin") || isWord(t, "return"))));
-    return { mentionsCaller: tokens.some((t) => t.kind === "caller"), code: codeOf(tokens), ...analyse(input, tokens) };
-  } catch (error) {
-    if (!(error instanceof Unreadable)) throw error;
-    const code = tokens ? codeOf(tokens) : input.body;
-    // Nothing is proved about a body that does not parse or costs too much to follow.
-    return { mentionsCaller: /auth\.(uid|jwt)\s*\(\s*\)/i.test(code), code, proven: false, unprovenWrite: WRITE_TEXT.test(input.body) };
+    code = codeOf(tokens);
+    mentionsCaller = inText && tokens.some((t) => t.kind === "caller");
+    if (!mentionsCaller) return { mentionsCaller, code, ...unproved };
+    pair(tokens);
+    return { mentionsCaller, code, ...analyse(input, tokens) };
+  } catch {
+    // Whatever stopped the reader, a stack overflow or a defect in it included: the body goes to review and the scan goes on.
+    return { mentionsCaller, code, ...unproved };
   }
 }

@@ -18,6 +18,8 @@ import {
   inferAuthMethodsFromSource,
   type TenancyOverride,
 } from "./supabase-static.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 
 describe("checkMigrationRlsCommandCoverage", () => {
   let root: string;
@@ -769,6 +771,32 @@ end;
 $$;`,
     });
     expect(checkMigrationDefinerAuthz(dir)).toEqual([]);
+  });
+
+  // GitLab #1245: rows made from the caller's own list are not the caller's rows, and a body nested too deep to follow is reviewed.
+  it.each([
+    ["UPDATE FROM unnest", "update public.profiles p set role = 'admin' from unnest(ids) as x(id) where p.id = x.id;"],
+    ["UPDATE FROM jsonb_to_recordset", "update public.profiles p set role = r.role from jsonb_to_recordset(ids) as r(id uuid, role text) where p.id = r.id;"],
+    ["DELETE with IN over unnest", "delete from public.members where id in (select x from unnest(ids) x);"],
+    ["INSERT over jsonb_array_elements", "insert into public.members (user_id) select v from jsonb_array_elements_text(ids) v;"],
+    ["WITH, then UPDATE", "with w as (select x from unnest(ids) x) update public.profiles set role = 'admin' where id in (select x from w);"],
+    ["a write after a labelled EXIT", "<<chk>> begin if ids is null then exit chk; end if; raise exception 'no'; end chk; update public.profiles set role = 'admin' where id = ids;"],
+    ["SQL run inside a condition", "begin if dblink_exec('main', format('update public.profiles set role = 1 where id = %L', ids)) = 'UPDATE 1' then return; end if; end;"],
+    ["calls nested 8,000 deep", `update public.profiles set role = 'admin' where id = ${"lower(".repeat(8_000)}ids${")".repeat(8_000)} and auth.uid() is not null;`],
+  ])("flags %s", (_, body) => {
+    const dir = writeMigrations({ "0001_secdef.sql": `create or replace function public.bulk(ids uuid)\nreturns void language plpgsql security definer set search_path = public as $$\n${body}\n$$;` });
+    expect(checkMigrationDefinerAuthz(dir).map((f) => f.id)).toEqual(["SB-DEFINER-AUTHZ-public.bulk(ids)@0001_secdef.sql"]);
+  });
+
+  it("does not end the registered scan on a body nested 8,000 deep, and reports it", () => {
+    const dir = writeMigrations({ "0001_secdef.sql": promoteToAdmin.replace("= target_user_id", `= ${"lower(".repeat(8_000)}target_user_id${")".repeat(8_000)} and auth.uid() is not null`) });
+    const context = new MechanicalScanContext(dir);
+    try {
+      const { findings } = runRegisteredConfigurationDetectors({ context });
+      expect(findings.map((f) => f.id)).toContain("SB-DEFINER-AUTHZ-public.promote_to_admin(target_user_id)@0001_secdef.sql");
+    } finally {
+      context.dispose();
+    }
   });
 
   it("clears a SECURITY DEFINER function that only READS — no privileged write to escalate with", () => {

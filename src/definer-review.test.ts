@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { definerReviewFindings, needsAuthzReview } from "./definer-review.js";
-import type { DefinerFunction } from "./definer-classifier.js";
+import { classifyDefinerFunction, type DefinerFunction } from "./definer-classifier.js";
 
 // POSITIVE — P-SECDEF-PRIV-WRITE-NOAUTH: privileged write to profiles.role with no caller check.
 const promoteToAdmin: DefinerFunction = {
@@ -49,6 +49,11 @@ describe("needsAuthzReview looks for a check, not a mention (GitLab #1245)", () 
     ["a new row for another tenant", "INSERT INTO members (tenant_id, user_id, role) VALUES (target_user_id, auth.uid(), 'owner')"],
     ["one field of a record", "DECLARE r record; BEGIN r.actor := auth.uid(); UPDATE profiles SET role = 'admin' WHERE id = r.target; END;"],
     ["one field of a record, loaded", "DECLARE r record; BEGIN SELECT id INTO r.actor FROM profiles WHERE id = auth.uid(); UPDATE profiles SET role = 'admin' WHERE id = r.target; END;"],
+    ["an audit row beside a list the caller sent", "BEGIN INSERT INTO audit (actor) VALUES (auth.uid()); UPDATE profiles p SET role = 'admin' FROM unnest(target_user_id) AS x(id) WHERE p.id = x.id; END;"],
+    ["an audit row beside a loop over a list the caller sent", "DECLARE x uuid; BEGIN INSERT INTO audit (actor) VALUES (auth.uid()); FOR x IN SELECT v FROM unnest(target_user_id) v LOOP UPDATE profiles SET role = 'admin' WHERE id = x; END LOOP; END;"],
+    ["a check a labelled EXIT goes round", `<<chk>> BEGIN IF target_user_id IS NULL THEN EXIT chk; END IF; ${promoteToAdminChecked.body.split("UPDATE")[0]} END chk; UPDATE public.profiles SET role = 'admin' WHERE id = target_user_id;`],
+    ["an audit row before SQL run inside a condition", "BEGIN INSERT INTO audit (actor) VALUES (auth.uid()); IF dblink_exec('main', format('update public.profiles set role = %L', 'admin')) = 'UPDATE 1' THEN RETURN; END IF; END;"],
+    ["an audit row, with the write in a place that is not followed", "BEGIN INSERT INTO audit (actor) VALUES (auth.uid()); RETURN; UPDATE public.profiles SET role = 'admin' WHERE id = target_user_id; END;"],
     ["SQL kept in a string", "BEGIN PERFORM auth.uid(); EXECUTE 'update profiles set role = ''admin'' where true'; END;"],
     ["a write inside a WITH list", "WITH w AS (UPDATE profiles SET role = 'admin' RETURNING id) SELECT * FROM w WHERE id = auth.uid()"],
   ])("keeps a write whose auth reference is %s", (_, body) => {
@@ -76,8 +81,8 @@ describe("needsAuthzReview looks for a check, not a mention (GitLab #1245)", () 
     expect(needs(body.replace("IF target", "IF auth.uid() IS NULL OR target"), ["anon", "authenticated"])).toBe(false);
   });
 
-  it("does not take a row lock for a write", () => {
-    expect(needs("SELECT * FROM profiles WHERE id = target_user_id FOR UPDATE;")).toBe(false);
+  it("does not take a row lock for a write in a body that names the caller", () => {
+    expect(needs("SELECT * FROM profiles WHERE id = target_user_id AND auth.uid() IS NOT NULL FOR UPDATE;")).toBe(false);
   });
 });
 
@@ -123,5 +128,47 @@ describe("definerReviewFindings", () => {
     expect(JSON.stringify(findings)).not.toContain(planted);
     expect(findings[0]?.evidence).toContain("PERFORM net.http_post(url := 'https://hooks.example/x'");
     expect(findings[0]?.evidence).toContain("UPDATE public.profiles SET role = 'admin' WHERE id = target_user_id;");
+  });
+});
+
+// The rules main used before GitLab #1245. The new reader may add findings; it may not take one away.
+describe("no finding of the rules it replaced is lost (GitLab #1245)", () => {
+  const WRITES = /\b(update|insert\s+into|delete\s+from|grant)\b/i;
+  const NAMES_CALLER = /auth\.(uid|jwt)\s*\(\)/i;
+  const COMPARES = /(=|<>|!=|in\s*\()\s*auth\.(uid|jwt)\s*\(\)|auth\.(uid|jwt)\s*\(\)\s*(->>?\s*'[^']*'\s*)?(=|<>|!=|::)/i;
+  const before = ["", "INSERT INTO audit (actor) VALUES (auth.uid());", "IF auth.uid() IS NULL THEN RAISE EXCEPTION 'no'; END IF;", "IF p_id IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'no'; END IF;", "IF NOT is_member(p_id, auth.uid()) THEN RETURN; END IF;", "-- owner = auth.uid()\n", "<<b>> BEGIN IF p_id IS NULL THEN EXIT b; END IF; RAISE EXCEPTION 'no'; END b;", "RETURN;"];
+  const uses = [
+    "RETURN QUERY SELECT * FROM public.records WHERE tenant_id = p_id;",
+    "RETURN QUERY SELECT * FROM public.records WHERE tenant_id = p_id AND auth.uid() IS NOT NULL;",
+    "RETURN QUERY SELECT * FROM public.records r WHERE r.tenant_id = p_id AND (SELECT auth.uid()) = r.owner_id;",
+    "RETURN QUERY SELECT r.* FROM public.records r JOIN unnest(p_id) t(id) ON r.tenant_id = t.id;",
+    "UPDATE public.profiles SET role = 'admin' WHERE id = p_id;",
+    "UPDATE public.profiles p SET role = 'admin' FROM unnest(p_id) x(id) WHERE p.id = x.id;",
+    "UPDATE public.profiles p SET role = r.role FROM jsonb_to_recordset(p_id) r(id uuid, role text) WHERE p.id = r.id;",
+    "DELETE FROM public.members WHERE id IN (SELECT x FROM unnest(p_id) x);",
+    "DELETE FROM public.members m USING unnest(p_id) x(id) WHERE m.id = x.id;",
+    "INSERT INTO public.members (user_id) SELECT x FROM jsonb_array_elements_text(p_id) x;",
+    "WITH ids AS (SELECT x FROM unnest(p_id) x) UPDATE public.profiles SET role = 'admin' WHERE id IN (SELECT x FROM ids);",
+    "FOR x IN SELECT v FROM unnest(p_id) v LOOP DELETE FROM public.members WHERE id = x; END LOOP;",
+    "IF EXISTS (SELECT 1 FROM unnest(p_id) v WHERE v IS NOT NULL) THEN DELETE FROM public.members; END IF;",
+    "IF dblink_exec('main', 'update public.profiles set role = 1') = 'UPDATE 1' THEN RETURN; END IF;",
+    "SELECT * FROM public.records WHERE id = p_id FOR UPDATE;",
+    "RAISE EXCEPTION 'cannot update %', p_id;",
+  ];
+
+  it("over every pair of a first statement and a use of the parameter", () => {
+    let flagged = 0;
+    let reviewed = 0;
+    for (const first of before) for (const use of uses) {
+      const fn: DefinerFunction = { schema: "public", name: "f", argNames: ["p_id"], exposedTo: ["anon", "authenticated"], body: `BEGIN ${first} ${use} END;` };
+      const verdict = classifyDefinerFunction(fn).verdict;
+      if (/\bp_id\b/.test(fn.body) && !COMPARES.test(fn.body)) { flagged++; expect(verdict, fn.body).toBe("flag"); }
+      if (WRITES.test(fn.body) && !NAMES_CALLER.test(fn.body)) {
+        reviewed++;
+        expect(needsAuthzReview(fn), fn.body).toBe(true);
+        expect(verdict, fn.body).not.toBe("ok");
+      }
+    }
+    expect([flagged, reviewed]).toEqual([108, 36]);
   });
 });

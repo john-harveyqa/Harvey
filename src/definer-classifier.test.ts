@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { classifyDefinerFunction, classifyDefinerFunctions, definerFindings, type DefinerFunction } from "./definer-classifier.js";
 
 // Fixtures modeled on the ATC calibration case referenced in the issue and
@@ -125,6 +125,9 @@ describe("classifyDefinerFunction tells a caller constraint from a mention (GitL
     ["a guard that only logs", "BEGIN IF NOT EXISTS (SELECT 1 FROM admins WHERE user_id = auth.uid() AND active) THEN RAISE NOTICE 'no'; END IF; RETURN QUERY SELECT * FROM records; END;"],
     ["a returned row read without a constraint", "DECLARE v records; BEGIN PERFORM 1 FROM profiles WHERE id = auth.uid(); SELECT * INTO v FROM records LIMIT 1; RETURN v; END;"],
     ["a caller id replaced before use", "DECLARE v uuid := auth.uid(); BEGIN v := (SELECT owner_id FROM records LIMIT 1); RETURN QUERY SELECT * FROM records WHERE owner_id = v; END;"],
+    ["the rows of a list the caller sent", "SELECT 1 FROM profiles WHERE id = auth.uid(); SELECT r.* FROM records r JOIN unnest(p_ids) t(id) ON r.tenant_id = t.id"],
+    ["a list built from another table", "SELECT 1 FROM profiles WHERE id = auth.uid(); SELECT * FROM unnest((SELECT array_agg(secret) FROM vault))"],
+    ["a check a labelled EXIT goes round", "<<b>> BEGIN IF random() > 0.5 THEN EXIT b; END IF; IF auth.uid() = auth.uid() THEN RETURN; END IF; END b; RETURN QUERY SELECT * FROM records;"],
     ["a quote that does not close", "SELECT * FROM records WHERE owner_id = auth.uid() AND note = 'x"],
   ])("keeps %s for review", (_, body) => {
     const v = classifyDefinerFunction({ schema: "public", name: "read_tenant", argNames: [], exposedTo: ["authenticated"], body });
@@ -145,13 +148,59 @@ describe("classifyDefinerFunction tells a caller constraint from a mention (GitL
     expect(verdict(body, ["p_doc_id", "p_user_id"])).toBe("ambiguous");
   });
 
-  // Each doubles the brackets or statements; the work allowed per token is fixed, so neither the time nor the call depth grows without bound.
+  it("keeps the finding for a tenant lookup behind a signed-in test", () => {
+    expect(verdict("BEGIN IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sign in'; END IF; RETURN QUERY SELECT * FROM records WHERE tenant_id = p_tenant_id; END;", ["p_tenant_id"])).toBe("flag");
+    expect(verdict("SELECT * FROM records WHERE tenant_id = p_tenant_id AND auth.uid() IS NOT NULL", ["p_tenant_id"])).toBe("flag");
+  });
+
+  // The nesting a body may have is fixed, so the call depth is bounded however long the body is.
   it.each([
     ["nested brackets", `SELECT * FROM records WHERE ${"(".repeat(20_000)}owner_id = auth.uid()${")".repeat(20_000)}`],
     ["nested subqueries", `SELECT * FROM records WHERE ${"id IN (SELECT id FROM t WHERE ".repeat(3_000)}owner_id = auth.uid()${")".repeat(3_000)}`],
+    ["nested calls", `SELECT * FROM records WHERE ${"lower(".repeat(8_000)}owner_id${")".repeat(8_000)} = auth.uid()`],
+    ["nested subqueries in a long body", `SELECT * FROM records WHERE ${"id IN (SELECT id FROM t WHERE ".repeat(1_000)}owner_id = auth.uid()${")".repeat(1_000)}${";".repeat(150_000)}`],
     ["nested blocks", `${"BEGIN ".repeat(20_000)}RETURN auth.uid(); ${"END; ".repeat(20_000)}`],
   ])("leaves %s too deep to follow for review instead of failing", (_, body) => {
     expect(verdict(body)).toBe("ambiguous");
+  });
+});
+
+// Counts the reads of the reader's own token lists: each list it cuts from another is wrapped, so every step of every scan
+// over one is a read, whether or not the reader's work budget knows of it.
+describe("the caller check's work grows with the body, not with its square (GitLab #1245)", () => {
+  const slice = Array.prototype.slice;
+  const reads = (body: string): number => {
+    let count = 0;
+    const spy = vi.spyOn(Array.prototype, "slice").mockImplementation(function (this: unknown[], ...range: [number?, number?]) {
+      return new Proxy(slice.apply(this, range), { get: (list, key, self): unknown => { count++; return Reflect.get(list, key, self); } });
+    });
+    try { classifyDefinerFunction({ ...callerScoped, body }); } finally { spy.mockRestore(); }
+    return count;
+  };
+
+  it.each([
+    ["nested calls, past the limit", (n: number) => `SELECT 1 FROM t WHERE ${"lower(".repeat(n)}a${")".repeat(n)} = auth.uid()`],
+    ["a call nested to the limit, many times", (n: number) => `SELECT 1 FROM t WHERE a = auth.uid() ${`AND ${"lower(".repeat(90)}b${")".repeat(90)} = 'x' `.repeat(n / 100)}`],
+    ["brackets side by side", (n: number) => `SELECT 1 FROM t WHERE a = auth.uid() ${"AND lower(b) = lower(c) ".repeat(n / 10)}`],
+    ["GRANT with no TO, in a string", (n: number) => `SELECT 1 FROM t WHERE a = auth.uid() AND b = '${"grant a ".repeat(n)}'`],
+    ["GRANT with no TO, in code", (n: number) => `SELECT 1 FROM t WHERE a = auth.uid(); ${"grant a ".repeat(n)}`],
+  ])("over %s", (_, body) => {
+    const [small, large] = [reads(body(1_000)), reads(body(4_000))];
+    expect(large).toBeLessThanOrEqual(5 * small + 1_000);
+    expect(large).toBeLessThan(200_000 + 400 * 4_000 * 4);
+  });
+
+  // A lazy or greedy wildcard rescans the rest of the text from every place its first word stands, and no count sees it.
+  it("asks no pattern that can scan to the end from each start", () => {
+    const asked = new Set<string>();
+    const test = RegExp.prototype.test;
+    const spy = vi.spyOn(RegExp.prototype, "test").mockImplementation(function (this: RegExp, text: string) { asked.add(this.source); return test.call(this, text); });
+    try {
+      classifyDefinerFunction({ ...callerScoped, body: "SELECT 1 FROM t WHERE a = auth.uid() AND b = 'grant a'; grant a" });
+      classifyDefinerFunction({ ...callerScoped, body: "BEGIN EXECUTE 'grant a'; RETURN auth.uid(); END" });
+    } finally { spy.mockRestore(); }
+    expect(asked.size).toBeGreaterThan(2);
+    expect([...asked].filter((source) => /(\[\\s\\S\]|\.)[*+]/.test(source.replaceAll("\\.", "")))).toEqual([]);
   });
 });
 

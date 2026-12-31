@@ -29,9 +29,9 @@ export interface DefinerVerdict {
 
 const CLIENT_ROLES = new Set(["anon", "authenticated"]);
 const DYNAMIC_SQL = /\bexecute\b/i;
-// auth.uid()/auth.jwt() next to a comparison operator. That it is there does not make it a constraint (GitLab #1245): it
-// only decides whether an unproved body is "ambiguous" or, with an id parameter in use, "flag".
-const AUTH_COMPARISON = /(=|<>|!=|\bin\s*\(|\bdistinct from)\s*auth\.(uid|jwt)\(\)|auth\.(uid|jwt)\(\)\s*(->>?\s*''\s*)?(=|<>|!=|is\b)/i;
+// auth.uid()/auth.jwt() next to a comparison operator, or cast. That it is there does not make it a constraint (GitLab
+// #1245). It only keeps a body that uses an id parameter from being flagged as one with no caller constraint at all.
+const AUTH_COMPARISON = /(=|<>|!=|in\s*\()\s*auth\.(uid|jwt)\s*\(\)|auth\.(uid|jwt)\s*\(\)\s*(->>?\s*'[^']*'\s*)?(=|<>|!=|::)/i;
 const ID_PARAM = /(^id$|_id$|tenant|conversation|account|^org$|org_id)/i;
 
 function qualifiedName(fn: Pick<DefinerFunction, "schema" | "name">): string {
@@ -66,23 +66,23 @@ export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
     };
   }
 
+  const idParams = fn.argNames.filter((p) => ID_PARAM.test(p));
+  const usedIdParams = idParams.filter((p) => paramUsedInBody(fn.body, p));
+  if (usedIdParams.length > 0 && !(AUTH_COMPARISON.test(fn.body) && AUTH_COMPARISON.test(check.code))) {
+    return {
+      function: name,
+      verdict: "flag",
+      exposedTo,
+      reason: `Takes id parameter(s) ${usedIdParams.join(", ")} and uses them in the query with no caller (auth.uid()/auth.jwt()) constraint — returns data for arbitrary IDs.`,
+    };
+  }
+
   if (check.proven) {
     return {
       function: name,
       verdict: "ok",
       exposedTo,
       reason: "Everything the body reads out or writes is tied to auth.uid()/auth.jwt() by its own WHERE clause, or runs after a check that stops other callers.",
-    };
-  }
-
-  const idParams = fn.argNames.filter((p) => ID_PARAM.test(p));
-  const usedIdParams = idParams.filter((p) => paramUsedInBody(check.code, p));
-  if (usedIdParams.length > 0 && !AUTH_COMPARISON.test(check.code)) {
-    return {
-      function: name,
-      verdict: "flag",
-      exposedTo,
-      reason: `Takes id parameter(s) ${usedIdParams.join(", ")} and uses them in the query with no caller (auth.uid()/auth.jwt()) constraint — returns data for arbitrary IDs.`,
     };
   }
 
