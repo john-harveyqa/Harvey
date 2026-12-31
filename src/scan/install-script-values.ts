@@ -480,7 +480,7 @@ const isKnown = (program: string): boolean => isClient(program) || [SHELLS, PREF
 const looksSecret = (value: string): boolean => /\d/.test(value) && /[a-z]/.test(value) && /[A-Z]/.test(value) && !/^(?:\.{0,2}\/|~)|\.\w{1,4}$/.test(value);
 
 // What a function or an alias of the script does with its arguments: `reads` them as a program known to take them as data (or
-// not at all), `passes` them to a program that is not known, or `runs` them, which is also the answer when it cannot be told.
+// not at all), `passes` them to a program that is not known, or `runs` them, the answer for every other body too.
 type Use = "reads" | "passes" | "runs";
 
 class ValueFinder {
