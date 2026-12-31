@@ -647,8 +647,11 @@ process.stdout.write(JSON.stringify({pid: process.pid, attacked, admitted, reaso
     writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
     execFileSync("git", ["init", "-q"], { cwd: root });
     execFileSync("git", ["add", "a.ts"], { cwd: root });
-    rmSync(join(root, ".git", "index"));
-    execFileSync("mkfifo", [join(root, ".git", "index")]);
+    // A pipe the client's configuration includes: client-git refuses a pipe at the metadata names themselves before it
+    // starts git (GitLab #4029), so this one is what still leaves git waiting.
+    const pipe = join(tmp("harvey-verified-policy-include-"), "pipe");
+    execFileSync("mkfifo", [pipe]);
+    execFileSync("git", ["config", "include.path", pipe], { cwd: root });
     let ticks = 0;
     const heartbeat = setInterval(() => { ticks++; }, 20);
     let failure: unknown;

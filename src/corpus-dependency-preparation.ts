@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
-import { readWorkspaceYaml, type WorkspaceYaml } from "./client-workspace-yaml.js";
+import { readWorkspaceYaml, resolvePnpmLockfileMerges, type WorkspaceYaml } from "./client-workspace-yaml.js";
 import { readEntriesLstatSafe, readEntriesSafe } from "./fs-walk.js";
 import { lineValue } from "./line-rest.js";
 import { detectPackageManager, installExtraCommand, npmOnlyFlags, resolvePackageManagerEvidence, withRestoredManifestAsync, type PackageManager, type PackageManagerResolution } from "./package-manager.js";
@@ -771,7 +771,7 @@ function lockfileLifecycleReason(manager: PackageManager, text: string): string 
       return scripted.length > 0 ? `resolved npm packages declare lifecycle execution in the lockfile: ${scripted.join(", ")}` : undefined;
     }
     if (manager === "pnpm") {
-      const lock = parseYaml(text) as { packages?: Record<string, { requiresBuild?: boolean }>; snapshots?: Record<string, { requiresBuild?: boolean }> };
+      const lock = parseYaml(resolvePnpmLockfileMerges(text)) as { packages?: Record<string, { requiresBuild?: boolean }>; snapshots?: Record<string, { requiresBuild?: boolean }> };
       const scripted = [...Object.entries(lock.packages ?? {}), ...Object.entries(lock.snapshots ?? {})]
         .filter(([, pkg]) => pkg.requiresBuild === true)
         .map(([name]) => name)
@@ -791,7 +791,7 @@ function lockfileHasInstalledPackages(manager: PackageManager, text: string): bo
       return Object.entries(lock.packages ?? {}).some(([path, pkg]) => path.includes("node_modules/") && pkg.link !== true);
     }
     if (manager === "pnpm") {
-      const lock = parseYaml(text) as { packages?: Record<string, unknown> };
+      const lock = parseYaml(resolvePnpmLockfileMerges(text)) as { packages?: Record<string, unknown> };
       return Object.keys(lock.packages ?? {}).length > 0;
     }
     return (/^[^\s#][^\n]*:\n(?:[ \t].*(?:\n|$))*/gm.exec(text) ?? []).length > 0;
@@ -975,7 +975,7 @@ function npmLockIsReproducible(text: string): boolean {
 
 function pnpmLockIsReproducible(text: string): boolean {
   try {
-    const lock = parseYaml(text) as { lockfileVersion?: string | number; packages?: Record<string, { resolution?: Record<string, unknown> }> };
+    const lock = parseYaml(resolvePnpmLockfileMerges(text)) as { lockfileVersion?: string | number; packages?: Record<string, { resolution?: Record<string, unknown> }> };
     if (lock.lockfileVersion === undefined || !lock.packages) return false;
     return Object.values(lock.packages).every((value) => {
       const resolution = value.resolution;

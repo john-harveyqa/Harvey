@@ -315,8 +315,8 @@ describe("a manifest Node reaches past a nearer one (GitLab #4000)", () => {
     writeFileSync(join(real, "node_modules/typescript/package.json"), "{}");
     const link = join(mkdtempSync(join(work, "link-")), "target");
     symlinkSync(real, link);
-    expect(manifestUnder(link, join(real, "node_modules/typescript/package.json"))).toEqual({ path: "node_modules/typescript/package.json", above: false });
-    expect(manifestUnder(link, join(work, "node_modules/typescript/package.json"))).toEqual({ path: "node_modules/typescript/package.json", above: true });
+    expect(manifestUnder(link, join(real, "node_modules/typescript/package.json"), "typescript")).toEqual({ path: "node_modules/typescript/package.json", above: false });
+    expect(manifestUnder(link, join(work, "node_modules/typescript/package.json"), "typescript")).toEqual({ path: "node_modules/typescript/package.json", above: true });
   });
 });
 

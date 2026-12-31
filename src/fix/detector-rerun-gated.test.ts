@@ -635,6 +635,7 @@ describe("the lost-import filter withholds on doubt (#3389)", () => {
     ["an npm git entry", "package-lock.json", JSON.stringify({ packages: { "node_modules/utils": { resolved: "git+ssh://git@github.com/o/utils.git#abc" } } })],
     ["npm-shrinkwrap.json", "npm-shrinkwrap.json", JSON.stringify({ packages: { "node_modules/utils": { version: "1.0.0" } } })],
     ["a pnpm package key", "pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  utils@1.0.0:\n    resolution: {integrity: sha512-a}\n"],
+    ["a pnpm package key brought in by a merge key (GitLab#3986)", "pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  <<:\n    utils@1.0.0:\n      resolution: {integrity: sha512-a}\n"],
     ["a pnpm version 5 package key", "pnpm-lock.yaml", "lockfileVersion: 5.4\npackages:\n  /utils/1.0.0:\n    resolution: {integrity: sha512-a}\n"],
     ["a pnpm alias", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: npm:other@^1\n        version: other@1.0.0\n"],
     ["a pnpm git dependency", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      utils:\n        specifier: github:o/utils\n        version: https://codeload.github.com/o/utils/tar.gz/abc\n"],

@@ -26,7 +26,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { REVIEWED_REPOSITORY_VARIABLE, runClientGit } from "../client-git.js";
+import { ownRepositoryRefusalKind, REVIEWED_REPOSITORY_VARIABLE, runClientGit } from "../client-git.js";
 import { runGuardCommand, type GuardCommandResult } from "../guard-mutation-process.js";
 import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
@@ -107,6 +107,18 @@ function gitWorkTreeState(dir: string): { workTree: boolean; refusal?: string } 
 
 // `git -C dir ls-files -z` (no pathspec) lists tracked files with paths relative to `dir`
 // itself, not the repo root — exactly what we need to mirror into the scratch copy.
+// GitLab #4029: the launcher can let the rev-parse above through and refuse this read, so its refusal is carried the same way.
+function listedFiles(dir: string): { tracked?: string[]; refusal?: string } {
+  try {
+    return { tracked: trackedFiles(dir) };
+  } catch (error) {
+    if (ownRepositoryRefusalKind(error) === undefined) throw error;
+    const summary = gitRefusalSummary((error as Error).message, dir);
+    process.stderr.write(`${summary}\n`);
+    return { refusal: summary };
+  }
+}
+
 function trackedFiles(dir: string): string[] {
   const out = runClientGit(dir, ["ls-files", "-z"], { maxBuffer: 1024 * 1024 * 64, ...INVENTORY });
   return out.split("\0").filter(Boolean);
@@ -396,7 +408,9 @@ export function resolveScanScope(
   try {
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
-    tracked = state.workTree ? trackedFiles(dir) : undefined;
+    const listed = state.workTree ? listedFiles(dir) : {};
+    refusal ??= listed.refusal;
+    tracked = listed.tracked;
     const onUnreadable = options.skipUnreadable ? (path: string) => { unreadablePaths.push(path); } : undefined;
     const named = (path: string): boolean => tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path));
     const rule: CopyRule = { tracked: tracked && new Set(tracked), named, include: (path) => !inventory.excludedDirectoryFor(path) && named(path) };

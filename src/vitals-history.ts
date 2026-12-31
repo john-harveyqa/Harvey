@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { cloneClientRepository, lazyFetchRefusal, runClientGit } from "./client-git.js";
+import { cloneClientRepository, gitMetadataRefusal, lazyFetchRefusal, runClientGit } from "./client-git.js";
 import type { CoverageClass, Finding } from "./findings.js";
 import { COSTLY_LINK_REASON, isCostlyLink, isUnreadablePathError, pathIsTooLong, realPathUnanswered, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
@@ -216,6 +216,9 @@ function gitRoot(target: string): { root?: string; refusal?: string } {
     return refusal === undefined ? {} : { refusal: gitRefusalSummary(refusal, target) };
   }
   if (root === "") return {};
+  // Vitals needs the history, a clone and the work tree's state together, so any entry that stops one stops all of them.
+  const special = gitMetadataRefusal(root, []);
+  if (special !== undefined) return { refusal: gitRefusalSummary(special, target) };
   let lazyFetch: string | undefined;
   try {
     lazyFetch = lazyFetchRefusal(root);

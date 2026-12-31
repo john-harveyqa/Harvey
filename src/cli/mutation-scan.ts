@@ -615,7 +615,7 @@ function readTypeScriptVersionAt(pkgPath: string): string | undefined {
 function manifestsAreRegular(fromDir: string, name: string): boolean {
   const special = specialManifestOnLookup(fromDir, name);
   if (special === undefined) return true;
-  nameSpecialManifest(manifestUnder(targetDir, special));
+  nameSpecialManifest(manifestUnder(targetDir, special, name));
   return false;
 }
 
