@@ -4,11 +4,14 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { finishes, plantLinkPair } from "../__tests__/client-links.js";
+import type { Leftover } from "../client-run-group.js";
 import { clientSandbox } from "../client-sandbox.js";
+import type { Finding } from "../findings.js";
 import { requireSandboxReports } from "../sandbox-reports-test-support.js";
 import { readNamesSafe } from "../fs-walk.js";
 import type { CommandRun, DetectorRun } from "./verify.js";
 import { disposeCorpus, materialize } from "./materialize-calibration.js";
+import { type FixResult, renderPrBody } from "./result.js";
 import {
   buildVerificationEvidence,
   cmdKey,
@@ -746,5 +749,72 @@ describe("linkNodeModules — the client's installed tree is linked, never consu
     } finally {
       disposeCorpus(c);
     }
+  });
+});
+
+// GitLab #2510 (511-R1-1). The runner is injected: it starts nothing and signals nothing, and says what each run left.
+describe("what every run made for a check left running is in that check's record", () => {
+  const TAIL = "A process that moved to a process group of its own is not found or ended";
+  const ended = (processes: number) => ({ state: "ended", processes }) as const;
+  const stuck = { state: "not-stopped", reason: "why" } as const;
+  type Ends = Partial<Record<"baseline install" | "baseline" | "control" | "fix install" | "fix", Leftover["end"]>>;
+  const check = (name: string): DiscoveredCommand => ({ command: `pnpm run ${name}`, workspace: "", source: "package.json (root)" });
+
+  async function evidenceOf(ends: Ends, options: { baselineFails?: boolean; commands?: DiscoveredCommand[]; scored?: DiscoveredCommand[]; leaves?: string } = {}) {
+    const baselineRoot = scratch({});
+    const fixedRoot = scratch({});
+    const commands = options.commands ?? [check("test")];
+    const made: string[] = [];
+    let checking = "";
+    const run = async (command: string, cwd: string, root: string, o: { scriptShell?: string; warmUp?: boolean } = {}): Promise<CommandRun> => {
+      const where = root === baselineRoot ? "baseline" : "fix";
+      const which = o.warmUp ? (`${where} install` as const) : o.scriptShell !== undefined ? "control" : where;
+      made.push(which);
+      if (which === "baseline") checking = command;
+      const end = options.leaves === undefined || options.leaves === checking ? ends[which] : undefined;
+      const failed = which === "baseline" && options.baselineFails === true;
+      const proof = o.scriptShell === undefined ? "" : /echo (\S+)/.exec(readFileSync(o.scriptShell, "utf8"))![1]!;
+      return { command, cwd, exitCode: failed ? 1 : 0, durationMs: 0, outputTail: proof, ...(failed ? { sandboxed: true as const, denials: { denied: [], complete: true } as unknown as CommandRun["denials"] } : {}), ...(end === undefined ? {} : { leftovers: [{ run: "this command", end }] }) };
+    };
+    const baseline = await runBaseline(commands, baselineRoot, run);
+    const detector = (fired: boolean): DetectorRun => ({ detectorId: "d", fired, output: "" });
+    const evidence = await buildVerificationEvidence({ findingId: "f", baselineCommit: "b", worktreeCommit: "w", detectorBefore: detector(true), detectorAfter: detector(false), commands: options.scored ?? commands, baseline }, fixedRoot, run);
+    const finding = { id: "F-1", title: "t", category: "c", severity: "High", confidence: "firm", evidence: "e", impact: "i" } as unknown as Finding;
+    const body = renderPrBody({ evidence, plan: { approach: "a", blastRadius: { files: [], createdFiles: [] } } } as unknown as FixResult, finding, "op");
+    return { made, evidence, rows: body.split("\n").filter((line) => line.startsWith("| `pnpm")) };
+  }
+
+  it("prints what the baseline run and both installs left when the baseline passed and the run on the fix left nothing", async () => {
+    const { made, evidence, rows } = await evidenceOf({ "baseline install": ended(1), baseline: ended(2), "fix install": ended(3) });
+    expect(made).toEqual(["baseline install", "baseline", "fix install", "fix"]);
+    expect(rows).toEqual([`| \`pnpm run test\` | exit 0, 0s. Harvey ended 1 process pnpm's install on the baseline left running; Harvey ended 2 processes the baseline run left running; Harvey ended 3 processes pnpm's install on the fix left running. ${TAIL} |`]);
+    expect(evidence.green, "every one of them was ended").toBe(true);
+  });
+
+  it("prints what the run on the fix left beside the rest, and nothing when no run left anything", async () => {
+    expect((await evidenceOf({ baseline: ended(1), fix: ended(1) })).rows).toEqual([`| \`pnpm run test\` | exit 0, 0s. Harvey ended 1 process the baseline run left running; Harvey ended 1 process the run on the fix left running. ${TAIL} |`]);
+    expect((await evidenceOf({})).rows).toEqual(["| `pnpm run test` | exit 0, 0s |"]);
+  });
+
+  it("prints what the control runs of a failed baseline left", async () => {
+    const { made, rows } = await evidenceOf({ baseline: ended(1), control: ended(1) }, { baselineFails: true });
+    expect(made).toEqual(["baseline install", "baseline", "control", "control"]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(`. Harvey ended 1 process the baseline run left running; Harvey ended 2 processes the control runs on the baseline left running. ${TAIL} |`);
+  });
+
+  it.each(["baseline install", "baseline", "fix install", "fix"] as const)("withholds green when a process the %s left could not be ended, although every check passed", async (which) => {
+    const { evidence, rows } = await evidenceOf({ [which]: stuck });
+    expect(evidence.clientChecks.map((c) => c.exitCode)).toEqual([0]);
+    expect(rows[0]).toContain("may still be running (why)");
+    expect(evidence.green).toBe(false);
+  });
+
+  // A batch shares baseline results by command, so a fix can be scored on the second check alone.
+  it("carries a process that could not be ended into the later checks of the same baseline checkout", async () => {
+    const [first, second] = [check("lint"), check("test")];
+    const { evidence, rows } = await evidenceOf({ baseline: stuck }, { commands: [first, second], scored: [second], leaves: first.command });
+    expect(rows).toEqual([`| \`pnpm run test\` | exit 0, 0s. processes an earlier check on the baseline left may still be running (why). ${TAIL} |`]);
+    expect(evidence.green).toBe(false);
   });
 });

@@ -6235,18 +6235,18 @@
   },
   {
     "id": "DD-0393",
-    "file": "docs/runbooks/sweep-supervisor-checks.md",
-    "anchor": "- **Reader report.** The supervisor's check runs in a cloud session when the command is started with `NODE_USE_ENV_PROXY=1` in front of it (MEASURED 2026-12-30): without it Node sends its requests past the session's proxy and GitHub answers HTTP 401. Where the download of main's manifest is refused, the check reads the copy main's run printed in its job log, held to the artifact's recorded digest. GitLab's copy has not been published since 2026-12-14 (GitLab #3877).",
-    "recommended": "- **Reader report.** The supervisor's check runs in a cloud session when the command is started with `NODE_USE_ENV_PROXY=1` in front of it (MEASURED 2026-12-30): without it Node sends its requests past the session's proxy and GitHub answers HTTP 401. Where the download of main's manifest is refused, the check reads the copy main's run printed in its job log, held to the artifact's recorded digest. GitLab's copy has not been published since 2026-12-14 (GitLab #3877). Exit 2 means it was not run: wait for main's push run to finish and try again, and if it still refuses, say which message it printed and owe the check from the shared Mac. When it prints MAIN IS RED, name every UNTRACED test file in the report before merging.",
-    "claim": "The reader-report bullet says what exit 2 means and that UNTRACED files are named when main is red.",
-    "provenance": "Operator ruling 2026-12-30 (Marcus, add both sentences) and wording approved by Marcus 2026-12-31 in the sweep session; GitLab#3877",
+    "file": "CLAUDE.md",
+    "anchor": "Both fail the gate, but `NRUN` points at getting the probe to run, not at a detector regression (GitLab #1634).",
+    "recommended": "Both fail the gate, but `NRUN` points at getting the probe to run, not at a detector regression (GitLab #1634). Run `validate-conservation.ts` from a plain clone: a linked worktree exits 2 (`GATE NOT RUN`), and so does a seeded control when the gate fails without its seed.",
+    "claim": "validate-conservation.ts exits 2 from a linked worktree and for a seeded control whose gate fails without its seed",
+    "provenance": "GitHub PR 503 (GitLab #4037), merged 2026-12-30; both exits measured by its acceptance verifier",
     "reportedBy": "claude-code",
-    "reportedAt": "2026-12-31",
+    "reportedAt": "2026-12-30",
     "status": "applied",
-    "approvedWording": "- **Reader report.** The supervisor's check runs in a cloud session when the command is started with `NODE_USE_ENV_PROXY=1` in front of it (MEASURED 2026-12-30): without it Node sends its requests past the session's proxy and GitHub answers HTTP 401. Where the download of main's manifest is refused, the check reads the copy main's run printed in its job log, held to the artifact's recorded digest. GitLab's copy has not been published since 2026-12-14 (GitLab #3877). Exit 2 means it was not run: wait for main's push run to finish and try again, and if it still refuses, say which message it printed and owe the check from the shared Mac. When it prints MAIN IS RED, name every UNTRACED test file in the report before merging.",
-    "approvedBy": "Marcus",
-    "approvedAt": "2026-12-31",
-    "appliedAt": "2026-12-31",
-    "appliedHash": "04134b7984cdb1073b28d8515b519da9ef862465761250d282bf24b055eeb529"
+    "approvedWording": "Both fail the gate, but `NRUN` points at getting the probe to run, not at a detector regression (GitLab #1634). Run `validate-conservation.ts` from a plain clone: a linked worktree exits 2 (`GATE NOT RUN`), and so does a seeded control when the gate fails without its seed.",
+    "approvedBy": "John",
+    "approvedAt": "2026-12-30",
+    "appliedAt": "2026-12-30",
+    "appliedHash": "b267377083000a55c67fc7db7a87568e3e538a5545999e18779c151527ceb8e4"
   }
 ]
