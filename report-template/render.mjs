@@ -981,7 +981,7 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
   if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${quoted(effectivenessCheck.errors)}`);
   // Every text took the name step above. A name still spelled on the page is a text that step does not reach: no page is delivered.
   const surviving = survivingRecordedNames(html, data.maskedNames);
-  if (surviving) throw new Error(`Invalid rendered report: ${surviving} recorded name(s) still print on the page, ${spellingSections(html, data.maskedNames)}. Nothing was written. Render in a process that holds the engagement credentials, or assemble the document again without the prior audit document.`);
+  if (surviving) throw new Error(`Invalid rendered report: ${surviving} recorded name(s) still print on the page, ${spellingSections(html, data.maskedNames)}. Nothing was written. ${data.baseline ? "If the prior audit document's name list gave the name, assemble the document again without that document." : "No setting of this run changes that: report it, with those headings, as a fault in Harvey's report builder."}`);
   return { html, meta: data.meta };
 }
 

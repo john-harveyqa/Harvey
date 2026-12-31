@@ -1261,9 +1261,54 @@ describe("the check over the finished page", () => {
   });
 
   it("delivers no page that still spells a recorded name, and its message names none", () => {
-    // A heading of the template, which no name step reads.
-    const document: FindingsDocument = { meta: META, findings: [], maskedNames: [{ name: "methodology", shown: "[REDACTED]" }] };
-    expect(() => buildHtml(document)).toThrow("Invalid rendered report: 1 recorded name(s) still print on the page");
+    expect(() => buildHtml(unstepped())).toThrow("Invalid rendered report: 1 recorded name(s) still print on the page");
+  });
+
+  it("does not count Harvey's own words, and still counts them inside client spellings", () => {
+    const words = ["methodology", "utf-8", "Security", "Confirmed", "Findings", "Helvetica"].map((word) => ({ name: word, shown: "[REDACTED]" }));
+    expect(survivingRecordedNames(`<h2>Findings</h2> ${words.map((word) => word.name).join(" ")}`, words)).toBe(0);
+    expect(() => buildHtml({ meta: META, findings: [], maskedNames: words })).not.toThrow();
+    expect(survivingRecordedNames("<p>Findings of Zq7</p>", [{ name: "Findings of Zq7", shown: "[REDACTED]" }])).toBe(1);
+  });
+
+  it("leaves out the anchor Harvey computes from a finding's id, and reads the same text anywhere else", () => {
+    const anchor = Buffer.from("BARE-1", "utf8").toString("hex");
+    const listed = [{ name: anchor, shown: "[REDACTED]" }];
+    expect(buildHtml({ meta: META, findings: [sentenceRow("src")], maskedNames: listed })).toContain(`id="finding-${anchor}"`);
+    expect(survivingRecordedNames(`<a href="#finding-${anchor}">x</a><b id="finding-${anchor}">y</b>`, listed)).toBe(0);
+    expect(survivingRecordedNames(`<p> id="finding-x" ${anchor}</p>`, listed)).toBe(1);
+    expect(survivingRecordedNames(`<a title="${anchor}">x</a>`, listed)).toBe(1);
+  });
+});
+
+// A recorded name that runs from the template's own markup into a client text: no name step reads the two together.
+function unstepped(): FindingsDocument {
+  return { meta: { ...META, scope: "Zq7" }, findings: [], maskedNames: [{ name: "Reviewed</b> Zq7", shown: "[REDACTED]" }] };
+}
+
+describe.each(["Security", "Findings", "Confirmed", "Helvetica"])("a held value that is also Harvey's own word %s, on a first audit", (word) => {
+  it("renders, with the client's folder of that name masked and Harvey's own words as written", () => {
+    const row = sentenceRow("src", { id: "HELD-1", location: `src/${word}/a.ts:3`, evidence: `Reads ${word} here` });
+    let document: FindingsDocument;
+    let html: string;
+    setDeclaredCredentials([word]);
+    try {
+      document = delivered(tree({ [`src/${word}/a.ts`]: "x" }), [row]);
+      html = buildHtml(document);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    expect(document.maskedNames?.map((entry) => entry.name)).toEqual([word]);
+    const card = /<article class="finding"[\s\S]*?<\/article>/.exec(html)![0];
+    expect(card).toMatch(/<code>src\/\[REDACTED\](~\d+)?\/a\.ts:3<\/code>/);
+    expect(card).toMatch(/Reads \[REDACTED\](~\d+)? here/);
+    expect(card).not.toContain(`src/${word}`);
+    expect(card).not.toContain(`Reads ${word}`);
+    expect(html).toContain("<h2>Findings</h2>");
+    expect(html).toContain("Security · ");
+    expect(html).toContain("Scanner confidence: Confirmed.");
+    expect(html).toContain("Helvetica");
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
   });
 });
 
@@ -1334,18 +1379,33 @@ describe("every section of the page", () => {
   });
 });
 
-it("says where a refused page spells a name and what the operator can do, and names none", () => {
-  const listed = "methodology";
-  let message = "";
-  try {
-    buildHtml({ meta: META, findings: [], maskedNames: [{ name: listed, shown: "[REDACTED]" }] });
-  } catch (error) {
-    message = (error as Error).message;
-  }
-  expect(message).toContain("under ");
-  expect(message).toContain("a part whose heading is not repeated here");
-  expect(message).toContain("Nothing was written. Render in a process that holds the engagement credentials, or assemble the document again without the prior audit document.");
-  expect(message).not.toContain(listed);
+describe("the message for a refused page", () => {
+  const refusal = (document: FindingsDocument): string => {
+    try {
+      buildHtml(document);
+    } catch (error) {
+      return (error as Error).message;
+    }
+    throw new Error("the page was delivered");
+  };
+  const baseline = delivered(tree({ x: "" }), []);
+
+  it("says where the page spells a name, names none, and offers no remedy where no prior document was used", () => {
+    const message = refusal(unstepped());
+    expect(message).toContain('under "Scope &amp; methodology"');
+    expect(message).toContain("Nothing was written. No setting of this run changes that: report it, with those headings, as a fault in Harvey's report builder.");
+    expect(message).not.toContain("Zq7");
+    expect(message).not.toContain("credentials");
+    expect(message).not.toContain("prior audit document");
+  });
+
+  it("offers to leave the prior document out where one was used", () => {
+    const prior = assembled(tree({ x: "" }), [], {}, { baseline: { prior: baseline, withheld: new Set() } }).document;
+    const message = refusal({ ...prior, meta: { ...prior.meta, scope: "Zq7" }, maskedNames: unstepped().maskedNames });
+    expect(message).toContain("Nothing was written. If the prior audit document's name list gave the name, assemble the document again without that document.");
+    expect(message).not.toContain("credentials");
+    expect(message).not.toContain("Zq7");
+  });
 });
 
 describe("a prior audit's name list, which the client holds", () => {

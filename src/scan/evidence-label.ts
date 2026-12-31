@@ -261,18 +261,24 @@ function replacer(found: ReadonlyMap<string, string>): (text: string) => string 
 }
 
 // How many recorded names a finished HTML page still spells, as written or as the page escapes it. The page is only read:
-// rewriting markup here could turn an escaped quote back into one that ends an attribute.
+// rewriting markup here could turn an escaped quote back into one that ends an attribute. A spelling that is one of
+// Harvey's closed values or stands in the page template is Harvey's own word, so it is not counted, whichever run recorded
+// the name: the name step still masks it in client text, but a section that skipped that step is not caught for it here.
+// The anchors Harvey computes from finding ids are left out of what is read, for the same reason.
 export function survivingRecordedNames(html: string, listed: readonly MaskedName[] = []): number {
   const escaped = (text: string): string => text.replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"));
   const quoted = (text: string): string => escaped(text).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   const owner = new Map<string, string>();
+  const harveys = writtenIn(PAGE_FILES);
   for (const entry of listed.filter((each) => !each?.priorRowsOnly)) {
     for (const spelling of replacements([entry]).keys()) {
-      for (const form of [spelling, escaped(spelling), quoted(spelling)]) owner.set(form, entry.name);
+      for (const form of [spelling, escaped(spelling), quoted(spelling)]) if (!harveys(form)) owner.set(form, entry.name);
     }
   }
   if (owner.size === 0) return 0;
-  return new Set([...html.matchAll(new RegExp(alternatives(owner.keys()), "g"))].map(([found]) => owner.get(found)!)).size;
+  // Only inside a tag: every `<` of client text is escaped, so it opens none.
+  const read = html.replace(/<[^>]*>/g, (tag) => tag.replace(/ (?:id|href)="#?finding-[0-9a-f]+"/g, ""));
+  return new Set([...read.matchAll(new RegExp(alternatives(owner.keys()), "g"))].map(([found]) => owner.get(found)!)).size;
 }
 
 // The credential-shaped or held names of the trees, each with the form it prints in, and what the listing did not reach.
@@ -317,20 +323,23 @@ const FIXED_VALUES = new Set([
 ]);
 
 // Text Harvey itself writes on a page: the files that hold the page's markup and headings, and the rows about these names.
-const OWN_TEXT_FILES = ["../../report-template/render.mjs", "../../report-template/sections.mjs", "./path-identity-coverage.ts"];
+const PAGE_FILES = ["../../report-template/render.mjs", "../../report-template/sections.mjs"];
+const OWN_TEXT_FILES = [...PAGE_FILES, "./path-identity-coverage.ts"];
+
+// Whether a text is one of the closed values, or part of `files` or of `more`. The files are read at the first question.
+function writtenIn(files: readonly string[], more: readonly string[] = []): (form: string) => boolean {
+  let text: string | undefined;
+  return (form) => {
+    text ??= [...files.map((file) => readFileSync(new URL(file, import.meta.url), "utf8")), ...more].join("\n");
+    return FIXED_VALUES.has(form) || text.includes(form);
+  };
+}
 
 // Whether `name` is text Harvey writes: a vocabulary value, part of its page or row text, or part of a fixed field of a row
-// this run holds. No name step rewrites those, so a name taken on a prior document's word that stands there would keep the
-// page from being delivered.
+// this run holds. No name step rewrites those, so a name taken on a prior document's word is not used when it stands there.
 function harveyWrites(rows: readonly object[]): (name: string) => boolean {
-  let text: string | undefined;
-  return (name) => {
-    text ??= [
-      ...OWN_TEXT_FILES.map((file) => readFileSync(new URL(file, import.meta.url), "utf8")),
-      ...rows.flatMap((row) => Object.entries(row).flatMap(([key, value]) => (FIXED_FIELDS.has(key) && typeof value === "string" ? [value] : []))),
-    ].join("\n");
-    return FIXED_VALUES.has(name) || [...replacements([{ name, shown: MASK_PLACEHOLDER }]).keys()].some((spelling) => text!.includes(spelling));
-  };
+  const writes = writtenIn(OWN_TEXT_FILES, rows.flatMap((row) => Object.entries(row).flatMap(([key, value]) => (FIXED_FIELDS.has(key) && typeof value === "string" ? [value] : []))));
+  return (name) => FIXED_VALUES.has(name) || [...replacements([{ name, shown: MASK_PLACEHOLDER }]).keys()].some(writes);
 }
 
 // Words and numbers only: a title, a sentence, a severity or a status, never a value the tree's listing would hide.
