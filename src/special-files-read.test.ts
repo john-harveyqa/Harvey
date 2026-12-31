@@ -71,6 +71,23 @@ function repository(root: string): string {
   return root;
 }
 
+/** A repository whose history holds a merge-free rename with an edit, then another edit, so `src/b.ts` has churn. */
+function history(root: string): string {
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { timeout: 10_000 });
+  const body = (mark: string) => Array.from({ length: 30 }, (_, at) => `export const v${at} = ${at};`).join("\n") + `\n// ${mark}\n`;
+  git("init", "-q");
+  tree({ "src/a.ts": body("one"), ".gitignore": "ignored.txt\n", "ignored.txt": "x" }, [], [], root);
+  git("add", "-A");
+  git("commit", "-q", "-m", "one");
+  git("mv", "src/a.ts", "src/b.ts");
+  writeFileSync(join(root, "src/b.ts"), body("two"));
+  git("commit", "-q", "-am", "rename with an edit");
+  git("tag", "-a", "v1", "-m", "v1");
+  writeFileSync(join(root, "src/b.ts"), body("three"));
+  git("commit", "-q", "-am", "edit");
+  return root;
+}
+
 /** A pipe in place of `name` in the Git directory `gitDir`. */
 function plantPipe(gitDir: string, name: string): void {
   rmSync(join(gitDir, name), { force: true });
@@ -109,6 +126,60 @@ const GIT_ENTRIES: [string, (root: string) => void, string][] = [
   ["a device link at .git/HEAD", (root) => tree({}, [], [".git/HEAD"], root), ".git/HEAD"],
 ];
 
+// Each launcher call's arguments as written, and the SHAPES name it is measured under, or why it needs none.
+const CALL_SITES: Record<string, string> = {
+  "src/ai-authorship-history.ts: log --no-walk --stdin --name-only --format=tformat:%x00%H *": "logWindow logWindowHere",
+  "src/ai-authorship-history.ts: log -n* --format=tformat:%H%x00%ct%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x00 HEAD *": "logCommits logCommitsHere",
+  "src/ai-authorship-history.ts: rev-list --count HEAD *": "count countHere",
+  "src/ai-authorship-history.ts: rev-parse --is-shallow-repository": "shallow",
+  "src/ai-authorship-history.ts: rev-parse --show-prefix": "prefix",
+  "src/ai-authorship-history.ts: rev-parse --verify --quiet HEAD": "verify",
+  "src/cli/genai-admission-census.ts: log --no-merges --name-only --format=*": "refused beside any pipe: a corpus census tool, not part of an audit",
+  "src/cli/hotspot-scan.ts: log --since=90 days ago --name-only --pretty=format:": "logSince",
+  "src/cli/review-scope.ts: log --first-parent --merges -n* --format=%H%x09%s *": "Harvey's own repository or clone",
+  "src/cli/review-scope.ts: rev-list --first-parent *": "Harvey's own repository or clone",
+  "src/cli/review-scope.ts: rev-parse --show-toplevel": "Harvey's own repository or clone",
+  "src/cli/review-scope.ts: rev-parse --symbolic-full-name --verify --quiet *": "Harvey's own repository or clone",
+  "src/cli/review-scope.ts: rev-parse --verify *": "Harvey's own repository or clone",
+  "src/cli/review-scope.ts: rev-parse --verify --quiet *": "Harvey's own repository or clone",
+  "src/cli/review-scope.ts: rev-parse --verify HEAD^{commit}": "Harvey's own repository or clone",
+  "src/cli/review-scope.ts: status --porcelain --untracked-files=all --ignored -- *": "Harvey's own repository or clone",
+  "src/cli/simplify-scan.ts: ls-files -z": "files",
+  "src/cli/verified-source-policy.ts: ls-files -z": "files",
+  "src/cli/verified-source-policy.ts: rev-parse --is-inside-work-tree": "inside",
+  "src/cli/verified-source-policy.ts: rev-parse --show-toplevel": "toplevel",
+  "src/client-git.ts: rev-list --objects --no-walk --missing=print *": "Harvey's own repository or clone",
+  "src/client-git.ts: rev-parse --absolute-git-dir --is-inside-git-dir": "gitdir",
+  "src/client-git.ts: rev-parse --path-format=absolute --git-path objects": "Harvey's own repository or clone",
+  "src/client-git.ts: rev-parse --path-format=absolute --git-path shallow": "Harvey's own repository or clone",
+  "src/client-git.ts: rev-parse --show-cdup": "cdup",
+  "src/client-git.ts: rev-parse --verify --quiet *": "refused beside any pipe: the fix tier's baseline commit",
+  "src/client-git.ts: rev-parse --verify --quiet HEAD^{commit}": "Harvey's own repository or clone",
+  "src/fix/execute.ts: rev-parse --git-common-dir": "common",
+  "src/fix/execute.ts: rev-parse --verify *": "peel",
+  "src/fix/gate.ts: rev-parse HEAD": "head",
+  "src/fix/transport.ts: rev-parse --git-common-dir": "common",
+  "src/own-fixture-history.ts: log -1 --format=%H": "logLast",
+  "src/pentest/live-standup.ts: rev-parse HEAD": "head",
+  "src/pentest/live-standup.ts: status --workdir * -o env": "not git: the supabase CLI",
+  "src/review-policy-merge.ts: rev-list --first-parent *": "Harvey's own repository or clone",
+  "src/review-policy-merge.ts: rev-list --first-parent --parents * ^*": "Harvey's own repository or clone",
+  "src/scan/duplication.ts: ls-files -z --others --ignored --exclude-standard -- *": "ignored",
+  "src/scan/duplication.ts: rev-parse --show-toplevel": "toplevel",
+  "src/scan/git-probe.ts: rev-parse --show-toplevel": "toplevel",
+  "src/scan/scan-scope.ts: ls-files -z": "files",
+  "src/scan/scan-scope.ts: rev-parse --is-inside-work-tree": "inside",
+  "src/vitals-history.ts: check-attr -z --stdin filter": "attr",
+  "src/vitals-history.ts: diff-index --name-only --no-renames --diff-filter=D -z HEAD --": "deleted",
+  "src/vitals-history.ts: log --format= --name-only --no-merges --no-renames --since=2.years.ago -- *": "logPaths",
+  "src/vitals-history.ts: ls-files -z": "files",
+  "src/vitals-history.ts: ls-files -z -- :(literal)*": "Harvey's own repository or clone",
+  "src/vitals-history.ts: rev-parse --show-object-format": "Harvey's own repository or clone",
+  "src/vitals-history.ts: rev-parse --show-toplevel": "toplevel",
+  "src/vitals-history.ts: rev-parse HEAD": "head",
+  "src/vitals-history.ts: status --porcelain -z --untracked-files=normal": "status",
+};
+
 describe("a special file in the git metadata stops no step (GitLab #4029)", () => {
   it.each(GIT_ENTRIES)("the audit context and the history probe finish on %s and name it", (_title, plant, named) => {
     const root = mkdtempSync(join(work, "git-"));
@@ -127,25 +198,134 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     expect(opens).toBe("");
   });
 
-  // Each entry with a command that waits on it and, where there is one, a command that does not and so still runs.
-  it.each<[string, string[], string[] | undefined]>([
-    ["config", ["ls-files"], undefined],
-    ["commondir", ["rev-parse", "--show-toplevel"], undefined],
-    ["objects/info/alternates", ["ls-files"], undefined],
-    ["index", ["ls-files"], ["log", "-n1", "--format=%H"]],
-    ["packed-refs", ["rev-parse", "HEAD"], ["rev-parse", "--show-toplevel"]],
-    ["shallow", ["rev-parse", "--is-shallow-repository"], ["rev-parse", "HEAD"]],
-    ["info/exclude", ["ls-files", "--others", "--exclude-standard"], ["ls-files"]],
-    ["info/attributes", ["status", "--porcelain"], ["log", "-n1", "--format=%H"]],
-    ["info/grafts", ["log", "-n1", "--format=%H"], ["ls-files"]],
-  ])("where .git/%s is a pipe, Harvey does not run the command that would wait and runs the one that would not", (name, waits, returns) => {
-    const root = repository(mkdtempSync(join(work, "repo-")));
-    plantPipe(join(root, ".git"), name);
+  // Every command shape Harvey runs in a client checkout, by the name the table below uses.
+  const COMMIT_FORMAT = "--format=tformat:%H%x00%ct%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x00";
+  const WINDOW = ["log", "--no-walk", "--stdin", "--name-only", "--format=tformat:%x00%H"];
+  const SHAPES: Record<string, string[]> = {
+    toplevel: ["rev-parse", "--show-toplevel"], cdup: ["rev-parse", "--show-cdup"], prefix: ["rev-parse", "--show-prefix"],
+    inside: ["rev-parse", "--is-inside-work-tree"], common: ["rev-parse", "--git-common-dir"], gitdir: ["rev-parse", "--absolute-git-dir", "--is-inside-git-dir"],
+    shallow: ["rev-parse", "--is-shallow-repository"], head: ["rev-parse", "HEAD"], verify: ["rev-parse", "--verify", "--quiet", "HEAD"],
+    count: ["rev-list", "--count", "HEAD"], countHere: ["rev-list", "--count", "HEAD", "--", "."],
+    files: ["ls-files", "-z"], ignored: ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", ":(literal)ignored.txt"],
+    logSince: ["log", "--since=90 days ago", "--name-only", "--pretty=format:"],
+    logCommits: ["log", "-n5", COMMIT_FORMAT, "HEAD"], logCommitsHere: ["log", "-n5", COMMIT_FORMAT, "HEAD", "--", "."],
+    logLast: ["log", "-1", "--format=%H"], logWindow: WINDOW, logWindowHere: [...WINDOW, "--", "."],
+    clone: ["clone"], scannerClone: ["clone", "file://"],
+    // In no entry's list: these are started beside none of them.
+    peel: ["rev-parse", "--verify", "HEAD^{commit}"], status: ["status", "--porcelain", "-z", "--untracked-files=normal"],
+    attr: ["check-attr", "-z", "--stdin", "filter"], deleted: ["diff-index", "--name-only", "-z", "HEAD", "--"],
+    logPaths: ["log", "--format=", "--name-only", "--no-renames", "--", "b.ts"], logBare: ["log"], logOther: ["log", "-n5", "--format=%d", "HEAD"],
+    revAll: ["rev-parse", "--all"], filesWith: ["ls-files", "--with-tree=HEAD"],
+  };
+  const PLACE = ["toplevel", "cdup", "prefix", "inside", "common", "gitdir"];
+  const IDS = ["head", "verify"];
+  const COUNTS = ["count", "countHere"];
+  const LOGS = ["logSince", "logCommits", "logCommitsHere", "logLast", "logWindow", "logWindowHere"];
+  const CLONES = ["clone", "scannerClone"];
+  const STARTED: [string, string[]][] = [
+    ["HEAD", []], ["commondir", []], ["config", []], ["objects/info/alternates", []],
+    ["index", [...PLACE, "shallow", ...IDS, ...COUNTS, ...LOGS, ...CLONES]],
+    ["packed-refs", [...PLACE, "shallow", "files", "ignored"]],
+    ["shallow", [...PLACE, ...IDS, "files", "ignored"]],
+    ["info/exclude", [...PLACE, "shallow", ...IDS, ...COUNTS, "files", ...LOGS, ...CLONES]],
+    ["info/attributes", [...PLACE, "shallow", ...IDS, ...COUNTS, "files", "ignored"]],
+    ["info/grafts", [...PLACE, "shallow", ...IDS, "files", "ignored"]],
+  ];
+
+  /** Runs every shape through the launcher in `root` and really starts each one it accepts, so a listed shape that waits fails the deadline. */
+  function runShapes({ root, head }: { root: string; head: string }): Record<string, string> {
+    return evaluate<Record<string, string>>(`
+      import { execFileSync } from "node:child_process";
+      import { cloneClientRepository, gitMetadataRefusal, runClientGit } from "./src/client-git.ts";
+      const root = ${JSON.stringify(root)}, out = {};
+      const head = ${JSON.stringify(head)};
+      for (const [name, args] of Object.entries(${JSON.stringify(SHAPES)})) {
+        try {
+          if (name === "scannerClone") {
+            const refused = gitMetadataRefusal(root, args);
+            if (refused !== undefined) throw new Error(refused);
+            execFileSync("git", ["clone", "--quiet", "file://" + root, root + "-scanner"], { stdio: "ignore" });
+          } else if (name === "clone") cloneClientRepository(root, root + "-clone");
+          else runClientGit(root, args, args.includes("--stdin") ? { input: name === "attr" ? "src/b.ts\\0" : head + "\\n" } : {});
+          out[name] = "ran";
+        } catch (error) { out[name] = error.message; }
+      }
+      send(out);
+    `).result;
+  }
+
+  /** A history holding a merge, a tag and a file renamed and edited in one commit, under configuration that makes git read more. */
+  function rich(): { root: string; head: string } {
+    const root = history(mkdtempSync(join(work, "rich-")));
+    for (const [key, value] of [["attr.tree", "HEAD"], ["log.decorate", "full"], ["diff.renames", "copies"], ["core.commitGraph", "true"]]) execFileSync("git", ["-C", root, "config", key!, value!], { timeout: 10_000 });
+    return { root, head: execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 10_000 }).trim() };
+  }
+
+  it("runs every shape where nothing is a pipe", () => {
+    const result = runShapes(rich());
+    for (const name of Object.keys(SHAPES)) expect(result[name], name).not.toContain("is not a regular file");
+  });
+
+  it.each(STARTED)("where .git/%s is a pipe, starts only the shapes listed for it, and each of them returns", (name, started) => {
+    const repo = rich();
+    plantPipe(join(repo.root, ".git"), name);
+    const result = runShapes(repo);
+    for (const shape of Object.keys(SHAPES)) {
+      if (started.includes(shape)) expect(result[shape], shape).toBe("ran");
+      else expect(result[shape], shape).toContain(`client-git: .git/${name} is not a regular file`);
+    }
+  });
+
+  it("starts nothing for a caller that names no command", () => {
+    const { root } = rich();
+    plantPipe(join(root, ".git"), "info/exclude");
+    expect(evaluate<string>(`
+      import { gitMetadataRefusal } from "./src/client-git.ts";
+      send(gitMetadataRefusal(${JSON.stringify(root)}, []));
+    `).result).toContain(".git/info/exclude is not a regular file");
+  });
+
+  it("asks for each command of the stored-objects runner, not once", () => {
+    const { root } = rich();
+    plantPipe(join(root, ".git"), "packed-refs");
     const { result } = evaluate<string[]>(`
-      import { runClientGit } from "./src/client-git.ts";
-      send(${JSON.stringify([waits, ...(returns ? [returns] : [])])}.map((args) => { try { runClientGit(${JSON.stringify(root)}, args); return "ran"; } catch (error) { return error.message; } }));
+      import { storedObjectsGit } from "./src/client-git.ts";
+      const git = storedObjectsGit(${JSON.stringify(root)});
+      send([["rev-parse", "--show-toplevel"], ["rev-parse", "HEAD"]].map((args) => { try { git(args); return "ran"; } catch (error) { return error.message; } }));
     `);
-    expect(result).toEqual([`client-git: .git/${name} is not a regular file (a FIFO, socket or device), so Harvey does not run \`git ${waits[0]}\` in this checkout`, ...(returns ? ["ran"] : [])]);
+    expect(result[0]).toBe("ran");
+    expect(result[1]).toContain(".git/packed-refs is not a regular file");
+  });
+
+  // A new or changed call fails here until CALL_SITES names its shape among SHAPES above,
+  // or a note of why it needs none. A shape left out of every list is refused beside a pipe.
+  it("every git command written beside the launcher is a known shape", () => {
+    const { result } = evaluate<string[]>(`
+      import { execFileSync } from "node:child_process";
+      import { readFileSync } from "node:fs";
+      import ts from "typescript";
+      const reads = new Set(["rev-parse", "ls-files", "status", "diff-index", "log", "check-attr", "rev-list"]);
+      const files = execFileSync("git", ["grep", "-lE", "client-git(\\\\.js)?\\"", "--", "src/*.ts", ":!*.test.ts"], { encoding: "utf8" }).split("\\n").filter(Boolean);
+      const found = new Set();
+      for (const file of [...files, "src/client-git.ts"]) {
+        const walk = (node) => {
+          // The launcher's own tables of shapes are not call sites.
+          if (file === "src/client-git.ts" && ts.isVariableDeclaration(node) && /^[A-Z_]+$/.test(node.name.text)) return;
+          if (ts.isArrayLiteralExpression(node) && node.elements[0] && ts.isStringLiteral(node.elements[0]) && reads.has(node.elements[0].text)) {
+            const written = node.elements.map((part) => ts.isStringLiteralLike(part) ? part.text : ts.isTemplateExpression(part) ? part.head.text + "*" : "*");
+            found.add(file + ": " + written.join(" "));
+          }
+          ts.forEachChild(node, walk);
+        };
+        walk(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true));
+      }
+      send([...found].sort());
+    `);
+    expect(result).toEqual(Object.keys(CALL_SITES).sort());
+    for (const [site, named] of Object.entries(CALL_SITES)) {
+      if (/^(refused beside any pipe: |not git: |Harvey's own )/.test(named)) continue;
+      for (const shape of named.split(" ")) expect(Object.keys(SHAPES), site).toContain(shape);
+    }
   });
 
   it("does not clone a repository whose packed-refs is a pipe", () => {
@@ -176,6 +356,33 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
       tree({ "work/.git": `gitdir: ${join(outer, "meta ")}\n` }, [], [], outer);
       return [join(outer, "work"), "HEAD in the Git directory that .git names"];
     }],
+    ["a repository whose HEAD is a link to a branch only packed-refs holds", (outer) => {
+      repository(outer);
+      execFileSync("git", ["-C", outer, "pack-refs", "--all"], { timeout: 10_000 });
+      const branch = execFileSync("git", ["-C", outer, "symbolic-ref", "HEAD"], { encoding: "utf8", timeout: 10_000 }).trim();
+      rmSync(join(outer, ".git/HEAD"));
+      symlinkSync(branch, join(outer, ".git/HEAD"));
+      plantPipe(join(outer, ".git"), "config");
+      return [outer, ".git/config"];
+    }],
+    ["a bare repository that also holds an empty .git folder", (outer) => {
+      execFileSync("git", ["init", "-q", "--bare", outer], { timeout: 10_000 });
+      mkdirSync(join(outer, ".git"));
+      plantPipe(outer, "config");
+      return [outer, "config"];
+    }],
+    ["a repository above a .git that is a pipe", (outer) => {
+      plantPipe(join(repository(outer), ".git"), "config");
+      tree({}, ["inner/.git"], [], outer);
+      return [join(outer, "inner"), ".git/config"];
+    }],
+    ["the repository a linked target really lies in", (outer) => {
+      mkdirSync(join(outer, "real"));
+      plantPipe(join(repository(join(outer, "real")), ".git"), "config");
+      mkdirSync(join(outer, "real/sub"));
+      symlinkSync(join(outer, "real/sub"), join(outer, "linked"));
+      return [join(outer, "linked"), ".git/config"];
+    }],
   ])("finds the pipe in %s", (_title, plant) => {
     const [root, named] = plant(mkdtempSync(join(work, "find-")));
     const { result } = evaluate<string>(`
@@ -185,21 +392,107 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     expect(result).toContain(`client-git: ${named} is not a regular file`);
   });
 
-  it("the M3 row of a run whose history Harvey does not read names the entry", () => {
-    const root = repository(mkdtempSync(join(work, "repo-")));
-    plantPipe(join(root, ".git"), "packed-refs");
-    const { result } = evaluate<{ kind: string; reason: string }>(`
+  const m3Row = (root: string) => evaluate<{ kind: string; reason?: string; unitsExamined?: number; findings?: { id: string }[] }>(`
+    import { AUDIT_RUNNERS } from "./src/audit-runners.ts";
+    import { probeExec } from "./src/probe-exec.ts";
+    send(await AUDIT_RUNNERS.find((runner) => runner.module === "M3").run({
+      targetDir: ${JSON.stringify(root)}, env: {}, readFindings: () => [], readArtifact: () => undefined,
+      exec: () => probeExec(process.execPath, ["--import", "tsx", "src/cli/hotspot-scan.ts", ${JSON.stringify(root)}]),
+    }));
+  `).result;
+
+  it.each(["index", "info/exclude"])("M3 reads a history with a rename where .git/%s is a pipe", (name) => {
+    const root = history(mkdtempSync(join(work, "m3-")));
+    plantPipe(join(root, ".git"), name);
+    const row = m3Row(root);
+    expect(row.kind, row.reason).toBe("examined");
+    expect(row.unitsExamined).toBeGreaterThan(0);
+  });
+
+  it.each(["packed-refs", "shallow", "info/attributes", "info/grafts"])("M3 is not assessed, naming .git/%s, where that is a pipe", (name) => {
+    const root = history(mkdtempSync(join(work, "m3-")));
+    plantPipe(join(root, ".git"), name);
+    const row = m3Row(root);
+    expect(row.kind).toBe("not-assessed");
+    expect(row.reason).toContain(`client-git: .git/${name} is not a regular file`);
+    expect(row.reason).not.toContain("run against a git checkout");
+    expect(row.reason).not.toContain("characters elided");
+  });
+
+  // The pass starts TruffleHog, which clones the target itself: a stand-in that does only that.
+  it.each(["packed-refs", "shallow", "info/attributes", "info/grafts"])("starts no scanner clone where .git/%s is a pipe, and SEC-TH-GH-00 names it", (name) => {
+    const root = history(mkdtempSync(join(work, "th-")));
+    plantPipe(join(root, ".git"), name);
+    const bin = mkdtempSync(join(work, "bin-"));
+    writeFileSync(join(bin, "trufflehog"), '#!/bin/sh\nfor arg in "$@"; do case "$arg" in file://*) git clone -q "$arg" "$(mktemp -d)/c" ;; esac; done\n', { mode: 0o755 });
+    const { result } = evaluate<Row[]>(`
+      process.env.PATH = ${JSON.stringify(bin)} + ":" + process.env.PATH;
+      import("./src/scan/secrets.ts").then(({ scanSecrets }) => send(scanSecrets(${JSON.stringify(root)}, ${JSON.stringify(root)}, undefined, {})));
+    `);
+    const row = result.filter((finding) => finding.id === "SEC-TH-GH-00");
+    expect(row).toHaveLength(1);
+    expect(row[0]!.evidence).toContain(`.git/${name} is not a regular file`);
+  });
+
+  it("the scan scope falls back to the working tree where the index is a pipe, and carries the entry's name", () => {
+    const root = history(mkdtempSync(join(work, "scope-")));
+    plantPipe(join(root, ".git"), "index");
+    const { result } = evaluate<{ refusal?: string; copied: boolean }>(`
+      import { existsSync } from "node:fs";
+      import { resolveScanScope } from "./src/scan/scan-scope.ts";
+      const scope = resolveScanScope(${JSON.stringify(root)});
+      send({ refusal: scope.gitRefusal, copied: existsSync(scope.scanDir + "/src/b.ts") });
+      scope.cleanup();
+    `);
+    expect(result.copied).toBe(true);
+    expect(result.refusal).toContain(".git/index is not a regular file");
+  });
+
+  // Vitals needs the history, a clone and the work tree's state, and every listed entry stops one of them.
+  it("the Vitals tier takes a checkout with a listed pipe as one without history, naming it", () => {
+    const root = history(mkdtempSync(join(work, "vitals-")));
+    plantPipe(join(root, ".git"), "info/attributes");
+    const { result } = evaluate<string>(`
+      import { prepareVitalsRun } from "./src/vitals-history.ts";
+      const run = prepareVitalsRun({ targetDir: ${JSON.stringify(root)}, toolVersion: "0.2.0", cacheRoot: ${JSON.stringify(mkdtempSync(join(work, "cache-")))} });
+      send(JSON.stringify(run));
+      run.cleanup();
+    `);
+    expect(result).toContain(".git/info/attributes is not a regular file");
+  });
+
+  it("the verified source scope refuses a pipe at the index as a special file", () => {
+    const root = history(mkdtempSync(join(work, "verified-")));
+    plantPipe(join(root, ".git"), "index");
+    const { result } = evaluate<string>(`
+      import { resolveVerifiedScanScope } from "./src/scan/scan-scope.ts";
+      resolveVerifiedScanScope(${JSON.stringify(root)}).then(() => send("resolved"), (error) => send(error.message));
+    `);
+    expect(result).toContain("source-special-file");
+  });
+
+  // run-audit's own M7 runner over the step it starts: with the listing refusal uncaught, the step exits on a stack trace.
+  it("run-audit's M7 row over a pipe at the index is assessed, not a crashed step", () => {
+    const root = history(mkdtempSync(join(work, "run-")));
+    plantPipe(join(root, ".git"), "index");
+    const { result } = evaluate<{ row: { kind: string; reason?: string }; steps: string[] }>(`
       import { AUDIT_RUNNERS } from "./src/audit-runners.ts";
       import { probeExec } from "./src/probe-exec.ts";
-      const row = await AUDIT_RUNNERS.find((runner) => runner.module === "M3").run({
+      const steps = [];
+      const row = await AUDIT_RUNNERS.find((runner) => runner.module === "M7").run({
         targetDir: ${JSON.stringify(root)}, env: {}, readFindings: () => [], readArtifact: () => undefined,
-        exec: () => probeExec(process.execPath, ["--import", "tsx", "src/cli/hotspot-scan.ts", ${JSON.stringify(root)}]),
+        exec: async (command, argv) => {
+          const at = argv.indexOf("detect-static");
+          if (at < 0) return { ok: false, output: "not run here" };
+          const run = await probeExec(process.execPath, ["--import", "tsx", "src/cli/static-detect.ts", ...argv.slice(at + 1)]);
+          steps.push(run.ok ? "detect-static ok" : run.output);
+          return run;
+        },
       });
-      send(row);
+      send({ row, steps });
     `);
-    expect(result.kind).toBe("not-assessed");
-    expect(result.reason).toContain(".git/packed-refs is not a regular file");
-    expect(result.reason).not.toContain("run against a git checkout");
+    expect(result.steps).toContain("detect-static ok");
+    expect(JSON.stringify(result.row)).not.toContain("detect-static exited");
   });
 
   it("the Lighthouse target identity finishes on pipes at .git/HEAD and .git/config, and says the commit is unknown", () => {

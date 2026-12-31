@@ -541,35 +541,58 @@ const real = (path: string): string => {
   }
 };
 
-type Waits = (command: readonly string[]) => boolean;
-const every: Waits = () => true;
-const runs = (...names: string[]): Waits => ([name]) => names.includes(name ?? "");
-const either = (first: Waits, second: Waits): Waits => (command) => first(command) || second(command);
-const readsHistory = runs("rev-list", "status", "log", "diff-index");
-// `rev-parse HEAD` resolves a revision; `rev-parse --show-toplevel` and `--git-path objects` do not.
-const resolvesRevision: Waits = ([name, ...rest]) => name === "rev-parse" && rest.some((arg, at) => !arg.startsWith("-") && rest[at - 1] !== "--git-path");
+/** One argument shape of a command: each argument exactly, `COUNT` for `-n<digits>`, `PATHS` for one or more pathspecs. */
+type Shape = readonly (string | typeof COUNT | typeof PATHS)[];
+const COUNT = /^-n\d+$/;
+const PATHS = Symbol("paths");
+const matches = (shape: Shape, command: readonly string[]): boolean => (shape.at(-1) === PATHS ? command.length >= shape.length : command.length === shape.length)
+  && shape.every((part, at) => part === PATHS || (typeof part === "string" ? part === command[at] : part.test(command[at]!)));
 
-// GitLab #4029: git opens these by name and waits for ever on a FIFO, each in the commands beside it, so only those are
-// refused and the rest run. MEASURED on git 2.43.0, each entry a FIFO and each command run through this launcher.
+// Where the repository is. None resolves a revision or opens the index.
+const PLACE: readonly Shape[] = [
+  ...["--show-toplevel", "--show-cdup", "--show-prefix", "--is-inside-work-tree", "--git-common-dir"].map((flag) => ["rev-parse", flag]),
+  ["rev-parse", "--absolute-git-dir", "--is-inside-git-dir"],
+];
+const IS_SHALLOW: Shape = ["rev-parse", "--is-shallow-repository"];
+const HEAD_ID: readonly Shape[] = [["rev-parse", "HEAD"], ["rev-parse", "--verify", "--quiet", "HEAD"]];
+const COMMIT_COUNT: readonly Shape[] = [["rev-list", "--count", "HEAD"], ["rev-list", "--count", "HEAD", "--", "."]];
+const TRACKED: Shape = ["ls-files", "-z"];
+const IGNORED: Shape = ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", PATHS];
+const COMMIT_FORMAT = "--format=tformat:%H%x00%ct%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x00";
+const WINDOW: Shape = ["log", "--no-walk", "--stdin", "--name-only", "--format=tformat:%x00%H"];
+const HISTORY: readonly Shape[] = [
+  ["log", "--since=90 days ago", "--name-only", "--pretty=format:"],
+  ["log", COUNT, COMMIT_FORMAT, "HEAD"], ["log", COUNT, COMMIT_FORMAT, "HEAD", "--", "."],
+  ["log", "-1", "--format=%H"],
+  WINDOW, [...WINDOW, "--", "."],
+];
+// `clone` is cloneClientRepository's copy of a path; `clone file://` is the question asked for a scanner's own clone.
+const CLONES: readonly Shape[] = [["clone"], ["clone", "file://"]];
+
+// GitLab #4029: git opens each of these by name and waits for ever on a FIFO. Beside each are the only commands started
+// while it is one; every other command, and a caller that names none, is refused. A shape is added only once it has been
+// measured to return with the entry a FIFO, which src/special-files-read.test.ts does for every shape listed here.
 // Loose refs and the work tree's .gitignore and .gitattributes files can make git wait too and are not checked here:
 // finding them takes a walk of the repository and the tree (GitLab #4089).
-const GIT_METADATA: Readonly<Record<string, Waits>> = {
-  HEAD: every,
-  commondir: every,
-  config: every,
-  "objects/info/alternates": every,
-  index: runs("ls-files", "status", "diff-index", "check-attr"),
-  "packed-refs": either(either(readsHistory, runs("clone")), resolvesRevision),
-  shallow: either(either(readsHistory, runs("clone")), (command) => command[1] === "--is-shallow-repository"),
-  "info/exclude": either(runs("status", "diff-index"), (command) => command[0] === "ls-files" && command.includes("--others")),
-  "info/attributes": runs("status", "diff-index", "check-attr"),
-  "info/grafts": readsHistory,
+const RETURNS: Readonly<Record<string, readonly Shape[]>> = {
+  HEAD: [],
+  commondir: [],
+  config: [],
+  "objects/info/alternates": [],
+  index: [...PLACE, IS_SHALLOW, ...HEAD_ID, ...COMMIT_COUNT, ...HISTORY, ...CLONES],
+  "packed-refs": [...PLACE, IS_SHALLOW, TRACKED, IGNORED],
+  shallow: [...PLACE, ...HEAD_ID, TRACKED, IGNORED],
+  "info/exclude": [...PLACE, IS_SHALLOW, ...HEAD_ID, ...COMMIT_COUNT, TRACKED, ...HISTORY, ...CLONES],
+  // No `log` here: git reads attributes to compare a file that was renamed and edited.
+  "info/attributes": [...PLACE, IS_SHALLOW, ...HEAD_ID, ...COMMIT_COUNT, TRACKED, IGNORED],
+  "info/grafts": [...PLACE, IS_SHALLOW, ...HEAD_ID, TRACKED, IGNORED],
 };
 
-/** git passes over a `.git` folder with no HEAD (an empty one) and looks further up. */
+/** git passes over a `.git` that is neither a file nor a folder with a HEAD, which may itself be a link that leads nowhere. */
 function isGitMarker(marker: string): boolean {
   try {
-    return existsSync(marker) && (statSafe(marker)?.isDirectory() !== true || existsSync(join(marker, "HEAD")));
+    const at = statSafe(marker);
+    return at?.isFile() === true || (at?.isDirectory() === true && lstatSync(join(marker, "HEAD"), { throwIfNoEntry: false }) !== undefined);
   } catch {
     return true;
   }
@@ -578,11 +601,12 @@ function isGitMarker(marker: string): boolean {
 /** git drops only the line ends from a path it reads in a `.git` or `commondir` file, so one that ends in a space keeps it. */
 const namedPath = (text: string): string => text.replace(/[\r\n]+$/, "");
 
-/** The first entry `command` would wait on in `root`'s Git metadata that is a FIFO, socket or device, named from the audited folder. */
-function specialGitMetadata(root: string, command: readonly string[]): string | undefined {
-  const firstIn = (dir: string): string | undefined => Object.entries(GIT_METADATA).find(([entry, waits]) => waits(command) && isSpecialFile(join(dir, entry)))?.[0];
-  // With no `.git` of its own, a folder holding these is a repository to git (a bare one).
-  if (!existsSync(join(root, ".git"))) {
+/** The first FIFO, socket or device in `folder`'s Git metadata that `command` may not be started beside, named from the audited folder. */
+function specialGitMetadata(folder: string, command: readonly string[]): string | undefined {
+  const root = real(folder);
+  const firstIn = (dir: string): string | undefined => Object.entries(RETURNS).find(([entry, shapes]) => !shapes.some((shape) => matches(shape, command)) && isSpecialFile(join(dir, entry)))?.[0];
+  // With no `.git` git would use, a folder holding these is a repository to it (a bare one).
+  if (!isGitMarker(join(root, ".git"))) {
     const bare = firstIn(root);
     if (bare !== undefined && (bare === "HEAD" || existsSync(join(root, "objects")))) return bare;
   }
@@ -608,11 +632,17 @@ function specialGitMetadata(root: string, command: readonly string[]): string | 
   return undefined;
 }
 
-function refuseSpecialGitMetadata(root: string, command: readonly string[]): void {
-  const special = specialGitMetadata(root, command);
-  if (special === undefined) return;
+/** Why `command` is not started in the repository at `repo`, or undefined when its metadata stops nothing. No command asks about every entry. */
+export function gitMetadataRefusal(repo: string, command: readonly string[]): string | undefined {
+  const special = specialGitMetadata(resolve(repo), command);
+  if (special === undefined) return undefined;
   const refused = command[0] === undefined ? "runs no git command in this checkout" : `does not run \`git ${command[0]}\` in this checkout`;
-  throw Object.assign(new Error(`client-git: ${special} is not a regular file (a FIFO, socket or device), so Harvey ${refused}`), { ownRepository: "redirected" });
+  return `client-git: ${special} is not a regular file (a FIFO, socket or device), so Harvey ${refused}`;
+}
+
+function refuseSpecialGitMetadata(root: string, command: readonly string[]): void {
+  const reason = gitMetadataRefusal(root, command);
+  if (reason !== undefined) throw Object.assign(new Error(reason), { ownRepository: "redirected" });
 }
 
 /** The command's argv, after refusing a subcommand Harvey has not reviewed (in `reads`) and a write outside its own clones. */
@@ -1120,7 +1150,9 @@ export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "
     const refused = gateDiffRefusal(args);
     if (refused) throw new Error(refused);
     const argv = reviewedArgv(root, args, GATE_READS);
-    env ??= storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS));
+    // Asked on every call: the environment is read once, and each command waits on its own entries.
+    refuseSpecialGitMetadata(root, args);
+    env ??= storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS, args));
     try {
       return run(argv, env, { ...options, ...read, cwd: root });
     } catch (error) {
@@ -1301,7 +1333,7 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
 export function cloneClientRepository(source: string, destination: string, options: { shared?: boolean; checkout?: boolean } = {}): string {
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
-  refuseSpecialGitMetadata(resolve(source), ["clone"]);
+  refuseSpecialGitMetadata(source, ["clone"]);
   const gitDir = cloneSourceGitDir(source);
   const lazyFetch = lazyFetchRefusalAt(gitDir, operator);
   if (lazyFetch) throw new Error(lazyFetch);
