@@ -91,11 +91,11 @@ describe("the M4 and M5 quality producers declare their class (GitLab #3046)", (
 
 describe("M6 rows for files the audit did not read (GitLab #3046)", () => {
   it("files the audit never opens or follows by design are scope left out; a link it could not resolve is left undeclared", () => {
-    expect(classOf(notRegularFileFinding(["pipe"])[0])).toBe("optional-scope");
-    expect(classOf(outsideTargetLinkFinding(["../x"])[0])).toBe("optional-scope");
+    expect(classOf(notRegularFileFinding(["pipe"], [])[0])).toBe("optional-scope");
+    expect(classOf(outsideTargetLinkFinding(["../x"], [])[0])).toBe("optional-scope");
     // Whether an unresolved link points at nothing or at a place the audit may not search is not measured, so no class is chosen.
-    expect(classOf(unresolvedLinkFinding(["dangling.ts"])[0])).toBeUndefined();
-    const doc = documentOf(notRegularFileFinding(["pipe"]));
+    expect(classOf(unresolvedLinkFinding(["dangling.ts"], [])[0])).toBeUndefined();
+    const doc = documentOf(notRegularFileFinding(["pipe"], []));
     expect(statusOf(doc.coverage, "M6")).toBe("ran");
     expect(doc.coverage!.find((row) => row.module === "M6")!.notices).toEqual([expect.objectContaining({ id: "M6-UNREAD-01", class: "optional-scope" })]);
   });

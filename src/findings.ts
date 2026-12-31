@@ -3,7 +3,7 @@
 
 import { brokenSourceHoldsCredential, maskSourceTokens, sourcePartTokenLike, TOKEN_MASK } from "./sbom.js";
 import { hideDottedPasswdUntilStable } from "./secret-redact.js";
-import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
+import { completenessStatement, deriveCompleteness, headlineClaimsCompletion, mayDeclareWithinBudget, WITHIN_BUDGET_PRODUCERS } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
 import { machinePathRefusals, RUN_PATH_PASS } from "./machine-paths.js";
@@ -414,12 +414,8 @@ export interface AbsorbedResult {
   by: string;
 }
 
-/** The intake producers whose measurements are compared with an engagement-stated budget. */
-export const WITHIN_BUDGET_PRODUCERS: readonly string[] = ["capacity-evidence"];
-
-/** Whether `finding` may declare an absorbed result `within-budget`: its intake receipt names a budget-measuring producer. */
-export const mayDeclareWithinBudget = (finding: { intake?: { producer?: unknown } }): boolean =>
-  typeof finding.intake?.producer === "string" && WITHIN_BUDGET_PRODUCERS.includes(finding.intake.producer);
+// Declared in a module with no imports, so the path printer can ask the same question (GitLab #4065).
+export { mayDeclareWithinBudget, WITHIN_BUDGET_PRODUCERS };
 
 // GitLab #1551: how many results a probe TOOK IN, stamped on every finding that is one of those
 // results (`fromResult`) and on every row that only absorbs them (SEM-SUPPRESS-00). The conservation
@@ -522,6 +518,13 @@ export interface Finding {
   // GitLab #3037: set by the producer of a coverage notice, from what it measured (see CoverageClass).
   coverageClass?: CoverageClass;
   precisionTier?: PrecisionTier;
+  // GitLab#3470: a listed TruffleHog row (found not tested, or verified) reports this row's matched value on the same line; on a Semgrep row (GitLab#3921), a listed secret-scan row does. Carries no value.
+  repeatsListedRow?: boolean;
+  /**
+   * GitLab#4003: this row reports a credential that another lower-confidence row, left unmarked, already counts at this place.
+   * The free report counts the credential once; the row stays in the findings export.
+   */
+  repeatsCountedRow?: boolean;
   // M10 (#459): columns flagged by the OPAQUE_JSON_BLOB review class (#377) — a container column
   // whose name suggests nested PII, not asserted. reviewFlagOnly is true when a table has ONLY
   // review-flagged columns and no asserted classification, so the renderer never shows it as an
@@ -1571,6 +1574,8 @@ function findingFieldErrors(f: Record<string, unknown>, at: string, errors: stri
   for (const k of ["lowConfidenceMatch", "baselineReason", "dependency", "okWhen", "notOkWhen", "note"] as const) {
     if (f[k] !== undefined && typeof f[k] !== "string") errors.push(`${at}.${k}: expected string`);
   }
+  if (f.repeatsListedRow !== undefined && typeof f.repeatsListedRow !== "boolean") errors.push(`${at}.repeatsListedRow: expected boolean`);
+  if (f.repeatsCountedRow !== undefined && typeof f.repeatsCountedRow !== "boolean") errors.push(`${at}.repeatsCountedRow: expected boolean`);
   if (f.reachability !== undefined) {
     const r = f.reachability;
     if (!isRecord(r) || !REACHABILITY_STATUSES.includes(r.status as ReachabilityStatus) || typeof r.rank !== "number" || typeof r.justification !== "string"
@@ -1635,6 +1640,12 @@ function findingFieldErrors(f: Record<string, unknown>, at: string, errors: stri
   }
 }
 
+// The report renderer refuses a blank id, and ids whose unpaired surrogates encode to the same UTF-8 bytes share one link
+// target (report-template/render.mjs, report-template/navigation.mjs). One such id renders alone, but its partner can be in
+// another module's record, which this per-finding check never sees. A line break beside other text renders, and Harvey's
+// producers copy client object names into ids, so it is accepted (GitLab#3855).
+const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
+
 // The fields of a recorded finding that do not fit, by name only: a value or an undeclared key is the record's own text.
 // Assembly writes `origin` again and keeps only its producer id (report-template/dispositions.mjs, prepareFindings).
 export function recordedFindingDefects(finding: Record<string, unknown>): string[] {
@@ -1643,6 +1654,7 @@ export function recordedFindingDefects(finding: Record<string, unknown>): string
     const errors: string[] = [];
     findingFieldErrors(rest, "finding", errors);
     const fields = errors.map((error) => /^finding\.(\w+)/.exec(error)?.[1] ?? "a field");
+    if (typeof rest.id === "string" && (!rest.id.trim() || UNPAIRED_SURROGATE.test(rest.id))) fields.push("id");
     if (findingsAdmissionDecisions({ findings: [rest] }).some((decision) => decision.verdict === "refuse")) fields.push("an undeclared field");
     const producerId = (origin as { producerId?: unknown } | undefined)?.producerId;
     if (producerId !== undefined && typeof producerId !== "string") fields.push("origin");

@@ -16,7 +16,7 @@ vi.mock("./fs-walk.js", async (importOriginal) => {
   };
 });
 
-import { discoverJourneyInventory } from "./journey-discovery.js";
+import { discoverJourneyInventory, parseStaticConfig } from "./journey-discovery.js";
 import { serializeJourneyInventoryV2, validateJourneyInventoryV2 } from "./journey-schema.js";
 
 const VITEST_BROWSER_FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "journey-run", "vitest-browser");
@@ -620,5 +620,17 @@ describe("candidate journey discovery", () => {
     const extended = { ...structuredClone(inventory), secretDump: "must not be accepted" };
     expect(validateJourneyInventoryV2(extended)).toContain("inventory: unexpected field secretDump");
     expect(validateJourneyInventoryV2(inventory)).toEqual([]);
+  });
+});
+
+describe("parseStaticConfig and a key named __proto__ (GitLab#3927)", () => {
+  const suites = (text: string): string[] => Object.keys((parseStaticConfig("wdio.conf.ts", text) as unknown as { value: { suites: object } }).value.suites);
+
+  it("keeps the shorthand, which defines an own key in the config's runtime", () => {
+    expect(suites('const __proto__ = ["a.ts"]; export default { suites: { __proto__, b: ["b.ts"] } };')).toEqual(["__proto__", "b"]);
+  });
+
+  it("defines no key for `__proto__: x`, as the config's runtime defines none", () => {
+    expect(suites('export default { suites: { __proto__: ["a.ts"], b: ["b.ts"] } };')).toEqual(["b"]);
   });
 });

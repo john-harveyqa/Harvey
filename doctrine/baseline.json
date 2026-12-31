@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "87c903c8517462f410610220a41ccebd48b8962495d35cf407eaddad2a6ab5e7",
-    "entryId": "DD-0358",
-    "at": "2026-12-28"
+    "sha": "b267377083000a55c67fc7db7a87568e3e538a5545999e18779c151527ceb8e4",
+    "entryId": "DD-0393",
+    "at": "2026-12-30"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "46eb7cf2adbdf1b0214c462e7cc9f0139faa8d79b776dfc5b5b62f62ba2380fd",
@@ -50,14 +50,14 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "6546d8d51d402a93e2207815dcd9a487e9c408c53580f3255278b20d73abd93c",
-    "entryId": "DD-0329",
-    "at": "2026-12-20"
+    "sha": "1998e1c66fa8f962f949e3441961c13bfd27a811e462497eaf6f12e0775c5ded",
+    "entryId": "DD-0390",
+    "at": "2026-12-30"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "713c7ec2cd45fe162bae84a6372cd7bb29d13282f47d25c4d97740bb0a74a3aa",
-    "entryId": "DD-0362",
-    "at": "2026-12-28"
+    "sha": "c0c04900249763e328be4fd6d9eded5ad331e098c227deb6167b83d9f37e19be",
+    "entryId": "DD-0387",
+    "at": "2026-12-30"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
@@ -75,9 +75,9 @@
     "at": "2026-11-26"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "b2937c138dace51d933adcb18afec36c75a1260dc49354124057fff5dbe86674",
-    "entryId": "DD-0352",
-    "at": "2026-12-27"
+    "sha": "0252ea22ed699d7ee2c24ca9d7d6f8ef0442d8e0906ce6064240104fd4169834",
+    "entryId": "DD-0369",
+    "at": "2026-12-28"
   },
   "docs/runbooks/README.md": {
     "sha": "da0722941844b5395993e24c6f4e38c638308f96e7ef5247eb0ac43aeaea93fc",
@@ -90,9 +90,9 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "47aedbbe6da0a31091ac9d91a094162e2fdddd1691ffd44deb76be5aa908f3d3",
-    "entryId": "DD-0353",
-    "at": "2026-12-27"
+    "sha": "04134b7984cdb1073b28d8515b519da9ef862465761250d282bf24b055eeb529",
+    "entryId": "DD-0394",
+    "at": "2026-12-31"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
     "sha": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",

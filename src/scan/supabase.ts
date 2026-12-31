@@ -64,6 +64,7 @@ import { mechanicalFinding } from "./common.js";
 import { parseAdvisorFindings, type AdvisorsResponse } from "./supabase-advisors.js";
 import { endSession, openTlsSession, PASSWORD_READ_AS_HOST, passwordReadAsHost, type PgClient, SessionTlsRefused, tlsRefusal } from "./session-tls.js";
 import { type ResolvedPgTarget, runSplinter, SERVER_STARTED_SQL, splinterConnection, type SplinterSession } from "./supabase-splinter.js";
+import { assertCredential } from "../credential-value.js";
 import { boundedFetch, MANAGEMENT_API_LIMITS, PROBE_LIMITS, ProbeLimitError, type ProbeLimits } from "./bounded-fetch.js";
 import { loadEffectiveAuthorization } from "./supabase-authorization.js";
 import {
@@ -1090,6 +1091,8 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
   if (driftSchemas.length === 0 || driftSchemas.some((schema) => !/^[a-z_][a-z0-9_$]*$/.test(schema))) {
     throw new Error("driftSchemas must list authorized, unquoted lower-case PostgreSQL schema names; quoted schema names are not supported by this comparison");
   }
+  // GitLab #3890: before any read or request, and in both modes, since the probe runs in both.
+  if (opts.gotrueProbe) assertCredential("--gotrue-anon-key", opts.gotrueProbe.anonKey);
   // #1280 — loaded once, before either path, so the two modes compare against the same expectation.
   // With no --migrations there is no expectation to compare against, and the scan says so on its way past
   // rather than returning a finding list in which the topic simply does not appear.
@@ -1114,6 +1117,7 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
     if (!opts.projectRef) throw new Error("runSupabaseScan requires projectRef unless local is set");
     const token = opts.managementApiToken ?? process.env.SUPABASE_ACCESS_TOKEN;
     if (!token) throw new Error("Supabase Management API token required (SUPABASE_ACCESS_TOKEN env var or managementApiToken option)");
+    assertCredential(opts.managementApiToken === undefined ? "SUPABASE_ACCESS_TOKEN" : "managementApiToken", token);
     findings = await scanHosted(opts.projectRef, token, opts.fetchImpl ?? fetch, migrations, driftReason, driftSchemas, opts.managementApiLimits);
   }
 

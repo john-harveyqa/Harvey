@@ -16,6 +16,7 @@ import type { DependencyReachability, Finding, Severity } from "./findings.js";
 import { SEVERITIES } from "./findings.js";
 import type { DiagnosisFinding } from "./quick-scan.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
+import { printedLocation } from "./scan/evidence-label.js";
 import { instanceSource, instanceVersion } from "./scan/dep-review-queue.js";
 import { BERRY_DISCLOSURE } from "./scan/lockfile-artifact-source.js";
 import { DEV_ONLY_DECLARED, EXACT_PIN_UNCHECKED, EXACT_PIN_UNCHECKED_LEFT_OUT, upgradeTarget, type UpgradeTarget } from "./scan/osv-remediation.js";
@@ -69,8 +70,8 @@ export function isDependencyAdvisoryRow(f: Finding): boolean {
 
 const severityRank = (s: Severity): number => SEVERITIES.indexOf(s);
 
-function advisorySummary(f: Finding): string {
-  const afterPackage = f.title.startsWith(`${f.dependency}@`) && f.title.includes(": ") ? f.title.slice(f.title.indexOf(": ") + 2) : f.title;
+function advisorySummary(title: string, dependency: string | undefined): string {
+  const afterPackage = title.startsWith(`${dependency}@`) && title.includes(": ") ? title.slice(title.indexOf(": ") + 2) : title;
   return afterPackage.replace(/ \(advisory fix boundaries: [^)]*\)$/, "");
 }
 
@@ -98,7 +99,7 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
     const rollup: DependencyAdvisoryRollup = {
       package: worst.dependency!,
       version: instanceVersion(worst),
-      source: instanceSource(worst),
+      source: printedLocation(instanceSource(worst)),
       advisoryCount: members.length,
       worstSeverity: worst.severity,
       severityCounts,
@@ -114,8 +115,9 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
         const count = kind === "yarn-berry-checksum-not-compared" && carrying > 0 ? members.length : carrying;
         return count > 0 ? [{ kind, label, rows: count, sentence }] : [];
       }),
-      ...(worst.reachability ? { reachability: worst.reachability } : {}),
-      mostSevere: advisorySummary(worst),
+      // The printed forms, from the caller's row projection.
+      ...(worst.reachability ? { reachability: toDiagnosis(worst).reachability! } : {}),
+      mostSevere: advisorySummary(toDiagnosis(worst).title, worst.dependency),
       advisories: ranked.map(toDiagnosis),
     };
     return { rollup, worst };

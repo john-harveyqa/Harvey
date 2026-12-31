@@ -21,6 +21,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentCredentialValues } from "./secret-redact.js";
+import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
+import { deadlineOptions, killedWrite } from "./host-deadline.js";
 import { overrideRecord, type EgressOverride } from "./review-egress-prose.js";
 import { publishable, type GhRepo } from "./review-threads-github.js";
 
@@ -40,14 +42,21 @@ function endpoint(repo: GhRepo, pr: number, query = ""): string {
 
 // `--hostname github.com` is fixed so a GH_HOST in the environment does not send the call elsewhere.
 // The endpoint is built from a validated owner/name and an integer; a comment body travels only in a
-// JSON `--input` file, never in argv.
-export function createCommentsApi(bin = "gh"): CommentsApi {
-  const run = (args: string[]): string => execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+// JSON `--input` file, never in argv. A post killed at the deadline may have landed, so it is reported as unknown.
+export function createCommentsApi(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): CommentsApi {
+  const run = (args: string[], method: "GET" | "POST", path: string): string => {
+    try {
+      return execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(timeoutSeconds) });
+    } catch (e) {
+      throw method === "GET" ? killedRead(e, `gh api ${path}`, timeoutSeconds) : killedWrite(e, `gh api --method POST ${path}`, timeoutSeconds, "Run the same command again: it reads the pull request's comments first and does not post a verdict, gate summary or handoff that is already there.");
+    }
+  };
   return {
     list(repo, pr) {
       const out: PrComment[] = [];
       for (let page = 1; ; page++) {
-        const rows = JSON.parse(run(["--method", "GET", endpoint(repo, pr, `?per_page=${PAGE}&page=${page}`)])) as { body?: string | null; author_association?: string; user?: { login?: string } | null; created_at?: string; updated_at?: string }[];
+        const path = endpoint(repo, pr, `?per_page=${PAGE}&page=${page}`);
+        const rows = JSON.parse(run(["--method", "GET", path], "GET", path)) as { body?: string | null; author_association?: string; user?: { login?: string } | null; created_at?: string; updated_at?: string }[];
         for (const r of rows) out.push({ body: r.body ?? "", authorAssociation: r.author_association ?? "NONE", login: r.user?.login ?? "", edited: r.created_at === undefined || r.created_at !== r.updated_at });
         if (rows.length < PAGE) return out;
       }
@@ -57,7 +66,8 @@ export function createCommentsApi(bin = "gh"): CommentsApi {
       try {
         const file = join(dir, "body.json");
         writeFileSync(file, JSON.stringify({ body }));
-        run(["--method", "POST", endpoint(repo, pr), "--input", file]);
+        const path = endpoint(repo, pr);
+        run(["--method", "POST", path, "--input", file], "POST", path);
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },
   };
@@ -127,27 +137,33 @@ function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, valu
   // A bad override is refused here, before the per-string catch below can fold it into a list of hits.
   publishable([], secrets, override);
   let replaced = 0;
-  const text = (s: string): string => {
+  const text = (s: string, field: string): string => {
     try {
-      const { sent: [out], rewritten, lifted } = publishable([{ id: head, body: s }], secrets, override);
+      const { sent: [out], rewritten, lifted } = publishable([{ id: `${head}, ${field}`, body: s }], secrets, override);
       released.push(...(lifted?.[0] ?? []));
       replaced += rewritten.length;
       return out!;
     } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); return s; }
   };
-  const walk = (v: unknown): unknown => {
-    if (typeof v === "string") return text(v);
-    if (Array.isArray(v)) return v.map(walk);
-    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([k, child]) => [text(k), walk(child)]));
+  // A refusal names the field. A key that was itself refused is not repeated in the name of what sits under it.
+  const walk = (v: unknown, at: string): unknown => {
+    if (typeof v === "string") return text(v, at ? `field ${at}` : "the whole value");
+    if (Array.isArray(v)) return v.map((x, i) => walk(x, `${at}[${i}]`));
+    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([k, child], i) => {
+      const before = refused.length;
+      const key = text(k, at ? `a key in field ${at}` : "a top-level key");
+      const name = refused.length === before && /^\w+$/.test(key) ? key : `(key ${i + 1})`;
+      return [key, walk(child, at ? `${at}.${name}` : name)];
+    }));
     return v;
   };
-  const clean = walk(value);
+  const clean = walk(value, "");
   // Only when every string passed (222-S2-1): a refusal prints the text around a match, and the
   // string's own refusal has already said what to reword.
   if (!refused.length) {
     const refuses = (body: string): string | undefined => {
       try {
-        const whole = publishable([{ id: head, body }], secrets, override, true);
+        const whole = publishable([{ id: `${head}, the whole verdict read together`, body }], secrets, override, true);
         // The laid-out text repeats the occurrences already read string by string.
         released.push(...(whole.lifted?.[0] ?? []).filter((phrase) => !released.includes(phrase)));
         return whole.rewritten.length ? `  ${head}: a local path is still in the verdict after each string was checked; nothing was sent` : undefined;
@@ -228,14 +244,33 @@ export function gateSummary(gate: unknown): { head: string; summary: Record<stri
   return { head, summary };
 }
 
-export function postGate(api: CommentsApi, repo: GhRepo, pr: number, gate: unknown, secrets: readonly string[] = environmentCredentialValues(process.env)): { header: string; rewritten: string[] } {
-  const { head, summary } = gateSummary(gate);
-  return { header: `REVIEW GATE ${head}`, rewritten: sendJson(api, repo, pr, `REVIEW GATE ${head}`, summary, secrets) };
+// A post killed at its deadline may have landed (GitLab #3912), so a gate summary or handoff reads first: when the
+// newest comment of its kind that the repository's own account wrote already holds this very body, nothing is posted.
+function unlessPosted(api: CommentsApi, sameKind: (first: string) => boolean, found: () => void): CommentsApi {
+  const asRead = (body: string): string => body.replaceAll("\r\n", "\n").trimEnd();
+  return {
+    list: (repo, pr) => api.list(repo, pr),
+    post(repo, pr, body) {
+      const newest = api.list(repo, pr).filter((c) => c.authorAssociation === "OWNER" && sameKind(firstLine(c.body))).at(-1);
+      if (newest && !newest.edited && asRead(newest.body) === asRead(body)) return found();
+      api.post(repo, pr, body);
+    },
+  };
 }
 
-export function postHandoff(api: CommentsApi, repo: GhRepo, pr: number, text: string, secrets: readonly string[] = environmentCredentialValues(process.env), override?: EgressOverride): { rewritten: string[] } {
+export function postGate(api: CommentsApi, repo: GhRepo, pr: number, gate: unknown, secrets: readonly string[] = environmentCredentialValues(process.env)): { header: string; rewritten: string[]; alreadyPosted?: true } {
+  const { head, summary } = gateSummary(gate);
+  const header = `REVIEW GATE ${head}`;
+  let already = false;
+  const rewritten = sendJson(unlessPosted(api, (first) => first === header, () => { already = true; }), repo, pr, header, summary, secrets);
+  return { header, rewritten, ...(already ? { alreadyPosted: true as const } : {}) };
+}
+
+export function postHandoff(api: CommentsApi, repo: GhRepo, pr: number, text: string, secrets: readonly string[] = environmentCredentialValues(process.env), override?: EgressOverride): { rewritten: string[]; alreadyPosted?: true } {
   if (!/^HANDOFF \d{4}-\d{2}-\d{2} \S/.test(firstLine(text))) throw new Error("a handoff's first line is `HANDOFF <date> <person>`");
-  return { rewritten: send(api, repo, pr, "handoff", text.trimEnd(), secrets, override) };
+  let already = false;
+  const rewritten = send(unlessPosted(api, (first) => first.startsWith("HANDOFF "), () => { already = true; }), repo, pr, "handoff", text.trimEnd(), secrets, override);
+  return { rewritten, ...(already ? { alreadyPosted: true as const } : {}) };
 }
 
 /** The newest handoff the repository's own account wrote, or undefined; refuses when that one was edited. */

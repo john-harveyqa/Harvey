@@ -1100,7 +1100,20 @@ function rangesOfStripped(view: InvisibleFree, redacted: string): [number, numbe
 // could be is hidden. Where they have none, the text is withheld whole and the output says so (UNPLACED_WITHHELD), which a
 // bare marker would not: it reads as "a secret was here".
 const UNPLACED_WITHHELD = "[REDACTED: text withheld because its credential-bearing runs could not be placed in it]";
-export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
+//
+// GitLab #3849: `sql` is for a caller that knows the text is SQL. Only then do isSqlReference and beforeClosers show what
+// main's rules hid; any other text (a log line, a properties file) has no column to show, so there they show nothing.
+export function redactSecrets(text: string, configuredSecrets: readonly string[] = [], options: { sql?: boolean } = {}): string {
+  const was = sqlText.read;
+  sqlText.read = options.sql === true;
+  try {
+    return redactReadings(text, configuredSecrets);
+  } finally {
+    sqlText.read = was;
+  }
+}
+const sqlText = { read: false };
+function redactReadings(text: string, configuredSecrets: readonly string[]): string {
   const direct = redactAsWritten(text, configuredSecrets);
   const view = withoutInvisible(text);
   if (!view) return direct;
@@ -1840,7 +1853,7 @@ const DOTTED_HIDDEN = /[./][\w-]{0,64}(?:passwd|pwd)["'`\\\]]{0,20}[^\S\n]{0,8}[
 const holdsMarker = (value: string): boolean => value.includes("[REDACTED") && (!dottedPass.read || value.replace(DOTTED_HIDDEN, "").includes("[REDACTED"));
 
 function wideValueRanges(text: string): [number, number][] {
-  if (!/[=:＝：(<>-]/.test(text)) return [];
+  if (!/[=:＝：(<>-]/.test(text)) return sqlValueRanges(text);
   const ranges: [number, number][] = [];
   const add = (start: number, end: number): number => {
     if (end > start && !holdsMarker(text.slice(start, end))) ranges.push([start, end]);
@@ -2194,7 +2207,394 @@ function wideValueRanges(text: string): [number, number][] {
     const flag = match.index === 0 || /\s/.test(text[match.index - 1]!);
     if (mysql || (flag && passwordLike(token))) WIDE_SHORT_FLAG_HEAD.lastIndex = Math.max(match.index + 2, add(start, end));
   }
-  return dottedPass.read ? ranges.concat(dottedPasswdRanges(text)) : ranges;
+  return ranges.concat(sqlValueRanges(text), dottedPass.read ? dottedPasswdRanges(text) : [], argumentPass.read ? shellArgumentRanges(text) : []);
+}
+
+// GitLab #3849: a credential as SQL spells it: a typed declaration (`v_secret constant text := '...'`), a comparison with a
+// column, a JSON key or a setting that is named like a credential, in the spelling a migration uses and the one Postgres
+// returns from pg_policies (casts, brackets, `= ANY (ARRAY[...])`), with the value on either side; a role password written
+// as an E or U& string or with a doubled quote; the key argument of crypt, hmac, pgp_sym_* and the vault calls; an
+// Authorization scheme beside or joined to its value; a row of a keys table; a Slack incoming-webhook address; and a
+// spaced name (`api key: ...`) in a comment. Read with the ranges above, so they only add to what is hidden.
+//
+// Every loop moves forward and resumes past what it read, a literal ends at its closing quote or its line's end, and the
+// searches for either are shared (forwardSearch), so the pass is linear in the text. A dollar-quoted value whose tag does
+// not close within SQL_TAG_WINDOW characters is hidden to its line's end. The two walks that count places (the arguments of
+// a keyed call, the values of a row) read comments, arrays, quoted names and literals over line breaks through one step
+// (tokenAt); a literal whose place is in doubt is hidden.
+const SQL_HINT = /'|\$|hooks\.slack\.com|--|\/\*/;
+const SQL_TAG_WINDOW = 4_096;
+const SQL_LITERAL_OPEN = /(?:([eE])|[uU]&|[nN])?'|\$(?:[A-Za-z_]\w{0,62})?\$/y;
+const SQL_CAST = String.raw`\s*::\s*[A-Za-z_][\w.]*(?:\s+varying)?(?:\(\d+\))?(?:\[\])?`;
+const SQL_CASTS = new RegExp(`(?:${SQL_CAST})*`, "y");
+const SQL_SHORT_LITERAL = /'[^'\n]{0,64}'/y;
+// The closing brackets and casts after an operand, and the default of a `coalesce(token, 'none')`: a short literal or a name.
+const SQL_TAIL = new RegExp(String.raw`(?:\s*\)|${SQL_CAST}|\s*,\s*(?:'[^'\n]{0,64}'|[\w.$"]{1,64})(?:${SQL_CAST})?(?=\s*[),]))*`, "y");
+const SQL_CLOSERS = new RegExp(String.raw`(?:\s*[)\]]|${SQL_CAST})*`, "y");
+const SQL_CONVERTERS = "lower|upper|trim|btrim|md5|sha256|sha512|digest|encode|decode|convert_to|cast|coalesce|nullif|quote_literal|to_jsonb";
+const SQL_WRAPPERS = new RegExp(String.raw`(?:\s*(?:(?:[A-Za-z_]\w*\.)?(?:${SQL_CONVERTERS})\s*)?\()*\s*`, "iy");
+const SQL_WRAPPER_BEFORE = new RegExp(String.raw`(?<![\w$])(?:${SQL_CONVERTERS})\s*$`, "i");
+// Both sides are read with the same operators.
+const SQL_OPERATOR = String.raw`(?:=(?![=>~])|<>|!=(?!=)|is\s+(?:not\s+)?distinct\s+from\b|(?:not\s+)?in\s*(?=\())\s*`;
+const SQL_COMPARISON = new RegExp(String.raw`\s*${SQL_OPERATOR}`, "iy");
+const SQL_LIST_OPEN = /(?:(?:any|all|some)\b\s*)?[\s(]*(?:array\s*\[)?/iy;
+const SQL_NAME = /(?<![\w$])([A-Za-z_][\w$]*)"?/g;
+const SQL_NAME_HINT = /pass|pwd|secret|token|key/i;
+const SQL_DECLARATION = /\s+(?:constant\s+)?(?:text|varchar|character\s+varying|char|citext|name|bytea|uuid|jsonb?|[A-Za-z_][\w.]*%type)(?:\s*\(\s*\d+\s*\))?(?:\[\])?(?:\s+collate\s+"?\w+"?)?(?:\s+not\s+null)?\s*(?::=|=|default\b)\s*/iy;
+const SQL_ROLE_BEFORE = /\b(?:role|user|with|encrypted|login)\b[^;]*$/i;
+const SQL_KEY = /(?:->>?|#>>?)\s*'([^'\n]{1,128})'|(?<![\w$])current_setting\s*\(\s*'([^'\n]{1,128})'(?:\s*::\s*\w+)?(?:\s*,\s*(?:true|false))?\s*\)/gi;
+const SQL_KEY_AT = new RegExp(SQL_KEY.source, "iy");
+const SQL_HEADER_NAME = /(?:^|[-_.])(?:auth|key|signature|passcode|otp|pin)$/i;
+// A blank run has one reading: a second one starts only behind a closing bracket.
+const SQL_REVERSED = new RegExp(String.raw`'(?:${SQL_CAST})*\s*((?:\)(?:${SQL_CAST})*\s*)*)${SQL_OPERATOR}`, "gi");
+// The most elements read of a list a value on the left is compared with; a longer list counts as holding a credential.
+const SQL_LIST_MAX = 64;
+const SQL_OPERAND = /(?:"?[A-Za-z_][\w$]*"?\s*\.\s*)*"?([A-Za-z_][\w$]*)"?(?![\w$]|\s*\()/y;
+const SQL_KEYED_CALL = /(?<![\w$])(?:crypt|hmac|pgp_sym_(?:en|de)crypt(?:_bytea)?|create_secret|update_secret)\s*(?=\()/gi;
+// The function whose key argument every argument of such a call is part of.
+const SQL_JOINING_CALL = /^(?:concat|concat_ws|coalesce|nullif|format)$/i;
+const SQL_WORD = /[A-Za-z_][\w$]*\s*/y;
+const SQL_QUOTED_NAME = /"[^"\n]{1,128}"\s*/y;
+const SQL_INSERT = /(?<![\w$])insert\s+into\s+(?:"?[\w$]+"?\s*\.\s*)?"?([\w$]+)"?(?:\s+as\s+"?[\w$]+"?)?\s*/gi;
+const SQL_OVERRIDING = /overriding\s+\w+\s+value\b/iy;
+const SQL_VALUES = /values\b/iy;
+// How many marks of nested block comments are followed before a comment counts as never closing.
+const SQL_COMMENT_MARKS = 32;
+const SQL_KEYS_TABLE = /(?:keys|secrets|tokens|credentials|passwords|_(?:key|secret|token|credential))$/i;
+const SQL_KEYS_COLUMN = /(?:^|_)(?:key|value|hash|token|secret|credential)$/i;
+const SQL_SCHEME = /'(?:basic|bearer)\s+(?:'|(?!realm=)(?=([^\s']{8,}))\1(?='))/gi;
+const SQL_AUTHORIZATION_PAIR = /'(?:proxy-)?authorization'(?:\s*::\s*\w+)?\s*,/gi;
+const SQL_JOIN = /\s*\|\|\s*/y;
+const SQL_LIST_JOIN = /\s*(?:\|\||,)\s*/y;
+const SQL_COMMENT = /\n|--|\/\*|\*\/|(?<![\w-])(?:api|access|secret|signing|private|encryption|webhook|service(?:[ _]role)?|anon|admin|auth)[ \t]+key[ \t]*(?:[:=]|is\b)[ \t]*/gi;
+const SQL_COMMENT_VALUE = /["'`]?((?:(?!\*\/)[^\s"'`])+)/y;
+const SLACK_WEBHOOK = /hooks\.slack\.com\/(?:services|workflows|triggers)\/([^\s"'`<>)\],;]+)/gi;
+// The argument that is the key, counted from 0.
+const sqlKeyArgument = (fn: string): number => (/^(?:crypt|create_secret)$/i.test(fn) ? 0 : 1);
+
+function sqlValueRanges(text: string): [number, number][] {
+  if (!SQL_HINT.test(text)) return [];
+  const ranges: [number, number][] = [];
+  let next = forwardSearch(text);
+  const named = (name: string): boolean => wideNameStrength(name.slice(-64)) !== undefined;
+  // Where a sticky expression that starts at `at` ends, or undefined when it does not match there.
+  const past = (pattern: RegExp, at: number): number | undefined => {
+    pattern.lastIndex = at;
+    return pattern.test(text) ? pattern.lastIndex : undefined;
+  };
+  // `sure` is a place only a credential stands in; elsewhere a word of up to seven letters (`'none'`, `'expired'`) stays.
+  const add = (start: number, end: number, sure: boolean): void => {
+    const value = text.slice(start, end);
+    const scheme = /^(?:basic|bearer)\s+/i.exec(value)?.[0].length ?? 0;
+    if (value.startsWith(MARKER, scheme) || !/[^\s"']/.test(value.slice(scheme)) || !sure && /^[A-Za-z _-]{0,7}$/.test(value)) return;
+    ranges.push([start + scheme, end]);
+  };
+  // `lines` follows a literal over line breaks, SQL_TAG_WINDOW characters past its start at most; one whose end is not found reads to its
+  // line's end and is not `closed`.
+  const literalAt = (at: number, lines = false): { start: number; end: number; resume: number; closed: boolean } | undefined => {
+    SQL_LITERAL_OPEN.lastIndex = at;
+    const open = SQL_LITERAL_OPEN.exec(text);
+    if (open === null) return undefined;
+    const start = at + open[0].length;
+    const eol = next("\n", start);
+    const limit = lines ? Math.max(eol, Math.min(text.length, start + SQL_TAG_WINDOW)) : eol;
+    if (open[0].endsWith("$")) {
+      const found = text.slice(start, Math.min(limit, start + SQL_TAG_WINDOW)).indexOf(open[0]);
+      return found < 0 ? { start, end: eol, resume: eol, closed: false } : { start, end: start + found, resume: start + found + open[0].length, closed: true };
+    }
+    for (let close = next("'", start); close < limit; close = next("'", close + 1)) {
+      let slashes = 0;
+      if (open[1] !== undefined) while (text[close - 1 - slashes] === "\\" && close - slashes > start) slashes++;
+      if (slashes % 2 === 1) continue;
+      if (text[close + 1] !== "'") return { start, end: close, resume: close + 1, closed: true };
+      close++;
+    }
+    return { start, end: eol, resume: eol, closed: false };
+  };
+  // Past the comment that starts at `at`, `at` itself where none does, undefined where a block comment has no end.
+  const pastComment = (at: number): number | undefined => {
+    if (text.startsWith("--", at)) return next("\n", at);
+    if (!text.startsWith("/*", at)) return at;
+    let from = at + 2;
+    for (let depth = 1, marks = 0; marks < SQL_COMMENT_MARKS; marks++) {
+      const close = next("*/", from);
+      if (close === text.length) return undefined;
+      const open = next("/*", from);
+      depth += open < close ? 1 : -1;
+      from = Math.min(open, close) + 2;
+      if (depth === 0) return from;
+    }
+    return undefined;
+  };
+  // Past blanks and comments. The last run is kept, so a head inside a run's first comment does not read the rest again.
+  let run = { from: -1, to: -1 };
+  const pastBlank = (at: number): number => {
+    let end = past(/\s*/y, at)!;
+    let from = -1;
+    for (let comment = pastComment(end); comment !== undefined && comment > end; comment = pastComment(end)) {
+      if (comment >= run.from && comment <= run.to) {
+        end = run.to;
+        break;
+      }
+      if (from < 0) from = comment;
+      end = past(/\s*/y, comment)!;
+    }
+    if (from >= 0) run = { from, to: end };
+    return end;
+  };
+  // One token of a walk that counts places (a row, a call's arguments): a comment, a literal, a quoted name, a word with its
+  // blanks, or one character. `lost`, from where the count is in doubt: a literal or a comment had no end. Which
+  // quote opens and which closes is not known there either, so a literal then reads from the first quote to its line's end.
+  const tokenAt = (at: number, lost: boolean): { end: number; lost: boolean; literal?: { start: number; end: number }; word?: string } => {
+    const c = text[at]!;
+    if (c === "-" || c === "/" && !lost) {
+      const comment = pastComment(at);
+      if (comment === undefined) return { end: at + 2, lost: true };
+      if (comment > at) return { end: comment, lost };
+    }
+    const literal = /['$eEuUnN]/.test(c) ? literalAt(at, !lost) : undefined;
+    if (literal !== undefined && (lost || !literal.closed)) {
+      const eol = next("\n", literal.start);
+      return { end: Math.max(at + 1, eol), lost: true, literal: { start: literal.start, end: eol } };
+    }
+    if (literal !== undefined) return { end: literal.resume, lost, literal };
+    const name = past(SQL_QUOTED_NAME, at) ?? past(SQL_WORD, at);
+    return name === undefined ? { end: at + 1, lost } : { end: name, lost, word: text.slice(at, name).trim() };
+  };
+  // The literal at `at`, behind any bracket or converting call, and the ones joined to it (`||`, and `,` in a list).
+  const hideLiterals = (at: number, list = false, sure = false): number => {
+    let end = at;
+    for (let from = list ? pastBlank(at) : at; ;) {
+      const literal = literalAt(past(SQL_WRAPPERS, from)!);
+      if (literal === undefined) return end;
+      add(literal.start, literal.end, sure);
+      end = past(SQL_CASTS, literal.resume)!;
+      const joined = past(list ? SQL_LIST_JOIN : SQL_JOIN, pastBlank(end));
+      if (joined === undefined) return end;
+      from = pastBlank(joined);
+    }
+  };
+  // What follows a credential-named operand: its closing brackets and casts, a comparison, the value. Returns where it read to.
+  const comparedAfter = (at: number): number => {
+    const tail = past(SQL_TAIL, at)!;
+    const operator = past(SQL_COMPARISON, tail);
+    if (operator === undefined) return tail;
+    // `'token=' + value`: the quote closes a string that ends in the name, as the quoted passes read it.
+    if (text.startsWith("='", at) && /^\s*(?:[,;)\]}]|\+\s|\|\|)/.test(text.slice(at + 2, at + 66))) return operator;
+    const values = past(SQL_LIST_OPEN, operator)!;
+    return hideLiterals(values, /[[(]\s*$/.test(text.slice(operator, values).slice(-8)) || /in\s*$/i.test(text.slice(tail, operator).slice(-8)));
+  };
+  // A JSON key or a setting: `at` is where it starts. A header is named by its last word too (`x-cron-key`).
+  const keyNamed = (name: string, at: number, setting: boolean): boolean => {
+    const last = name.replace(/\}$/, "").split(",").at(-1)!;
+    return named(last) || /(?:^|[-_.])authorization$/i.test(last)
+      || SQL_HEADER_NAME.test(last) && (setting || /^x-/i.test(last) || text.slice(Math.max(0, at - 160), at).includes("request.header"));
+  };
+
+  SQL_NAME.lastIndex = 0;
+  for (let match = SQL_NAME.exec(text); match; match = SQL_NAME.exec(text)) {
+    const name = match[1]!.slice(-64);
+    if (!SQL_NAME_HINT.test(name) || !named(name)) continue;
+    const end = match.index + match[0].length;
+    const declared = past(SQL_DECLARATION, end);
+    const spaced = past(/\s+/y, end);
+    if (declared !== undefined) SQL_NAME.lastIndex = Math.max(end, hideLiterals(declared));
+    else if (/^password$/i.test(name) && spaced !== undefined && literalAt(spaced) !== undefined) {
+      SQL_NAME.lastIndex = Math.max(end, hideLiterals(spaced, false, SQL_ROLE_BEFORE.test(text.slice(Math.max(0, match.index - 80), match.index))));
+    } else SQL_NAME.lastIndex = Math.max(end, comparedAfter(end));
+  }
+
+  next = forwardSearch(text);
+  run = { from: -1, to: -1 };
+  SQL_KEY.lastIndex = 0;
+  for (let match = SQL_KEY.exec(text); match; match = SQL_KEY.exec(text)) {
+    const end = match.index + match[0].length;
+    if (keyNamed(match[1] ?? match[2]!, match.index, match[2] !== undefined)) SQL_KEY.lastIndex = Math.max(end, comparedAfter(end));
+  }
+
+  // `'...' = token`: the head is the closing quote; the literal's start is read back, never past the previous head's end.
+  // The operand is one name, key or setting, or the elements of a list or a call (`any (array[token, invite_token])`,
+  // `coalesce(token, '')`) until one is named like a credential.
+  const credentialOperand = (at: number): boolean => {
+    let credential = false;
+    let end: number;
+    const readKey = (from: number): boolean => {
+      SQL_KEY_AT.lastIndex = from;
+      const key = SQL_KEY_AT.exec(text);
+      if (key === null) return false;
+      credential = keyNamed(key[1] ?? key[2]!, from, key[2] !== undefined);
+      end = SQL_KEY_AT.lastIndex;
+      return true;
+    };
+    let depth = 0;
+    let from = at;
+    for (let element = 0; element < SQL_LIST_MAX; element++) {
+      const start = past(SQL_WRAPPERS, element === 0 ? past(SQL_LIST_OPEN, from)! : from)!;
+      end = start;
+      if (!readKey(start)) {
+        SQL_OPERAND.lastIndex = start;
+        const column = SQL_OPERAND.exec(text);
+        credential = column !== null && named(column[1]!);
+        end = column === null ? past(/auth\.jwt\(\)/iy, start) ?? past(SQL_SHORT_LITERAL, start) ?? start : SQL_OPERAND.lastIndex;
+      }
+      // A JSON key read from the operand names it instead (`headers ->> 'x-api-key'`).
+      while (readKey(past(/\s*/y, past(SQL_CLOSERS, end)!)!));
+      if (credential) return true;
+      end = past(SQL_CLOSERS, end)!;
+      for (const c of text.slice(from, end)) depth += c === "(" || c === "[" ? 1 : c === ")" || c === "]" ? -1 : 0;
+      const following = past(/\s*,\s*/y, end);
+      if (following === undefined || depth <= 0) return false;
+      from = following;
+    }
+    return true;
+  };
+  let floor = 0;
+  SQL_REVERSED.lastIndex = 0;
+  for (let match = SQL_REVERSED.exec(text); match; match = SQL_REVERSED.exec(text)) {
+    const from = floor;
+    floor = match.index + 1;
+    let open = match.index - 1;
+    for (; open >= from && text[open] !== "\n"; open--) {
+      if (text[open] !== "'") continue;
+      if (open - 1 >= from && text[open - 1] === "'") open--;
+      else break;
+    }
+    if (open < from || text[open] !== "'" || !credentialOperand(match.index + match[0].length)) continue;
+    // A JSON key (`->> 'x-api-key'`) or a call's argument (`current_setting('app.token')`) is a name, not the value.
+    let before = text.slice(Math.max(0, open - 64), open).replace(/(?<!\w)(?:[eEnN]|[uU]&)$/, "");
+    let closers = match[1]!.replace(/\(\d+\)/g, "").split(")").length - 1;
+    for (; closers > 0 && before.endsWith("("); closers--) before = before.slice(0, -1).replace(SQL_WRAPPER_BEFORE, "");
+    if (closers > 0 || /[\w$]$|>\s*$/.test(before)) continue;
+    add(open + 1, match.index, false);
+  }
+
+  // The key argument of a call, read through nested calls in one walk to the call's closing bracket or a `;`. Where the
+  // place of an argument is in doubt (tokenAt's `lost`, or arguments given by name), every literal from there on is hidden.
+  next = forwardSearch(text);
+  run = { from: -1, to: -1 };
+  SQL_KEYED_CALL.lastIndex = 0;
+  for (let match = SQL_KEYED_CALL.exec(text); match; match = SQL_KEYED_CALL.exec(text)) {
+    const calls: { key: number; argument: number; inKey: boolean; joins: boolean }[] = [];
+    // Whether the walk stands on the key: in the key argument of a keyed call, or first in a call that stands there, or
+    // anywhere in an array or a call that joins its arguments there. The argument of current_setting is a name.
+    const onKey = (): boolean => {
+      const call = calls.at(-1);
+      return call !== undefined && (call.argument === call.key || call.inKey && (call.joins || call.argument === 0));
+    };
+    let fn = match[0].trim();
+    let at = match.index + match[0].length;
+    let lost = false;
+    let byName = false;
+    do {
+      const c = text[at]!;
+      const token = tokenAt(at, lost);
+      lost = token.lost;
+      if (token.literal !== undefined) {
+        if (lost || byName || onKey()) add(token.literal.start, token.literal.end, true);
+      } else if (c === "(") {
+        SQL_KEYED_CALL.lastIndex = 0;
+        calls.push({ key: SQL_KEYED_CALL.test(`${fn}(`) ? sqlKeyArgument(fn) : -1, argument: 0, inKey: !/^current_setting$/i.test(fn) && onKey(), joins: SQL_JOINING_CALL.test(fn) });
+      } else if (c === "[") calls.push({ key: -1, argument: 0, inKey: onKey(), joins: true });
+      else if (c === ")" || c === "]") calls.pop();
+      else if (c === ",") calls.at(-1)!.argument++;
+      else if (text.startsWith("=>", at) || text.startsWith(":=", at)) byName = true;
+      fn = token.word?.slice(-64) ?? "";
+      at = token.end;
+    } while (calls.length > 0 && at < text.length && text[at] !== ";");
+    SQL_KEYED_CALL.lastIndex = at;
+  }
+
+  // A row of values: the column's name decides, and with no column list every value of a keys table is read as the key. A row
+  // that does not come out as long as the column list was misread, so every literal in it is hidden.
+  next = forwardSearch(text);
+  run = { from: -1, to: -1 };
+  SQL_INSERT.lastIndex = 0;
+  for (let match = SQL_INSERT.exec(text); match; match = SQL_INSERT.exec(text)) {
+    let resume = match.index + match[0].length;
+    const keys = SQL_KEYS_TABLE.test(match[1]!.slice(-64));
+    const holdsKey = (column: string): boolean => named(column) || keys && SQL_KEYS_COLUMN.test(column.slice(-64));
+    let at = pastBlank(resume);
+    let columns: string[] | undefined;
+    let columnsLost = false;
+    if (text[at] === "(") {
+      columns = [""];
+      for (at++; at < text.length && text[at] !== ")" && text[at] !== "(";) {
+        const token = tokenAt(at, columnsLost);
+        columnsLost = token.lost;
+        if (token.word !== undefined) columns[columns.length - 1] = token.word.replaceAll('"', "");
+        else if (text[at] === ",") columns.push("");
+        // Text behind a comment is read once: another head can stand in the comment.
+        else if (token.end > at + 1) resume = token.end;
+        at = token.end;
+      }
+      if (text[at] !== ")") {
+        SQL_INSERT.lastIndex = resume;
+        continue;
+      }
+      at++;
+    }
+    if (columns === undefined ? keys : columns.some(holdsKey)) {
+      at = pastBlank(at);
+      at = past(SQL_VALUES, pastBlank(past(SQL_OVERRIDING, at) ?? at)) ?? text.length;
+      for (let row = pastBlank(at); text[row] === "(";) {
+        const literals: { start: number; end: number; column: number }[] = [];
+        let depth = 0;
+        let column = 0;
+        let lost = false;
+        at = row;
+        do {
+          const c = text[at]!;
+          const token = tokenAt(at, lost);
+          lost = token.lost;
+          if (token.literal !== undefined) literals.push({ ...token.literal, column });
+          else if (c === "(" || c === "[") depth++;
+          else if (c === ")" || c === "]") depth--;
+          else if (c === "," && depth === 1) column++;
+          at = token.end;
+        } while (depth > 0 && at < text.length && text[at] !== ";");
+        const placed = !columnsLost && !lost && depth === 0 && column + 1 === columns?.length;
+        for (const literal of literals) if (!placed || holdsKey(columns![literal.column]!)) add(literal.start, literal.end, false);
+        resume = at;
+        const following = pastBlank(at);
+        row = text[following] === "," ? pastBlank(following + 1) : text.length;
+      }
+    }
+    SQL_INSERT.lastIndex = resume;
+  }
+
+  next = forwardSearch(text);
+  run = { from: -1, to: -1 };
+  SQL_SCHEME.lastIndex = 0;
+  for (let match = SQL_SCHEME.exec(text); match; match = SQL_SCHEME.exec(text)) {
+    const end = match.index + match[0].length;
+    if (match[1] === undefined) {
+      const joined = past(SQL_JOIN, past(SQL_CASTS, end)!);
+      if (joined !== undefined) SQL_SCHEME.lastIndex = Math.max(end, hideLiterals(joined));
+    } else if (/[^A-Za-z-]/.test(match[1])) add(end - match[1].length, end, false);
+  }
+  next = forwardSearch(text);
+  run = { from: -1, to: -1 };
+  for (const match of text.matchAll(SQL_AUTHORIZATION_PAIR)) hideLiterals(match.index + match[0].length);
+
+  let line = false;
+  let block = false;
+  for (const match of text.matchAll(SQL_COMMENT)) {
+    if (match[0] === "\n") line = false;
+    else if (match[0] === "--") line = true;
+    else if (match[0] === "/*") block = true;
+    else if (match[0] === "*/") block = false;
+    else if (line || block) {
+      SQL_COMMENT_VALUE.lastIndex = match.index + match[0].length;
+      const value = SQL_COMMENT_VALUE.exec(text)?.[1];
+      // A sentence about a key (`-- api key: rotated monthly`) stays; a value holds a digit or a symbol, or is all the line says.
+      if (value === undefined) continue;
+      const end = SQL_COMMENT_VALUE.lastIndex;
+      const alone = value.length >= MIN_BARE_SECRET && /^[^\S\n]*(?:\n|\*\/|$)/.test(text.slice(end, end + 64));
+      if (alone || value.length >= 6 && /[^A-Za-z_.,;()-]/.test(value)) add(end - value.length, end, false);
+    }
+  }
+  for (const match of text.matchAll(SLACK_WEBHOOK)) add(match.index + match[0].length - match[1]!.length, match.index + match[0].length, false);
+  return ranges;
 }
 // GitLab #2100: a bare value assigned to a dotted key that ends in `passwd` or `pwd` (`db.passwd=...`, `a.b.pwd: ...`,
 // `db[0].passwd=...`, `-Ddb.passwd=...`). credentialValueHidden does not take the word after a `.` or `/`, so a shell error
@@ -2343,6 +2743,187 @@ function dottedPasswdRanges(text: string): [number, number][] {
     DOTTED_HEAD.lastIndex = end;
   }
   return ranges;
+}
+// GitLab #4073: two values of a command line that every rule above leaves readable, whole or in part.
+// - A password a known client takes (`mysql -p "ab/cd"`, `docker login -u bob -p "ab/cd"`) and the password in a clone address
+//   in quotes (`git clone "https://bob:ab/cd@host/r.git"`), when a slash makes it look like a path. The client must stand where
+//   a command does, so its argument is data: `docker exec mysql sh -p "./bin/x.sh"` and `git clone -u "..."` name programs.
+// - A quoted value of a password flag that runs over a line break. The rules above hide its first line; here it is hidden to its
+//   closing mark, unless the command hands its arguments on as text (`eval`, `echo ... | sh`). A bare `-p` is read so only for a
+//   known client: `node -p "..."` runs its value.
+// A value that holds a command substitution is left as the rules above read it, and so is one of a command the text defines
+// as a function or an alias. A value is at most ARGUMENT_MAX characters and its closing mark ends a shell word, so an open
+// quote in a log takes nothing. Each walk resumes past what it read and the searches are shared, so the pass is linear.
+const ARGUMENT_MAX = 4_096;
+const CLIENT_HEAD = /(?<![\w.$=-])(?:(mysql(?:dump|admin|import|show|check|slap|pump)?|mariadb(?:-dump|-admin|-import)?|sshpass)|(?:docker|podman|nerdctl|buildah|skopeo|oc|cf|az)[ \t]+login|(git)(?:[ \t]+(?:-[cC][ \t]+[^\s"'`;|&()<>]+|--[\w-]+(?:=[^\s"'`;|&()<>]*)?)){0,8}[ \t]+clone)(?=[ \t\\])/g;
+const FUNCTION_NAME = /(?<![\w.$-])(?:function[ \t]+([\w-]{1,64})|([\w-]{1,64})[ \t]*\([ \t]*\))/g;
+const ALIAS_NAME = /(?<![\w.$-])([\w-]{1,64})=/g;
+// Where a command starts: the text's or a statement's start, or a quote mark that opens a script, past assignments and prefixes.
+const COMMAND_START = /(?:(?:^|[\n\r;|&({`!]|(?<![\w-])(?:then|do|else)(?![\w-]))[ \t]*|["'])(?:(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;|&()]*)|sudo|exec|env|time|nohup|command)[ \t]+)*(?:[\w.~/-]*\/)?$/;
+const CONTAINER_EXEC = /(?:^|[\n\r;|&({`!"'])[ \t]*(?:sudo[ \t]+)?(?:docker|docker-compose|podman|nerdctl|kubectl|oc)[ \t](?:[^\n;|&()`"']*[ \t])?exec[ \t][^\n;|&()`]*$/;
+const COMMAND_LOOK = 256;
+const ARGUMENT_GAP = /(?:[ \t]|\\\r?\n)*/y;
+// One argument on its line. A quote mark opens inside a word only behind a flag or `=`; any other closes the text around the command.
+const ARGUMENT = /(?:--?[\w.-]*=?|[\w.-]+=)?(\\{0,8}["'])(?:(?!\1)(?:\\[^\n]|[^\n\\]))*\1|(?:[^\s"'`;|&()<>\\]|\\(?!\r?\n))+/y;
+const CLIENT_VALUE_OPTION = /^(?:-[uhPDS]|--(?:user|host|port|socket|database|protocol))$/;
+const CLONE_FLAG = /^(?:-[qvnls]+|--(?:quiet|verbose|progress|no-checkout|bare|mirror|local|no-hardlinks|shared|recursive|recurse-submodules|remote-submodules|single-branch|no-single-branch|no-tags|shallow-submodules|sparse|dissociate)|--[\w-]+=.*|--)$/;
+const CLONE_VALUE_OPTION = /^(?:-[bjo]|--(?:branch|depth|jobs|origin|filter|shallow-since|shallow-exclude|reference|reference-if-able|separate-git-dir))$/;
+const PASSWORD_FLAG = /(?<![\w-])(?:-p[ \t]*|--([A-Za-z][\w-]{0,64})(?:[ \t]+|=))/g;
+// A command that joins its arguments into a text a shell can read.
+const JOINS_ARGUMENTS = /(?:^|[\s/])(?:eval|echo|printf|ssh|su|set|watch|parallel|cross-env-shell)(?:\s|$)/;
+const BARE_ENDS = /^["'`]?(?:[\s;|&)<>]|$)/; // a mark there closes the text around the command
+const WORD_ENDS = /^(?:[\s;|&()<>"'`\\]|$)/;
+const EXPANSIONS = /\$(?:\{\w+\}|\w+)/g;
+
+// The install-script row takes these values with shellArguments itself: it hands redactSecrets one statement at a time, and
+// a client's name read without the words before it (`echo $(date) mysql -p "a/;./x.sh" | sh`) can name no client.
+const argumentPass: { read: boolean; script: string } = { read: true, script: "" };
+export function readingScript<T>(script: string, read: () => T): T {
+  const was = { ...argumentPass };
+  Object.assign(argumentPass, { read: false, script });
+  try {
+    return read();
+  } finally {
+    Object.assign(argumentPass, was);
+  }
+}
+// The same values line by line: a range covers no line break.
+const shellArgumentRanges = (text: string): [number, number][] => shellArguments(text).flatMap(([start, end]) =>
+  [...text.slice(start, end).matchAll(/[^\s][^\n]*/g)].map((line): [number, number] => [start + line.index, start + line.index + line[0].length]));
+// The quote marks that close a text, those in a comment, which are none, and the escaped ones in double quotes. A mark inside a text in the other marks opens one
+// of its own (`sh -c 'tool "a"'`), and a substitution starts afresh; an apostrophe in a word (`it's`) is no mark.
+function readMarks(text: string): { closing: Set<number>; commented: Set<number>; escaped: Set<number> } {
+  const [closing, commented, escaped] = [new Set<number>(), new Set<number>(), new Set<number>()];
+  const open: string[] = [];
+  const next = forwardSearch(text);
+  let commentEnd = 0;
+  for (const { 0: found, index } of text.matchAll(/\\[^]|\$\(|(?<![^\s;|&(])#|[)"'`]/g)) {
+    if (index < commentEnd) {
+      if (/["']$/.test(found)) commented.add(index + found.length - 1);
+      continue;
+    }
+    if (open.length > 64) open.shift(); // each step looks through the open marks, so their number is bounded
+    const mark = found === "\\'" && open.at(-1) === "'" ? "'" : found;
+    if (mark === '\\"' && open.at(-1) === '"') escaped.add(index);
+    if (mark === "$(") open.push(mark);
+    else if (mark === ")") {
+      if (open.at(-1) === "$(") open.pop();
+    } else if (mark === "#") {
+      if (open.length === 0 || open.at(-1) === "$(") commentEnd = next("\n", index);
+    } else if (/^["'`]$/.test(mark) && !(mark === "'" && open.at(-1) !== "'" && /^\w'(?:s|t|re|ll|ve|d|m)\b/.test(text.slice(Math.max(0, index - 1), index + 4)))) {
+      const opener = open.lastIndexOf(mark);
+      if (opener > open.lastIndexOf("$(") && (mark === "`" || opener > open.lastIndexOf("`"))) {
+        open.length = opener;
+        closing.add(index + found.length - 1);
+      } else open.push(mark);
+    }
+  }
+  return { closing, commented, escaped };
+}
+export function shellArguments(text: string): [number, number][] {
+  const values: [number, number][] = [];
+  if (!/-p|--[A-Za-z]|clone/.test(text)) return values;
+  let next = forwardSearch(text);
+  const matchAt = (pattern: RegExp, at: number): RegExpExecArray | null => {
+    pattern.lastIndex = at;
+    return pattern.exec(text);
+  };
+  const script = argumentPass.script || text;
+  const alias = script.search(/(?<![\w.$-])alias[ \t]/);
+  const defined = new Set([...script.matchAll(FUNCTION_NAME), ...(alias < 0 ? "" : script.slice(alias)).matchAll(ALIAS_NAME)].map((name) => name[1] ?? name[2]!));
+  // The text before `at`, its closed quoted texts taken out.
+  const before = (at: number): string => text.slice(Math.max(0, at - COMMAND_LOOK), at).replace(/\\[^\n]|"(?:[^"\n\\]|\\[^\n])*"|'[^'"\n]*'/g, "Q");
+  // An escaped mark opens a value only in a text in double quotes; anywhere else the shell reads it as a character.
+  let marks: ReturnType<typeof readMarks> | undefined;
+  const inDoubleQuotes = (at: number): boolean => (marks ??= readMarks(text)).escaped.has(at) && /"[^"'`(]*$/.test(before(at));
+  const closesText = (at: number): boolean => (marks ??= readMarks(text)).closing.has(at);
+  const inComment = (at: number): boolean => (marks ??= readMarks(text)).commented.has(at) || /(?:^|[\s;|&(])#[^\n]*$/.test(before(at));
+  // The value between the mark at `at` and its closing mark, `from` where it starts.
+  const quotedAt = (at: number, from?: number): { start: number; end: number } | undefined => {
+    const closer = /^(?:["']|\\")/.exec(text.slice(at, at + 2))?.[0];
+    if (closer === undefined || (closer === '\\"' ? !inDoubleQuotes(at) : closesText(at))) return undefined;
+    const start = from ?? at + closer.length;
+    let end = next(closer, start);
+    while (closer === '"' && end < text.length && end - start <= ARGUMENT_MAX && text[end - 1] === "\\") end = next(closer, end + 1);
+    if (end === text.length || end - start > ARGUMENT_MAX || !WORD_ENDS.test(text.slice(end + closer.length, end + closer.length + 1))) return undefined;
+    if (inComment(at + closer.length - 1) && text.slice(start, end).includes("\n")) return undefined; // the lines after a comment are commands
+    return { start, end };
+  };
+  const hide = (start: number, end: number): void => {
+    const value = text.slice(start, end);
+    if (!/`|\$\(/.test(value) && /[^\s\\"'/]/.test(value.replace(EXPANSIONS, "")) && !holdsMarker(value)) values.push([start, end]);
+  };
+  // The password in a clone address, from the login on. A port behind a host's name is none (`https://git.host:8443/a@b`).
+  const hideLogin = (start: number, end: number): void => {
+    const address = text.slice(start, end);
+    const login = /^[a-z][a-z0-9+.-]{0,30}:\/\/(?=[^\s/?#@:]*:)/i.exec(address)?.[0].length ?? 0;
+    const at = address.lastIndexOf("@");
+    const password = address.slice(address.indexOf(":", login) + 1, at);
+    const port = /^[^:]*[.$][^:]*:(?:\d{1,5}|\$\w+|\$\{\w+\})\//.test(address.slice(login)) && !/^[^/]*\./.test(address.slice(at));
+    if (login > 0 && at > login && /[\s/]/.test(password) && !port) hide(start + login, start + at);
+  };
+
+  const taken = new Set<number>(); // where the `-p` of a known client stands
+  CLIENT_HEAD.lastIndex = 0;
+  for (let head = CLIENT_HEAD.exec(text); head; head = CLIENT_HEAD.exec(text)) {
+    if (defined.has(/^[\w-]+/.exec(head[0])![0])) continue;
+    const lead = (head.index > COMMAND_LOOK ? "x " : "") + text.slice(Math.max(0, head.index - COMMAND_LOOK), head.index);
+    const commands = COMMAND_START.test(lead);
+    if (!commands && (head[1] === undefined || !CONTAINER_EXEC.test(lead))) continue;
+    const clone = head[2] !== undefined;
+    const optionsOnly = !commands || head[1] === "sshpass"; // a word that is no option is another command, or its container
+    let at = CLIENT_HEAD.lastIndex;
+    for (let valued = false; ;) {
+      const gap = matchAt(ARGUMENT_GAP, at)![0].length;
+      if (gap === 0) break;
+      at += gap;
+      const own = /^\\?["']/.exec(text.slice(at, at + 2))?.[0].length ?? 0;
+      if (!clone && !valued && text.startsWith("-p", at + own)) {
+        taken.add(at + own);
+        const from = own > 0 ? at + own + 2 : at + 2 + matchAt(ARGUMENT_GAP, at + 2)![0].length;
+        const value = quotedAt(own > 0 ? at : from, own > 0 ? from : undefined);
+        const bare = value === undefined && own === 0 ? matchAt(ARGUMENT, from) : null;
+        // `echo "mysql -p a/b\n./x.sh" | sh`: a written escape can end the line, and a program can follow it.
+        const escape = bare?.[0].search(/\\[A-Za-z0-9]/) ?? -1;
+        const bareEnd = from + (escape < 0 ? bare?.[0].length ?? 0 : escape);
+        const taking = value ?? (bare?.[1] === undefined && (escape >= 0 || BARE_ENDS.test(text.slice(bareEnd, bareEnd + 2))) ? { start: from, end: bareEnd } : undefined);
+        if (taking !== undefined && text.slice(taking.start, taking.end).includes("/")) hide(taking.start, taking.end);
+      } else if (clone && !valued && own > 0) {
+        const address = quotedAt(at);
+        if (address !== undefined) hideLogin(address.start, address.end);
+        break;
+      }
+      const argument = matchAt(ARGUMENT, at)?.[0];
+      if (argument === undefined) break;
+      at += argument.length;
+      const takes: boolean = !valued && (clone ? CLONE_VALUE_OPTION : CLIENT_VALUE_OPTION).test(argument);
+      if (!valued && !takes && (clone ? !CLONE_FLAG.test(argument) : optionsOnly && !argument.startsWith("-"))) break;
+      valued = takes;
+    }
+    CLIENT_HEAD.lastIndex = Math.max(CLIENT_HEAD.lastIndex, at);
+  }
+
+  next = forwardSearch(text);
+  PASSWORD_FLAG.lastIndex = 0;
+  for (let flag = PASSWORD_FLAG.exec(text); flag; flag = PASSWORD_FLAG.exec(text)) {
+    if (flag[1] !== undefined && wideNameStrength(flag[1]) === undefined) continue;
+    // The value in marks of its own, or the whole argument in marks (`"-pab"`, `"--pwd=ab"`).
+    const from = PASSWORD_FLAG.lastIndex;
+    const mark = /\\?["']$/.exec(text.slice(Math.max(0, flag.index - 2), flag.index))?.[0].length;
+    const spaced = quotedAt(from);
+    const own = spaced === undefined && mark !== undefined;
+    const value = own ? quotedAt(flag.index - mark, from) : spaced;
+    if (value === undefined || next("\n", value.start) >= value.end) continue;
+    if (flag[1] === undefined && !taken.has(flag.index)) continue;
+    const lead = before(flag.index - (own ? mark! : 0)).replace(/\$\([^()\n]*\)|`[^`\n]*`/g, "Q");
+    const command = lead.slice(lead.search(/[^\n;|&()`"'{]*$/));
+    // Quote marks paired wrongly above can take the command's name, and it can stand on the line before.
+    const raw = text.slice(Math.max(0, flag.index - COMMAND_LOOK), flag.index).replace(/\\\r?\n/g, " ");
+    if (JOINS_ARGUMENTS.test(command) || JOINS_ARGUMENTS.test(raw.slice(raw.search(/[^\n;|&()`"'{]*$/))) || (defined.size > 0 && command.split(/[^\w-]+/).some((word) => defined.has(word)))) continue;
+    hide(value.start, value.end);
+    PASSWORD_FLAG.lastIndex = Math.max(from, value.end);
+  }
+  return values;
 }
 const withCookies = (text: string): [number, number][] => wideValueRanges(text).concat(cookieHeaderRanges(text).ranges);
 
@@ -2582,6 +3163,64 @@ function cookieHeaderRanges(text: string): { ranges: [number, number][]; resume?
 const wideRangesOn = (text: string): [number, number][] => (quotedPass.read ? withCookies(text) : []);
 const withWideHidden = (rendered: string, text: string): string => withExtraHidden(rendered, text, wideRangesOn(text), true);
 
+// GitLab #3849: what a credential word is compared with in SQL when it is not a value: a call that reads the session
+// (`token = auth.uid()`), a column of the same kind (`i.token = invites.token`), a parameter or variable by its usual
+// prefix (`token = p_invite_token`). Read only where the caller says the text is SQL (redactSecrets' `sql`): a log line or a
+// properties file writes a password in the same shapes. `password = alice.smith` stays hidden even there unless `alice` is a
+// table or alias the SQL before it names. Everything read is at most SQL_LOOK characters either side of the word; a longer run stays hidden.
+const SQL_LOOK = 256;
+const SQL_EQUALS = /^"?\s{0,64}=\s{0,64}$/;
+const SQL_RUN = /[^\s"']{1,257}/y;
+const SQL_RUN_END = String.raw`(?:\)|::[a-z_]+(?:\[\])?|[,;]|->>?$|#>>?$)*$`;
+const SQL_SESSION_CALL = new RegExp(String.raw`^\(*(?:auth\.(?:uid|jwt|role|email)\(\)|current_setting\($|(?:current|session)_user|select$)` + SQL_RUN_END, "i");
+const SQL_COLUMN = new RegExp(String.raw`^\(*(?:([a-z_]+\d?)\.)?([a-z_]+\d?)` + SQL_RUN_END);
+// Postgres writes a cast after every key it returns (`->> 'api_key'::text)`): the type is not the key's value.
+const SQL_KEY_CAST = /^'::(?:text|varchar|jsonb?|uuid|bytea|name)(?:\[\])?[),;\]]*$/;
+// The type after a declared name (`v_secret constant text := ...`, `p_token character varying(80)`).
+const SQL_TYPED = /^(?:constant\s+[A-Za-z_][\w.%]*(?:\s*\(\s*\d+\s*\))?(?:\s+not\s+null)?\s*(?::=|=|default\b)|character\s+varying\b)/i;
+function isSqlReference(text: string, sep: string, wordAt: number, start: number): boolean {
+  if (!sqlText.read) return false;
+  if (/^\s{1,64}$/.test(sep)) return SQL_TYPED.test(text.slice(start, start + SQL_LOOK));
+  const cast = /^':{0,2}$/.test(sep);
+  if (!cast && !SQL_EQUALS.test(sep)) return false;
+  SQL_RUN.lastIndex = start;
+  const run = SQL_RUN.exec(text)?.[0] ?? "";
+  if (run.length > SQL_LOOK) return false;
+  if (cast) return SQL_KEY_CAST.test(sep + run);
+  if (SQL_SESSION_CALL.test(run)) return !run.endsWith("current_setting(") || text[start + run.length] === "'";
+  const [, table, column] = SQL_COLUMN.exec(run) ?? [];
+  if (column === undefined) return false;
+  const before = text.slice(Math.max(0, wordAt - SQL_LOOK), wordAt);
+  const credential = credentialNameStrength(column) === "strong";
+  if (table === undefined) return (/^[pvl]_[a-z]/.test(column) || credential && /^(?:in|arg)?_[a-z]/.test(column)) && /\s=\s/.test(sep);
+  if (credential && (/\s=\s/.test(sep) || /\w"?\."?[\w$]*$/.test(before))) return true;
+  if (/^(?:new|old|excluded|rec|[pvl]_[a-z_]+)$/.test(table)) return /\s=\s/.test(sep);
+  const from = before.search(/\b(?:from|join|update|into)\s/i);
+  return from >= 0 && /\b(?:where|on)\b/i.test(before.slice(from)) && before.slice(from).split(/\W+/).includes(table);
+}
+// Where a hidden value ends when brackets close after it (`(token = abc123def456)`): each closing bracket at its end that the
+// value did not open and that pairs with one opened before the word, on its line and at most SQL_BRACKET_LOOK characters
+// back, is kept, so the quoted clause still balances. A value longer than SQL_LOOK is hidden to its end.
+const SQL_BRACKET_LOOK = 96;
+function beforeClosers(text: string, sep: string, wordAt: number, start: number, end: number): number {
+  if (!sqlText.read || text[end - 1] !== ")" || end - start > SQL_LOOK || !SQL_EQUALS.test(sep)) return end;
+  let extra = 0;
+  for (let i = start; i < end; i++) extra += text[i] === ")" ? 1 : text[i] === "(" ? -1 : 0;
+  let kept = end;
+  let closed = 0;
+  if (extra <= 0) return end;
+  const before = text.slice(Math.max(0, wordAt - SQL_BRACKET_LOOK), wordAt).replace(/^[\s\S]*\n|[^()]+/g, "");
+  for (let i = before.length - 1; extra > 0 && i >= 0; i--) {
+    if (before[i] === ")") closed++;
+    else if (closed > 0) closed--;
+    else if (kept - 1 > start && text[kept - 1] === ")") {
+      kept--;
+      extra--;
+    } else break;
+  }
+  return kept;
+}
+
 // Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
 // first character, and `value()` reads the whole value, only when the decision needs it.
 function credentialValueHidden(key: string, sep: string, before: string, first: string, value: () => string): boolean {
@@ -2663,10 +3302,10 @@ function credentialValueRanges(text: string, words: string, readInside = false, 
     const start = match.index + match[0].length;
     const ownWord = !/[A-Za-z0-9_$]/.test(text[match.index - 1] ?? "");
     const read = sep !== undefined && (match.index >= hiddenEnd || /[=:]/.test(sep) || (glued ? !variable(match.index) : ownWord));
-    if (read && credentialValueHidden(key, sep, text[match.index - 1] ?? "", text[start]!, () => text.slice(start, valueEnd(start)))) {
+    if (read && credentialValueHidden(key, sep, text[match.index - 1] ?? "", text[start]!, () => text.slice(start, valueEnd(start))) && !isSqlReference(text, sep, match.index, start)) {
       if (start >= hiddenEnd) {
         hiddenEnd = valueEnd(start);
-        ranges.push([start, hiddenEnd]);
+        ranges.push([start, beforeClosers(text, sep, match.index, start, hiddenEnd)]);
       }
       pattern.lastIndex = readInside ? start : hiddenEnd;
     } else {
@@ -2682,6 +3321,8 @@ function credentialValueRanges(text: string, words: string, readInside = false, 
 // make it linear (283-S1-2): the `secret` suffix is taken whole (no shorter suffix can be followed by a separator, which
 // is never a suffix character), and the separator and value are optional, so a word with neither is consumed, where no
 // match of main's could start (any word inside it ends at the same place, before the same character).
+// GitLab #3849: in text its caller calls SQL, what isSqlReference reads as a reference, and a bracket beforeClosers keeps, is
+// shown where main hid it.
 function mainCredentialRanges(text: string): [number, number][] {
   const pattern = new RegExp(CREDENTIAL_WORD_MAIN + String.raw`(?:(["'\s:=]+)([^\s"']{8,}))?`, "gi");
   const ranges: [number, number][] = [];
@@ -2691,7 +3332,9 @@ function mainCredentialRanges(text: string): [number, number][] {
     const assignment = /[=:]/.test(sep);
     const looksLikeCredential = /["']/.test(sep) || /[^A-Za-z-]/.test(value);
     const bareWord = /^(?:token|api[_-]?key|password|secret)$/i.test(key);
-    if (/^bearer$/i.test(key) || bareWord || (looksLikeCredential && assignment)) ranges.push([match.index + whole.length - value.length, match.index + whole.length]);
+    const start = match.index + whole.length - value.length;
+    if (isSqlReference(text, sep, match.index, start)) continue;
+    if (/^bearer$/i.test(key) || bareWord || (looksLikeCredential && assignment)) ranges.push([start, beforeClosers(text, sep, match.index, start, start + value.length)]);
   }
   return ranges;
 }

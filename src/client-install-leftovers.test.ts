@@ -1,0 +1,52 @@
+// GitLab #4049 — what an install's caller is told about the processes it left. The run is a stand-in here, so that an end
+// Harvey could not reach can be asked for; src/client-run-sync.test.ts has the real processes.
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { RunGroupEnd } from "./run-group-end.js";
+
+const run = vi.hoisted(() => ({ ownedRunSync: vi.fn() }));
+vi.mock("./client-run-sync.js", () => run);
+vi.mock("./client-sandbox.js", async (original) => ({ ...(await original<typeof import("./client-sandbox.js")>()), clientSandbox: () => ({ kind: "seatbelt", nodeFiles: [] }) }));
+
+const { appInstallFailure, createStandUpCommands, installAppDependencies } = await import("./pentest/live-standup.js");
+
+let dir: string;
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-install-leftovers-")));
+  writeFileSync(join(dir, "package.json"), "{}\n");
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  rmSync(dir, { recursive: true, force: true });
+});
+function install(status: number, end: RunGroupEnd): ReturnType<typeof installAppDependencies> {
+  run.ownedRunSync.mockReturnValue({ status, output: "npm said this", end });
+  const result = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, [], { target: dir, checkoutRoot: undefined });
+  if (result.copy !== undefined) rmSync(result.copy, { recursive: true, force: true });
+  return result;
+}
+
+const LIMIT = "A process that moved to a process group of its own is not found or ended";
+const STUCK: RunGroupEnd = { state: "not-stopped", reason: "a made-up reason" };
+
+it("goes on in the copy once every process the install left was ended, and the stand-up's note says so", () => {
+  expect(install(0, { state: "ended", processes: 2 })).toMatchObject({ ok: true, installNote: `Harvey ended 2 processes the install left running. ${LIMIT}` });
+});
+
+it("notes nothing when the install left nothing", () => {
+  expect(install(0, { state: "none" })).not.toHaveProperty("installNote");
+});
+
+it("does not go on in the copy when a process the install left may still run in it", () => {
+  const result = install(0, STUCK);
+  expect(result).toMatchObject({ ok: false, installNote: `processes the install left may still be running (a made-up reason). ${LIMIT}` });
+  expect(appInstallFailure(result, (text) => text)).toContain("npm install failed: the install itself ended, but Harvey could not end every process it left running, so nothing else was run in the copy The install ran inside Harvey's client-code sandbox");
+});
+
+it("keeps the install's own failure as the reason when it also left a process", () => {
+  expect(install(1, STUCK)).toMatchObject({ ok: false, output: "npm said this", installNote: expect.stringContaining("may still be running") });
+});

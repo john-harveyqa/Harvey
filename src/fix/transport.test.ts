@@ -1,12 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import type { FixPlan } from "./plan.js";
-import { renderPrBody } from "./result.js";
+import { fixBranch, renderPrBody } from "./result.js";
 import type { VerificationEvidence } from "./verify.js";
+import { pushClientCommit } from "../client-git.js";
 import { createClient, deliverFix, openDraftPr, pushFixBranch, violatesRollback, type CommandRunner } from "./transport.js";
 
 // A recording runner: captures every git/gh invocation so a refusal can be proven to happen BEFORE any
@@ -66,7 +67,7 @@ interface ProcessCall {
 
 // Exercise the shipping execFileSync binding. These local executables only record argv/stdin;
 // neither contains a real git/gh invocation, a remote, or any network operation.
-function recordingExecutables(opts: { selfTarget?: boolean; fail?: boolean; response?: string } = {}) {
+function recordingExecutables(opts: { selfTarget?: boolean; fail?: boolean; response?: string; deaf?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-pr-transport-")));
   tempDirs.push(root);
   const bin = join(root, "bin");
@@ -77,7 +78,7 @@ function recordingExecutables(opts: { selfTarget?: boolean; fail?: boolean; resp
   const log = join(root, "calls.jsonl");
   writeFileSync(log, "");
   const script = `#!${process.execPath}
-const { appendFileSync, readFileSync } = require("node:fs");
+const { appendFileSync, mkdirSync, readFileSync } = require("node:fs");
 const { basename } = require("node:path");
 const file = basename(process.argv[1]);
 const args = process.argv.slice(2);
@@ -95,30 +96,37 @@ if (file === "git" && args[0] === "version") {
 } else if (file === "git" && args.includes("var")) {
   // GitLab #2442: the push rebuilds the fix commit with the operator's identity, and pushes it only if it is the verified one.
   process.stdout.write("Operator <operator@example.invalid> 0 +0000\\n");
+} else if (file === "git" && args.includes("clone")) {
+  // Commands after the clone run in it as their working directory, so it has to exist.
+  mkdirSync(args.at(-1), { recursive: true });
 } else if (file === "git" && args.includes("commit-tree")) {
   process.stdout.write("w\\n");
 } else if (file === "git" && args.includes("--git-path")) {
   // GitLab #3114: the launcher first asks where the repository is kept; this stand-in keeps it in the folder itself.
-  const at = args[args.indexOf("-C") + 1];
-  require("node:fs").mkdirSync(at + "/.git/objects", { recursive: true });
+  const at = process.cwd();
+  mkdirSync(at + "/.git/objects", { recursive: true });
   process.stdout.write([at + "/.git", at + "/.git", "false", "false", at + "/.git/objects"].join("\\n") + "\\n");
 } else if (file === "git" && args.includes("--show-toplevel")) {
-  process.stdout.write(args[args.indexOf("-C") + 1] + "\\n");
+  process.stdout.write(process.cwd() + "\\n");
 } else if (file === "git" && args.includes("--absolute-git-dir")) {
   // 408-S1-1: the clone resolves the client checkout's git directory first, and clones only a top level.
   process.stdout.write(${JSON.stringify(targetCommon)} + "\\nfalse\\n");
 } else if (file === "git" && args.includes("--show-cdup")) {
   process.stdout.write("\\n");
 } else if (file === "git" && args.includes("rev-parse")) {
-  // GitLab #2348: src/client-git.ts names the repository with -C after its own global options.
-  process.stdout.write(args[args.indexOf("-C") + 1] === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
+  // GitLab #3660: src/client-git.ts runs git with the repository as its working directory.
+  process.stdout.write(process.cwd() === ${JSON.stringify(targetDir)} ? ${JSON.stringify(opts.selfTarget ? selfCommon : targetCommon)} : ${JSON.stringify(selfCommon)});
 } else if (file === "git" && args.includes("--get-regexp")) {
   process.exitCode = 1;
 } else if (file === "git" && args.includes("remote.origin.url")) {
   // GitLab #2413: gh is pointed at the repository the client checkout's remote names.
   process.stdout.write("git@github.com:acme/app.git\\0");
 } else if (file === "gh") {
-  if (${opts.fail ?? false}) {
+  if (${opts.deaf ?? false}) {
+    // GitLab #3912: never answers and ignores SIGTERM; the file appears only if it outlived its deadline.
+    process.on("SIGTERM", () => {});
+    setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(join(root, "survived"))}, "."), 6000);
+  } else if (${opts.fail ?? false}) {
     process.stdout.write(stdin);
     process.stderr.write(stdin);
     process.exitCode = 17;
@@ -131,6 +139,7 @@ if (file === "git" && args[0] === "version") {
   vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH ?? ""}`);
   return {
     targetDir,
+    survived: (): boolean => existsSync(join(root, "survived")),
     calls: (): ProcessCall[] => readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as ProcessCall),
   };
 }
@@ -185,6 +194,15 @@ describe("default PR process transport", () => {
       base: input.base, head: input.head, title: input.title, body: input.body, draft: true, maintainer_can_modify: true,
     });
     expect(gh.args).toEqual(draftArgs);
+  });
+
+  it("kills a draft creation that never answers and says the pull request may exist (GitLab #3912)", () => {
+    const fixture = recordingExecutables({ deaf: true });
+    const client = createClient({ targetDir: fixture.targetDir, dryRun: false, ghTimeoutSeconds: 2 });
+    expect(() => openDraftPr(client, { base: "main", head: "harvey/fix/F-1", title: `${canary}TITLE`, body: `${canary}BODY` })).toThrow(
+      /^outcome UNKNOWN: no answer to gh api --method POST repos\/\{owner\}\/\{repo\}\/pulls within 2 s, so the child was killed; the write may have landed\. Nothing was retried\. A draft pull request may exist for the pushed branch: verify the remote before retrying\. Output withheld\.$/,
+    );
+    expect(fixture.survived()).toBe(false);
   });
 
   it("withholds both push and draft creation by default before spawning any process", () => {
@@ -387,5 +405,39 @@ describe("no privileged PR mutations exist in the transport source", () => {
     }
     expect(code).toContain('"api", "--method", "POST", "repos/{owner}/{repo}/pulls", "--input", "-"');
     expect(code).toContain('draft: true, maintainer_can_modify: true');
+  });
+});
+
+describe("a finding id git would refuse inside a branch name", () => {
+  const ids = ["F-1:other-branch", "F-1..2", "F\x1b[2K:x"];
+
+  it("is delivered under the branch named for it (GitLab #3923)", () => {
+    for (const id of ids) {
+      const client = createClient({ targetDir: "/nowhere", run: recorder().run });
+      const result = deliverFix(client, { finding: { ...finding, id }, plan, evidence: evidence(true), operator: "op", baseBranch: "main", summary: "s", tiersUsed: ["cheap"], diff: DIFF });
+      expect(result.branch, id).toBe(fixBranch(id));
+      expect(result.downgradeOrAbortReason, id).toContain("draft PR withheld pending a live run");
+    }
+  });
+
+  it("is still refused as a raw branch name, on one line without its controls, before any command runs", () => {
+    for (const id of ids) {
+      const rec = recorder();
+      const client = createClient({ targetDir: "/nowhere", dryRun: false, run: rec.run });
+      let message = "";
+      try {
+        pushFixBranch(client, `harvey/fix/${id}`, { commit: "w", baseline: "base", diff: DIFF, message: "m", date: "0 +0000" });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message, id).toContain("names a second ref: harvey/fix/F");
+      expect(message).not.toContain("\x1b");
+      expect(message).not.toContain("\n");
+      expect(rec.calls).toEqual([]);
+    }
+  });
+
+  it("is refused by pushClientCommit itself, before it reads the checkout or starts git", () => {
+    expect(() => pushClientCommit("/nowhere", "0".repeat(40), { baseline: "HEAD", diff: "", message: "m\n", date: "0 +0000" }, "harvey/fix/F-1:other-branch")).toThrow("client-git: refusing to push a branch name git would not accept or that names a second ref: harvey/fix/F-1:other-branch");
   });
 });

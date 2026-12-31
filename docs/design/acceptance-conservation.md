@@ -440,11 +440,18 @@ tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-e
   `.github/pull_request_template.md` carries the grammar in this form; `src/acceptance-grammar-drift.test.ts` holds
   it to the executor profiles, and `src/issue-references.test.ts` states the spelling.
 - **Evidence at the head.** `met` evidence (a path, a `pnpm` script, a quoted test title) is checked against the
-  pull request's head, read from GitHub as data: its git tree for paths and top-level entries, its `package.json`
-  for scripts, and its copy of each test file the pull request changes, beside the checkout's copy of every other
-  test file the head still holds, for test titles. In Actions the checkout is the base commit on `main` (below),
-  which lacks whatever the pull request adds. A truncated tree, 3,000 or more changed files, or a changed test file GitHub serves
-  without content stops the run (exit 2).
+  pull request's head, read from GitHub as data: its git tree for paths and top-level entries, its
+  `package.json` for scripts, and its test files under `src/` (`src/**/*.test.ts`) for test titles; a title from
+  a test file elsewhere is not looked up. A title is looked up only for a line with no other evidence shape. A
+  head test file whose git blob id equals that of a checkout test file has the same bytes and is not requested.
+  Only when none of those holds the title are the other head test files read from the head's archive (GitHub's
+  tarball route), one request however many they are (GitLab #4026). A title is taken only from bytes that hash
+  to a blob id the git tree names for a test file; a symlinked test file is not asked for. A title that none of
+  them holds is not evidence, and its line fails (exit 1). In Actions the checkout is `main`'s tip at event time
+  (below), which lacks whatever the pull request adds. A truncated tree, a differing test file over 1 MB or of
+  no stated size, an archive over 256 MiB, over 512 MiB unpacked or not readable to its end, a title not found
+  while the archive lacks one of those test files byte for byte, or a `package.json` GitHub serves without
+  content stops the run (exit 2).
 - **Pre-flight and the close check.** Before the pull request exists, `--forge gitlab --repo <project> --body-file
   <path> --github-body --github-repo <owner/name>` holds a file to the same rule, reads GitLab through `glab` and the
   repository's merged pull requests from GitHub. Before a GitLab issue is closed by hand, `--forge gitlab --repo
@@ -470,14 +477,16 @@ tools/harvey-tsx src/cli/validate-acceptance.ts --forge gitlab --repo harvieux-e
   line names the local command for the full report.
 - **Wiring: two workflows, because one of them holds a secret (522-S1-1, 522-S2-1).**
   `.github/workflows/acceptance.yml`, job `acceptance`, runs the gate on `pull_request_target` (`opened`, `edited`,
-  `synchronize`, `reopened`, `ready_for_review`) for a pull request into `main` only, and checks out the pull
-  request's base commit (`github.event.pull_request.base.sha`, credentials not persisted). That commit is reviewed
-  code only when the base branch is `main`: a pull request stacked on another branch would run that branch's
-  unreviewed prepare action, install and gate beside the token. Three layers keep the job to `main`, each enough on
-  its own for a pull request into another branch: the trigger's `branches: [main]`; a first step that fails (not
-  skips, since a skipped job satisfies a required check) a pull request whose base branch is not the default branch
-  or whose head branch lives in another repository, refused again by the gate before any read; and the GitHub
-  Environment `acceptance-gate`, which holds the secret with deployment branches set to `main` only. So every piece
+  `synchronize`, `reopened`, `ready_for_review`) for a pull request into `main` only, and checks out
+  `github.sha`, `main`'s tip when the event was raised (GitLab#3883; a re-run keeps it), credentials not persisted.
+  The event's `base.sha` is not used: it can be older than `main`, and for a pull request stacked on another branch
+  it is that branch's unreviewed code. Two layers keep the job to pull requests into `main`, each enough on its own
+  for a pull request into another branch: the trigger's `branches: [main]`; and a first step that fails (not skips,
+  since a skipped job satisfies a required check) a pull request whose base branch is not the default branch or
+  whose head branch lives in another repository, refused again by the gate before any read. The GitHub Environment
+  `acceptance-gate`, which holds the secret with deployment branches set to `main` only, is a third layer against
+  something else: it does not stop a pull request into another branch, and is there to refuse the secret to a run
+  on any other ref (below). So every piece
   of code that runs beside the token (the prepare action, the lockfile install, tsx, the gate) is `main`'s, and the
   pull request reaches it only as data read over the API. What the environment's branch rule is evaluated against
   under `pull_request_target` is ASSUMED, not measured: GitHub's changelog of 2025-11-07 says that since 2025-12-08

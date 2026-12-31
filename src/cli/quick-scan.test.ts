@@ -8,7 +8,7 @@
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -71,16 +71,60 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — what the free 
     mkdirSync(join(target, "src"));
     // Assembled from parts so no credential-shaped literal is committed.
     writeFileSync(join(target, "src", "pay.js"), `const k = "${["sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"].join("_")}";\n`);
+    // GitLab#4003: an access key ID with no secret beside it, which nothing lists; gitleaks and Semgrep both report it.
+    writeFileSync(join(target, "src", "ids.js"), `const id = "${["AK", "IA", "QYLPMN5HNJZQ7XWE"].join("")}";\n`);
     const json = join(target, "report.json");
     const raw = join(target, "raw.json");
     await run([CLI, "--dir", target, "--json", "--out", json, "--findings-out", raw]);
-    const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; dataSent: string[]; indicators: unknown[] };
+    const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; reviewTierRepeats: number; reviewTierRepeatsOfCounted: number; dataSent: string[]; indicators: unknown[] };
     const rows = JSON.parse(readFileSync(raw, "utf8")) as Finding[];
     expect(rows.filter((row) => row.precisionTier === undefined).length).toBeGreaterThan(2);
-    expect(report.reviewTierExcluded).toBe(rows.filter((row) => row.precisionTier === "review").length - report.indicators.length);
+    // GitLab#3470 and GitLab#3921: gitleaks and Semgrep report the listed key too, and those two rows are the marked ones.
+    expect(rows.filter((row) => row.repeatsListedRow).map((row) => row.location).sort()).toEqual(["[source] src/pay.js:1", "src/pay.js:1"]);
+    expect(report.reviewTierRepeats).toBe(2);
+    expect(rows.filter((row) => row.repeatsCountedRow).map((row) => row.location)).toEqual(["src/ids.js:1"]);
+    expect(report.reviewTierRepeatsOfCounted).toBe(1);
+    expect(report.reviewTierExcluded).toBe(rows.filter((row) => row.precisionTier === "review" && !row.repeatsListedRow && !row.repeatsCountedRow).length - report.indicators.length);
     expect(report.dataSent[0]).toBe("Credential testing was off: no password, API key or token found in your code was sent anywhere to be tested.");
     expect(rows.find((row) => row.id === "SEC-EGRESS-00")?.evidence).toBe(report.dataSent.join(" "));
     expect(rows.find((row) => row.id === "SEC-SCOPE-00")?.evidence).toContain("ran with --no-verification");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});
+
+// GitLab#3470: stand-in scanners, so the two rows on one line arrive through the real CLI on a machine without them.
+describe("quick-scan CLI — one credential that two tools report on one line", () => {
+  it("lists it once, counts no signal left out, and keeps the gitleaks row in --findings-out", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-quick-repeat-"));
+    dirs.push(root);
+    const bin = join(root, "bin");
+    const target = join(root, "target");
+    mkdirSync(bin);
+    mkdirSync(join(target, "src"), { recursive: true });
+    writeFileSync(join(target, "src", "pay.js"), "export const one = 1;\n");
+    writeFileSync(join(bin, "trufflehog"), `#!${process.execPath}
+const argv = process.argv.slice(2);
+if (argv.includes("filesystem")) console.log(JSON.stringify({ DetectorName: "Stripe", Raw: ["sk", "live", "x".repeat(24)].join("_"), SourceMetadata: { Data: { Filesystem: { file: argv.at(-1) + "/src/pay.js", line: 1 } } } }));
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "gitleaks"), `#!${process.execPath}
+const argv = process.argv.slice(2);
+const after = (flag) => argv[argv.indexOf(flag) + 1];
+require("node:fs").writeFileSync(after("--report-path"), JSON.stringify([{ RuleID: "generic-api-key", File: after("-s") + "/src/pay.js", StartLine: 1, Match: "k = ...", Secret: ["sk", "live", "x".repeat(24)].join("_") }]));
+`, { mode: 0o755 });
+    const json = join(root, "report.json");
+    const raw = join(root, "raw.json");
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${delimiter}${previousPath}`;
+    try {
+      await run([CLI, "--dir", target, "--json", "--out", json, "--findings-out", raw]);
+    } finally {
+      process.env.PATH = previousPath;
+    }
+    const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; findings: { title: string }[] };
+    expect(report.findings.map((f) => f.title)).toContain("Credential found, not tested: Stripe");
+    const rows = JSON.parse(readFileSync(raw, "utf8")) as Finding[];
+    expect(rows.filter((f) => f.id.startsWith("SEC-GL-source-")).map((f) => [f.location, f.precisionTier, f.repeatsListedRow])).toEqual([["[source] src/pay.js:1", "review", true]]);
+    expect(readFileSync(raw, "utf8") + readFileSync(json, "utf8")).not.toContain("x".repeat(24));
+    expect(report.reviewTierExcluded).toBe(0);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
 

@@ -5,9 +5,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 const HOME = "/Users/jane";
+const account = vi.hoisted(() => ({ home: "/Users/jane" }));
 const REAL_HOME = "/Volumes/Homes/jane";
 
-vi.mock("node:os", async (importOriginal) => ({ ...(await importOriginal<typeof import("node:os")>()), homedir: () => HOME }));
+vi.mock("node:os", async (importOriginal) => ({ ...(await importOriginal<typeof import("node:os")>()), homedir: () => account.home }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const realpathSync = Object.assign(fs.realpathSync.bind(null), {
@@ -47,5 +48,37 @@ describe("the home folder is held in every spelling the operator's disk has for 
 
   it("names the real home folder itself only as the placeholder", () => {
     expect(renderClientText([{ absolutePath: REAL_HOME }], frame)).toBe("<outside the scanned target>");
+  });
+});
+
+// GitLab#3521: run as root, the home folder is one segment and was held by nothing, so an operator path under it printed.
+describe("a home folder of one segment is the operator's own", () => {
+  const said = (text: string): string => {
+    account.home = "/root";
+    try {
+      return renderClientText([text], reportFrame("/srv/acme"));
+    } finally {
+      account.home = HOME;
+    }
+  };
+
+  it.each([
+    ["a path under it", "ERROR: could not load /root/other-client/knip.ts"],
+    ["the folder itself, ending the text", "nothing was read under /root"],
+    ["quoted", "open '/root/.npmrc'"],
+    ["a file URL", "at file:///root/other-client/knip.ts"],
+    ["reached by a chain of parents", "extends ../../../root/tsconfig.json"],
+    ["after a terminal colour code", "\u001b[31m/root/.npmrc"],
+  ])("withholds %s", (_why, text) => {
+    expect(said(text)).toMatch(/^detail withheld/);
+  });
+
+  it.each([
+    "Cannot find module 'app/root.tsx'",
+    "Unused file: src/routes/(admin)/root/index.ts",
+    "./root/index.ts has a syntax error",
+    "open '/rootfs/etc/x'",
+  ])("shows the client's own %s", (text) => {
+    expect(said(text)).toBe(text);
   });
 });

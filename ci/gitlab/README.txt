@@ -418,18 +418,23 @@ new row, and row identity carries no line number, so moving code re-gates nothin
 Typecheck memory (GitLab #2053, #2061). `pnpm verify` starts with `pnpm typecheck:measured`, which
 runs tools/typecheck-parts.sh: one tsc process per tsconfig.part-<name>.json in the repository root,
 one after another and never side by side, each under the heap limit the script states
-(--max-old-space-size, in MiB). `source` checks every file under src/ that is not a *.test.* file and
-writes declaration files to .harvey-verify/typecheck-parts/; `tests-top` (src/*.test.*) and
-`tests-nested` (src/*/**/*.test.*) read those declarations in place of the source they import
-(TypeScript project references), so no process loads the whole project. The declarations are
-deleted when the run ends. Each part's `tsc --extendedDiagnostics` output is saved to
+(--max-old-space-size, in MiB). There are six parts since GitLab #3490. Two check the files under
+src/ that are not a *.test.* file and write declaration files to .harvey-verify/typecheck-parts/:
+`source-cli` takes the folders src/cli, src/fix, src/trackers, src/epic-builder,
+src/functional-proof and src/__tests__, and `source`, which runs first, takes everything else,
+plus the files in those folders that it imports (listed in its "files"). Four check the tests:
+`tests-top` and `tests-top-n-z` (src/*.test.*, the second holding names that start n to z),
+`tests-nested` and `tests-nested-scan` (src/*/**/*.test.*, the second holding src/scan). The test
+parts read those declarations in place of the source they import (TypeScript project
+references), so no process loads the whole project. The declarations are deleted when the run
+ends. Each part's `tsc --extendedDiagnostics` output is saved to
 .harvey-verify/typecheck-diagnostics/<part>.txt, which GitLab uploaded with the job's artifacts until GitLab #2922.
 `pnpm validate:typecheck-memory` then fails when any part's `Memory used` figure (V8's heapUsed at the
 end of that part's run, in tsc's K of 1000 bytes) is above ceilingKilobytes in
 typecheck-memory.baseline.json, when any part has no figure, or when the ceiling leaves less than 25%
 of the heap limit free, and prints every part's figure and the largest on one line. light:verify ran
 one job at a time with 3g until GitLab #2922, so the budget is the largest part's peak, not the sum of the parts:
-MEASURED 2026-11-20 locally at merge request !278's head, the largest part (`source`) reported up to
+MEASURED 2026-11-20 locally at merge request !278's head, when there were three parts, the largest (`source`) reported up to
 919,252K and peaked at about 1.17 GB resident, against 1.72-1.79 million K for the single program it
 replaced. The figure grows with src/: one merge later (!279, hosted job 18238294793) it read
 933,157K, and 936,855K locally. The current figure is on the `typecheck-memory:` line of the latest
@@ -474,6 +479,34 @@ the heavy-only pins no merge-request pipeline checks. Changing one to automatic 
 plus an exact-head acceptance run. Corpus campaigns remain blocked because their private
 mirror, artifact graph, and cache provenance have not been rebound. A pending or blocked row never
 reports success.
+
+Re-weighing the heavy shards (GitLab #2649). The planner's weights, and the record of which runs they left out
+(weightProvenance.workloadEvidence in src/heavy-test-workloads.json), come from src/cli/heavy-weigh.ts. It reads GitLab with
+your own `glab` login. GitLab drops a job's artifacts after 14 days, so fetch first, and pick a window inside that time:
+--since is the first instant counted, --until the first one not counted, both against the time a job started.
+  1. tools/harvey-tsx src/cli/heavy-weigh.ts fetch --since 2026-01-01T00:00:00Z --until 2026-01-15T00:00:00Z --out <dir>
+     saves every heavy:cli job that ended success or failed, and its .vitest-heavy-shard-N.json. Keep <dir> outside the
+     checkout and keep it after the merge: it is the only copy once GitLab drops the artifacts.
+  2. ... compare --since <same> --until <same> --raw <dir> [--split <test file>=<test count>] [--cut 1.5]
+     prints the largest counted sample of each file and the job that gave it, and the jobs to list. A sample is one file's
+     wall time in one report; a failed file run is never one; a sample above --cut times its file's median is left out; --split
+     leaves out reports of a file from before it was split. Both numbers are decisions: say what you used in the method.
+  3. In src/heavy-test-workloads.json, by hand: set each weightSeconds to the ceiling of its sample, set its receipt in
+     weightProvenance.workloads, and list those jobs (and the one with the largest overhead) in weightProvenance.jobs, after
+     the first entry. Rewrite the sentences of workloadEvidence.method that describe the window and what the rules decided.
+  4. ... write (the arguments of compare) writes workloadEvidence: every sample left out, every failed file run with its
+     cause, every job killed at the limit, any other failed job, and the counts, in the method too. Do not edit these by
+     hand. A job that passed and has no report stops it. Read each cause.detail before you commit it: it quotes a private
+     job's output into a public file. Terminal control codes are removed and known credential forms and absolute paths are
+     replaced; the path rule also shortens URLs, regular expressions and other text that starts with a slash.
+  5. ... check --since <same> --until <same> compares the counts and the failed and killed jobs with GitLab's job list,
+     which still answers after the artifacts are gone; it exits 1 on any difference. Paste its output into the pull request.
+     Hosted CI holds no GitLab credential, so this is the operator's step, not a hosted check. A file run missing from a job
+     that records another failed file is visible only to compare.
+  6. tools/harvey-tsx src/heavy-test-plan.mjs --event schedule --max-shards <the matrix width in .gitlab-ci.yml>, and
+     pnpm test:file src/heavy-test-plan.test.ts: the budget guard reads the new weights and the shard limit.
+The 2026-12-06 window reproduces with --since 2026-11-22T00:00:00Z --until 2026-12-06T00:00:00Z
+--split src/cli/quick-scan-inventory.test.ts=19, from the copy of its artifacts kept on the shared Mac.
 
 The recovered hosted-provider controls were not observable. Two concrete controlled jobs avoid
 replacing them with checkboxes: security:semgrep-ast runs pinned Semgrep over the product source and

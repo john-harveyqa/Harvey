@@ -457,10 +457,11 @@ describe("singleFileScanRoot", () => {
 
 describe("TruffleHog and the git it starts see no HARVEY_* variable (GitLab #2422)", () => {
   // A paid scan runs TruffleHog once per pass; a free one twice, its connection-credential detectors in a run that
-  // tests nothing (GitLab #2909). Every run is held to the same isolation.
+  // tests nothing (GitLab #2909). Each starts with one run over made-up credentials (GitLab#3519). Every run is held to
+  // the same isolation.
   it.each([
-    ["paid", ["filesystem", "git"]],
-    ["free", ["filesystem", "filesystem", "git", "git"]],
+    ["paid", ["filesystem", "filesystem", "git"]],
+    ["free", ["filesystem", "filesystem", "filesystem", "git", "git"]],
   ] as const)("the filesystem and git passes, through scanSecrets, %s tier", async (verificationTier, runs) => {
     const client = plantClient();
     const { bin, calls } = standInBin(client.root);

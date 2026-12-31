@@ -14,7 +14,7 @@ import { loadSources, type SourceInventoryScope } from "../detectors/load-source
 import { findEntriesNamed, readBytesInside } from "../fs-walk.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { productSourceInventoryForScope } from "../source-inventory.js";
-import { encodedTargetPath } from "./target-path-identity.js";
+import { printedPath } from "./evidence-label.js";
 
 // #872: `other` used to swallow every non-Next, non-Vite framework — Remix / React Router 7 /
 // TanStack Start / Astro / SvelteKit / Nuxt — and `other` is the bucket with NO compensating
@@ -243,11 +243,11 @@ export interface SupabaseSign {
  */
 export function supabaseSigns(dir: string): SupabaseSign[] {
   const walk = findEntriesNamed(dir, ["package.json", "supabase", ...OTHER_MANIFESTS], { skipFolders: ["node_modules", ".git"] });
-  const signs: SupabaseSign[] = walk.complete ? [] : [{ signPhrase: `the search of the tree stopped early (at ${encodedTargetPath((walk.stopped ?? ".").split(": ")[0]!)}), so part of it was not searched`, followed: false }];
+  const signs: SupabaseSign[] = walk.complete ? [] : [{ signPhrase: `the search of the tree stopped early (at ${printedPath((walk.stopped ?? ".").split(": ")[0]!)}), so part of it was not searched`, followed: false }];
   const read = (full: string): string => readBytesInside(dir, full, MAX_MANIFEST_BYTES).toString("utf8");
   for (const path of walk.found) {
     const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-    const shown = encodedTargetPath(path);
+    const shown = printedPath(path);
     try {
       const full = join(dir, path);
       if (name === "supabase") {

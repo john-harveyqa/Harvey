@@ -29,6 +29,11 @@ import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivene
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, ledgerWithinBudget, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
+const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
+const { mayDeclareWithinBudget } = await loadTs("../src/findings.ts", import.meta.url);
+const { documentRows, printedList, printedLocation, printedLocations, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
+// A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
+const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
 
 const SEV = {
@@ -374,6 +379,34 @@ export function conservationSection(ledger, { publicSample = false } = {}) {
   </section>`;
 }
 
+// GitLab #3970: the accounting rows quote locations inside their sentences. Each recorded one prints as its card does; the
+// rest of the sentence is masked around it, because a second pass over a masked name would take its number and line. A row is
+// compared only with the locations recorded under its own id. A budget measurement's rows quote routes, not paths, and their
+// producer redacted them: a second pass hides the word after a route such as /resetPassword (GitLab #2192). The render checks
+// read the ledger this returns. `names` is the name step of the whole document.
+export function printedLedger(ledger, findings, names = printedNames(findings)) {
+  if (!ledger) return ledger;
+  const quoted = new Map();
+  const measured = new Set();
+  for (const f of findings) {
+    for (const a of f.absorbed ?? []) {
+      const id = `${a.ruleId}@${a.location}`;
+      quoted.set(id, (quoted.get(id) ?? new Set()).add(a.location).add(f.location));
+      if (mayDeclareWithinBudget(f)) measured.add(id);
+    }
+  }
+  const shown = (text, places) => places
+    .reduce((parts, place) => parts.flatMap((part) => (part.done ? [part] : part.text.split(place).flatMap((piece, i) => [...(i ? [{ text: printedLocation(place), done: true }] : []), { text: piece }]))), [{ text }])
+    .map((part) => (part.done ? part.text : redactedPath(part.text)))
+    .join("");
+  const rows = ledger.rows.map((row) => {
+    if (measured.has(row.id)) return names(row);
+    const places = [...(quoted.get(row.id) ?? [])].filter((place) => typeof place === "string" && printedLocation(place) !== place).sort((a, b) => b.length - a.length);
+    return names({ ...row, id: shown(row.id, places), reason: shown(row.reason, places) });
+  });
+  return { ...ledger, rows };
+}
+
 // Per-module coverage badge palette (#349). "Not assessed" is deliberately alarming: a module that
 // never ran contributes no findings, and without this row that silence reads as "clean".
 const COV = {
@@ -599,10 +632,12 @@ function reportBuiltBundle(data, validationContext) {
 }
 
 /** Compare the actual normal cards with separately held original candidate observations. */
-export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [] } = {}) {
+export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [], baseline } = {}) {
   const errors = [];
-  const prepared = prepareFindings(withholdReportMachinePaths({ findings }, { treeRoots }).document.findings);
-  const associations = reconcileReadinessBuiltBundleFindingsV1(original, prepared, readiness);
+  const held = withholdReportMachinePaths({ findings, baseline }, { treeRoots }).document;
+  const recorded = prepareFindings(held.findings);
+  const associations = reconcileReadinessBuiltBundleFindingsV1(original, recorded, readiness);
+  const prepared = printedLocations(recorded, printedNames(documentRows(recorded, held.baseline)));
   const cardsByOpening = new Map();
   for (const match of html.matchAll(/(<article class="finding"[^>]*>)[\s\S]*?<\/article>/g)) {
     const cards = cardsByOpening.get(match[1]) ?? [];
@@ -644,13 +679,21 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   const bundleHtml = builtBundleSection(builtBundle, data.readiness);
   const readinessHtml = readinessSection(data.readiness);
   const readinessComparisonHtml = readinessDiffSection(data.readinessDiff, data.readiness);
-  const all = prepareFindings(data.findings).map((x) => ({ ...x, _bftb: bftb(x) }));
-  const bundleAssociations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, all, data.readiness);
-  const bundleIds = new Set(bundleAssociations.map((association) => all[association.findingIndex].id));
-  const comparisonErrors = baselineIntegrityErrors(data.baseline, all);
+  const recorded = prepareFindings(data.findings);
+  const bundleAssociations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, recorded, data.readiness);
+  const comparisonErrors = baselineIntegrityErrors(data.baseline, recorded);
   if (comparisonErrors.length) throw new Error(`Invalid baseline: ${comparisonErrors.join("; ")}`);
-  const ledgerErrors = conservationIntegrityErrors(data.conservation, all);
+  const ledgerErrors = conservationIntegrityErrors(data.conservation, recorded);
   if (ledgerErrors.length) throw new Error(`Invalid conservation: ${ledgerErrors.join("; ")}`);
+  // GitLab #3970: locations are masked in one pass over every row printed, so two that mask alike print apart.
+  const resolvedRows = data.baseline?.resolved ?? [];
+  const rowsPrinted = documentRows(recorded, data.baseline);
+  const names = printedNames(rowsPrinted);
+  const printed = printedLocations(rowsPrinted, names);
+  const bundleIds = new Set(bundleAssociations.map((association) => printed[association.findingIndex].id));
+  const all = printed.slice(0, recorded.length).map((x) => ({ ...x, _bftb: bftb(x) }));
+  const resolved = printed.slice(recorded.length, recorded.length + resolvedRows.length);
+  const unresolved = printed.slice(recorded.length + resolvedRows.length);
   const byId = new Map(all.map((x) => [x.id, x]));
   if (byId.size !== all.length || all.some((x) => typeof x.id !== "string" || !x.id.trim())) {
     throw new Error("Report findings require nonempty unique identities for navigation");
@@ -679,7 +722,8 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   const { shown: action, withheldCount: actionWithheld } = capActionPlan(actionAll);
   const linkedIds = new Set([...top, ...action, ...reviewFlagged.filter((x) => !x.reviewFlagOnly)].map((x) => x.id));
   for (const id of bundleIds) linkedIds.add(id);
-  for (const row of data.fixHandoff?.rows ?? []) linkedIds.add(row.findingId);
+  const fixHandoff = names(data.fixHandoff);
+  for (const row of fixHandoff?.rows ?? []) linkedIds.add(row.findingId);
   for (const x of all) x._linked = linkedIds.has(x.id);
   // Findings lead with the most critical (severity desc), then hotspot, then BFTB as the tiebreak.
   const sorted = [...f].sort((a, b) => (sevRank(b) - sevRank(a)) || (hot(b) - hot(a)) || (b._bftb - a._bftb));
@@ -866,9 +910,9 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
     ${readinessComparisonHtml}
     ${readinessHtml}
     ${bundleHtml}
-    ${conservationSection(data.conservation, { publicSample })}
+    ${conservationSection(printedLedger(data.conservation, recorded, names), { publicSample })}
     ${data.auditEvidence?.testQualityByScope?.length > 1
-      ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(row.scope.workspace)} — ${esc(row.scope.tier)} / ${esc(row.scope.surface)}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
+      ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(redactedPath(row.scope.workspace))} — ${esc(row.scope.tier)} / ${esc(printedList(row.scope.surface))}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
       : testQualityBlock(data)}
     ${journeyCoverageSection(data.journeyCoverage, data.coverage)}
     ${effectivenessSection(data.effectiveness, data.coverage)}
@@ -877,9 +921,9 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
     ${rolledUp.length ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">High-volume shapes are rolled up${publicSample ? "" : " (GitLab #547)"}: ${rolledUp.length} shape(s) totalling ${rolledUp.reduce((s, g) => s + g.count, 0)} findings render as grouped blocks — representatives and linked members in full, the remaining members disclosed by count with every location listed. Nothing is omitted from the underlying findings.json.</div>` : ""}
     ${findingItems.map((item) => (item.kind === "group" ? groupCard(item) : findingCard(item.finding))).join("")}
     ${separated}
-    ${data.fixHandoff ? fixSection(data.fixHandoff, byId) : ""}
-    ${data.baseline?.comparison && data.baseline?.resolved?.length ? resolvedSection(data.baseline.resolved) : ""}
-    ${data.baseline?.unresolved?.length ? `<h2>Unresolved prior evidence (${data.baseline.unresolved.length})</h2>${data.baseline.unresolved.map((x) => `<div class="na"><b>${esc(x.id)}: ${esc(x.title)}</b> — ${esc(x.baselineReason)} <code>${esc(x.location)}</code></div>`).join("")}` : ""}
+    ${fixHandoff ? fixSection(fixHandoff, byId) : ""}
+    ${data.baseline?.comparison && resolved.length ? resolvedSection(resolved) : ""}
+    ${unresolved.length ? `<h2>Unresolved prior evidence (${unresolved.length})</h2>${unresolved.map((x) => `<div class="na"><b>${esc(x.id)}: ${esc(x.title)}</b> — ${esc(x.baselineReason)} <code>${esc(x.location)}</code></div>`).join("")}` : ""}
     ${reviewFlagged.length ? reviewFlagSection(reviewFlagged) : ""}
     ${notApplicableSection(na.filter((finding) => !bundleIds.has(finding.id)))}
     ${na.filter((finding) => bundleIds.has(finding.id)).map(findingCard).join("")}
@@ -905,17 +949,17 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   </script></body></html>`;
   assertFindingNavigation(html);
   const readinessCheck = reconcileReadinessHtml(data.readiness, html);
-  if (!readinessCheck.ok) throw new Error(`Invalid rendered readiness: ${readinessCheck.errors.join("; ")}`);
+  if (!readinessCheck.ok) throw new Error(`Invalid rendered readiness: ${quoted(readinessCheck.errors)}`);
   const readinessDiffCheck = reconcileReadinessDiffHtml(data.readinessDiff, data.readiness, html);
-  if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${readinessDiffCheck.errors.join("; ")}`);
+  if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${quoted(readinessDiffCheck.errors)}`);
   const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html);
-  if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${bundleCheck.errors.join("; ")}`);
-  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html);
-  if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${candidateCheck.errors.join("; ")}`);
+  if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${quoted(bundleCheck.errors)}`);
+  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html, { baseline: data.baseline });
+  if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${quoted(candidateCheck.errors)}`);
   const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html);
-  if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${journeyCheck.errors.join("; ")}`);
+  if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${quoted(journeyCheck.errors)}`);
   const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html);
-  if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${effectivenessCheck.errors.join("; ")}`);
+  if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${quoted(effectivenessCheck.errors)}`);
   return html;
 }
 
@@ -973,7 +1017,7 @@ export async function printHtml(html, { pdfPath, screenshotPath, footer }) {
 function evidenceSection(evidence) {
   const rows = evidence.current.map((receipt) => {
     const scope = receipt.scope;
-    return `<tr><td>${esc(scope.module)} / ${esc(scope.workspace)}</td><td>${esc(scope.tier)} / ${esc(scope.surface)}</td><td>${esc(receipt.generatedAt)}<br>${esc(receipt.producer.name)}@${esc(receipt.producer.version)}<br><code>${esc(receipt.id)}</code></td></tr>`;
+    return `<tr><td>${esc(scope.module)} / ${esc(redactedPath(scope.workspace))}</td><td>${esc(scope.tier)} / ${esc(printedList(scope.surface))}</td><td>${esc(receipt.generatedAt)}<br>${esc(receipt.producer.name)}@${esc(receipt.producer.version)}<br><code>${esc(receipt.id)}</code></td></tr>`;
   }).join("");
   return `<h2>Current evidence and receipt history</h2><div class="kv">Current coverage above is derived from the newest accepted evidence for each module, workspace, tier and surface. ${evidence.history.length} older receipt(s) are superseded and retained in the JSON history; their old limitations are not current claims. Original raw owning-run outputs are retained unchanged.</div><table class="cov"><tr><th>Module / workspace</th><th>Assessed surface</th><th>Owning-run receipt</th></tr>${rows}</table>`;
 }
@@ -1010,7 +1054,7 @@ if (isMain) {
   const admission = await admitStoredReport(raw);
   if (admission.notice) console.error(admission.notice);
   if (!admission.ok) {
-    for (const error of admission.errors) console.error(`✗ ${error}`);
+    for (const error of admission.errors) console.error(`✗ ${redactTerminalLine(error)}`);
     console.error(`REFUSED: ${findingsPath} is not an admissible findings document; nothing was rendered to ${outDir}.`);
     process.exit(1);
   }

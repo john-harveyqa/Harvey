@@ -8,6 +8,7 @@ import { TRUFFLEHOG_PINNED_VERSION } from "./fixture-drift-contracts.js";
 import { truffleHogPasses } from "./secrets.js";
 import { TRUFFLEHOG_DETECTOR_LIST } from "./trufflehog-detectors.js";
 import {
+  CANARY_CREDENTIALS,
   CONNECT_TO_HOST_DETECTORS,
   connectToHostDetectors,
   freeScanCredentialTesting,
@@ -157,21 +158,37 @@ describe("the free runs cover every detector the pinned TruffleHog runs by defau
     expect(DEFAULT_RUN_ON_PROBE_CORPUS.filter((name) => !named.has(name))).toEqual([]);
   });
 
+  /** The detector names the installed release reports for `dir`, with every request pointed at a closed port. */
+  const names = (dir: string, extra: string[]): string[] => {
+    const offline = { PATH: process.env.PATH, HOME: dir, HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9", NO_PROXY: "" };
+    const run = spawnSync("trufflehog", ["filesystem", dir, "--no-update", "--no-verification", "--results=unverified", "--json", ...extra], { encoding: "utf8", env: offline });
+    expect(run.status, run.stderr).toBe(0);
+    return [...new Set(run.stdout.split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { DetectorName: string }).DetectorName))].sort();
+  };
+
   const installed = spawnSync("trufflehog", ["--version"], { encoding: "utf8" });
   const pinnedInstalled = installed.status === 0 && `${installed.stdout}${installed.stderr}`.includes(`trufflehog ${TRUFFLEHOG_PINNED_VERSION}`);
   it.skipIf(!pinnedInstalled)("the installed pinned release reports the measured names, and the two free runs together report the same", () => {
     const dir = probeCorpus();
-    const offline = { PATH: process.env.PATH, HOME: dir, HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9", NO_PROXY: "" };
-    const names = (extra: string[]): string[] => {
-      const run = spawnSync("trufflehog", ["filesystem", dir, "--no-update", "--no-verification", "--results=unverified", "--json", ...extra], { encoding: "utf8", env: offline });
-      expect(run.status, run.stderr).toBe(0);
-      return [...new Set(run.stdout.split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { DetectorName: string }).DetectorName))].sort();
-    };
     try {
-      const all = names([]);
+      const all = names(dir, []);
       expect(all).toEqual(DEFAULT_RUN_ON_PROBE_CORPUS);
-      const free = freeIncludeLists().flatMap((list) => names([`--include-detectors=${list.join(",")}`]));
+      const free = freeIncludeLists().flatMap((list) => names(dir, [`--include-detectors=${list.join(",")}`]));
       expect([...new Set(free)].sort()).toEqual(all);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab#3519: a made-up credential the tool does not recognise tests nothing, so every hit of that detector would be
+  // discarded on every machine.
+  it.skipIf(!pinnedInstalled)("the installed pinned release recognises each made-up credential's shape", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-trufflehog-canary-"));
+    try {
+      for (const [detector, { prefix, length }] of Object.entries(CANARY_CREDENTIALS)) {
+        writeFileSync(join(dir, `${detector}.txt`), `${detector.toLowerCase()}_token = ${prefix}${"x7Kq2Vb9Lm4Rt6Wz8Yc3".repeat(2).slice(0, length)}\n`);
+      }
+      expect(names(dir, [])).toEqual(Object.keys(CANARY_CREDENTIALS).sort());
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

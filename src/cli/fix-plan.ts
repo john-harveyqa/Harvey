@@ -16,6 +16,7 @@ import { admitStoredFindings, type FindingsDocument } from "../findings.js";
 import { checkPlanRails, intake, type EngagementManifest } from "../fix/pipeline.js";
 import { producePlan } from "../fix/produce-plan.js";
 import type { FixPlan } from "../fix/plan.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 
 const args = process.argv.slice(2);
 const VALUE_FLAGS = new Set(["--target", "--out"]);
@@ -44,7 +45,7 @@ const doc = admission.document as FindingsDocument;
 const { ok, errors } = admission;
 if (!ok) {
   console.error(`✗ ${findingsPath} is not a valid findings document:`);
-  for (const e of errors) console.error(`  ${e}`);
+  for (const e of errors) console.error(`  ${redactTerminalLine(e)}`);
   process.exit(1);
 }
 
@@ -83,6 +84,6 @@ console.log(`Artifacts: ${outDir}  ·  plans only — no worktree, no diff, no p
 for (const { plan, railsOk, railViolation } of rows) {
   const tag = railsOk ? `[${plan.mode}/${plan.tier}]` : "[rails-blocked]";
   const detail = railsOk ? `${plan.blastRadius.callers.length} caller(s)${plan.risks.map((risk) => ` — ${risk}`).join("")}` : railViolation;
-  console.log(`  ${railsOk ? "✓" : "✗"} ${plan.findingId}  ${tag}  ${plan.blastRadius.files.join(", ")} — ${detail}`);
+  console.log(`  ${railsOk ? "✓" : "✗"} ${redactTerminalLine(plan.findingId)}  ${tag}  ${redactTerminalLine(`${plan.blastRadius.files.join(", ")} — ${detail}`)}`);
 }
 console.log(`\nRECOMMEND-ONLY: ${result.recommendOnly.length} · not client-approved: ${result.notApproved.length}`);

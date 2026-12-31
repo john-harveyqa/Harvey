@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
 import { aggregateCorpus, renderSummaryText } from "../corpus-aggregate.js";
 import { admitStoredFindings, type FindingsDocument } from "../findings.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 
 function flagValue(flag: string): string | undefined {
   const i = process.argv.indexOf(flag);
@@ -54,7 +55,7 @@ for (const p of paths) {
   if (notice) console.error(`${p}: ${notice}`);
   if (!ok) {
     console.error(`✗ ${p}: not a valid findings document:`);
-    for (const err of errors.slice(0, 5)) console.error(`    ${err}`);
+    for (const err of errors.slice(0, 5)) console.error(`    ${redactTerminalLine(err)}`);
     process.exit(1);
   }
   docs.push(document as FindingsDocument);

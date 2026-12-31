@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import { parse } from "yaml";
+import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 import { catalogFileKey, knipToFindings, type KnipReport } from "./quality-scan.js";
 
-// The real parser, counted. What these rows pin is work (how many times a file is parsed, and with which options),
+// The real parser, counted. What these rows pin is work (how many times a file is parsed, and for which entries),
 // not elapsed time, which measures the host as well as the code (docs/runbooks/flaky-test-policy.md, growth rows).
-vi.mock("yaml", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("yaml")>();
-  return { ...actual, parse: vi.fn(actual.parse) };
+vi.mock("./client-workspace-yaml.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./client-workspace-yaml.js")>();
+  return { ...actual, readWorkspaceYaml: vi.fn(actual.readWorkspaceYaml) };
 });
-const parseSpy = vi.mocked(parse);
+const parseSpy = vi.mocked(readWorkspaceYaml);
 
 const run = (report: KnipReport, files: Record<string, string | { identity: string; text: string }>): string[] => {
   parseSpy.mockClear();
@@ -94,11 +94,11 @@ describe("the YAML a catalog row is placed by", () => {
     expect(titles.filter((title) => title.includes("bun catalog"))).toHaveLength(parseSpy.mock.calls.length);
   });
 
-  it("does not parse a text with more anchor and alias marks than the limit", () => {
-    const text = `catalog:\n  a: 1\n${"x: &a [1]\ny: *a\n".repeat(600)}`;
-    const found = run({ files: [], issues: [issueCiting("pnpm-workspace.yaml", ["a"])] }, { "pnpm-workspace.yaml": text });
-    expect(parseSpy).not.toHaveBeenCalled();
-    expect(found).toEqual(["Unused catalog entry reported at pnpm-workspace.yaml"]);
+  // GitLab#3801: aliases cost the parser their number, so a file with many is read like any other.
+  it("places a catalog in a text of 600 anchors and 600 aliases", () => {
+    const text = `catalog:\n  a: 1\n${Array.from({ length: 600 }, (_, i) => `x${i}: &a${i} [1]\ny${i}: *a${i}\n`).join("")}`;
+    const found = run({ files: [], issues: [issueCiting("pnpm-workspace.yaml", ["a"])] }, { "pnpm-workspace.yaml": text, "package.json": "{}" });
+    expect(found).toEqual(["Unused pnpm catalog entry declared in pnpm-workspace.yaml"]);
   });
 
   it("parses each different cited file once, in either order", () => {
@@ -115,10 +115,10 @@ describe("the YAML a catalog row is placed by", () => {
     expect(parseSpy).not.toHaveBeenCalled();
   });
 
-  it("parses with the quadratic duplicate-key check and the line-position work switched off", () => {
+  it("asks the shared bounded parser for the two catalog sections and nothing else", () => {
     const text = "catalog:\n  a: 1\n";
     run({ files: [], issues: [issueCiting("pnpm-workspace.yaml", ["a"])] }, { "pnpm-workspace.yaml": text });
-    expect(parseSpy).toHaveBeenCalledWith(text, { uniqueKeys: false, prettyErrors: false, logLevel: "error" });
+    expect(parseSpy).toHaveBeenCalledWith(text, ["catalog", "catalogs"]);
   });
 
   it("places a catalog of 150,000 keys in a text under the size cap, and four forged issues citing it cost one parse", () => {

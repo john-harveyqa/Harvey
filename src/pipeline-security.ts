@@ -143,7 +143,7 @@ export const PIPELINE_UNGRADED_REASON =
   "who may open pull requests, the default permissions of the workflow token, and whether a workflow run from an outside contributor needs approval.";
 
 export const PIPELINE_SCOPE =
-  "GitHub Actions workflow files directly inside .github/workflows were read from source. Pipeline definitions of other systems are not read by this module.";
+  "GitHub Actions workflow files directly inside .github/workflows were read from source; the number of workflow files read does not include local action definitions (action.yml). Pipeline definitions of other systems are not read by this module.";
 
 export const PIPELINE_NO_WORKFLOWS =
   "No GitHub Actions workflow file was found directly inside .github/workflows (the folder is absent, or holds no .yml or .yaml file the scan admitted), " +

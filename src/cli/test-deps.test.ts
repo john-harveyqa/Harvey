@@ -3,13 +3,14 @@ import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanCiEnv, isCiContextVariable } from "./ci-context-test-support.js";
 import { fetchManifest } from "./test-deps.js";
+import { manifestLogLines } from "../manifest-log.js";
 import { buildManifest, emptyEdges, manifestJson, parseManifest } from "../test-deps.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -32,6 +33,14 @@ function cli(args: string[], env: Record<string, string> = {}, cwd = ROOT): { co
 function sendTruncated(res: ServerResponse, body: Buffer): void {
   res.writeHead(200, { "content-length": String(body.length + 1000) });
   res.write(body.subarray(0, 10), () => res.socket?.destroy());
+}
+
+/** The reads that judge a fetched manifest's age (GitLab#3880), answered as GitHub does when main's newest push run is at `commit`. */
+function currentMain(path: string, commit: string): unknown {
+  if (path === "/repos/o/r") return { id: 100, default_branch: "main" };
+  if (path === "/repos/o/r/actions/workflows/ci.yml/runs") return { workflow_runs: [{ id: 20, head_sha: commit, conclusion: "success" }] };
+  if (path === `/repos/o/r/compare/${commit}...${commit}`) return { status: "identical", ahead_by: 0, behind_by: 0 };
+  return undefined;
 }
 
 /**
@@ -134,8 +143,11 @@ describe("test-deps CLI (GitLab #1603)", () => {
     type Fake = { served: Buffer; files: unknown[]; refs: unknown[]; filesStatus?: number; truncated?: boolean };
     async function fetchThrough(fake: Fake, root: string, manifest: string, args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
       const requests: string[] = [];
+      const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
       const server = createServer((req, res) => {
         const url = new URL(req.url ?? "/", "http://fake");
+        const age = currentMain(url.pathname, commit);
+        if (age !== undefined) { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(age)); return; }
         requests.push(url.pathname);
         if (req.headers["job-token"] !== "job") { res.writeHead(401).end(); return; }
         const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
@@ -151,7 +163,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
       await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
       try {
         const { port } = server.address() as AddressInfo;
-        const env = cleanCiEnv({ CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", ...extraEnv });
+        const env = cleanCiEnv({ CI_API_V4_URL: `http://127.0.0.1:${port}/api/v4`, CI_PROJECT_ID: "1", CI_JOB_TOKEN: "job", CI_DEFAULT_BRANCH: "main", GITHUB_API_URL: `http://127.0.0.1:${port}`, HARVEY_GITHUB_REPOSITORY: "o/r", GH_TOKEN: "run-token", ...extraEnv });
         const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env });
         let stdout = "";
         let stderr = "";
@@ -308,7 +320,9 @@ describe("test-deps CLI (GitLab #1603)", () => {
         const json = (body: unknown, status = 200): void => { res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body)); };
         const download = /^\/repos\/o\/r\/actions\/artifacts\/(\d+)\/zip$/.exec(url.pathname);
         const run = /^\/repos\/o\/r\/actions\/runs\/(\d+)$/.exec(url.pathname);
-        if (url.pathname === "/repos/o/r") json({ id: REPO_ID, default_branch: "main" });
+        const age = url.pathname === "/repos/o/r" ? undefined : currentMain(url.pathname, String(fake.runs[20]!.head_sha));
+        if (age !== undefined) json(age);
+        else if (url.pathname === "/repos/o/r") json({ id: REPO_ID, default_branch: "main" });
         else if (url.pathname === "/repos/o/r/actions/artifacts" && url.searchParams.get("name") === "test-deps-manifest.json.gz") {
           json({ artifacts: fake.artifacts.map((a) => ({ id: a.id, name: "test-deps-manifest.json.gz", expired: false, digest: `sha256:${sha(a.digestOf)}`, created_at: a.created, archive_download_url: `${api}/repos/o/r/actions/artifacts/${a.id}/zip`, workflow_run: { id: a.id * 10, repository_id: REPO_ID, head_repository_id: a.head_repository_id ?? REPO_ID, head_branch: a.head_branch, head_sha: "x" } })) }, fake.artifactsStatus);
         } else if (download && fake.bytes[Number(download[1])]) {
@@ -396,6 +410,132 @@ describe("test-deps CLI (GitLab #1603)", () => {
         const run = await githubThrough(u.fake, u.root, u.manifest, ["select"], u.pr);
         expect(run.stdout, run.stderr).toMatch(expected);
       }
+    });
+
+    // GitLab #3824: main published a manifest for a commit the pull request's checkout does not hold.
+    describe("a manifest traced at a commit of main ahead of HEAD (GitLab #3824)", () => {
+      type Tree = Record<string, string | null>;
+      const TEST = 'import { it } from "vitest";\nit("passes", () => {});\n';
+      const pkg = (scripts: Record<string, string>, more: Record<string, unknown> = {}): string => `${JSON.stringify({ type: "module", scripts: { verify: "true", ...scripts }, ...more }, null, 2)}\n`;
+      const READS: Record<string, string[]> = { "a.test.ts": ["data.txt"], "b.test.ts": ["other.txt"], "c.test.ts": ["other.txt"], "d.test.ts": ["still.txt"], "p.test.ts": ["package.json"] };
+
+      /** main at `fork`, then at a traced commit with `main` applied; a base branch at `fork` with `base` applied; a pull request on it with `change`; HEAD is their merge. */
+      function ahead(parts: { main: Tree; base?: Tree; change: Tree }, mainRef: (at: { fork: string; traced: string; git: (...args: string[]) => string }) => string | null = (at) => at.traced) {
+        const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-ahead-"));
+        created.push(root);
+        symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
+        const git = (...args: string[]): string => {
+          const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: root, encoding: "utf8" });
+          if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+          return result.stdout.trim();
+        };
+        const commit = (tree: Tree): string => {
+          for (const [path, body] of Object.entries(tree)) { if (body === null) rmSync(join(root, path)); else writeFileSync(join(root, path), body); }
+          git("add", "-A");
+          git("commit", "-q", "--allow-empty", "-m", "c");
+          return git("rev-parse", "HEAD");
+        };
+        git("init", "-q", "-b", "trunk");
+        const fork = commit({ ".gitignore": "node_modules\nmanifest.json\nmanifest.json.provenance.json\n", "package.json": pkg({}), "data.txt": "1\n", "other.txt": "1\n", "still.txt": "1\n", "unread.txt": "1\n", "a.test.ts": TEST, "b.test.ts": TEST, "d.test.ts": TEST, "p.test.ts": TEST });
+        const traced = commit(parts.main);
+        const universe = new Set(git("ls-files").split("\n"));
+        const rows = Object.fromEntries(Object.entries(READS).filter(([test]) => universe.has(test)).map(([test, reads]) => [test, { ...emptyEdges(), imports: [test], reads, digest: "" }]));
+        const bytes = gzipSync(manifestJson(buildManifest(rows, root, universe, "fixture", traced)));
+        const ref = mainRef({ fork, traced, git });
+        if (ref) git("update-ref", "refs/remotes/origin/main", ref);
+        git("checkout", "-qB", "base", fork);
+        const base = commit(parts.base ?? {});
+        git("checkout", "-qb", "change");
+        const head = commit(parts.change);
+        git("checkout", "-q", "--detach", base);
+        git("merge", "-q", "--no-ff", "-m", "merge", head);
+        const event = join(root, "..", `${root.split("/").pop()!}-event.json`);
+        writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: { base: { sha: base }, head: { sha: head } } }));
+        created.push(event);
+        const fake: Fake = {
+          artifacts: [{ id: 2, head_branch: "main", digestOf: bytes, created: "2026-12-28T01:00:00Z" }],
+          bytes: { 2: bytes },
+          runs: { 20: { id: 20, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: traced, repository: { id: REPO_ID }, head_repository: { id: REPO_ID } } },
+          compare: { status: "ahead", behind_by: 0 },
+        };
+        return { root, traced, fork, select: () => githubThrough(fake, root, join(root, "manifest.json"), ["select"], { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/7/merge", GITHUB_EVENT_PATH: event }) };
+      }
+      const chosen = (stdout: string): string[] => [...stdout.matchAll(/^ {2}(\S+\.test\.ts) <- /gm)].map((m) => m[1]!);
+      const MOVED: Tree = { "other.txt": "2\n", "unread.txt": "2\n", "c.test.ts": TEST };
+
+      it("selects the readers of the change and of what main moved past HEAD, not a test main added there, and not FULL", async () => {
+        const r = ahead({ main: MOVED, change: { "data.txt": "2\n" } });
+        const run = await r.select();
+        expect(run.stdout, run.stderr).toContain(`manifest traced at ${r.traced}, a commit of main that HEAD does not hold (they share ${r.fork}); this tree differs from it in 4 path(s), 1 of them in this change`);
+        expect(run.stdout).not.toContain("FULL");
+        expect(chosen(run.stdout)).toEqual(["a.test.ts", "b.test.ts"]);
+        expect(run.stdout).toContain("test selection: 1 of these only through paths changed since the manifest's commit but not in this change");
+      });
+
+      it.each<[string, Parameters<typeof ahead>[0], RegExp]>([
+        ["main moved a toolchain path in between", { main: { ...MOVED, "vitest.config.ts": "export default {};\n" }, change: { "data.txt": "2\n" } }, /FULL: the manifest's commit [0-9a-f]{40} is ahead of HEAD, and main changed vitest\.config\.ts in between \(/],
+        ["main moved a dependency in between", { main: { ...MOVED, "package.json": pkg({}, { dependencies: { semver: "1.0.0" } }) }, change: { "data.txt": "2\n" } }, /its `dependencies` differs\n[^]*FULL: the manifest's commit [0-9a-f]{40} is ahead of HEAD, and main changed package\.json in between/],
+        ["the change edits a toolchain path", { main: MOVED, change: { "data.txt": "2\n", "vitest.config.ts": "export default {};\n" } }, /FULL: vitest\.config\.ts changed \(/],
+        ["the change edits a path no test reads", { main: { "other.txt": "2\n" }, change: { "unread.txt": "3\n" } }, /FULL: unread\.txt changed and no light-suite test depends on it/],
+        ["the pull request's base branch edits a toolchain path", { main: MOVED, base: { "vitest.config.ts": "export default {};\n" }, change: { "data.txt": "2\n" } }, /FULL: vitest\.config\.ts changed \(/],
+        ["main removed in between a file this tree still has", { main: { "unread.txt": null }, change: { "data.txt": "2\n" } }, /FULL: unread\.txt was added since the manifest's commit, though not in this change/],
+      ])("is FULL when %s", async (_what, parts, expected) => {
+        const run = await ahead(parts).select();
+        expect(run.stdout, run.stderr).toMatch(expected);
+        expect(chosen(run.stdout)).toEqual([]);
+      });
+
+      it("refuses one traced at a commit that is not on main's own line in the checkout: brought in by a merge, or not there at all", async () => {
+        const change: Tree = { "data.txt": "2\n" };
+        const throughMerge = ahead({ main: MOVED, change }, ({ fork, traced, git }) => {
+          git("checkout", "-q", "--detach", fork);
+          git("commit", "-q", "--allow-empty", "-m", "main's own");
+          git("merge", "-q", "--no-ff", "-m", "merge", traced);
+          return git("rev-parse", "HEAD");
+        });
+        const merged = await throughMerge.select();
+        expect(merged.stdout, merged.stderr).toContain(`FULL: manifest traced at ${throughMerge.traced}, which is not an ancestor of HEAD, and it is not on the first-parent history of origin/main in this checkout`);
+        const behind = await ahead({ main: MOVED, change }, ({ fork }) => fork).select();
+        expect(behind.stdout, behind.stderr).toContain("and it is not on the first-parent history of origin/main in this checkout");
+        const none = await ahead({ main: MOVED, change }, () => null).select();
+        expect(none.stdout, none.stderr).toContain("and this checkout has no readable origin/main");
+        for (const run of [merged, behind, none]) expect(chosen(run.stdout)).toEqual([]);
+      });
+
+      it("package.json: main's and the change's edits are each read, so scripts alone select its reader and a dependency on either side is FULL", async () => {
+        const scripts = await ahead({ main: { "other.txt": "2\n", "package.json": pkg({ tidy: "true" }) }, change: { "package.json": pkg({ report: "true" }) } }).select();
+        expect(scripts.stdout, scripts.stderr).toContain("test selection: package.json differs: only in its description or in scripts that neither an install nor the verify job runs");
+        expect(scripts.stdout).not.toContain("FULL");
+        expect(chosen(scripts.stdout)).toEqual(["b.test.ts", "p.test.ts"]);
+        const chain = await ahead({ main: MOVED, change: { "package.json": pkg({ verify: "false" }) } }).select();
+        expect(chain.stdout, chain.stderr).toMatch(/package\.json differs: its script `verify` differs[^\n]*\n[^]*FULL: package\.json changed \(/);
+        // The change alone is harmless; what main did to the file is not.
+        const both = await ahead({ main: { "package.json": pkg({}, { dependencies: { semver: "1.0.0" } }) }, change: { "package.json": pkg({ report: "true" }) } }).select();
+        expect(both.stdout, both.stderr).toMatch(/its `dependencies` differs\n[^]*FULL: package\.json changed \(/);
+      });
+
+      // 449-S1-1: an empty name was read as "nothing found", so the edit beside it selected.
+      it.each<[string, Parameters<typeof ahead>[0], RegExp]>([
+        ["an empty-named field beside a changed packageManager", { main: MOVED, change: { "package.json": pkg({}, { "": "", packageManager: "pnpm@12.0.0" }) } }, /its `` differs; its `packageManager` differs\n[^]*FULL: package\.json changed \(/],
+        ["an empty-named script beside a hook of the chain", { main: MOVED, change: { "package.json": pkg({ "": "true", preverify: "true" }) } }, /its script `` differs[^\n]*its script `preverify` differs[^\n]*\n[^]*FULL: package\.json changed \(/],
+        ["an empty-named field main added in between beside a dependency", { main: { ...MOVED, "package.json": pkg({}, { "": "", dependencies: { semver: "1.0.0" } }) }, change: { "data.txt": "2\n" } }, /FULL: the manifest's commit [0-9a-f]{40} is ahead of HEAD, and main changed package\.json in between/],
+        ["a deleted package.json", { main: MOVED, change: { "package.json": null } }, /it was not read on both sides\n[^]*FULL: package\.json changed \(/],
+        ["a new file whose name is package.json and a blank", { main: MOVED, change: { "package.json ": pkg({}) } }, /FULL: package\.json {2}changed and no light-suite test depends on it/],
+      ])("%s is FULL", async (_what, parts, expected) => {
+        const run = await ahead(parts).select();
+        expect(run.stdout, run.stderr).toMatch(expected);
+        expect(chosen(run.stdout)).toEqual([]);
+      });
+
+      it("a package.json made a link to a file of the same text, or added by the change, is FULL", async () => {
+        const linked = ahead({ main: MOVED, change: { "data.txt": "2\n" } });
+        renameSync(join(linked.root, "package.json"), join(linked.root, "real.json"));
+        symlinkSync("real.json", join(linked.root, "package.json"));
+        const link = await linked.select();
+        expect(link.stdout, link.stderr).toMatch(/package\.json differs: it is not a regular file[^\n]*\n[^]*FULL: package\.json changed \(/);
+        const added = await ahead({ main: { ...MOVED, "package.json": null, "p.test.ts": null }, base: { "package.json": null, "p.test.ts": null }, change: { "package.json": pkg({}) } }).select();
+        expect(added.stdout, added.stderr).toMatch(/it was not read on both sides\n[^]*FULL: package\.json changed \(/);
+      });
     });
 
     it("refuses an artifact whose run GitHub records as a pull request's, though it claims main: FULL, loudly, nothing written", async () => {
@@ -546,6 +686,233 @@ describe("test-deps CLI (GitLab #1603)", () => {
     });
   });
 
+  // GitLab#3880 and GitLab#3881, on a developer machine or cloud session: one stand-in serves GitHub and GitLab, and
+  // main's newest push run, which published a manifest, is at whatever commit `main` names.
+  describe("outside GitHub Actions a manifest is judged against main's newest published one", () => {
+    const OLD = "c".repeat(40);
+    const NEWER = "b".repeat(40);
+    type Main = { commit: string; traced: string; conclusion?: string; published?: boolean; zip?: number; log?: string; gitlab?: boolean };
+
+    function disk() {
+      const { root, manifest, commit } = fixtureRepo();
+      const current = readFileSync(manifest, "utf8");
+      return { root, manifest, commit, current, staged: gzipSync(current) };
+    }
+
+    async function outside(main: Main, staged: Buffer, args: string[], env: Record<string, string | undefined>, root: string, manifest: string): Promise<{ code: number | null; stdout: string; stderr: string; requests: string[] }> {
+      const requests: string[] = [];
+      const order = [OLD, main.traced, NEWER];
+      let api = "";
+      const sha = (body: Buffer): string => createHash("sha256").update(body).digest("hex");
+      const server = createServer((req, res) => {
+        const url = new URL(req.url ?? "/", "http://fake");
+        const path = url.pathname;
+        requests.push(path);
+        const json = (body: unknown): void => { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body)); };
+        const artifact = { id: 2, name: "test-deps-manifest.json.gz", expired: false, digest: `sha256:${sha(staged)}`, archive_download_url: `${api}/repos/o/r/actions/artifacts/2/zip`, workflow_run: { id: 20, repository_id: 100, head_repository_id: 100, head_branch: "main", head_sha: main.traced } };
+        const compare = /^\/repos\/o\/r\/compare\/(\w+)\.\.\.(\w+)$/.exec(path);
+        if (path === "/repos/o/r") json({ id: 100, default_branch: "main" });
+        else if (path === "/repos/o/r/actions/artifacts") json({ artifacts: [artifact] });
+        else if (path === "/repos/o/r/actions/artifacts/2") json(artifact);
+        else if (path === "/repos/o/r/actions/artifacts/2/zip") res.writeHead(main.zip ?? 200).end((main.zip ?? 200) === 200 ? staged : "blocked");
+        else if (path === "/repos/o/r/actions/runs/20") json({ id: 20, path: ".github/workflows/ci.yml", event: "push", head_branch: "main", head_sha: main.traced, repository: { id: 100 }, head_repository: { id: 100 } });
+        else if (path === "/repos/o/r/actions/runs/20/jobs") json({ jobs: [{ id: 4, name: "verify" }] });
+        else if (path === "/repos/o/r/actions/jobs/4/logs") res.writeHead(200).end(main.log ?? "no copy here");
+        else if (path === "/repos/o/r/actions/workflows/ci.yml/runs") json({ workflow_runs: [...(main.commit === main.traced ? [] : [{ id: 21, head_sha: main.commit, conclusion: main.conclusion ?? "success" }]), { id: 20, head_sha: main.traced, conclusion: "success" }] });
+        else if (/^\/repos\/o\/r\/actions\/runs\/2[01]\/artifacts$/.test(path)) json({ artifacts: main.published === false ? [] : [artifact] });
+        else if (compare) {
+          const at = (ref: string): number => order.indexOf(ref === "main" ? main.commit : ref);
+          const distance = at(compare[2]!) - at(compare[1]!);
+          json({ status: distance === 0 ? "identical" : distance > 0 ? "ahead" : "behind", ahead_by: Math.max(distance, 0), behind_by: Math.max(-distance, 0) });
+        }
+        else if (main.gitlab && path === "/api/v4/projects/1/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz") res.writeHead(200).end(staged);
+        else if (main.gitlab && path === "/api/v4/projects/1/packages") json([{ id: 7, name: "test-deps-manifest", version: "main" }]);
+        else if (main.gitlab && path === "/api/v4/projects/1/packages/7/package_files") json([{ file_name: "test-deps-manifest.json.gz", file_sha256: sha(staged), pipelines: [{ id: 11, ref: "main", sha: main.traced }] }]);
+        else if (main.gitlab && path.endsWith("/refs")) json([{ type: "branch", name: "main" }]);
+        else res.writeHead(404).end();
+      });
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      try {
+        api = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const full = cleanCiEnv({ GITHUB_API_URL: api, HARVEY_GITHUB_REPOSITORY: "o/r", GH_TOKEN: "run-token", CI_API_V4_URL: `${api}/api/v4`, ...(main.gitlab ? { HARVEY_GITLAB_PROJECT_ID: "1", GITLAB_TOKEN: "glab-token" } : {}), ...env });
+        const child = spawn(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "test-deps.ts"), ...args, "--root", root, "--manifest", manifest], { cwd: root, env: full });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
+        child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
+        const code = await new Promise<number | null>((done) => child.on("close", done));
+        return { code, stdout, stderr, requests };
+      } finally {
+        await new Promise((done) => server.close(done));
+      }
+    }
+
+    it("`fetch` reads the run's job log where the artifact download is refused, not GitLab's copy", async () => {
+      const d = disk();
+      rmSync(d.manifest);
+      const log = manifestLogLines(d.staged).map((line) => `2026-12-29T00:00:00Z ${line}`).join("\n");
+      const run = await outside({ commit: d.commit, traced: d.commit, zip: 403, log, gitlab: true }, d.staged, ["fetch"], {}, d.root, d.manifest);
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stderr).toContain("using the copy its run printed in the job log");
+      expect(run.stdout).toContain("uploaded by run 20 of .github/workflows/ci.yml");
+      expect(run.requests.filter((path) => path.startsWith("/api/v4/"))).toEqual([]);
+      expect(readFileSync(d.manifest, "utf8")).toBe(d.current);
+    });
+
+    it("`fetch` writes nothing from GitLab's copy once main has published a newer manifest, and names both commits' distance", async () => {
+      const d = disk();
+      rmSync(d.manifest);
+      const run = await outside({ commit: NEWER, traced: d.commit, zip: 403, gitlab: true }, d.staged, ["fetch"], {}, d.root, d.manifest);
+      expect(run.code, run.stdout).toBe(1);
+      expect(run.stderr).toMatch(new RegExp(`GitLab: the manifest fetched from GET [^ ]+, published by pipeline 11 on main at ${d.commit} is not used: the manifest was traced at ${d.commit}, committed undefined, 1 commit\\(s\\) behind main`));
+      expect(existsSync(d.manifest)).toBe(false);
+    });
+
+    it("`readers` refuses a manifest on disk that main has published past, answers under a red main saying so, and says when the age is not judged", async () => {
+      const d = disk();
+      const ask = (main: Partial<Main>, env: Record<string, string | undefined> = {}) => outside({ commit: d.commit, traced: d.commit, ...main }, d.staged, ["readers", "data.txt"], env, d.root, d.manifest);
+      const fresh = await ask({});
+      expect([fresh.code, fresh.stdout], fresh.stderr).toEqual([0, "a.test.ts\n"]);
+      expect(fresh.stderr).not.toMatch(/MAIN IS RED|AGE NOT JUDGED/);
+      const stale = await ask({ commit: NEWER });
+      expect([stale.code, stale.stdout]).toEqual([1, ""]);
+      expect(stale.stderr).toContain(`the manifest was traced at ${d.commit}`);
+      expect(stale.stderr).toContain("pnpm test-deps:fetch");
+      const red = await ask({ commit: NEWER, conclusion: "failure", published: false });
+      expect([red.code, red.stdout], red.stderr).toEqual([0, "a.test.ts\n"]);
+      expect(red.stderr).toContain(`MAIN IS RED: push run(s) 21 (failure at ${NEWER.slice(0, 12)}) of main failed without publishing; the manifest at ${d.commit} is 1 commit(s) behind main`);
+      const unjudged = await ask({ commit: NEWER }, { GH_TOKEN: undefined, HARVEY_GITHUB_REPOSITORY: undefined });
+      expect([unjudged.code, unjudged.stdout]).toEqual([0, "a.test.ts\n"]);
+      expect(unjudged.stderr).toContain(`WARNING: AGE NOT JUDGED: the age of the manifest at ${d.commit} cannot be judged`);
+      expect(unjudged.requests).toEqual([]);
+    });
+
+    it("`select` keeps an older copy HEAD descends from, saying how far behind it is, and does not overwrite it", async () => {
+      const d = disk();
+      appendFileSync(join(d.root, "data.txt"), "two\n");
+      const run = await outside({ commit: NEWER, traced: d.commit }, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
+      expect(run.code, run.stderr).toBe(0);
+      expect(run.stdout).toContain(`this copy is 1 commit(s) behind the manifest main's push run 21 published at ${NEWER}`);
+      expect(run.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
+      expect(run.stdout).not.toContain("FULL");
+      expect(run.requests.filter((path) => path.includes("/actions/artifacts/2"))).toEqual([]);
+      expect(readFileSync(d.manifest, "utf8")).toBe(d.current);
+    });
+
+    it("`select` fetches over a copy HEAD does not descend from, and is FULL when none can be fetched", async () => {
+      const d = disk();
+      appendFileSync(join(d.root, "data.txt"), "two\n");
+      const unusable = d.current.replace(d.commit, OLD);
+      writeFileSync(d.manifest, unusable);
+      const replaced = await outside({ commit: d.commit, traced: d.commit }, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
+      expect(replaced.stdout, replaced.stderr).toContain(`was traced at ${OLD}, which is not an ancestor of HEAD; main's published one was fetched in its place`);
+      expect(replaced.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
+      expect(readFileSync(d.manifest, "utf8")).toBe(d.current);
+      writeFileSync(d.manifest, unusable);
+      const full = await outside({ commit: d.commit, traced: d.commit, zip: 403 }, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
+      expect(full.code, full.stderr).toBe(0);
+      expect(full.stdout).toMatch(/and none was fetched in its place: [^\n]*returned HTTP 403/);
+      expect(full.stdout).toContain(`test selection: FULL: manifest traced at ${OLD}, which is not an ancestor of HEAD`);
+      expect(readFileSync(d.manifest, "utf8")).toBe(unusable);
+    });
+
+    it("`fetch` refuses a manifest it has just fetched whose age GitHub does not give, and writes nothing", async () => {
+      const d = disk();
+      rmSync(d.manifest);
+      const run = await outside({ commit: d.commit, traced: d.commit, gitlab: true }, d.staged, ["fetch"], { HARVEY_GITHUB_REPOSITORY: undefined, GH_TOKEN: undefined }, d.root, d.manifest);
+      expect(run.code, run.stdout).toBe(1);
+      expect(run.stderr).toContain(`is not used: the age of the manifest at ${d.commit} cannot be judged`);
+      expect(existsSync(d.manifest)).toBe(false);
+    });
+
+    it("`fetch` and `select` say main is red when they answer from the last published manifest", async () => {
+      const d = disk();
+      appendFileSync(join(d.root, "data.txt"), "two\n");
+      const red = { commit: NEWER, traced: d.commit, conclusion: "failure", published: false };
+      const notice = `MAIN IS RED: push run(s) 21 (failure at ${NEWER.slice(0, 12)}) of main failed without publishing; the manifest at ${d.commit} is 1 commit(s) behind main`;
+      const selected = await outside(red, d.staged, ["select", "--base", "HEAD"], {}, d.root, d.manifest);
+      expect(selected.stdout, selected.stderr).toContain(`test selection: ${notice}`);
+      rmSync(d.manifest);
+      const fetched = await outside(red, d.staged, ["fetch"], {}, d.root, d.manifest);
+      expect(fetched.code, fetched.stderr).toBe(0);
+      expect(fetched.stdout).toContain(`test-deps: ${notice}`);
+    });
+
+    // GitLab#3881: fetch quotes a header value it rejects, so a two-line credential is refused by name before any header.
+    it("names the variable of a malformed credential and prints its value nowhere", async () => {
+      const value = "made-up-first\nmade-up-second";
+      const d = disk();
+      const main = { commit: d.commit, traced: d.commit, gitlab: true };
+      const none = { HARVEY_GITHUB_REPOSITORY: undefined, GH_TOKEN: undefined };
+      const rows: Array<[string, string[], Record<string, string | undefined>]> = [
+        ["GH_TOKEN", ["fetch"], { GH_TOKEN: value, HARVEY_GITLAB_PROJECT_ID: undefined }],
+        ["GITHUB_TOKEN", ["fetch"], { GH_TOKEN: undefined, GITHUB_TOKEN: value, HARVEY_GITLAB_PROJECT_ID: undefined }],
+        ["GITHUB_TOKEN", ["fetch"], { GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: value }],
+        ["GITLAB_TOKEN", ["fetch"], { ...none, GITLAB_TOKEN: value }],
+        ["CI_JOB_TOKEN", ["fetch"], { ...none, CI_JOB_TOKEN: value }],
+        ["GITLAB_TOKEN", ["publish"], { ...none, GITLAB_TOKEN: value, CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main" }],
+        ["GH_TOKEN", ["readers", "data.txt"], { GH_TOKEN: value }],
+        ["GH_TOKEN", ["fetch"], { GH_TOKEN: "made-up-\u00e9", HARVEY_GITLAB_PROJECT_ID: undefined }],
+      ];
+      for (const [name, args, env] of rows) {
+        if (args[0] === "fetch") rmSync(d.manifest, { force: true });
+        else writeFileSync(d.manifest, d.current);
+        const run = await outside(main, d.staged, args, env, d.root, d.manifest);
+        const output = run.stdout + run.stderr;
+        expect(output, `${args[0]} ${name}`).not.toMatch(/made-up/);
+        expect(output, `${args[0]} ${name}`).toContain(`${name} holds whitespace or a control character, or another character outside printable ASCII; set it to the token alone`);
+        expect(run.requests, `${args[0]} ${name}`).toEqual([]);
+      }
+    });
+  });
+
+  // GitLab #3824: the registry decides what the suite collects, and that is read from vitest on the tree under test.
+  it("an edit to the heavy-test registry selects its readers, and is FULL when it moves a test into or out of the light suite", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-registry-"));
+    created.push(root);
+    symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
+    mkdirSync(join(root, "src"));
+    const registry = join(root, "src", "heavy-test-workloads.json");
+    const heavy = (files: string[], weightSeconds = 1): void => writeFileSync(registry, JSON.stringify({ workloads: files.map((testFile) => ({ testFile, weightSeconds })) }));
+    const test = 'import { it } from "vitest";\nit("passes", () => {});\n';
+    writeFileSync(join(root, ".gitignore"), "node_modules\nmanifest.json\n");
+    writeFileSync(join(root, "vitest.config.mjs"), 'import { readFileSync } from "node:fs";\nconst { workloads } = JSON.parse(readFileSync(new URL("./src/heavy-test-workloads.json", import.meta.url), "utf8"));\nexport default { test: { include: ["src/**/*.test.ts"], exclude: workloads.map((w) => w.testFile) } };\n');
+    for (const name of ["heavy", "light", "reads"]) writeFileSync(join(root, "src", `${name}.test.ts`), test);
+    heavy(["src/heavy.test.ts"]);
+    const git = (...args: string[]): string => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: root, encoding: "utf8" }).stdout.trim();
+    git("init", "-q");
+    git("add", "-A");
+    git("commit", "-qm", "traced");
+    const rows = { "src/light.test.ts": { ...emptyEdges(), imports: ["src/light.test.ts"], digest: "" }, "src/reads.test.ts": { ...emptyEdges(), imports: ["src/reads.test.ts"], reads: ["src/heavy-test-workloads.json"], lists: ["src"], digest: "" } };
+    const manifest = join(root, "manifest.json");
+    writeFileSync(manifest, manifestJson(buildManifest(rows, root, new Set(git("ls-files").split("\n")), "fixture", git("rev-parse", "HEAD"))));
+    const select = (): string => cli(["select", "--base", "HEAD", "--root", root, "--manifest", manifest]).stdout;
+    heavy(["src/heavy.test.ts"], 2);
+    expect(select()).toMatch(/test selection: 1 of 2 light-suite files .*\n {2}src\/reads\.test\.ts <- src\/heavy-test-workloads\.json \(read at runtime\)/);
+    writeFileSync(join(root, "src", "added.test.ts"), test);
+    heavy(["src/heavy.test.ts", "src/added.test.ts"]);
+    const added = select();
+    expect(added).toMatch(/test selection: 1 of 2 light-suite files/);
+    expect(added).not.toContain("  src/added.test.ts <- ");
+    rmSync(join(root, "src", "added.test.ts"));
+    heavy(["src/heavy.test.ts", "src/light.test.ts"]);
+    expect(select()).toContain("FULL: manifest is stale (manifest row for a test the suite does not collect: src/light.test.ts, which the diff does not remove");
+    heavy([]);
+    expect(select()).toContain("FULL: manifest is stale (test without a manifest row: src/heavy.test.ts, which the diff does not add");
+    // Entries that are no plain test path: what counts is the suite vitest then collects.
+    heavy(["src/heavy.test.ts", "src/l*.test.ts"]);
+    expect(select()).toContain("FULL: manifest is stale (manifest row for a test the suite does not collect: src/light.test.ts, which the diff does not remove");
+    heavy(["src/heavy.test.ts", "", "__proto__"]);
+    expect(select()).toMatch(/test selection: 1 of 2 light-suite files .*\n {2}src\/reads\.test\.ts <- /);
+    // A registry the suite's own config fails on ends the step red, with nothing selected.
+    for (const text of ["{", "null", "[]", '{"workloads":null}', null]) {
+      if (text === null) rmSync(registry); else writeFileSync(registry, text);
+      const failed = cli(["select", "--base", "HEAD", "--root", root, "--manifest", manifest]);
+      expect(failed.code, String(text)).not.toBe(0);
+      expect(failed.stdout, String(text)).not.toContain("light-suite files");
+    }
+  });
+
   it("a manifest with an edge removed fails --check and makes the selection full", () => {
     const { root, path } = tamperedManifest();
     const check = cli(["--check", "--root", root, "--manifest", path]);
@@ -564,7 +931,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     const args = ["select", "--base", "HEAD", "--root", root, "--manifest", manifest];
     const unchanged = cli(args);
     expect(unchanged.code).toBe(0);
-    expect(unchanged.stdout).toMatch(new RegExp(`^test selection: .*manifest\\.json was already on disk and is not re-verified in this run: no fetch or trace record matches its bytes .*\\ntest selection: manifest traced at ${commit}, an ancestor of HEAD; this tree differs from it in 0 path\\(s\\), 0 of them in this change against --base HEAD\\ntest selection: FULL: no changed paths against the base\\n$`));
+    expect(unchanged.stdout).toMatch(new RegExp(`^test selection: .*manifest\\.json was already on disk and is not re-verified in this run: no fetch or trace record matches its bytes .*\\ntest selection: age NOT judged: .*set HARVEY_GITHUB_REPOSITORY=owner/name and GH_TOKEN.*\\ntest selection: manifest traced at ${commit}, an ancestor of HEAD; this tree differs from it in 0 path\\(s\\), 0 of them in this change against --base HEAD\\ntest selection: FULL: no changed paths against the base\\n$`));
     appendFileSync(join(root, "data.txt"), "two\n");
     const edited = cli(args).stdout;
     expect(edited).toContain(`test selection: 1 of 1 light-suite files (base ${commit}, 1 changed paths)`);
@@ -575,7 +942,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
 
   // GitLab #1688: the manifest names the commit it was traced at. When HEAD descends from it the
   // selection diffs against that commit, so everything that landed since the trace is selected too;
-  // when HEAD does not, the receipts describe a tree this one did not grow from, and the run is FULL.
+  // when HEAD does not, only a manifest this run fetched and verified may select (GitLab #3824), so the run is FULL.
   it("selects against the manifest's own commit when it is an ancestor of HEAD, and is FULL otherwise", () => {
     const { root, manifest, commit } = fixtureRepo();
     const git = (args: string[]) => spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
@@ -589,7 +956,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     git(["checkout", "-q", "--orphan", "rewritten"]);
     git(["commit", "-qam", "rewritten root"]);
     const unrelated = cli(["select", "--root", root, "--manifest", manifest], { HARVEY_TEST_SELECTION_BASE: "HEAD" });
-    expect(unrelated.stdout).toContain(`test selection: FULL: manifest traced at ${commit}, which is not an ancestor of HEAD, so its receipts describe a tree this one did not grow from`);
+    expect(unrelated.stdout).toContain(`test selection: FULL: manifest traced at ${commit}, which is not an ancestor of HEAD, and it was not fetched and verified in this run`);
     expect(unrelated.stdout).not.toContain("light-suite files");
   });
 
@@ -980,23 +1347,24 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     [REGISTRY]: { reads: ["observe.txt"], repo: ["git diff"] },
   };
 
-  function listedRepo(): { root: string; manifest: string; ran: () => string[]; pr: Record<string, string>; main: Record<string, string>; run: (env: Record<string, string>, extra?: string[]) => ReturnType<typeof cli> } {
+  function listedRepo(extra: typeof ROWS = {}): { root: string; manifest: string; ran: () => string[]; pr: Record<string, string>; main: Record<string, string>; run: (env: Record<string, string>, extra?: string[]) => ReturnType<typeof cli> } {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-test-deps-main-only-")));
     created.push(root);
     symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
     const log = join(root, "ran.log");
+    const tests = [...ALL, ...Object.keys(extra)];
     mkdirSync(join(root, "src", "cli"), { recursive: true });
     writeFileSync(join(root, ".gitignore"), "node_modules\nmanifest.json\nran.log\nevent-*.json\n.harvey-verify/\n");
     writeFileSync(join(root, "package.json"), '{ "type": "module" }\n');
     for (const data of ["data.txt", "inventory.txt", "observe.txt", "notes.txt"]) writeFileSync(join(root, data), "one\n");
-    for (const test of ALL) writeFileSync(join(root, test), `import { appendFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records itself", () => { appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(`${test}\n`)}); });\n`);
+    for (const test of tests) writeFileSync(join(root, test), `import { appendFileSync } from "node:fs";\nimport { it } from "vitest";\nit("records itself", () => { appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(`${test}\n`)}); });\n`);
     for (const args of [["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture"]]) {
       const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
       if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr}`);
     }
     const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
-    const rows = Object.fromEntries(Object.entries(ROWS).map(([test, edges]) => [test, { ...emptyEdges(), imports: [test], ...edges, digest: "" }]));
-    const universe = new Set([".gitignore", "package.json", "data.txt", "inventory.txt", "observe.txt", "notes.txt", ...ALL]);
+    const rows = Object.fromEntries(Object.entries({ ...ROWS, ...extra }).map(([test, edges]) => [test, { ...emptyEdges(), imports: [test], ...edges, digest: "" }]));
+    const universe = new Set([".gitignore", "package.json", "data.txt", "inventory.txt", "observe.txt", "notes.txt", ...tests]);
     const manifest = join(root, "manifest.json");
     writeFileSync(manifest, manifestJson(buildManifest(rows, root, universe, "fixture", commit)));
     const event = (name: string, extra: Record<string, unknown>): string => {
@@ -1073,6 +1441,40 @@ describe("test-deps run leaves main-only files out of pull request runs only (Gi
     const changed = f.run(f.pr);
     expect(f.ran(), changed.stdout).toEqual([...UNLISTED, OBSERVE, REGISTRY].sort());
     expect(leftOut(changed.stdout)).toEqual([]);
+  });
+
+  // GitLab #3782: a file with a declared marker, through `run`: what vitest executed on each kind of run.
+  const DECLARED = "src/cli/args-positional-ratchet.test.ts";
+  const declaredRow = (repo: string[]): typeof ROWS => ({ [DECLARED]: { reads: ["inventory.txt"], repo } });
+
+  it("a pull request run leaves a declared file out until a recorded input of it changes", () => {
+    const f = listedRepo(declaredRow(["git status"]));
+    touch(f.root, "data.txt");
+    const unrelated = f.run(f.pr);
+    expect(unrelated.code, unrelated.stdout + unrelated.stderr).toBe(0);
+    expect(f.ran(), unrelated.stdout).toEqual(UNLISTED);
+    expect(unrelated.stdout).toContain(`test selection: left out on this pull request run: ${DECLARED} (declared inputs, GitLab #3782`);
+    touch(f.root, "inventory.txt");
+    const changed = f.run(f.pr);
+    expect(f.ran(), changed.stdout).toEqual([...UNLISTED, DECLARED, INVENTORY].sort());
+    expect(changed.stdout).not.toContain(`left out on this pull request run: ${DECLARED}`);
+  });
+
+  it("a pull request run keeps a declared file whose row carries a marker its declaration does not name", () => {
+    const f = listedRepo(declaredRow(["git log", "git status"]));
+    touch(f.root, "data.txt");
+    const result = f.run(f.pr);
+    expect(f.ran(), result.stdout).toEqual([...UNLISTED, DECLARED].sort());
+    expect(result.stdout).toContain(`test selection: declared file runs: ${DECLARED} (its row carries \`git log\`, which its declaration`);
+  });
+
+  it("a local selecting run is not a pull request run, so a declared file's marker still selects it", () => {
+    const f = listedRepo(declaredRow(["git status"]));
+    touch(f.root, "data.txt");
+    const result = f.run({}, ["--base", "HEAD"]);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    expect(f.ran(), result.stdout).toContain(DECLARED);
+    expect(result.stdout).not.toContain("left out on this pull request run");
   });
 
   it("a push run of main runs every listed file, under the tracer that publishes the manifest", () => {

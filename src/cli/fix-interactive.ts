@@ -2,7 +2,7 @@
 // there is NO automated LLM call anywhere in this path (operator ruling 2026-07-26: no SDK, no key):
 //
 //   emit:   ... --target <checkout> --finding <id> --interactive
-//           writes <out>/<id>.fix-prompt.md — a self-contained spec the operator pastes into their
+//           writes <out>/<name>.fix-prompt.md (<name> is fixArtifactStem of the id) — a self-contained spec the operator pastes into their
 //           interactive session to author a diff.
 //   ingest: ... --target <checkout> --finding <id> --apply-diff <diff-file> [--apply-diff <next>] [--live]
 //           runs that diff through the EXISTING rails (executeFixDiff + detector-after + the §2.1
@@ -27,7 +27,8 @@ import { admitStoredFindings, type FindingsDocument } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { deliverFix, createClient } from "../fix/transport.js";
 import { MAX_ATTEMPTS_PER_TIER, initialTier, planningTriggers, runEscalation } from "../fix/escalation.js";
-import { emitFixPrompt, ingestFixDiff } from "../fix/interactive.js";
+import { emitFixPrompt, fixArtifactStem, ingestFixDiff, shownFindingId } from "../fix/interactive.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 import { registryReplayFromFlags } from "../fix/detector-rerun.js";
 import { intake, type EngagementManifest } from "../fix/pipeline.js";
 import { attachAll, type AttachInput } from "../fix/attach.js";
@@ -80,7 +81,7 @@ const doc = admission.document as FindingsDocument;
 const { ok, errors } = admission;
 if (!ok) {
   console.error(`✗ ${findingsPath} is not a valid findings document:`);
-  for (const e of errors) console.error(`  ${e}`);
+  for (const e of errors) console.error(`  ${redactTerminalLine(e)}`);
   process.exit(1);
 }
 
@@ -101,16 +102,18 @@ const auto = result.auto.find((e) => e.finding.id === findingId);
 if (!auto) {
   // Fail loud: say WHY this id can't take the automated interactive path, never a silent no-op.
   const finding = doc.findings.find((f) => f.id === findingId);
-  if (!finding) console.error(`✗ finding ${findingId} is not in ${findingsPath}`);
-  else if (!manifest.approvedFindingIds.includes(findingId)) console.error(`✗ finding ${findingId} is not client-approved for this engagement`);
+  const named = shownFindingId(findingId).shown;
+  if (!finding) console.error(`✗ finding ${named} is not in ${findingsPath}`);
+  else if (!manifest.approvedFindingIds.includes(findingId)) console.error(`✗ finding ${named} is not client-approved for this engagement`);
   else {
     const screen = screenFinding(finding, { enabledCategories: manifest.enabledCategories, sensitivePaths: manifest.sensitivePaths });
-    console.error(`✗ finding ${findingId} is screened "${screen.mode}", not "auto": ${screen.reason ?? ""}`);
+    console.error(`✗ finding ${named} is screened "${screen.mode}", not "auto": ${screen.reason ?? ""}`);
   }
   process.exit(1);
 }
 
 const finding = auto.finding;
+const id = shownFindingId(finding.id);
 const plan = producePlan(finding, { screen: auto.screen, targetDir });
 
 function readSources(files: string[]): SourceInput[] {
@@ -136,12 +139,13 @@ if (interactive) {
     diffCap: manifest.diffCap,
     sources: readSources(plan.blastRadius.files),
   });
-  const promptPath = join(outDir, `${finding.id}.fix-prompt.md`);
+  const promptPath = join(outDir, `${fixArtifactStem(finding.id)}.fix-prompt.md`);
   writeFileSync(promptPath, prompt);
-  console.log(`Fix prompt for ${finding.id} — ${finding.title}`);
+  console.log(`Fix prompt for ${id.shown} — ${redactTerminalLine(finding.title)}`);
   console.log(`Written: ${promptPath}`);
   console.log(`\nOpen it in an interactive Claude session, author the diff, then re-run this CLI with:`);
-  console.log(`  --finding ${finding.id} --apply-diff <your-diff-file>`);
+  console.log(`  --finding ${id.argument} --apply-diff <your-diff-file>`);
+  if (id.note) console.log(id.note);
   console.log(`\nNo LLM was called, no worktree created, no branch pushed (emit only).`);
   process.exit(0);
 }
@@ -186,22 +190,22 @@ const tiersUsed = walk.tiersUsed.filter((t) => attempts.some((a) => a.tier === t
 const ranOutOfDiffs = next >= applyDiffPaths.length && walk.outcome === "downgrade";
 const last = attempts[attempts.length - 1];
 
-console.log(`Interactive fix ingest — ${finding.id} @ ${manifest.baselineCommit} (target ${targetDir})`);
+console.log(`Interactive fix ingest — ${id.shown} @ ${manifest.baselineCommit} (target ${targetDir})`);
 console.log(`  escalation: screened "${plan.tier}" → start "${startTier}"  ·  triggers: ${triggers.length ? triggers.join(", ") : "none"}  ·  ≤${MAX_ATTEMPTS_PER_TIER} attempts/tier`);
 for (const [i, a] of attempts.entries()) {
   const ev = a.ingest.evidence;
   console.log(`\n  attempt ${i + 1} @ tier "${a.tier}" — ${a.diffPath}`);
-  console.log(`    apply/rails: ${a.ingest.execution.outcome}${a.ingest.execution.verification ? ` — ${a.ingest.execution.verification}` : ""}`);
+  console.log(`    apply/rails: ${a.ingest.execution.outcome}${a.ingest.execution.verification ? ` — ${redactTerminalLine(a.ingest.execution.verification)}` : ""}`);
   console.log(
-    `    detector ${ev.detectorBefore.detectorId}: before=FIRED  after=${ev.detectorAfter.notRun ? `not-run (${ev.detectorAfter.notRun})` : ev.detectorAfter.fired ? "STILL FIRING" : "clean"}`,
+    `    detector ${redactTerminalLine(ev.detectorBefore.detectorId)}: before=FIRED  after=${ev.detectorAfter.notRun ? `not-run (${redactTerminalLine(ev.detectorAfter.notRun)})` : ev.detectorAfter.fired ? "STILL FIRING" : "clean"}`,
   );
   // The §2.1 half, printed per command: an empty list is the loudest line here, because it is the
   // one state in which green is unreachable no matter what the detector says (#1272).
   if (ev.clientChecks.length === 0) console.log(`    client checks: NONE DISCOVERED — the client half cannot be evidenced, so this attempt cannot be green`);
   for (const c of ev.clientChecks) {
-    console.log(`    client check: ${c.skipped ? `SKIPPED (${c.skipped})` : c.exitCode === 0 ? "pass" : `FAIL (exit ${c.exitCode})`}  ${c.command}  [${c.durationMs}ms]`);
+    console.log(`    client check: ${c.skipped ? `SKIPPED (${c.skipped})` : c.exitCode === 0 ? "pass" : `FAIL (exit ${c.exitCode})`}  ${redactTerminalLine(c.command)}  [${c.durationMs}ms]`);
   }
-  if (!a.green) console.log(`    ✗ ${a.reason}`);
+  if (!a.green) console.log(`    ✗ ${redactTerminalLine(a.reason ?? "")}`);
 }
 
 // #825 — the producer→deliverable seam. Runs on BOTH paths on purpose: the interesting half of the
@@ -212,15 +216,15 @@ function writeFindingsWithDiff(green: boolean, diff: string, evidence: (typeof a
   const proposal: AttachInput = { finding, diff, green, evidence, ...(rejectReason ? { rejectReason } : {}) };
   const ledger = attachAll(doc.findings, new Map([[finding.id, proposal]]), { paid });
   writeFileSync(findingsOut, `${JSON.stringify({ ...doc, findings: ledger.findings }, null, 2)}\n`);
-  for (const row of ledger.attached) console.log(`  suggestedFix ATTACHED to ${row.findingId} → ${findingsOut}`);
-  for (const row of ledger.refused) console.log(`  suggestedFix REFUSED for ${row.findingId}: ${row.reason}`);
+  for (const row of ledger.attached) console.log(`  suggestedFix ATTACHED to ${shownFindingId(row.findingId).shown} → ${findingsOut}`);
+  for (const row of ledger.refused) console.log(`  suggestedFix REFUSED for ${shownFindingId(row.findingId).shown}: ${redactTerminalLine(row.reason)}`);
 }
 
 if (walk.outcome === "downgrade" || last === undefined || !last.green) {
   if (last) writeFindingsWithDiff(false, readFileSync(resolve(last.diffPath), "utf8"), last.ingest.evidence, last.reason);
-  console.error(`\n✗ REJECTED after ${attempts.length} attempt(s) — ${last?.reason ?? "no attempt ran"}`);
+  console.error(`\n✗ REJECTED after ${attempts.length} attempt(s) — ${redactTerminalLine(last?.reason ?? "no attempt ran")}`);
   if (walk.outcome === "downgrade") {
-    console.error(`  escalation: ${ranOutOfDiffs ? "no further attempt was supplied" : walk.downgradeReason} ⇒ DOWNGRADE to recommend-only.`);
+    console.error(`  escalation: ${ranOutOfDiffs ? "no further attempt was supplied" : redactTerminalLine(walk.downgradeReason ?? "")} ⇒ DOWNGRADE to recommend-only.`);
     console.error(`  Tiers actually attempted: ${tiersUsed.length ? tiersUsed.join(" → ") : "none"}.`);
   }
   console.error(`  No branch, no push, no PR. The diff is not a fix until the detector stops firing AND the client's own checks pass.`);
@@ -230,20 +234,29 @@ if (walk.outcome === "downgrade" || last === undefined || !last.green) {
 // Green: only now is the transport reached. Draft PR only, withheld under the default dry-run.
 const ingest = last.ingest;
 const client = createClient({ targetDir, dryRun: !live });
-const delivered = deliverFix(client, {
-  finding,
-  plan,
-  evidence: ingest.evidence,
-  operator: manifest.operator,
-  baseBranch,
-  summary: finding.title,
-  tiersUsed,
-  diff: readFileSync(resolve(last.diffPath), "utf8"),
-});
+const deliver = (): ReturnType<typeof deliverFix> => {
+  try {
+    return deliverFix(client, {
+      finding,
+      plan,
+      evidence: ingest.evidence,
+      operator: manifest.operator,
+      baseBranch,
+      summary: finding.title,
+      tiersUsed,
+      diff: readFileSync(resolve(last.diffPath), "utf8"),
+    });
+  } catch (error) {
+    // The branch check and the push name the id's branch; an uncaught one would reach the terminal as written.
+    console.error(`✗ ${redactTerminalLine(error instanceof Error ? error.message : String(error))}`);
+    process.exit(1);
+  }
+};
+const delivered = deliver();
 
 mkdirSync(outDir, { recursive: true });
 writeFileSync(
-  join(outDir, `${finding.id}.fix-ingest.json`),
+  join(outDir, `${fixArtifactStem(finding.id)}.fix-ingest.json`),
   `${JSON.stringify({ ...delivered, evidence: ingest.evidence, escalation: { screenedTier: plan.tier, startTier, triggers, tiersUsed, attempts: attempts.length } }, null, 2)}\n`,
 );
 
@@ -251,7 +264,7 @@ writeFindingsWithDiff(true, readFileSync(resolve(last.diffPath), "utf8"), ingest
 
 console.log(`\n✓ GREEN — detector cleared and the client's own checks pass. Transport outcome: ${delivered.outcome}`);
 console.log(`  tiers used: ${tiersUsed.join(" → ")} (attempt ${attempts.length} of ${applyDiffPaths.length} supplied)`);
-if (delivered.branch) console.log(`  branch: ${delivered.branch}`);
-if (delivered.prUrl) console.log(`  draft PR: ${delivered.prUrl}`);
-if (delivered.downgradeOrAbortReason) console.log(`  note: ${delivered.downgradeOrAbortReason}`);
+if (delivered.branch) console.log(`  branch: ${redactTerminalLine(delivered.branch)}`);
+if (delivered.prUrl) console.log(`  draft PR: ${redactTerminalLine(delivered.prUrl)}`);
+if (delivered.downgradeOrAbortReason) console.log(`  note: ${redactTerminalLine(delivered.downgradeOrAbortReason)}`);
 if (!live) console.log(`  (dry-run — draft PR withheld; re-run with --live to push and open the DRAFT PR)`);

@@ -35,7 +35,7 @@ beforeAll(async () => {
   writeFileSync(join(mainDir, "secret-redact.ts"), bytes);
   const pinned = (await import(join(mainDir, "secret-redact.ts"))) as Record<string, unknown>;
   vi.resetModules();
-  vi.doMock("./secret-redact.js", () => ({ ...pinned, hideDottedPasswdAfter: (build: () => string) => build(), hideDottedPasswdUntilStable: (text: string, print: (text: string) => string) => print(text) }));
+  vi.doMock("./secret-redact.js", () => ({ ...pinned, hideDottedPasswdAfter: (build: () => string) => build(), hideDottedPasswdUntilStable: (text: string, print: (text: string) => string) => print(text), readingScript: (_script: string, read: () => string) => read(), shellArguments: () => [] }));
   const sbom = await import("./sbom.js");
   main = callers((await import("./scan/supply-chain.js")).checkInstallScripts, sbom, (await import("./findings.js")).redactDependencyRange);
   vi.doUnmock("./secret-redact.js");

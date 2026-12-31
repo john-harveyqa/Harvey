@@ -35,6 +35,7 @@ import { runMechanicalScan } from "../scan/mechanical.js";
 import { LOCAL_REST_URL, runSupabaseScan } from "../scan/supabase.js";
 import { psqlPreflightWarning } from "../scan/supabase-splinter.js";
 import { redactConnectionText } from "../scan/pg-connection-display.js";
+import { heldCredentials, redactConfiguredSecrets } from "../secret-redact.js";
 import { isCliEntryPoint } from "../cli-entry-point.js";
 
 const FLAGS = [
@@ -132,7 +133,9 @@ async function main(): Promise<void> {
 if (isCliEntryPoint(import.meta.url)) {
   main().catch((err: unknown) => {
     // GitLab #2262: SUPABASE_LOCAL_DB_URL can carry a password; none of its forms is printed with an error.
-    console.error(redactConnectionText(err instanceof Error ? err.message : String(err), process.env.SUPABASE_LOCAL_DB_URL));
+    // GitLab #3890: nor any credential the environment holds.
+    const message = redactConnectionText(err instanceof Error ? err.message : String(err), process.env.SUPABASE_LOCAL_DB_URL);
+    console.error(redactConfiguredSecrets(message, heldCredentials()));
     process.exit(1);
   });
 }

@@ -469,7 +469,8 @@ describe("heavy PR impact planner", () => {
       if (provenance.workloads.some((receipt) => receipt.jobId === run.jobId && receipt.observedSeconds === run.seconds)) problems.push(`${where} is a weight receipt`);
     }
     if (killedJobs.length !== population.killedAtJobLimit) problems.push(`${killedJobs.length} jobs are named as killed at the job limit but population counts ${population.killedAtJobLimit}`);
-    if (population.withTimings + killedJobs.length !== population.jobs) problems.push(`population ${population.jobs} jobs is not ${population.withTimings} with timings plus ${killedJobs.length} killed`);
+    const runnerFailures = (evidence.otherFailedJobs ?? []).filter((job) => job.timings.startsWith("none")).length;
+    if (population.withTimings + killedJobs.length + runnerFailures !== population.jobs) problems.push(`population ${population.jobs} jobs is not ${population.withTimings} with timings plus ${killedJobs.length} killed`);
     for (const job of killedJobs) {
       const where = `killed job ${job.jobId}`;
       if (job.failureReason !== "job_execution_timeout") problems.push(`${where} is not recorded as a job-limit kill (${job.failureReason})`);

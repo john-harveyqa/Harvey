@@ -112,6 +112,9 @@ interface MechanicalScanOptions {
   /** GitLab #2909: the engagement's tier for credential verification. Unset is the free scan: TruffleHog does not
    *  connect to hosts named in the scanned code, and reports what those detectors find as found, not tested. */
   secretVerificationTier?: SecretVerificationTier;
+  /** GitLab#3921: mark a Semgrep row whose match is a credential the secret scan lists. quick-scan sets it for its
+   *  count. Ignored with a phase cache: the secrets phase is never cached, so a cached Semgrep row must not depend on it. */
+  markRepeatedCredentials?: boolean;
 }
 
 /** Input availability measured on the owned, filtered context; not a producer execution count. */
@@ -195,11 +198,11 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
   // hard exclude list for a non-git target (zip export). Every filesystem-walking tool below
   // gets the scoped copy; only the git-history secret pass needs the real `dir` (it clones
   // the actual .git, which the scoped copy doesn't have).
-  const { scanDir, cleanup, gitRefusal, unassessedAliases, unreadablePaths, wideDirectories } = resolveScanScope(dir, { skipUnreadable: true, leaveOutWideDirectories: true });
+  const { scanDir, cleanup, gitRefusal, unassessedAliases, unfollowedLinks, unreadablePaths, wideDirectories, unreadConfigurations } = resolveScanScope(dir, { skipUnreadable: true, leaveOutWideDirectories: true });
   let ownedContext: MechanicalScanContext | undefined;
   try {
     // GitLab#3276: searched in the audited folder, which the M1 coverage probe also searches; the copy leaves things out.
-    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths, wideDirectories, supabaseSigns: supabaseSigns(dir), targetSearchGaps: treeSearchGaps(dir) });
+    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unfollowedLinks, unreadablePaths, wideDirectories, unreadConfigurations, supabaseSigns: supabaseSigns(dir), targetSearchGaps: treeSearchGaps(dir) });
     const context = ownedContext;
     const population = (paths: readonly string[]) => {
       const canonical = [...new Set(paths.map((path) => path.split(sep).join("/")))].sort();
@@ -258,8 +261,10 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     };
 
     // Secrets — source, git history, and built bundle (auto-detected .next/static or dist/, #588).
+    const listedCredentials = opts.markRepeatedCredentials && !opts.phaseCache ? new Map<string, Set<string>>() : undefined;
+    const countedCredentials = listedCredentials && new Map<string, Set<string>>();
     const secrets = await runPhase("secrets-history", allUnits, () => {
-      const result = runRegisteredSecretsEngines({ originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, secretVerificationTier, unitsExamined: allUnits, context });
+      const result = runRegisteredSecretsEngines({ originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, secretVerificationTier, listedCredentials, countedCredentials, unitsExamined: allUnits, context });
       return { findings: result.findings, producers: result.records, scope: { unitsExamined: allUnits, description: secretCandidateIdentity
         ? `pinned working-tree secret candidates under identity ${secretCandidateIdentity}; provider verification belongs to the live lane`
         : "tracked source tree, pinned git history, and discovered built bundle" } };
@@ -342,7 +347,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // counted in SEM-SCOPE-00. A suppression the deliverable does not mention is one the audited
     // party made on the auditor's behalf.
     const semgrepPhase = await runPhase("semgrep", allUnits, async () => {
-      const result = await runRegisteredSemgrepEngines({ context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits });
+      const result = await runRegisteredSemgrepEngines({ context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, listedCredentials, countedCredentials, unitsExamined: allUnits });
       return {
         findings: result.findings,
         producers: result.records,

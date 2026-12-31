@@ -491,7 +491,7 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
       expect(context.unassessedAliases.map((alias) => alias.path).sort()).toEqual(["linkdir", "package-lock.json", "pipe-link.json", "pipe.json"]);
       const [row] = checkUnassessedAliases(context.unassessedAliases);
       expect(row!.id).toBe("M1-ALIAS-00");
-      expect(row!.title).toBe("4 entries that leave the scanned tree, loop or are not regular files not assessed");
+      expect(row!.title).toBe("4 entries the scan did not follow or open not assessed");
       expect(row!.evidence).toContain("pipe.json (not a regular file (a FIFO, socket or device))");
       expect(row!.evidence).toContain("package-lock.json (symbolic link resolves outside the scanned tree)");
     } finally {
@@ -724,20 +724,20 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
   });
 
   // GitLab #2233 item 1: a parser's excerpt of a client file that holds the target's path with a character glued onto
-  // its front printed, because round 5 held a folder only where a path starts. The YAML parser cuts the line at 80
-  // characters, so the check is for the first two folders of the target's path. A plain YAML error still prints.
-  it("withholds a parser's excerpt that holds the target's path after a glued character", () => {
+  // its front printed, because round 5 held a folder only where a path starts. GitLab#3801: a YAML error quotes no line of
+  // the file any more, but one about an alias still names it.
+  it("withholds a parser's message that holds the target's path after a glued character", () => {
     const target = realpathSync(scratch());
     const twoDown = `/${target.split("/").filter(Boolean).slice(0, 2).join("/")}`;
     writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
-    for (const glued of ["x", "../../..", "@", "\u001b[31m"]) {
-      writeFileSync(join(target, "pnpm-workspace.yaml"), `packages: [${glued}${target}\n`);
+    for (const glued of ["x", "../../..", "@", "\u001b"]) {
+      writeFileSync(join(target, "pnpm-workspace.yaml"), `packages: [*${glued}${target} ]\n`);
       const reasons = JSON.stringify(discoverWorkspaceInventory(target).observations);
       expect(reasons, glued).toContain("pnpm-workspace.yaml could not be parsed: detail withheld, because");
       expect(reasons, glued).not.toContain(twoDown);
     }
-    writeFileSync(join(target, "pnpm-workspace.yaml"), "packages: [x/elsewhere/acme\n");
-    expect(JSON.stringify(discoverWorkspaceInventory(target).observations)).toContain("packages: [x/elsewhere/acme");
+    writeFileSync(join(target, "pnpm-workspace.yaml"), "packages: [*x/elsewhere/acme ]\n");
+    expect(JSON.stringify(discoverWorkspaceInventory(target).observations)).toContain("before the alias): x/elsewhere/acme");
   });
 
   // A label is not searched for the operator's folders, so a TypeScript path argument must be the path and nothing
@@ -781,9 +781,9 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
   });
 
   // Round 3's tokenizer rewrote the client's own content as if it were an operator path (`packages:
-  // <outside the scanned target>/x`). A parser sees only the file's text, so its message is left as written; a
-  // TypeScript argument that is not itself a path is withheld whole rather than edited.
-  it("leaves a parser's echo of the client's file alone and withholds a compiler message it has no structure for", () => {
+  // <outside the scanned target>/x`). GitLab#3801: a workspace file's row now says where the mistake is and quotes no line
+  // of the file; a TypeScript argument that is not itself a path is withheld whole rather than edited.
+  it("quotes no line of a client file that does not parse and withholds a compiler message it has no structure for", () => {
     const target = scratch();
     writeFileSync(join(target, "package.json"), "{\"a\": /api/users }");
     // GitLab#3712: a JSON parser's echo of a manifest or lockfile is not carried into the SBOM note at all.
@@ -794,7 +794,7 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     expect(sbomNote(target)).toContain("package-lock.json is present but Harvey could not extract components from it. ");
     expect(sbomNote(target)).not.toContain("/srv/app");
     writeFileSync(join(target, "pnpm-workspace.yaml"), "packages: /x: [");
-    expect(JSON.stringify(discoverWorkspaceInventory(target).observations)).toContain("packages: /x: [");
+    expect(discoverWorkspaceInventory(target).observations).toContainEqual(expect.objectContaining({ reason: "pnpm-workspace.yaml could not be parsed: Nested mappings are not allowed in compact mappings at line 1, column 11" }));
     const config = scratch();
     writeFileSync(join(config, "package.json"), "{\"name\":\"c\"}\n");
     writeFileSync(join(config, "tsconfig.json"), JSON.stringify({ include: ["src /Users/elsewhere/**"] }));

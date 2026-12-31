@@ -24,6 +24,7 @@ import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { SOURCE_FILE as ANALYSED_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { proportionateGap } from "./common.js";
+import { redactedPath } from "./evidence-label.js";
 import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
 import { countLeftOut, leftOutCountNote } from "./path-identity-coverage.js";
 
@@ -99,7 +100,7 @@ export function checkUnassessedSfcFiles(target: string | (AdmittedFiles & LeftOu
   const ranked = [...sfc.entries()].sort((a, b) => b[1].files - a[1].files);
   const sfcTotal = ranked.reduce((sum, [, hit]) => sum + hit.files, 0);
   const totalSourceLike = analysedCount + sfcTotal;
-  const summary = ranked.map(([lang, hit]) => `${lang} (${hit.files} file${hit.files === 1 ? "" : "s"}, e.g. ${hit.example})`).join("; ");
+  const summary = ranked.map(([lang, hit]) => `${lang} (${hit.files} file${hit.files === 1 ? "" : "s"}, e.g. ${redactedPath(hit.example)})`).join("; ");
   // "State the proportion where it is knowable" (#919 acceptance criteria) — measured against the
   // same file-type universe load-sources.ts's own SOURCE_FILE recognizes, not a guess.
   const proportion = ` — M5/M6/M7/M9 and the M1 AST detectors analysed ${analysedCount} of ${totalSourceLike} source files (${Math.round((analysedCount / totalSourceLike) * 100)}%)`;
@@ -109,7 +110,7 @@ export function checkUnassessedSfcFiles(target: string | (AdmittedFiles & LeftOu
   const gap = proportionateGap(sfcTotal, totalSourceLike, "source files the loader reads or this row counts (JavaScript/TypeScript and single-file components)", (shown) => `${sfcTotal} of the ${totalSourceLike} source files the loader reads or this row counts (JavaScript/TypeScript and single-file components) are single-file components no pass reads (${shown}%)`);
   const method = gap.coverageClass === "method-limit";
   const unread = typeof target === "string" ? 0 : countLeftOut(target, { selects: (name) => SFC_LANGUAGES[extname(name)] !== undefined || ANALYSED_FILE.test(name), skips: (segment) => EXCLUDED_DIR.test(segment) });
-  const named = method ? ` The files: ${ranked.map(([lang, hit]) => `${lang} (${hit.paths.join(", ")})`).join("; ")}.` : "";
+  const named = method ? ` The files: ${ranked.map(([lang, hit]) => `${lang} (${hit.paths.map(redactedPath).join(", ")})`).join("; ")}.` : "";
   return [
     {
       id: "M1-SFC-00",

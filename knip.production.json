@@ -6,6 +6,7 @@
         "src/local-verify.ts",
         "src/owasp-ack-watch.ts",
         "src/workflow-alert.ts",
+        "src/client-run-sync-runner.ts",
         "src/cli/*.ts",
         "report-template/render.mjs",
         ".pnpmfile.mjs",

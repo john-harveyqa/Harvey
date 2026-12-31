@@ -8,15 +8,17 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { glabJsonReader } from "./rate-limit-retry.js";
+import { deadlineOptions, killedWrite } from "./host-deadline.js";
+import { HOST_ANSWER_TIMEOUT_SECONDS, glabJsonReader } from "./rate-limit-retry.js";
 
 export const RESOLUTIONS = ["fixed", "wrong", "intentional", "not-material"] as const;
 export type Resolution = (typeof RESOLUTIONS)[number];
 
 // `files` are the finding's instance files: a GitHub review thread hangs on a file of the diff, and
 // one of these is the honest place for it when the pull request changes it (GitLab #2723). `severity`
-// is the reviewer's own rating.
-export interface ReviewFinding { id: string; source: string; title: string; body: string; files?: string[]; severity?: string }
+// is the reviewer's own rating. `fields` are the parts of `body` that came from the verdict, each under its
+// field's name there, so a refused public post can name the field (GitLab #4017).
+export interface ReviewFinding { id: string; source: string; title: string; body: string; fields?: { name: string; text: string }[]; files?: string[]; severity?: string }
 
 export interface GlabApi {
   get(path: string): unknown;
@@ -42,21 +44,23 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
   const out: ReviewFinding[] = [];
   if (Array.isArray(v.findings)) {
     const pass = typeof v.pass === "string" ? v.pass : "defect";
-    for (const f of v.findings as Record<string, unknown>[]) {
+    for (const [n, f] of (v.findings as Record<string, unknown>[]).entries()) {
       if (f.severity === "pre-existing") continue; // reported so it gets an issue; never blocks this MR
       if (typeof f.id !== "string" || !/^\d+-[RS]\d+-\d+$/.test(f.id)) throw new Error(`finding without a stable id: ${JSON.stringify(f).slice(0, 120)}`);
       const located = Array.isArray(f.instances) ? (f.instances as { file: string; line: number }[]) : [];
       for (const i of located) if (!Number.isSafeInteger(i?.line) || i.line < 1 || typeof i.file !== "string") throw new Error(`finding ${f.id} has an instance without a string file and a positive integer line: ${JSON.stringify(i).slice(0, 120)}`);
       const instances = located.map((i) => `${i.file}:${i.line}`).join(", ");
-      const body = [`**${str(f.class)}**`, "", str(f.why), instances ? `\nInstances: ${instances}` : "", f.fix ? `\nFix: ${str(f.fix)}` : "", f.confirmation ? `\nConfirmation: ${str(f.confirmation)}` : ""].join("\n").trim();
-      out.push({ id: f.id, source: `${pass}-reviewer`, title: str(f.class), body, files: located.map((i) => i.file).filter((x): x is string => typeof x === "string"), severity: str(f.severity) });
+      const parts: [string, string][] = [["class", `**${str(f.class)}**`], ["", ""], ["why", str(f.why)], ["instances", instances ? `\nInstances: ${instances}` : ""], ["fix", f.fix ? `\nFix: ${str(f.fix)}` : ""], ["confirmation", f.confirmation ? `\nConfirmation: ${str(f.confirmation)}` : ""]];
+      const body = parts.map(([, text]) => text).join("\n").trim();
+      const fields = parts.filter(([name, text]) => name && text).map(([name, text]) => ({ name: `findings[${n}].${name}`, text: text.trim() }));
+      out.push({ id: f.id, source: `${pass}-reviewer`, title: str(f.class), body, fields, files: located.map((i) => i.file).filter((x): x is string => typeof x === "string"), severity: str(f.severity) });
     }
   }
   if (Array.isArray(v.blocking_concerns)) {
-    for (const c of v.blocking_concerns) {
+    for (const [n, c] of v.blocking_concerns.entries()) {
       const text = str(c);
       const id = `${mr}-V-${hash8(text)}`;
-      out.push({ id, source: "acceptance-verifier", title: text.slice(0, 80), body: text });
+      out.push({ id, source: "acceptance-verifier", title: text.slice(0, 80), body: text, fields: [{ name: `blocking_concerns[${n}]`, text }] });
     }
   }
   // A partial or unmet criterion blocks the issue's close, and the acceptance verifier may leave
@@ -64,8 +68,8 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
   // evidence, so a later verdict that rewords the evidence still maps to the same thread.
   const concerns = Array.isArray(v.blocking_concerns) ? v.blocking_concerns.map(str) : [];
   const issues = Array.isArray(v.issues) ? (v.issues as Record<string, unknown>[]) : [];
-  for (const issue of issues) {
-    for (const crit of Array.isArray(issue.criteria) ? (issue.criteria as Record<string, unknown>[]) : []) {
+  for (const [i, issue] of issues.entries()) {
+    for (const [j, crit] of (Array.isArray(issue.criteria) ? (issue.criteria as Record<string, unknown>[]) : []).entries()) {
       if (crit.verdict !== "partial" && crit.verdict !== "unmet") continue;
       const label = `#${str(issue.number)}.${str(crit.index)}`;
       // GitLab #1952: a concern restates a criterion only by naming it `#<issue>.<index>`, the form the
@@ -75,8 +79,10 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
       const restated = new RegExp(`(?<!\\d)${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
       if (concerns.some((t) => restated.test(t))) continue;
       const title = `Criterion ${label} is ${str(crit.verdict)}`;
-      const body = `**${title}**\n\n${crit.text ? `Criterion: ${str(crit.text)}\n` : ""}Evidence: ${str(crit.evidence)}`;
-      out.push({ id: `${mr}-C-${hash8(label)}`, source: "acceptance-verifier", title, body });
+      const text = crit.text ? `Criterion: ${str(crit.text)}\n` : "";
+      const evidence = `Evidence: ${str(crit.evidence)}`;
+      const fields = [["", `**${title}**`], [".text", text.trim()], [".evidence", evidence]].filter(([, t]) => t).map(([name, t]) => ({ name: `issues[${i}].criteria[${j}]${name}`, text: t! }));
+      out.push({ id: `${mr}-C-${hash8(label)}`, source: "acceptance-verifier", title, body: `**${title}**\n\n${text}${evidence}`, fields });
     }
   }
   const seen = new Set<string>();
@@ -142,10 +148,15 @@ const ALLOWED_PATH = /^projects\/:id\/merge_requests(\/\d+\/discussions(\/[0-9a-
 
 // The body travels in a JSON file given to `--input`, never in `-f`/`-F`: glab substitutes `:id`
 // style placeholders inside field values, so prose such as "the :id route" would be rewritten.
-export function createGlabApi(bin = "glab"): GlabApi {
-  const read = glabJsonReader("review-threads", { bin });
-  const run = (args: string[]): unknown => {
-    const out = execFileSync(bin, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+export function createGlabApi(bin = "glab", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): GlabApi {
+  const read = glabJsonReader("review-threads", { bin, timeoutSeconds });
+  const run = (args: string[], write: string): unknown => {
+    let out: string;
+    try {
+      out = execFileSync(bin, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(timeoutSeconds) });
+    } catch (e) {
+      throw killedWrite(e, write, timeoutSeconds, "Run the same command again: it reads the merge request's discussions first and does not send a thread or reply that is already there.");
+    }
     return out.trim() === "" ? null : JSON.parse(out);
   };
   return {
@@ -159,7 +170,7 @@ export function createGlabApi(bin = "glab"): GlabApi {
       try {
         const file = join(dir, "body.json");
         writeFileSync(file, JSON.stringify(body));
-        return run(["api", "--method", method, "-H", "Content-Type: application/json", "--input", file, path]);
+        return run(["api", "--method", method, "-H", "Content-Type: application/json", "--input", file, path], `${method} ${path} (glab api)`);
       } finally { rmSync(dir, { recursive: true, force: true }); }
     },
   };
@@ -183,7 +194,10 @@ export function postFindings(api: GlabApi, mr: number, findings: ReviewFinding[]
 export function resolveFinding(api: GlabApi, mr: number, id: string, reason: Resolution, text: string): void {
   const hit = listDiscussions(api, mr).find((x) => findingIdOf(x.d) === id);
   if (!hit) throw new Error(`no thread for finding ${id} on !${mr}`);
-  api.send("POST", `projects/:id/merge_requests/${mr}/discussions/${hit.d.id}/notes`, { body: `Resolution: ${reason} ${text}`.trim() });
+  const body = `Resolution: ${reason} ${text}`.trim();
+  // A run killed after its reply landed is run again (GitLab #3912): the newest answer already saying this is not repeated.
+  const answered = hit.d.notes.slice(1).filter((n) => !n.system && RESOLUTION_RE.test(n.body ?? "")).at(-1)?.body?.trim() === body;
+  if (!answered) api.send("POST", `projects/:id/merge_requests/${mr}/discussions/${hit.d.id}/notes`, { body });
   api.send("PUT", `projects/:id/merge_requests/${mr}/discussions/${hit.d.id}?resolved=true`, {});
 }
 

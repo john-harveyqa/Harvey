@@ -26,7 +26,7 @@ import { declarationNotUsed, findUndeclaredPackages, leftOutFolderNames, printed
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
-import { heldRedactor, redactTerminalText } from "./terminal-controls.js";
+import { heldRedactor, redactTerminalText, redactTerminalLine } from "./terminal-controls.js";
 import { pathSpellings, relativizeRunPaths } from "./terminal-text.js";
 import { findFreshPass, type PassArtifact, passSlotCensus, recordedFor, type RecordedPass, shownPassName, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { otherStepsFinding } from "./scan/egress.js";
@@ -592,9 +592,11 @@ function disambiguateFindingIds(
 }
 
 export function formatIdCollisions(collisions: IdCollision[]): string {
+  const held = heldCredentials();
+  const shown = (id: string): string => redactTerminalLine(id, held);
   return [
     `⚠ ${collisions.length} finding id(s) were minted more than once this run and were disambiguated so the deliverable could still ship (#1470). A detector is deriving an id from something that is not unique per finding — fix it at the detector; the rename below is a safety net, not the answer:`,
-    ...collisions.map((c) => `  ${c.id} — ${c.count} distinct findings${c.modules.length ? ` (produced by ${c.modules.join(", ")})` : ""}; renamed: ${c.renamedTo.join(", ")}`),
+    ...collisions.map((c) => `  ${shown(c.id)} — ${c.count} distinct findings${c.modules.length ? ` (produced by ${c.modules.join(", ")})` : ""}; renamed: ${c.renamedTo.map(shown).join(", ")}`),
   ].join("\n");
 }
 

@@ -80,6 +80,16 @@ export const CONNECT_TO_HOST_DETECTORS: Readonly<Record<string, Readonly<Connect
   RingCentral: { kind: "loose-vendor-pattern", reason: "pkg/detectors/ringcentral sends the https://www.<x>.com URL found as the OAuth redirect_uri with a client that follows redirects, so the vendor's answer can send the request on to that host." },
 };
 
+// GitLab#3519 (operator ruling 2026-12-25): the detectors whose live test is itself checked with a made-up credential
+// before a run trusts it (checkCredentialTesting, src/scan/secrets.ts), each with the shape of the value generated. They
+// are the two whose test was measured accepting made-up strings: a cloud session's proxy attaches its own credential to
+// requests to gitlab.com and api.github.com (MEASURED 2026-12-25). In the same measurement the NpmToken and
+// Anthropic tests refused theirs. A detector not listed here is disclosed as not checked.
+export const CANARY_CREDENTIALS: Readonly<Record<string, { readonly prefix: string; readonly length: number }>> = {
+  Github: { prefix: "ghp_", length: 36 },
+  Gitlab: { prefix: "glpat-", length: 20 },
+};
+
 const KIND_LABELS: Readonly<Record<UntestedKind, string>> = {
   "database": "database connection strings and logins",
   "message-queue": "message-queue (AMQP) logins",

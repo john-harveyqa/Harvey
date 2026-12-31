@@ -19,8 +19,9 @@
 // has no static recomputation.
 //
 // Fail-safe is the rule, not the exception: the selector returns the FULL suite whenever the
-// manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit HEAD
-// does not descend from, a path of the change's own is covered by no measured edge and no reviewed
+// manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit that is
+// neither an ancestor of HEAD nor on main's first-parent history (GitLab #3824: `select` in
+// src/cli/test-deps.ts), a path of the change's own is covered by no measured edge and no reviewed
 // policy, the change itself edits the toolchain or CI (src/test-selection-policy.ts), the pipeline is
 // on the default branch or a schedule, or there is no base to diff against.
 //
@@ -610,6 +611,8 @@ export interface ChangedPath {
 interface SelectionReason {
   path: string;
   why: string;
+  /** The `repo` or `opaque` marker behind a reason whose path is "*". */
+  marker?: string;
 }
 
 type Selection =
@@ -622,6 +625,10 @@ type Selection =
     removedTests: string[];
     /** GitLab #3782: main-only files that only a `repo` or `opaque` marker selected, so this pull request run leaves them out. */
     mainOnlyLeftOut: string[];
+    /** GitLab #3782: files whose only selecting reason was a marker declared as no input of theirs. */
+    declaredLeftOut: string[];
+    /** GitLab #3782: declared files that run all the same, with the markers their declaration does not name. */
+    undeclared: Array<{ test: string; markers: string[] }>;
     /** Why nothing runs, when `files` is empty: only a change with no paths of its own, or whose own paths are all on the reviewed affects-nothing list, selects nothing. */
     empty: string | null;
   };
@@ -651,6 +658,9 @@ const NEW_TEST = "a light-suite test with no manifest row: it runs";
  * path is a light-suite test file. `affectsNothing` defaults to the reviewed list and is overridable
  * only so the branch stays testable. `mainOnly` is given on a pull request run only (GitLab #3782): for
  * those files a `repo` or `opaque` marker alone selects nothing; every other edge selects as usual.
+ * `declared` is given on a pull request run only as well: for each file it names, the listed markers select nothing,
+ * and a row carrying any other marker keeps all of them. `suiteUntouched` names ALWAYS_FULL paths whose edit was read and
+ * changes nothing of the toolchain (packageJsonSuiteChange, GitLab #3824): each is judged by its edges like any other path.
  */
 export function selectTests(
   manifest: Manifest,
@@ -659,18 +669,34 @@ export function selectTests(
   affectsNothing?: readonly PathPolicy[],
   own?: ReadonlySet<string>,
   mainOnly?: ReadonlySet<string>,
+  declared?: ReadonlyMap<string, ReadonlySet<string>>,
+  suiteUntouched?: ReadonlySet<string>,
 ): Selection {
   if (changed.length === 0) return { kind: "full", reason: "no changed paths against the base" };
   const isOwn = (path: string): boolean => !own || own.has(path);
   const alwaysFullNotOwn: Array<{ path: string; reason: string }> = [];
   for (const change of changed) {
     const reason = alwaysFullReason(change.path);
-    if (!reason) continue;
+    if (!reason || suiteUntouched?.has(change.path)) continue;
     if (isOwn(change.path)) return { kind: "full", reason: `${change.path} changed (${reason})` };
     alwaysFullNotOwn.push({ path: change.path, reason });
   }
   const { files, covered, unmatchable } = dependents(manifest, changed, isSuiteTest);
   if (unmatchable) return { kind: "full", reason: `${unmatchable} holds an absent edge that cannot be matched against the added paths, so nothing shows which of them it looked for` };
+  const declaredLeftOut: string[] = [];
+  const undeclared: Array<{ test: string; markers: string[] }> = [];
+  for (const [test, reasons] of [...files]) {
+    const allowed = declared?.get(test);
+    if (!allowed) continue;
+    const extra = [...new Set(reasons.flatMap((r) => (r.marker !== undefined && !allowed.has(r.marker) ? [r.marker] : [])))].sort();
+    if (extra.length > 0) { undeclared.push({ test, markers: extra }); continue; }
+    const recorded = reasons.filter((r) => r.marker === undefined);
+    if (recorded.length === reasons.length) continue;
+    if (recorded.length > 0) files.set(test, recorded);
+    else { files.delete(test); declaredLeftOut.push(test); }
+  }
+  declaredLeftOut.sort();
+  undeclared.sort((a, b) => a.test.localeCompare(b.test));
   const markerOnly = [...files].filter(([test, reasons]) => mainOnly?.has(test) && reasons.every((r) => r.path === "*")).map(([test]) => test).sort();
   for (const test of markerOnly) files.delete(test);
   const uncoveredAllowed: Array<{ path: string; reason: string }> = [];
@@ -709,7 +735,7 @@ export function selectTests(
   }
   const notOwnTests = own ? [...files].filter(([, reasons]) => reasons.every((r) => r.path !== "*" && !own.has(r.path))).map(([test]) => test).sort() : [];
   const total = Object.keys(manifest.tests).filter(isSuiteTest).length + [...files.keys()].filter((test) => !manifest.tests[test]).length;
-  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn, alwaysFull: alwaysFullNotOwn }, removedTests, mainOnlyLeftOut: markerOnly, empty };
+  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn, alwaysFull: alwaysFullNotOwn }, removedTests, mainOnlyLeftOut: markerOnly, declaredLeftOut, undeclared, empty };
 }
 
 const LOADED_CODE = /\.[cm]?[jt]sx?$/;
@@ -785,9 +811,9 @@ function dependents(manifest: Manifest, changed: readonly ChangedPath[], collect
   const covered = new Set<string>();
   /** A test whose row holds such an edge; the edge's own text stays out of the log. */
   let unmatchable: string | null = null;
-  const add = (test: string, path: string, why: string): void => {
+  const add = (test: string, path: string, why: string, marker?: string): void => {
     const reasons = files.get(test) ?? [];
-    reasons.push({ path, why });
+    reasons.push({ path, why, marker });
     files.set(test, reasons);
   };
   for (const [test, row] of Object.entries(manifest.tests)) {
@@ -822,8 +848,8 @@ function dependents(manifest: Manifest, changed: readonly ChangedPath[], collect
         if (meets) add(test, change.path, `added where the test looked for ${edge}`);
       }
     }
-    for (const marker of row.repo) add(test, "*", `runs \`${marker}\` in the repo (every change)`);
-    for (const marker of row.opaque) add(test, "*", `spawns ${marker}, an untraced reader (every change)`);
+    for (const marker of row.repo) add(test, "*", `runs \`${marker}\` in the repo (every change)`, marker);
+    for (const marker of row.opaque) add(test, "*", `spawns ${marker}, an untraced reader (every change)`, marker);
   }
   return { files, covered, unmatchable };
 }
@@ -951,14 +977,19 @@ export interface GithubRunRecord {
  * GitLab #2722: which artifact a selecting run downloads. Every workflow run can upload an artifact of
  * any name, a pull request's run included (with the pull request's own copy of the workflow), and a fork's
  * pull request may come from a branch the fork calls main. So only an unexpired artifact of that name whose
- * run is this repository's own, on the default branch, is a candidate, newest first; whether it may be
+ * run is this repository's own, on the default branch, is a candidate, newest run first; whether it may be
  * trusted is then trustedGithubPublication's question.
+ *
+ * GitLab #3888: runs of main overlap, so upload time does not follow commit order, and the run id decides.
+ * MEASURED 2026-12-28: run id order matched main's first-parent history over all 427 runs of the workflow
+ * on main. GitHub documents no such order; a run id out of push order would pick the older manifest.
  */
 export function githubManifestCandidate(artifacts: readonly GithubArtifactRecord[], name: string, repositoryId: number, defaultBranch: string): GithubArtifactRecord | null {
   const candidates = artifacts.filter((artifact) => artifact.name === name && artifact.expired !== true && typeof artifact.id === "number" && typeof artifact.archive_download_url === "string"
     && artifact.workflow_run?.repository_id === repositoryId && artifact.workflow_run.head_repository_id === repositoryId
     && artifact.workflow_run.head_branch === defaultBranch && typeof artifact.workflow_run.id === "number");
-  candidates.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")) || (b.id as number) - (a.id as number));
+  candidates.sort((a, b) => (b.workflow_run!.id as number) - (a.workflow_run!.id as number)
+    || String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")) || (b.id as number) - (a.id as number));
   return candidates[0] ?? null;
 }
 
@@ -1022,7 +1053,7 @@ export function parseNameStatus(text: string): ChangedPath[] {
     const tab = line.indexOf("\t");
     if (tab < 0) continue;
     const letter = line.slice(0, tab).trim()[0];
-    const path = line.slice(tab + 1).trim();
+    const path = line.slice(tab + 1); // not trimmed: `package.json ` is another file, and would be judged as package.json
     out.push({ path, status: letter === "A" ? "A" : letter === "D" ? "D" : "M" });
   }
   return out;
@@ -1038,6 +1069,8 @@ export function formatSelection(selection: Selection, base: string, changedCount
     lines.push(`  ${test} <- ${shown.join("; ")}`);
   }
   for (const test of selection.mainOnlyLeftOut) lines.push(`${LEFT_OUT} ${test} (main-only list, GitLab #3782: only a repo or untraced-reader marker selects it here; it runs on main after the merge)`);
+  for (const test of selection.declaredLeftOut) lines.push(`${LEFT_OUT} ${test} (declared inputs, GitLab #3782: only a marker reviewed as no input of this file selects it here, and no recorded input of it changed)`);
+  for (const { test, markers } of selection.undeclared) lines.push(`test selection: declared file runs: ${test} (its row carries ${markers.map((m) => `\`${m}\``).join(", ")}, which its declaration in src/test-selection-policy.ts does not name)`);
   for (const { path, reason } of selection.uncoveredAllowed) lines.push(`  (no test depends on ${path}: ${reason})`);
   if (selection.removedTests.length > 0) lines.push(`test selection: ${selection.removedTests.length} light-suite test file(s) this diff removes do not run: ${selection.removedTests.join(", ")}`);
   if (selection.empty) lines.push(`test selection: nothing selected: ${selection.empty}`);

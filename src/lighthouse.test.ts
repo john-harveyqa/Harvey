@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { validateFindings } from "./findings.js";
+import { buildHtml } from "../report-template/render.mjs";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { validateFindings, type ReportMeta } from "./findings.js";
+import { toSarif } from "./sarif.js";
 import {
+  LIGHTHOUSE_TEXT_MAX,
   lighthouseRunErrorReason,
   lighthouseScopeDisclosureFinding,
   lighthouseUnavailableFinding,
@@ -423,3 +427,135 @@ function validMeta() {
     methodology: "t", outOfScope: "t",
   };
 }
+
+// GitLab #3844: the audited app writes these addresses and messages, so a signed link's token was printed whole. Every
+// value below is made up. Asserted on the delivered findings file, HTML and SARIF, not only on the finding object.
+describe("signed links and error messages of the audited app (GitLab #3844)", () => {
+  const TOKEN = "Zq7Lm2Vx9Rk4Tn8Bw3Yc6Jd1Hf5Gs0Pa";
+  const meta: ReportMeta = {
+    client: "C", subtitle: "s", date: "2026-12-29", commit: "abc", auditor: "a", confidential: true,
+    overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc",
+    methodology: "m", outOfScope: "none",
+  };
+
+  function delivered(findings: ReturnType<typeof parseLighthouseFindings>): { name: string; text: string }[] {
+    const document = assembleEngagementDocument([{ module: "M7", status: "ran", detail: "lighthouse" }], { connected: true, dynamic: false, llm: false }, findings, meta);
+    return [
+      { name: "findings file", text: JSON.stringify(document) },
+      { name: "HTML", text: buildHtml(document) },
+      { name: "SARIF", text: JSON.stringify(toSarif(document.findings, { coverage: document.coverage ?? [] })) },
+    ];
+  }
+
+  function opportunity(...urls: string[]): LighthouseResult {
+    return { audits: { "modern-image-formats": { details: { items: urls.map((url) => ({ url, wastedBytes: 2048 })), overallSavingsBytes: 4096 } } } };
+  }
+
+  it("a signed resource link keeps its path and loses its query in the findings file, HTML and SARIF", () => {
+    const findings = parseLighthouseFindings([{ route: "/", result: opportunity(
+      `https://cdn.example.test/hero.png?Expires=1&Signature=${TOKEN}&Key-Pair-Id=APKAEXAMPLE`,
+      `wss://live.example.test/socket?k=${TOKEN}`,
+      `https://cdn.example.test/logo.png#${TOKEN}`,
+      `https://u:${TOKEN}@cdn.example.test/a.png`,
+    ) }]);
+    expect(findings[0]!.evidence).toContain("https://cdn.example.test/hero.png?[REDACTED] (2 KiB)");
+    expect(findings[0]!.fix).toContain("wss://live.example.test/socket?[REDACTED] (2 KiB)");
+    expect(findings[0]!.fix).toContain("https://cdn.example.test/logo.png?[REDACTED] (2 KiB)");
+    for (const { name, text } of delivered(findings)) {
+      expect(text, name).toContain("https://cdn.example.test/hero.png");
+      expect(text, name).not.toContain(TOKEN);
+    }
+  });
+
+  it("an address with no query or credential is printed unchanged", () => {
+    const url = "https://cdn.example.test/_next/static/chunks/4bd1b696-409494caf8c83275.js";
+    expect(parseLighthouseFindings([{ route: "/", result: opportunity(url) }])[0]!.evidence).toContain(`${url} (2 KiB)`);
+  });
+
+  it("an errored audit's message and a run warning are redacted in the findings file, HTML and SARIF", () => {
+    const findings = parseLighthouseFindings([{ route: "/dashboard", result: {
+      categories: { performance: { score: 0.4 } },
+      audits: { "largest-contentful-paint": { scoreDisplayMode: "error", errorMessage: `Could not load https://cdn.example.test/hero.png?sig=ab(cd)${TOKEN} (password=${TOKEN})` } },
+      runWarnings: [`The test URL was redirected to https://id.example.test/login?code=${TOKEN}. Try testing the second URL directly.`],
+    } }]);
+    expect(findings.map((f) => f.taxonomy)).toEqual(["M7 — LCP not measured (Lighthouse audit error)", "M7 — Lighthouse performance score below Good"]);
+    for (const { name, text } of delivered(findings)) {
+      expect(text, name).toContain("Could not load https://cdn.example.test/hero.png");
+      expect(text, name).toContain("redirected to https://id.example.test/login");
+      expect(text, name).not.toContain(TOKEN);
+    }
+  });
+
+  it("a runtime error's message is redacted in the reason and in the unavailable disclosure", () => {
+    const message = `Protocol error: Authorization: Bearer ${TOKEN} at https://app.example.test/x?sig=ab(cd)${TOKEN}`;
+    const reason = lighthouseRunErrorReason({ runtimeError: { code: "NO_FCP", message } })!;
+    expect(reason).toContain("NO_FCP — Protocol error: Authorization: Bearer [REDACTED]");
+    expect(reason).not.toContain(TOKEN);
+    expect(lighthouseUnavailableFinding(`Lighthouse could not measure /: ${message}`).evidence).not.toContain(TOKEN);
+  });
+
+  // Review 469-R1-1: Lighthouse fills `url` with a code preview for an inline style or script.
+  it("keeps an inline style or script preview readable and hides a credential inside one", () => {
+    const previews = [
+      "#__next{min-height:100vh;display:flex} …",
+      "body{margin:0;color:#111;background:#fff} …",
+      "a:hover{color:#fff} …",
+      "inline: const a = b ? c : d; f(…",
+    ];
+    const [finding] = parseLighthouseFindings([{ route: "/", result: opportunity(...previews) }]);
+    for (const preview of previews) expect(finding!.evidence).toContain(`${preview} (2 KiB)`);
+    const [leaky] = parseLighthouseFindings([{ route: "/", result: opportunity(
+      `inline: const password = "${TOKEN}";`,
+      `body{background:url(/a.png?k=${TOKEN})} …`,
+    ) }]);
+    expect(leaky!.evidence).not.toContain(TOKEN);
+    expect(leaky!.evidence).toContain("inline: const password");
+    expect(leaky!.evidence).toContain("url(/a.png?[REDACTED] …");
+  });
+
+  it("an item whose url is null is named as unnamed", () => {
+    const [finding] = parseLighthouseFindings([{ route: "/", result: opportunity(null as unknown as string) }]);
+    expect(finding!.evidence).toContain("(unnamed resource) (2 KiB)");
+  });
+
+  // Review 469-S1-1: the value scrub that runs later matches exactly, so text outside an address is left as written.
+  it("leaves a message's text outside an address byte for byte", () => {
+    const message = "Rejected MadeUp?Value)Tail and MadeUp#Other)Tail for the request";
+    expect(lighthouseRunErrorReason({ runtimeError: { code: "NO_FCP", message } })).toBe(`NO_FCP — ${message}`);
+  });
+
+  // Review 469-S1-2: shapes redactUrlsInText alone stops short on.
+  it("cuts the whole query or fragment of a relative, non-http or quoted address in a message", () => {
+    for (const address of [
+      `/reset?zz=${TOKEN}`,
+      `../reset?zz=ab(cd)${TOKEN}`,
+      `wss://live.example.test/(a)/s?zz=${TOKEN}`,
+      `https://id.example.test/cb#zz=ab'${TOKEN}`,
+      `https://id.example.test:8443?zz=ab)${TOKEN}`,
+      `https://u:${TOKEN}@id.example.test/cb?zz=1`,
+      `https://u:${TOKEN}#tail@id.example.test/cb`,
+      `https://u:p@ss@id.example.test/cb?zz=ab)${TOKEN}`,
+      `https://u:pa/${TOKEN}?x@id.example.test/cb`,
+      `https://${TOKEN}#tail@id.example.test/cb`,
+    ]) {
+      const reason = lighthouseRunErrorReason({ runtimeError: { code: "NO_FCP", message: `Could not load '${address}'.` } })!;
+      expect(reason, address).not.toContain(TOKEN);
+      expect(reason, address).toContain("Could not load");
+    }
+    expect(lighthouseRunErrorReason({ runtimeError: { code: "NO_FCP", message: "Failed (see /a/b?x=1)." } })).toBe("NO_FCP — Failed (see /a/b?[REDACTED]).");
+  });
+
+  it("a page with no route is labelled by its final address without the query", () => {
+    const [finding] = parseLighthouseFindings([{ route: "", result: { finalDisplayedUrl: `https://app.example.test/reset?t=${TOKEN}`, categories: { performance: { score: 0.4 } } } }]);
+    expect(finding!.location).toBe("https://app.example.test/reset?[REDACTED]");
+    expect(JSON.stringify(finding)).not.toContain(TOKEN);
+  });
+
+  it("withholds an address or message longer than the bound whole, and says so", () => {
+    const long = `https://cdn.example.test/${"a".repeat(LIGHTHOUSE_TEXT_MAX)}?sig=${TOKEN}`;
+    const [opportunityRow] = parseLighthouseFindings([{ route: "/", result: opportunity(long) }]);
+    expect(opportunityRow!.evidence).toContain(`[address not shown: longer than ${LIGHTHOUSE_TEXT_MAX} characters] (2 KiB)`);
+    const reason = lighthouseRunErrorReason({ runtimeError: { code: "NO_FCP", message: long } });
+    expect(reason).toBe(`NO_FCP — [message not shown: longer than ${LIGHTHOUSE_TEXT_MAX} characters]`);
+  });
+});

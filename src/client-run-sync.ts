@@ -1,0 +1,85 @@
+// GitLab #4049 — a client-code run Harvey waits for synchronously, as the leader of its own process group, with what it
+// leaves running ended before this returns. `spawnSync` gives a run's pid only once the run has ended, too late to watch
+// its group while it lasts, so the run is started by a small process of Harvey's own (src/client-run-sync-runner.ts) that
+// owns the group with src/client-run-group.ts, ends what is left of it and then reports.
+//
+// The runner is outside the client-code sandbox, so it never has the client's environment as its own: a NODE_OPTIONS
+// preload in a folder the client can write would run there. Its environment is the constant below; the run's program,
+// arguments, folder and environment reach it as data on its standard input.
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import type { RunGroupEnd } from "./run-group-end.js";
+
+export interface OwnedRunRequest {
+  /** Harvey's pid: the runner ends the run when this process is no longer its parent. */
+  parent: number;
+  file: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string | undefined>;
+  /** The most the runner keeps of each output stream; a run that writes more is killed and reported as ENOBUFS. */
+  streamBytes: number;
+  /** A run of the client's suite: the signal it is stopped with at `streamBytes`, and whether it gets the socket the runner holds as fd 3. */
+  suite?: { stopSignal: "SIGTERM"; socket: boolean };
+}
+
+/** What the runner writes on its standard output; the two streams in base64. */
+export interface OwnedRunReport {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  /** The error code of a run that did not start or was stopped at `streamBytes`. */
+  error?: string;
+  stdout: string;
+  stderr: string;
+  end: RunGroupEnd;
+}
+
+// The committed runner, and the tsx that loads it, are named as written and found from this folder, never the client's.
+const HARVEY = fileURLToPath(new URL("../", import.meta.url));
+const RUNNER_ENV = { PATH: "/usr/bin:/bin", LC_ALL: "C", TSX_DISABLE_CACHE: "1" };
+const STREAM_BYTES = 32 * 1024 * 1024;
+const SUITE_STREAM_BYTES = 64 * 1024 * 1024;
+
+/** How a run of the client's suite ended, and what it wrote. */
+export interface SuiteRun {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  errorCode?: string;
+  stdout: string;
+  stderr: string;
+  end: RunGroupEnd;
+}
+
+interface RunPlace {
+  cwd: string;
+  env: Record<string, string | undefined>;
+}
+
+/**
+ * Runs `file args` to its end and ends what it left in its process group. `end` says what became of those processes:
+ * `not-stopped` when some may still run, which includes a runner that ended without a report.
+ *
+ * With `suite` it is a run of the client's tests (M8), which keeps what those runs had from `spawnSync`: 64 MiB of each
+ * stream, SIGTERM and closed pipes past that, the two streams apart and the signal that ended the run. `socketFd` is a
+ * descriptor of this process (Stryker's logging socket) the run gets as its fd 3; the runner holds it and never reads it.
+ */
+export function ownedRunSync(file: string, args: readonly string[], options: RunPlace & { suite: { socketFd?: number } }): SuiteRun;
+export function ownedRunSync(file: string, args: readonly string[], options: RunPlace): { status: number | null; error?: string; output: string; end: RunGroupEnd };
+export function ownedRunSync(file: string, args: readonly string[], options: RunPlace & { suite?: { socketFd?: number } }): object {
+  const { suite } = options;
+  const streamBytes = suite === undefined ? STREAM_BYTES : SUITE_STREAM_BYTES;
+  const request: OwnedRunRequest = { parent: process.pid, file, args: [...args], cwd: options.cwd, env: { ...options.env }, streamBytes, ...(suite === undefined ? {} : { suite: { stopSignal: "SIGTERM", socket: suite.socketFd !== undefined } }) };
+  // Two streams of `streamBytes` in base64, and room for the rest of the report.
+  const runner = spawnSync(process.execPath, ["--import", "tsx", "src/client-run-sync-runner.ts"], { cwd: HARVEY, env: RUNNER_ENV, input: JSON.stringify(request), encoding: "utf8", stdio: ["pipe", "pipe", "inherit", ...(suite?.socketFd === undefined ? [] : [suite.socketFd])], maxBuffer: 3 * streamBytes });
+  let report: OwnedRunReport;
+  try {
+    report = JSON.parse(runner.stdout) as OwnedRunReport;
+  } catch {
+    const code = (runner.error as NodeJS.ErrnoException | undefined)?.code ?? "no report from Harvey's runner";
+    const end: RunGroupEnd = { state: "not-stopped", reason: "the process Harvey started the run through ended without a report" };
+    return suite === undefined ? { status: null, error: code, output: "", end } : { status: null, signal: null, errorCode: code, stdout: "", stderr: "", end };
+  }
+  const text = (stream: string): string => Buffer.from(stream, "base64").toString("utf8");
+  if (suite !== undefined) return { status: report.status, signal: report.signal, ...(report.error === undefined ? {} : { errorCode: report.error }), stdout: text(report.stdout), stderr: text(report.stderr), end: report.end };
+  return { status: report.status, ...(report.error === undefined ? {} : { error: report.error }), output: `${text(report.stdout)}${text(report.stderr)}`, end: report.end };
+}

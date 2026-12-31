@@ -47,6 +47,12 @@ if ((kind === "issue" && ["edit", "comment", "reopen"].includes(verb)) || (kind 
     fs.writeFileSync(process.env.HARVEY_GH_INPUT_LOG, JSON.stringify({ argv: args, input: fs.readFileSync(0, "utf8") }));
   }
   if (kind === "issue" && verb === "edit" && args.includes("--add-label") && process.env.HARVEY_GH_BREAK_COMMENT) fs.chmodSync(process.argv[1], 0o644);
+  const write = args.includes("--add-label") ? "add-label" : args.includes("--remove-label") ? "remove-label" : verb;
+  if ((process.env.HARVEY_GH_KILL || "") === write) process.kill(process.pid, "SIGKILL");
+  if ((process.env.HARVEY_GH_REFUSE || "").split(",").includes(write)) {
+    console.error("HTTP 403: refused " + write);
+    process.exit(1);
+  }
   process.exit(0);
 }
 if (verb !== "view" || (kind !== "issue" && kind !== "pr")) {
@@ -85,6 +91,10 @@ if (full.$pause) {
 }
 const jqAt = args.indexOf("--jq");
 if (jqAt !== -1) {
+  if (process.env.HARVEY_GH_KILL === "label-read") {
+    fs.writeSync(2, "partial diagnostic\\n");
+    process.kill(process.pid, "SIGKILL");
+  }
   if (args[jqAt + 1] !== '[.labels[].name] | join(",")') {
     console.error("stub gh: unsupported --jq: " + args[jqAt + 1]);
     process.exit(1);
@@ -466,14 +476,14 @@ describe("validate-acceptance --act — ONE terminal state for a failed close (#
   const asked = (log: string, ...head: string[]): boolean =>
     log.split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]).some((a) => head.every((h, i) => a[i] === h));
 
-  async function act(fixtures: Record<string, unknown>): Promise<{ code: number; log: string }> {
+  async function act(fixtures: Record<string, unknown>, set: Record<string, string> = {}): Promise<{ code: number; log: string; out: string }> {
     const { bin, fixtureDir } = world(fixtures);
     const logFile = join(fixtureDir, "mutations.log");
     writeFileSync(logFile, "");
     const result = await run(["--closed-issue", "700", "--repo", REPO, "--act"], {
-      ...localEnv(), PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir, HARVEY_GH_LOG: logFile,
+      ...localEnv(), PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir, HARVEY_GH_LOG: logFile, ...set,
     });
-    return { code: result.code, log: readFileSync(logFile, "utf8") };
+    return { code: result.code, out: result.out, log: readFileSync(logFile, "utf8") };
   }
 
   // THE BRANCH THAT CHANGED: label already present, bookkeeping still defective. Under the old
@@ -520,6 +530,66 @@ describe("validate-acceptance --act — ONE terminal state for a failed close (#
     expect(asked(r.log, "issue", "reopen")).toBe(false);
     expect(asked(r.log, "issue", "comment")).toBe(false);
     expect(asked(r.log, "issue", "edit", "700", "--repo", REPO, "--remove-label")).toBe(true);
+  });
+});
+
+describe("validate-acceptance --act — a label, comment or re-open gh refuses is named, never claimed (GitLab #3980)", () => {
+  const author = { login: "jharvieux", is_bot: false };
+  const failed = { "issue-700": { ...ISSUE_700, author, labels: [] } };
+  const wellFormed = {
+    "issue-700": {
+      ...ISSUE_700, author, labels: [{ name: "acceptance-unaccounted" }],
+      comments: [1, 2].map((n) => ({ body: `ACCEPTANCE #700.${n} met: src/acceptance-conservation.ts checks it` })),
+    },
+  };
+  async function act(fixtures: Record<string, unknown>, set: Record<string, string>): Promise<{ code: number; out: string; acted: string[] }> {
+    const { bin, fixtureDir } = world(fixtures);
+    const result = await run(["--closed-issue", "700", "--repo", REPO, "--act"], {
+      ...localEnv(), PATH: `${bin}:${process.env.PATH ?? ""}`, HARVEY_GH_FIXTURES: fixtureDir, ...set,
+    });
+    return { code: result.code, out: result.out, acted: result.out.split("\n").filter((line) => line.startsWith("ℹ ACTED:")) };
+  }
+  const writes = [
+    ["create", "label `acceptance-unaccounted` NOT created or updated", "ensured the label"],
+    ["add-label", "#700 NOT labelled `acceptance-unaccounted`", "labelled #700"],
+    ["comment", "comment NOT posted", "commented"],
+    ["reopen", "could not re-open #700", "RE-OPENED"],
+  ] as const;
+
+  it.each(writes)("names a refused %s, claims the other writes and not that one", async (write, refused, claim) => {
+    const r = await act(failed, { HARVEY_GH_REFUSE: write });
+    expect(r.code, r.out).toBe(1);
+    expect(r.out).toContain(`✗ ${refused} (exit 1): HTTP 403: refused ${write}`);
+    expect(r.acted).toHaveLength(writes.length - 1);
+    expect(r.acted.join("\n")).not.toContain(claim);
+  });
+
+  it("claims every write gh accepts, and none when gh refuses them all", async () => {
+    const all = await act(failed, {});
+    expect(all.acted, all.out).toHaveLength(writes.length);
+    const none = await act(failed, { HARVEY_GH_REFUSE: writes.map(([write]) => write).join(",") });
+    expect(none.acted, none.out).toEqual([]);
+    for (const [, refused] of writes) expect(none.out).toContain(`✗ ${refused}`);
+  });
+
+  it("names a refused label removal and does not say the label was removed", async () => {
+    const accepted = await act(wellFormed, {});
+    expect(accepted.acted.join("\n"), accepted.out).toContain("removed `acceptance-unaccounted`");
+    const refused = await act(wellFormed, { HARVEY_GH_REFUSE: "remove-label" });
+    expect(refused.code, refused.out).toBe(0);
+    expect(refused.out).toContain("✗ `acceptance-unaccounted` NOT removed from #700 (exit 1): HTTP 403: refused remove-label");
+    expect(refused.acted).toEqual([]);
+  });
+
+  it("says the read did not complete, and keeps what gh had printed, when a read is ended from outside", async () => {
+    const r = await act(failed, { HARVEY_GH_KILL: "label-read" });
+    expect(r.out).toContain("treated as unlabelled: partial diagnostic; gh was ended by SIGKILL with no answer, so the read did not complete");
+    expect(r.out).not.toContain("may have landed");
+  });
+
+  it("says a write may have landed when gh is ended from outside", async () => {
+    const r = await act(failed, { HARVEY_GH_KILL: "comment" });
+    expect(r.out).toContain("✗ comment NOT posted (exit 1): gh was ended by SIGKILL with no answer, so a write may have landed");
   });
 });
 

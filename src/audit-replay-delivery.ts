@@ -19,6 +19,10 @@ import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadines
 import { statSafe } from "./fs-walk.js";
 import { effectivenessLedger } from "./effectiveness-report.js";
 import { auditContextDigest } from "./audit-context.js";
+import { redactTerminalLine } from "./terminal-controls.js";
+
+// A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
+const quoted = (errors: string[]): string => errors.map((error) => redactTerminalLine(error)).join("; ");
 
 function verifiedFreshContext(context: AuditContext | undefined, evidence: AuditEvidenceReconciliation, bundle: string): AuditContext | undefined {
   if (context?.provenance?.kind !== "fresh-execution" || context.provenance.retainedBindingSha256 !== auditContextDigest(evidence.binding)) return undefined;
@@ -146,7 +150,7 @@ export async function deliverAuditReplay(options: {
   // GitLab #2807: a retained finding holds what the printer printed when it was retained. It is printed again in place, so
   // findingsByModule, which holds the same objects, agrees with it.
   const reprinted = reprintStoredFindings(result.findings);
-  if (reprinted.errors.length) throw new Error(`Retained findings are refused: ${reprinted.errors.join("; ")}`);
+  if (reprinted.errors.length) throw new Error(`Retained findings are refused: ${quoted(reprinted.errors)}`);
   reprinted.findings.forEach((finding, index) => Object.assign(result.findings[index]!, finding));
   const env = { connected: false, dynamic: false, llm: false };
   assertAuditComplete(result.recorded, env);
@@ -210,9 +214,9 @@ export async function deliverAuditReplay(options: {
   if (assembled.inputs.effectiveness) {
     const carried = doc.effectiveness;
     const check = effectivenessLedger(assembled.inputs.effectiveness, carried?.state === "delivered" ? carried : null);
-    if (!check.ok || carried?.state !== assembled.inputs.effectiveness.state) throw new Error(`Replay effectiveness ledger failed: ${check.errors.join("; ") || "the section changed state"}`);
+    if (!check.ok || carried?.state !== assembled.inputs.effectiveness.state) throw new Error(`Replay effectiveness ledger failed: ${quoted(check.errors) || "the section changed state"}`);
   }
-  if (assembled.errors.length) throw new Error(`Replayed document is invalid: ${assembled.errors.join("; ")}`);
+  if (assembled.errors.length) throw new Error(`Replayed document is invalid: ${quoted(assembled.errors)}`);
   const outputs: [string | undefined, unknown][] = [
     [options.findingsOut, doc], [options.coverageOut, withholdRunMachinePaths(recordedWithDerivedStatuses(forClient(result.recorded), doc.coverage!), { treeRoots: targetPaths }).document],
     [options.sarifOut, toSarif(doc.findings, { coverage: doc.coverage ?? [] }, { baseUri: options.target, auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation, readiness: doc.readiness, builtBundle: doc.builtBundle, validationContext, readinessDiff: doc.readinessDiff })],
@@ -238,18 +242,18 @@ export async function deliverAuditReplay(options: {
   if (options.findingsOut) {
     const actual = JSON.parse(readFileSync(options.findingsOut, "utf8")) as FindingsDocument;
     const check = validateFindings(actual, validationContext);
-    if (!check.ok || !isDeepStrictEqual(actual, JSON.parse(JSON.stringify(doc)))) throw new Error(`Written replay JSON differs from the original delivery: ${check.errors.join("; ")}`);
+    if (!check.ok || !isDeepStrictEqual(actual, JSON.parse(JSON.stringify(doc)))) throw new Error(`Written replay JSON differs from the original delivery: ${quoted(check.errors)}`);
   }
   if (options.sarifOut) {
     const check = reconcileBuiltBundleSarif(replay.builtBundle, replay.readiness, doc.findings, JSON.parse(readFileSync(options.sarifOut, "utf8")), { baseUri: options.target });
-    if (!check.ok) throw new Error(`Written replay SARIF failed reconciliation: ${check.errors.join("; ")}`);
+    if (!check.ok) throw new Error(`Written replay SARIF failed reconciliation: ${quoted(check.errors)}`);
   }
   if (options.htmlOut) {
     const html = readFileSync(options.htmlOut, "utf8");
-    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html, { treeRoots: targetPaths }),
+    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html, { treeRoots: targetPaths, baseline: doc.baseline }),
       reconcileReadinessHtml(replay.readiness, html), reconcileReadinessDiffHtml(withholdReportMachinePaths(doc, { treeRoots: targetPaths }).document.readinessDiff, replay.readiness, html)];
     const errors = checks.flatMap((check) => check.errors);
-    if (checks.some((check) => !check.ok)) throw new Error(`Written replay HTML failed reconciliation: ${errors.join("; ")}`);
+    if (checks.some((check) => !check.ok)) throw new Error(`Written replay HTML failed reconciliation: ${quoted(errors)}`);
   }
   const { withheld } = withholdReportMachinePaths(doc, { treeRoots: targetPaths });
   if (withheld.length && !options.htmlOut && !options.pdfOut) console.error(`WITHHELD from the client exports: ${withheldNotice(withheld)}`);
