@@ -341,11 +341,15 @@ describe("this tree hides and refuses a superset of what main hides and refuses 
     expect(new Set(BODIES).size).toBe(4_000);
     expect(BODIES.filter((body) => mainRedact(body) !== body).length).toBeGreaterThan(800);
     // This tree changes nothing for a body with no invisible character (the redactor pinned here is the base's).
-    // GitLab #2100 widens it on purpose for a value assigned to a dotted key that ends in `pwd` (`env.PWD=...`), and for nothing
-    // else; the rows below hold that widening to a superset, and src/secret-redact-dotted-keys.test.ts says what it hides.
+    // GitLab #2100 widens it on purpose for a value assigned to a dotted key that ends in `pwd` (`env.PWD=...`; what it hides:
+    // src/secret-redact-dotted-keys.test.ts), and GitLab #4073 for a quoted value of a password flag that runs over a line break
+    // (src/install-script-quoted-values.test.ts). Nothing else may move, and the rows below hold both to a superset.
     const widened = BODIES.filter((body) => redactSecrets(body) !== mainRedact(body));
-    expect(widened.filter((body) => !/\.pwd\\*["'\]}]*[^\S\n]*[:=]/i.test(body))).toEqual([]);
-    expect(widened.length).toBeGreaterThan(0);
+    const dotted = widened.filter((body) => /\.pwd\\*["'\]}]*[^\S\n]*[:=]/i.test(body));
+    const overLines = widened.filter((body) => !dotted.includes(body));
+    expect(overLines.filter((body) => !/(?<![\w-])(?:-p[ \t]*|--[\w-]+[ \t=]+)(["'])(?:(?!\1)[^\n])*\n[^]*\1/.test(body))).toEqual([]);
+    expect(dotted.length).toBeGreaterThan(0);
+    expect(overLines.length).toBeGreaterThan(0);
   });
   it.each([0, 1, 2, 3])("hides at head every character main hides (quarter %i)", (quarter) => {
     const shown = BODIES.slice(quarter * 1_000, (quarter + 1) * 1_000).filter((body) => !shownInside(redactSecrets(body), mainRedact(body)));
