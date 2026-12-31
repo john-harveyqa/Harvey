@@ -102,15 +102,15 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     expect(judged).toBeGreaterThan(4_000);
   });
 
-  it("hides repeated values, however many", () => {
+  it("hides repeated values, and prints as before where which text is hidden is not certain", () => {
     for (const times of [3, 300]) {
       const script = `${"tool --token abcdefgh1; ".repeat(times)}sh -c "${`psql 'postgres://bob:${A};${Z}@h.invalid/db'; `.repeat(3)}"`;
       hiddenEverywhere(script);
     }
-    // More pieces than are placed for the redactor's own spans.
+    // More pieces than are placed: the redactor hides these, and the row does not say which text it is.
     const many = `a ${`"https://h.invalid/x?token=${A};${Z}" `.repeat(300)}`;
     expect(redactSecrets(many).split(H).length).toBeGreaterThan(257);
-    hiddenEverywhere(many); // each address is found at its own place (GitLab #4088)
+    expect(printed(many)).toContain(`;${Z}"`);
   });
 
   it("reads a script at most a fixed number of times, whatever it holds", () => {
@@ -327,6 +327,8 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
       ["the same behind a value over two lines and an apostrophe", `tool 'x\ny'; # it's; mysql -p "a\n./x.sh\nb"`],
       ["a value whose mark a comment holds the pair of", '# a "b\nc "; tool "--pwd=a\n./x.sh\nb"'],
       ["marks that close the text around the client", 'sh -c "mysql -p "a\n./x.sh\nb" app"'],
+      ["a client's name that echo prints", "echo mysql -p 'a/;./x.sh;b' | sh"],
+      ["the same behind a substitution", "echo $(date) mysql -p 'a/;./x.sh;b' | sh"],
       ["ordinary paths", 'mkdir -p "src/a/b" && cp -p "a/b" c && command -p "bin/Setup123x" && tsc -p "packages/App2Test1"'],
       ["an address with a port, and references", 'git clone "https://h.invalid:8443/a@b/r.git" && git clone "https://h.invalid:$PORT/a@b" && docker login -p "$A/$B"'],
     ])("prints %s", (_name, script) => {
@@ -337,8 +339,6 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     // The shell ends the password at the operator or the substitution and runs what follows. The row hides the one and prints the other
     // (GitLab #4088); the shared redactor prints both.
     it.each([
-      ["a client's name that echo prints", "echo mysql -p 'a/;./x.sh;b' | sh", `echo mysql -p '${H};./x.sh;b' | sh`],
-      ["the same behind a substitution", "echo $(date) mysql -p 'a/;./x.sh;b' | sh", `echo $(date) mysql -p '${H};./x.sh;b' | sh`],
       ["escaped marks that open no text", `eval 'mysql -p \\"a/;./x.sh;b\\" app'`, `eval 'mysql -p ${H};./x.sh;b\\" app'`],
       ["the same behind a double-quoted text over two lines", `eval 'tool "x\ny"'; eval 'mysql -p \\"a\n./x.sh\nb\\" app'`, `eval 'tool "x\ny"'; eval 'mysql -p ${H}\n./x.sh\nb\\" app'`],
       ["escaped marks in a substitution", 'V="$(mysql -p \\"a/;./x.sh;b\\" app)"', `V="$(mysql -p ${H};./x.sh;b\\" app)"`],

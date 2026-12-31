@@ -1,85 +1,59 @@
-import { redactSecrets } from "../secret-redact.js";
-
-// GitLab #4088: the credential values of an install script, found by reading the script as the shell does. Each word is known
-// by the command that receives it, so a value is hidden only where that command takes it as data: `mysql -p "a/;./x.sh"` is one
-// password, `mysql() { sh -c "$2"; }; mysql -p "a/;./x.sh"` runs a program. A text that a shell is handed (`sh -c`, `eval`,
-// `ssh`, `echo ... | sh`) is read again as a script, so a command in it is never part of a value. Positions are those of the
-// script as written. A command substitution inside a value is left out of it: the row is read to see what runs.
+// GitLab #4088: the credential values of an install script, found by reading the script as the shell does.
 //
-// Bounds, each of which leaves the rest of the script to the row's other rules: NESTING_MAX substitutions, brackets or commands
-// that start one another (`sudo env ...`) inside each other, TEXT_DEPTH_MAX handed texts inside each other, and REREAD_MAX second readings of a command that the shell itself refuses (a quote mark or an
-// opening with no close). Every reading is one pass over its text, and all of them together read at most WORK_PER_CHARACTER times
-// the script's length, whatever they multiply to.
+// One rule decides what the row hides beyond main's: a value is hidden whole only where the command that receives it is one of the
+// commands listed below, called by its own name behind nothing but listed prefixes, with options that are listed too. Those take their
+// arguments as data. Anywhere else (another command, a function or an alias of the script, a variable in a command's place, an option that
+// is not listed, a text that echo or a here-document hands on) what receives the word may run it, so there only what the shared redactor
+// hides in the whole script is hidden, and the rest prints as main's row prints it. Nothing in this file tries to follow a value further: a
+// script that can give a listed name another meaning (UNSETTLED) has no command whose arguments are known to be data.
+//
+// A text that a shell is handed as written (`sh -c`, `eval`, `ssh`, `su -c`) is read again as a script. A command substitution inside a
+// value is left out of it: the row is read to see what runs. Positions are those of the script as written.
+//
+// Bounds: NESTING_MAX openings and commands that start one another inside each other, TEXT_DEPTH_MAX texts inside each other, and
+// WORK_PER_CHARACTER characters read for each one of the script. A script past one of them, or one that a shell refuses (a quote mark or an
+// opening with no close), is not read as certain anywhere.
 const NESTING_MAX = 24;
 const TEXT_DEPTH_MAX = 4;
-const REREAD_MAX = 8;
-const WORK_PER_CHARACTER = 32;
+const WORK_PER_CHARACTER = 16;
 
 const LITERAL = 0;
-const EXPANSION = 1; // `$NAME`, `${...}`: the text names a value and is none
-const SUBSTITUTION = 2; // one character that stands for `$(...)` or backquotes
+const EXPANSION = 1; // `$NAME`, `${NAME}`: the text names a value and is none
+const SUBSTITUTION = 2; // one character that stands for `$(...)` or backquotes, or each of a `${...}` that is more than a name
 const HOLE = "\uFFFC";
 
 // A text with the place in the script of each of its characters: a character written `\x` starts at its backslash.
-// `kinds`: what the shell that made the text of it put there. A text that a second shell reads keeps them, so a substitution the
-// first one ran is still seen in it.
+// `kinds`: what the shell that made the text of it put there. A text that a second shell reads keeps them.
 interface Text { chars: string; from: number[]; to: number[]; kinds: number[] }
 interface Word extends Text { bare: boolean[] } // `bare`: outside quote marks and not escaped
-interface Command {
-  words: Word[];
-  shown: boolean; // it stands in no substitution
-  owner: string | undefined; // the function whose body it stands in
-}
+interface Body { text: Text; command: Word[] } // a here-document and the words of the command it is given to
 type Span = [number, number];
 
 class Unread extends Error {}
-class Unclosed extends Error {
-  constructor(readonly at: number, readonly mark: string) {
-    super("unclosed");
-  }
-}
-
 const isBlank = (c: string | undefined): boolean => c === " " || c === "\t";
 const isMeta = (c: string | undefined): boolean => c === undefined || " \t\n;&|()<>".includes(c);
-const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "coproc", "in"]);
+const RESERVED = new Set(["if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}", "coproc", "in", "esac"]);
 
 // Reads one text into its simple commands, in order.
 class ShellReader {
-  readonly commands: Command[] = [];
+  readonly commands: Word[][] = [];
+  readonly bodies: Body[] = [];
   private i = 0;
   private nesting = 0;
-  private owner: string | undefined;
-  private inner = 0; // how many substitutions this reading is in
-  private commandAt = 0;
-  private readonly opened: number[] = []; // where each substitution that is being read starts
-  private readonly heredocs: { end: string; tabs: boolean; literal: boolean }[] = [];
-  constructor(private readonly text: Text, private readonly literal: ReadonlySet<number>, start: number, private readonly reading: Reading, private readonly bodies: Map<number, Text>) {
-    this.i = start;
-  }
+  private readonly heredocs: { end: string; tabs: boolean; literal: boolean; command: Word[] }[] = [];
+  constructor(private readonly text: Text, private readonly ansi: boolean) {}
 
-  // Reads to the end. Returns where to read again from, and which mark to take as a character then, when the shell finds no close.
-  read(): { from: number; literal: number } | undefined {
+  // Reads to the end. False when it was not read whole: past a bound, or where the shell finds no close.
+  read(): boolean {
     try {
-      while (this.i < this.text.chars.length) {
-        this.list();
-        this.i++; // a `)` with no opening
-      }
+      this.list();
+      const whole = this.i >= this.text.chars.length;
+      while (this.i++ < this.text.chars.length) this.list(); // behind a `)` with no opening
+      return whole;
     } catch (error) {
-      if (error instanceof Unread) return undefined;
-      if (!(error instanceof Unclosed)) throw error;
-      let literal = this.opened[0] ?? error.at;
-      if (this.opened.length === 0 && (error.mark === '"' || error.mark === "'")) {
-        for (let k = this.commandAt; k < error.at; k++) {
-          if (this.text.chars[k] === "\\") k++;
-          else if (this.text.chars[k] === error.mark && !this.literal.has(k)) {
-            literal = k;
-            break;
-          }
-        }
-      }
-      return { from: this.commandAt, literal };
+      if (error instanceof Unread) return false;
+      throw error;
     }
-    return undefined;
   }
 
   private get c(): string | undefined {
@@ -89,24 +63,21 @@ class ShellReader {
     return this.c === "\\" && this.text.chars[this.i + 1] === "\n";
   }
 
-  // The commands up to the end, or up to the `)` that closes the bracket at `openedAt`, which is left to the caller.
-  private list(openedAt?: number): void {
+  // The commands up to the end, or up to the `)` that closes an opening (`inner`), which is left to the caller.
+  private list(inner = false): void {
     if (++this.nesting > NESTING_MAX) throw new Unread();
     const { chars } = this.text;
-    let command: Command = { words: [], shown: this.inner === 0, owner: this.owner };
+    let command: Word[] = [];
     let cases = 0;
-    let defining: string | undefined;
-    const bodies: (string | undefined)[] = [];
     const end = (): void => {
-      if (command.words.length > 0) this.commands.push(command);
-      command = { words: [], shown: this.inner === 0, owner: this.owner };
+      if (command.length > 0) this.commands.push(command);
+      command = [];
     };
     for (;;) {
       while (isBlank(this.c) || this.continuation()) this.i += this.c === "\\" ? 2 : 1;
-      if (command.words.length === 0 && openedAt === undefined) this.commandAt = this.i;
       const c = this.c;
       if (c === undefined) {
-        if (openedAt !== undefined) throw new Unclosed(openedAt, "(");
+        if (inner) throw new Unread();
         end();
         break;
       }
@@ -114,37 +85,25 @@ class ShellReader {
         while (this.c !== undefined && this.c !== "\n") this.i++;
         continue;
       }
-      if (c === "\n" || c === ";" || c === "&" || c === "|") {
+      if (c === ")" && cases === 0) {
+        end();
+        break;
+      }
+      if (c === "\n" || c === ";" || c === "&" || c === "|" || c === ")") {
         end();
         this.i++;
         if (c === "\n") this.readHeredocs();
         continue;
       }
-      if (c === ")") {
-        if (cases === 0) {
-          end();
-          break;
-        }
-        end();
-        this.i++;
-        continue;
-      }
       if (c === "(") {
-        const name = command.words.length === 1 ? command.words[0]!.chars : undefined;
-        const empty = /^\([ \t]*\)/.exec(chars.slice(this.i, this.i + 16));
-        if (name !== undefined && empty !== null) {
-          defining = name;
-          command.words = [];
-          this.i += empty[0].length;
-          continue;
+        const empty = command.length === 1 ? /^\([ \t]*\)/.exec(chars.slice(this.i, this.i + 16)) : null;
+        command = [];
+        if (empty !== null) this.i += empty[0].length; // the name of a function: UNSETTLED finds it
+        else {
+          this.i++;
+          this.list(true);
+          this.i++;
         }
-        const outer = this.owner;
-        if (defining !== undefined) this.owner = defining;
-        defining = undefined;
-        this.list(this.i++);
-        this.owner = outer;
-        this.i++;
-        end();
         continue;
       }
       const redirect = /^\d*(?:<<<|<<-?|<>|>>|>\||[<>]&?)/.exec(chars.slice(this.i, this.i + 12))?.[0];
@@ -153,36 +112,21 @@ class ShellReader {
         while (isBlank(this.c) || this.continuation()) this.i += this.c === "\\" ? 2 : 1;
         if (isMeta(this.c)) continue;
         const target = this.word();
-        if (redirect.includes("<<") && this.owner !== undefined) this.reading.opaque.add(this.owner); // its text can hold the arguments
-        if (/<<-?$/.test(redirect)) this.heredocs.push({ end: target.chars, tabs: redirect.endsWith("-"), literal: target.bare.includes(false) });
+        if (/<<-?$/.test(redirect)) this.heredocs.push({ end: target.chars, tabs: redirect.endsWith("-"), literal: target.bare.includes(false), command });
         continue;
       }
       const word = this.word();
-      const plain = command.words.length === 0 && word.bare.every(Boolean) ? word.chars : "";
-      if (plain === "{") bodies.push(this.owner);
-      if (plain === "{" && defining !== undefined) this.owner = defining;
-      // A body of another kind (`f() if ...; fi`) is not read as the function's own commands, so the function is one that may do anything.
-      if (defining !== undefined && plain !== "{") this.reading.opaque.add(defining);
-      defining = undefined;
-      if (plain === "}" && bodies.length > 0) this.owner = bodies.pop();
+      const plain = command.length === 0 && word.bare.every(Boolean) ? word.chars : "";
       if (plain === "case") cases++;
       if (plain === "esac") cases = Math.max(0, cases - 1);
-      command.owner = this.owner;
-      if (plain === "function") {
-        while (isBlank(this.c)) this.i++;
-        if (!isMeta(this.c)) defining = this.word().chars;
-        const empty = /^[ \t]*\([ \t]*\)/.exec(chars.slice(this.i, this.i + 16));
-        this.i += empty?.[0].length ?? 0;
-        continue;
-      }
-      if (!RESERVED.has(plain) && plain !== "esac") command.words.push(word);
+      if (!RESERVED.has(plain)) command.push(word);
     }
     this.nesting--;
   }
 
   private readHeredocs(): void {
     const { chars } = this.text;
-    for (const { end, tabs, literal } of this.heredocs.splice(0)) {
+    for (const { end, tabs, literal, command } of this.heredocs.splice(0)) {
       const start = this.i;
       let stop = chars.length;
       let next = chars.length;
@@ -196,8 +140,7 @@ class ShellReader {
         }
         at = lineEnd + 1;
       }
-      const place = this.text.from[start] ?? -1;
-      if (literal) this.bodies.set(place, slice(this.text, start, stop));
+      if (literal) this.bodies.push({ text: slice(this.text, start, stop), command });
       else {
         // The shell runs a substitution in it, quote marks or not, and takes the backslash off what it would act on.
         const body = this.blank();
@@ -208,7 +151,7 @@ class ShellReader {
           } else if (this.c === "`" || (this.c === "$" && this.opening() !== undefined)) this.substitution(body);
           else this.add(body, this.i, chars[this.i++]!, LITERAL, false);
         }
-        this.bodies.set(place, body);
+        this.bodies.push({ text: body, command });
       }
       this.i = next;
     }
@@ -230,8 +173,7 @@ class ShellReader {
     const { chars } = this.text;
     while (this.i < chars.length) {
       const c = chars[this.i]!;
-      if (this.literal.has(this.i)) this.add(word, this.i++, c, LITERAL, false);
-      else if (c === "\\") {
+      if (c === "\\") {
         if (chars[this.i + 1] !== "\n") this.add(word, Math.min(this.i + 1, chars.length - 1), chars[this.i + 1] ?? "\\", LITERAL, false, this.i);
         this.i += 2;
       } else if (c === "'") this.singleQuoted(word);
@@ -241,9 +183,8 @@ class ShellReader {
       else if (c === "(" && /^[A-Za-z_]\w*\+?=$/.test(word.chars)) {
         // An array: its items are words, not commands.
         const before = this.commands.length;
-        this.inner++;
-        this.list(this.i++);
-        this.inner--;
+        this.i++;
+        this.list(true);
         this.i++;
         this.commands.length = before;
       } else if (isMeta(c)) break;
@@ -255,19 +196,18 @@ class ShellReader {
   private singleQuoted(word: Word): void {
     const open = this.i;
     const close = this.text.chars.indexOf("'", open + 1);
-    if (close < 0) throw new Unclosed(open, "'");
+    if (close < 0) throw new Unread();
     for (let k = open + 1; k < close; k++) this.add(word, k, this.text.chars[k]!, LITERAL, false);
     this.i = close + 1;
   }
 
   private doubleQuoted(word: Word): void {
     const { chars } = this.text;
-    const open = this.i++;
+    this.i++;
     for (;;) {
       const c = this.c;
-      if (c === undefined) throw new Unclosed(open, '"');
-      if (this.literal.has(this.i)) this.add(word, this.i++, c, LITERAL, false);
-      else if (c === '"') break;
+      if (c === undefined) throw new Unread();
+      if (c === '"') break;
       else if (c === "\\" && /["\\$`\n]/.test(chars[this.i + 1] ?? "")) {
         if (chars[this.i + 1] !== "\n") this.add(word, this.i + 1, chars[this.i + 1]!, LITERAL, false, this.i);
         this.i += 2;
@@ -294,7 +234,7 @@ class ShellReader {
       this.add(word, k + length - 1, chars[k + 1] === "n" ? "\n" : length === 2 ? chars[k + 1]! : "?", LITERAL, false, k);
       k += length;
     }
-    if (chars[k] !== "'") throw new Unclosed(open + 1, "'");
+    if (chars[k] !== "'") throw new Unread();
     this.i = k + 1;
   }
 
@@ -309,7 +249,7 @@ class ShellReader {
     const { chars } = this.text;
     const next = chars[this.i + 1];
     if (this.c === "`" || this.opening() !== undefined) return this.substitution(word, !outside);
-    if (outside && next === "'" && this.reading.ansi) return this.dollarQuoted(word);
+    if (outside && next === "'" && this.ansi) return this.dollarQuoted(word);
     if (outside && next === "'") return this.add(word, this.i, "$", LITERAL, true, this.i++);
     if (outside && next === '"') {
       this.i++;
@@ -319,7 +259,7 @@ class ShellReader {
     if (next === "{") {
       this.i += 2;
       for (let quoted = false; this.c !== "}" || quoted; this.i++) {
-        if (this.c === undefined) throw new Unclosed(start, "{");
+        if (this.c === undefined) throw new Unread();
         if (this.c === '"') quoted = !quoted;
         else if (this.c === "\\") this.i++;
         else if (this.c === "`" || (this.c === "$" && this.opening() !== undefined)) {
@@ -335,25 +275,22 @@ class ShellReader {
       this.i++;
     } else if (next === "[") {
       const close = chars.indexOf("]", start);
-      if (close < 0) throw new Unclosed(start, "[");
+      if (close < 0) throw new Unread();
       this.i = close + 1;
     } else this.i += /^\$(?:[A-Za-z_]\w*|[\d@*#?$!-])/.exec(chars.slice(start, start + 129))?.[0].length ?? 1;
-    const kind = this.i - start > 1 ? EXPANSION : LITERAL;
-    for (let k = start; k < this.i; k++) this.add(word, k, chars[k]!, kind, false);
+    const kind = this.i - start === 1 ? LITERAL : /^\$(?:\{\w+\}|\w+|[@*#?$!-])$/.test(chars.slice(start, this.i)) ? EXPANSION : SUBSTITUTION;
+    for (let k = start; k < this.i; k++) this.add(word, k, chars[k]!, kind, outside);
   }
 
   // `$(...)`, `<(...)` or backquotes: its commands are read, and one character stands for it in the word.
   private substitution(word: Word, quoted = false): void {
     const { chars, from, to, kinds } = this.text;
     const start = this.i;
-    this.inner++;
-    this.opened.push(start);
     if (this.c === "`") {
-      if (++this.nesting > NESTING_MAX) throw new Unread();
       const body: Text = { chars: "", from: [], to: [], kinds: [] };
       let k = start + 1;
       for (; chars[k] !== "`"; k++) {
-        if (k >= chars.length) throw new Unclosed(start, "`");
+        if (k >= chars.length) throw new Unread();
         const first = k;
         if (chars[k] === "\\" && (quoted ? /[`\\$"]/ : /[`\\$]/).test(chars[k + 1] ?? "")) k++;
         body.chars += chars[k]!;
@@ -361,8 +298,11 @@ class ShellReader {
         body.to.push(to[k]!);
         body.kinds.push(kinds[k]!);
       }
-      for (const command of readCommands(body, this.reading, NESTING_MAX - this.nesting, this.bodies)) this.commands.push({ ...command, shown: false, owner: command.owner ?? this.owner });
-      this.nesting--;
+      const reader = new ShellReader(body, this.ansi);
+      reader.nesting = this.nesting + 1;
+      if (!reader.read()) throw new Unread();
+      for (const command of reader.commands) this.commands.push(command);
+      for (const inner of reader.bodies) this.bodies.push(inner);
       this.i = k + 1;
     } else {
       const bracket = this.c === "$" ? this.opening()! : this.i + 1;
@@ -370,13 +310,11 @@ class ShellReader {
       if (sum !== undefined) this.i = sum;
       else {
         this.i = bracket + 1;
-        this.list(start);
+        this.list(true);
         this.i++;
       }
     }
-    this.inner--;
-    this.opened.pop();
-    this.add(word, this.i - 1, HOLE, SUBSTITUTION, false, start);
+    this.add(word, this.i - 1, HOLE, SUBSTITUTION, !quoted, start);
   }
 }
 
@@ -390,207 +328,114 @@ function arithmeticEnd(chars: string, open: number): number | undefined {
   return undefined;
 }
 
-// What the readings of one script share. `budget`: the characters that may still be read, over every text and every second reading
-// together. `ansi`: whether the shell knows `$'...'`. `opaque`: functions whose body is not read as commands of their own.
-interface Reading { budget: number; ansi: boolean; opaque: Set<string> }
+const words = (list: string): Set<string> => new Set(list.split(" ").filter(Boolean));
 
-// The commands of a text. A command that no shell runs, because a mark in it has no close, is read again with that mark (for a
-// quote mark, the first of its kind in the command) taken as a character. `bodies`: its here-documents, each kept once by its place.
-function readCommands(text: Text, reading: Reading, nesting = NESTING_MAX, bodies = new Map<number, Text>()): Command[] {
-  const commands: Command[] = [];
-  if (nesting <= 0) return commands;
-  const literal = new Set<number>();
-  let from = 0;
-  for (let tries = 0; tries <= REREAD_MAX; tries++) {
-    reading.budget -= text.chars.length - from;
-    if (reading.budget < 0) break;
-    const reader = new ShellReader(text, literal, from, reading, bodies);
-    const again = reader.read();
-    for (const command of reader.commands) commands.push(command);
-    if (again === undefined || literal.has(again.literal)) break;
-    from = again.from;
-    literal.add(again.literal);
-  }
-  return commands;
-}
+// What a script can hold that may give a listed name another meaning, or bring back an argument of an earlier command: a file or a text
+// that is not in the script and is read as commands, an alias, another search path, the shell's own record of what it ran or its trace of it.
+const UNSETTLED: readonly RegExp[] = [
+  /(?<![\w.-])source\s+\S/, /(?<![\w-])(?:alias|hash|enable|fc)(?![\w-])/, /(?<![\w-])eval(?![\w-])[^;\n]*[$`]/, /(?<!\w)PATH\+?=/, /\$\{?_(?!\w)|\$\{!|BASH_|\bXTRACEFD\b/,
+  /(?<![\w-])set\s+(?:-\w+\s+)*-\w*[xv]|xtrace|-o\s+verbose/, /["'$}]\s*\(\s*\)/,
+];
+// Names the script itself defines as functions.
+const FUNCTIONS = /(?<![\w./+:@-])([\w./+:@-]+)\s*\(\s*\)|(?<![\w-])function\s+([^\s(){}]+)/g;
 
-const words = (list: string): Set<string> => new Set(list.split(" "));
-const SHELLS = words("sh bash dash ash zsh ksh fish");
-const ENVIRONMENT = words("env export declare typeset local readonly cross-env setenv");
-// Commands that take one simple command behind their own options. `valued`: the options that take the next word. `operands`: the
-// words before that command. `dashes`: a `--` stands in front of it. `whole`: short options are not joined (`-Hu` is one name).
-interface Prefix { valued: string; operands?: number; dashes?: true; whole?: true }
+const SHELLS = words("sh bash dash ash zsh ksh");
+// Commands that start one other command, given as words. `switches` and `valued`: their options, every one of them: one that is not here
+// (one that prints the command, too) leaves the command unread. `operands`: the words before that command. `dashes`: it stands behind the first `--`.
+interface Prefix { switches?: string; valued?: string; operands?: number; dashes?: string }
 const PREFIXES = new Map(Object.entries<Prefix>({
-  sudo: { valued: "-u -g -h -p -C -T -U -r -t -D -R --user --group --host --prompt --chdir --other-user --role --type --chroot" },
-  doas: { valued: "-u -C" }, env: { valued: "-u -C --unset --chdir" }, exec: { valued: "-a" }, command: { valued: "" }, builtin: { valued: "" },
-  nohup: { valued: "" }, time: { valued: "-f -o --format --output" }, timeout: { valued: "-k -s --kill-after --signal", operands: 1 },
-  gtimeout: { valued: "-k -s --kill-after --signal", operands: 1 }, nice: { valued: "-n --adjustment" }, ionice: { valued: "-c -n --class --classdata" },
-  stdbuf: { valued: "-i -o -e --input --output --error" }, xargs: { valued: "-n -P -I -L -s -d -E -a --max-args --max-procs --replace --max-lines --delimiter --arg-file" },
-  setsid: { valued: "" }, chronic: { valued: "" }, unbuffer: { valued: "" }, winpty: { valued: "" }, busybox: { valued: "" }, fakeroot: { valued: "-l -s -i -b --lib --faked" },
-  "cross-env": { valued: "", whole: true }, dotenv: { valued: "-e -v -p", whole: true }, gosu: { valued: "", operands: 1 }, "su-exec": { valued: "", operands: 1 }, chroot: { valued: "", operands: 1 },
-  flock: { valued: "-w -E --timeout --conflict-exit-code", operands: 1 }, runuser: { valued: "-u -g -G --user --group --supp-group" },
-  setpriv: { valued: "--reuid --regid --groups --inh-caps --ambient-caps --bounding-set --securebits --pdeathsig --selinux-label --apparmor-profile" },
-  "systemd-run": { valued: "-p -u -E -H -M --property --unit --setenv --host --machine --slice --uid --gid --description --working-directory" },
-  strace: { valued: "-o -e -p -s -u -E -P -a -O -S -b -I -X" }, ltrace: { valued: "-o -e -p -s -u -a -l -n -x" }, tini: { valued: "-p -e" }, "dumb-init": { valued: "-r --rewrite" },
-  taskset: { valued: "", operands: 1 }, numactl: { valued: "-N -m -C -i -p" }, "wait-for-it": { valued: "", dashes: true }, "wait-for-it.sh": { valued: "", dashes: true }, dockerize: { valued: "-wait -timeout -template -stdout -stderr -env -wait-retry-interval", whole: true },
-  dotenvx: { valued: "-f -e -fk", operands: 1, dashes: true, whole: true }, doppler: { valued: "-p -c -t", operands: 1, dashes: true }, op: { valued: "", operands: 1, dashes: true }, infisical: { valued: "", operands: 1, dashes: true },
-}).map(([name, { valued, ...rest }]) => [name, { valued: words(valued), ...rest }] as const));
-// Package runners, whose options come before the program or, in front of `--`, before and after its name.
-const PACKAGE_RUNNERS = words("npx bunx pnpx npm pnpm yarn");
-const PACKAGE_VALUED = words("-p --package -w --workspace --prefix --registry --userconfig --cache --loglevel -F --filter -C --dir --cwd");
-// Commands whose `-p` is a password. MySQL's own takes it attached; a plain word after a blank there is a database name.
-const MYSQL = /^(?:mysql(?:dump|admin|import|show|check|slap|pump)?|mariadb(?:-dump|-admin|-import)?)$/;
-const PASSWORD_CLIENTS = words("sshpass mongo mongosh mongodump mongorestore mongoexport mongoimport mongostat mongotop mongofiles twine npm-cli-login oras");
-const LOGIN_CLIENTS = words("docker podman nerdctl buildah skopeo oc cf az expo expo-cli eas crane gcrane krane helm regctl");
-const CONTAINERS = words("docker podman nerdctl docker-compose podman-compose kubectl oc buildah");
-const CONTAINER_SWITCH = /^(?:-[ditTPq]+|--(?:rm|init|privileged|publish-all|read-only|detach|interactive|tty|stdin|no-healthcheck|no-deps|service-ports|build|quiet|quiet-pull|no-TTY|tls|tlsverify|debug|command)|--[\w-]+=.*|-[ditTPq]*[^\W\d_ditTPq].+)$/; // or an option with its value in the same word
-const SHELL_VALUED = words("-o +o");
-const REPEAT_VALUED = words("-n -j --interval --jobs");
-const SSHPASS_VALUED = words("-p -f -d -P");
-const SSH_VALUED = words("-p -i -l -o -F -J -L -R -D -b -c -E -e -I -m -O -Q -S -W -w");
-// Commands that are handed an address or an option as data, whatever it holds. For any other, a value that holds an operator of
-// the shell may be a script it runs: it is hidden to that operator, or to where the shared redactor ends it.
-const DATA_COMMANDS = words("git npm yarn pnpm bun curl wget http https psql pg_dump pg_restore pg_isready createdb dropdb redis-cli mongo mongosh mongodump mongorestore prisma knex sequelize typeorm drizzle-kit dbmate flyway liquibase goose sqlx diesel wait-on docker podman");
-// Commands that run a text or a file they are given, and commands that write their arguments out, for a shell perhaps.
-const RUNNERS = new Set([...SHELLS, ...words("eval ssh su watch parallel cross-env-shell concurrently npm-run-all run-p run-s trap find node ts-node tsx bun deno perl ruby php . source")]);
-const WRITERS = words("echo printf cat tee sed awk tr cut head tail read set local export declare typeset readonly getopts mapfile readarray for select let");
-const TESTS = words("[ [[ test case return exit true false : shift cd");
-// Ordinary programs with a `-p` or a path of their own.
-const TOOLS = words("mkdir cp mv rm ls ln chmod chown touch install tsc grep make cargo go java tar rsync less ps top patch jest vitest webpack");
+  sudo: { switches: "-A -B -E -H -K -k -N -n -P -S --preserve-env --set-home --non-interactive --stdin", valued: "-u -g -h -p -C -T -R -D -r -t -U --user --group --host --prompt --chdir --chroot --role --type" },
+  doas: { switches: "-n", valued: "-u" }, env: { switches: "-i -0 - --ignore-environment", valued: "-u -C --unset --chdir" }, exec: { switches: "-c -l", valued: "-a" }, command: { switches: "-p" }, nohup: {},
+  time: { switches: "-p" }, timeout: { switches: "-v --preserve-status --foreground --verbose", valued: "-k -s --kill-after --signal", operands: 1 }, gtimeout: { switches: "-v --preserve-status --foreground --verbose", valued: "-k -s --kill-after --signal", operands: 1 },
+  nice: { valued: "-n --adjustment" }, ionice: { switches: "-t", valued: "-c -n --class --classdata" }, stdbuf: { valued: "-i -o -e --input --output --error" }, setsid: { switches: "-c -f -w" },
+  xargs: { switches: "-0 -r -x", valued: "-n -P -I -L -s -d -E -a --max-args --max-procs --max-lines --delimiter --arg-file" }, "cross-env": {}, gosu: { operands: 1 }, "su-exec": { operands: 1 }, chroot: { operands: 1 },
+  tini: { switches: "-s -v -g -w", valued: "-p -e" }, "dumb-init": { switches: "-c -v", valued: "-r --rewrite" },
+  "wait-for-it": { dashes: "" }, "wait-for-it.sh": { dashes: "" }, dotenvx: { dashes: "run" }, runuser: { valued: "-u --user" },
+}).map(([name, { switches = "", valued = "", ...rest }]) => [name, { switches: words(switches), valued: words(valued), ...rest }] as const));
+const NPX_PROGRAMS = words("cross-env expo eas npm-cli-login");
 
-// A pipe, or a file that is written: what a command prints may be run.
-const HANDED_ON = /(?<!\|)\|(?!\|)|>(?!&\d|[ \t]*\/dev\/(?:null|stderr|stdout)\b)/;
-const STARTS_SHELL = /(?:^|[\s;&|(){}`"'!/])(?:eval|source|\.|(?:ba|da|z|k|a)?sh)(?=[\s"']|$)/;
-const POSITIONAL = /\$(?:[@*1-9]|\{(?:[!#]?[@*1-9]|!|BASH_ARG))/;
+// Clients whose `-p` is a password. MySQL's own takes it attached; a plain word after a blank there is a database name.
+const MYSQL = /^(?:mysql(?:dump|admin|import|show|check|slap|pump)?|mariadb(?:-dump|-admin|-import)?)$/;
+const PASSWORD_CLIENTS = words("mongo mongosh mongodump mongorestore mongoexport mongoimport mongostat mongotop mongofiles twine npm-cli-login oras");
+const LOGIN_CLIENTS = words("docker podman nerdctl buildah skopeo oc cf az expo expo-cli eas crane gcrane krane helm");
+// Clients that take a database's address, and their images, which start them.
+const DATABASE_CLIENTS = words("psql pg_dump pg_restore pg_isready createdb dropdb redis-cli");
+const CLIENT_IMAGE = /^(?:library\/)?(?:mysql|mariadb|percona|mongo|postgres|redis)(?::[\w.-]+)?$/;
+const CONTAINERS = words("docker podman nerdctl kubectl oc docker-compose podman-compose");
+const CONTAINER_OPTIONS = {
+  switches: words("-d -i -t -T -P -q --rm --init --privileged --read-only --detach --interactive --tty --stdin --quiet --no-TTY --no-deps"),
+  valued: words("-e -u -w -v -p -n -c -f -H -l --env --user --workdir --volume --publish --name --network --namespace --container --context --config --host --file --env-file --platform --hostname --label --mount --link --add-host --project-name --kubeconfig"),
+};
+const GIT_OPTIONS = { switches: words("-P --no-pager --bare"), valued: words("-C -c --git-dir --work-tree") };
+const SSH_OPTIONS = { switches: words("-4 -6 -A -a -C -f -g -K -k -M -N -n -q -s -T -t -v -X -x -Y -y"), valued: words("-p -i -l -o -F -J -L -R -D -b -c -E -e -I -m -O -Q -S -W -w -B") };
+const SHELL_OPTIONS = { switches: words("-a -b -e -f -h -i -l -m -n -p -u -B -E -H -T"), valued: words("-o") };
+const SSHPASS_OPTIONS = { switches: words("-e -v"), valued: words("-P -f -d") };
+interface Options { switches: ReadonlySet<string>; valued: ReadonlySet<string> }
+
 const PASSWORD_NAME = /(?:password|passwd|passphrase|secret|token|(?:api|access|secret|private|auth)[-_]?key|(?:^|[-_.\]])(?:pass|pwd))$/i;
 const PASSWORD_SWITCH = /^(?:no|skip|without|with|ask|prompt|require|use)[-_]/i; // `--no-password db`
-const isPasswordName = (name: string): boolean => name.length <= 128 && (PASSWORD_NAME.test(name) || /[a-z\d](?:Pass|Pwd)$/.test(name)) && !PASSWORD_SWITCH.test(name) && !/^(?:old)?pwd$/i.test(name);
-const isPasswordFlag = (name: string): boolean => /^pwd$/i.test(name) || isPasswordName(name);
-const DATABASE = /^["'\\]*(?:postgres(?:ql)?|mysql2?|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver|cockroachdb)(?:\+\w+)?:\/\//i;
-const ADDRESS = /^["'\\]*(?:[^\s:=/@"'\\]{1,128}@)?[a-z][a-z0-9+.-]{0,30}:\/\//i;
+const isPasswordName = (name: string): boolean => (PASSWORD_NAME.test(name) || /[a-z\d](?:Pass|Pwd)$/.test(name)) && !PASSWORD_SWITCH.test(name) && !/^oldpwd$/i.test(name);
+// The variable each client reads its password from.
+const isPasswordVariable = (name: string, program: string): boolean => (name === "MYSQL_PWD" && MYSQL.test(program)) || (name === "PGPASSWORD" && DATABASE_CLIENTS.has(program)) || (name === "REDISCLI_AUTH" && program === "redis-cli");
+const ADDRESS = /^["'\\$]*(?:[^\s:=/@"'\\]{1,128}@)?[a-z][a-z0-9+.-]{0,30}:\/\//i;
 const PLAIN_VALUE = /^(?:true|false|yes|no|on|off|null|none|\d+|%[sqd])$/i;
 const PUBLIC_HEADER = /^(?:accept(?:-\w+)?|cache-control|connection|content-\w+|host|origin|pragma|range|referer|user-agent|x-github-api-version|x-request-id|x-requested-with)$/i;
-const OPERATORS = /[;|&()<>`\n]/g;
-const MARKER = "[REDACTED]";
+const OPERATORS = /[\s;|&()<>`]/;
+// A password by its look: small letters, capitals and digits, and no relative path or file name.
+const looksSecret = (value: string): boolean => /\d/.test(value) && /[a-z]/.test(value) && /[A-Z]/.test(value) && !/^(?:\.{1,2}\/|~)|\.\w{1,4}$/.test(value);
 
-const programOf = (word: Word | undefined): string => (word === undefined || word.kinds.includes(SUBSTITUTION) ? "" : word.chars.slice(word.chars.lastIndexOf("/") + 1).replace(/\.(?:exe|cmd)$/i, ""));
-const isClient = (program: string): boolean => MYSQL.test(program) || PASSWORD_CLIENTS.has(program);
-const isKnown = (program: string): boolean => isClient(program) || [SHELLS, PREFIXES, RUNNERS, WRITERS, TOOLS, DATA_COMMANDS, CONTAINERS, PACKAGE_RUNNERS].some((set) => set.has(program));
-// A password by its look: small letters, capitals and digits, and no path or file name.
-const looksSecret = (value: string): boolean => /\d/.test(value) && /[a-z]/.test(value) && /[A-Z]/.test(value) && !/^(?:\.{0,2}\/|~)|\.\w{1,4}$/.test(value);
-
-// What a function or an alias of the script does with its arguments: `reads` them as a program known to take them as data (or
-// not at all), `passes` them to a program that is not known, or `runs` them, the answer for every other body too.
-type Use = "reads" | "passes" | "runs";
+const isLiteral = (text: Text): boolean => text.kinds.every((kind) => kind === LITERAL);
+// The program a word names: a bare name, or one in a folder of the system's.
+const programOf = (word: Word | undefined): string => (word === undefined || !isLiteral(word) ? "" : /^(?:\/(?:usr|bin|sbin|opt)\/(?:[\w.-]+\/)*)?([\w.+-]+?)(?:\.exe)?$/.exec(word.chars)?.[1] ?? "");
 
 class ValueFinder {
-  readonly spans: Span[] = [];
+  readonly found: { from: number; to: number; sure: boolean }[] = [];
+  settled: boolean;
   private behind = 0; // how many commands the one that is read stands behind (`sudo env mysql`)
-  private handed = false; // a second shell reads the words, or may, and it acts on an operator in one
-  private unsure = false; // the command that takes the words is not known
-  private startsShell: boolean; // whether anything in the script can run a text
-  private readonly referenced: Set<string>;
-  private readonly functions = new Map<string, Command[]>();
-  private readonly aliases = new Map<string, Word>();
-  private readonly variables = new Map<string, Word | undefined>(); // undefined: given more than one value
-  private readonly uses = new Map<string, Use>();
-  private readonly ends = new Map<string, number>(); // sharedEnd's answers
+  private readonly functions: ReadonlySet<string>;
+  private readonly named = new Map<string, number>(); // how often the script holds each name
 
-  constructor(script: string, private readonly reading: Reading) {
-    this.startsShell = STARTS_SHELL.test(script) || HANDED_ON.test(script);
-    this.referenced = new Set([...script.matchAll(/\$\{?[!#]?([A-Za-z_]\w*)/g)].map((name) => name[1]!));
+  constructor(script: string, private budget: number, private readonly ansi: boolean) {
+    for (const [name] of script.matchAll(/(?<!\w)[A-Za-z_]\w*/g)) this.named.set(name, (this.named.get(name) ?? 0) + 1);
+    // As written, and as the shell joins a word that is written in parts (`al""ias`).
+    const joined = script.replace(/\\[\r\n]+|["'\\]/g, "");
+    this.settled = !UNSETTLED.some((shape) => shape.test(script) || shape.test(joined));
+    this.functions = new Set([...script.matchAll(FUNCTIONS), ...joined.matchAll(FUNCTIONS)].map((name) => (name[1] ?? name[2]!).replace(/["'\\]/g, "")));
   }
 
-  text(text: Text, depth: number, shown: boolean): void {
-    if (depth > TEXT_DEPTH_MAX) return;
-    const bodies = new Map<number, Text>();
-    const commands = readCommands(text, this.reading, NESTING_MAX, bodies);
-    for (const command of commands) this.define(command);
-    for (const { words: list } of commands) {
-      const at = this.unwrap(list, 0);
-      if (at !== undefined && list[at]!.kinds[0] === EXPANSION) this.startsShell = true; // `$NAME` in a command's place runs its value
+  // `sure`: a shell reads this text as it stands here.
+  text(text: Text, depth: number, sure: boolean): void {
+    this.budget -= text.chars.length;
+    if (depth > TEXT_DEPTH_MAX || this.budget < 0) {
+      this.settled = false;
+      return;
     }
-    // What a function prints can be captured and run (`eval "$(f)"`), so only what the script itself prints is known to be shown.
-    for (const command of commands) this.command(command.words, 0, depth, shown && command.shown && command.owner === undefined);
-    // A here-document can be a script that a shell reads, here or behind a pipe or a file.
-    for (const body of bodies.values()) this.text(body, depth + 1, false);
+    const reader = new ShellReader(text, this.ansi);
+    if (!reader.read() && sure) this.settled = false;
+    for (const command of reader.commands) this.command(command, 0, depth, sure);
+    for (const { text: body, command } of reader.bodies) this.text(body, depth + 1, sure && command.length === 1 && this.is(command[0]!, SHELLS) && isLiteral(body));
   }
 
-  // The names a command of the script gives a meaning to.
-  private define(command: Command): void {
-    if (command.owner !== undefined) {
-      const body = this.functions.get(command.owner);
-      if (body === undefined) this.functions.set(command.owner, [command]);
-      else body.push(command);
-    }
-    const program = programOf(command.words[0]);
-    for (const word of command.words) {
-      const name = /^([^\s=]{1,128})=/.exec(word.chars)?.[1];
-      if (name === undefined && program !== "alias" && !ENVIRONMENT.has(program)) break;
-      if (name === undefined) continue;
-      const value = part(word, name.length + 1);
-      if (program === "alias") this.aliases.set(name, value);
-      else this.variables.set(name, this.variables.has(name) ? undefined : value);
-    }
+  // Whether `word` is one of `names` and has not been given another meaning.
+  private is(word: Word | undefined, names: ReadonlySet<string>): boolean {
+    const program = programOf(word);
+    return names.has(program) && !this.functions.has(program);
   }
 
-  // Where the first operator of the shell stands in `word` from `start` on, or `end`. `lines`: a line break is none.
-  private operatorAt(word: Word, start: number, end: number, lines: boolean): number {
-    OPERATORS.lastIndex = start;
-    for (let found = OPERATORS.exec(word.chars); found !== null && found.index < end; found = OPERATORS.exec(word.chars)) if (word.kinds[found.index] === LITERAL && !(lines && found[0] === "\n")) return found.index;
-    return end;
-  }
-
-  // Where the shared redactor ends the value that starts at `start` of `word`, handed to a command behind `lead`; `start` when it hides none.
-  private sharedEnd(word: Word, start: number, lead: string): number {
-    const value = word.chars;
-    const mark = value.includes("'") ? '"' : "'";
-    if (mark === '"' && /["$`\\]/.test(value)) return start;
-    const text = `x ${lead}${mark}${value}${mark}`;
-    const key = `${start} ${text}`;
-    const known = this.ends.get(key);
-    if (known !== undefined) return known;
-    const from = text.length - 1 - value.length;
-    const same = (s: string): string => s.replaceAll("#", "?"); // the redactor writes a query's `#` so
-    const plain = same(text);
-    let end = start;
-    let at = 0;
-    const pieces = same(redactSecrets(text)).split(MARKER);
-    for (const [i, piece] of pieces.entries()) {
-      const next = i > 0 && i === pieces.length - 1 && plain.endsWith(piece) ? plain.length - piece.length : plain.indexOf(piece, at);
-      if (next < 0 || (i === 0 && next !== 0) || at > from + start) break;
-      if (i > 0 && next > from + start) end = Math.min(next - from, value.length);
-      at = next + piece.length;
-    }
-    this.ends.set(key, end);
-    return end;
-  }
-
-  // Hides `word` from `start` to `end`: all but its substitutions, when anything in it is a literal. Where what takes the word may
-  // run it, no further than the first operator, or the shared redactor. `named`: a password flag or key stands before it, so a line break
-  // is part of it unless a second shell reads the words, as the shared redactor has it (GitLab #4073).
-  private hide(word: Word, start: number, to = word.chars.length, lead = "", named = false): void {
-    let end = to;
-    if (PLAIN_VALUE.test(word.chars.slice(start, end)) || word.chars.startsWith(MARKER.slice(0, -1), start)) return;
-    if (this.handed || this.unsure) {
-      const operator = this.operatorAt(word, start, end, named && !this.handed);
-      if (operator < end) end = this.handed ? operator : Math.max(operator, Math.min(end, this.sharedEnd(word, start, lead)));
-      while (end > start && end < to && /\s/.test(word.chars[end - 1]!)) end--;
-    }
-    const literal = (a: number, b: number): boolean => {
-      for (let k = a; k < b; k++) if (word.kinds[k] === LITERAL && /[^\s\\"'/:]/.test(word.chars[k]!)) return true;
-      return false;
-    };
+  // `word` from `start` to `end`: all but its substitutions, when anything in it is a literal.
+  private hide(word: Word, start: number, sure: boolean, end = word.chars.length): void {
+    if (PLAIN_VALUE.test(word.chars.slice(start, end)) || word.chars.startsWith("[REDACTED", start)) return;
     for (let a = start; a < end;) {
       let b = a;
-      while (b < end && word.kinds[b] !== SUBSTITUTION) b++;
-      if (literal(a, b)) this.spans.push([word.from[a]!, word.to[b - 1]!]);
+      let literal = false;
+      for (; b < end && word.kinds[b] !== SUBSTITUTION; b++) literal ||= word.kinds[b] === LITERAL && /[^\s\\"'/:]/.test(word.chars[b]!);
+      if (literal) this.found.push({ from: word.from[a]!, to: word.to[b - 1]!, sure });
       a = b + 1;
     }
   }
 
   // The login of an address that `word` holds from `start` on, and the values of its query that a password's name stands before.
-  private address(word: Word, start: number, git: boolean): void {
+  private address(word: Word, start: number, sure: boolean, git = false): void {
     const text = word.chars.slice(start);
     const lead = ADDRESS.exec(text)?.[0].length;
     if (lead === undefined) return;
@@ -598,7 +443,8 @@ class ValueFinder {
     // An `@` behind the host is one of the path, except where such an address has none: a repository's, a database's.
     const inAuthority = text.lastIndexOf("@", authority - 1);
     const whole = git || !/^(?:[^/]*@)?(?:https?|wss?|git\+)/i.test(text);
-    const at = inAuthority > lead && !(whole && !/[?#]/.test(text.slice(inAuthority, text.lastIndexOf("@")))) ? inAuthority : text.lastIndexOf("@");
+    const last = text.lastIndexOf("@");
+    const at = inAuthority > lead && !(whole && !/[?#]/.test(text.slice(inAuthority, last))) ? inAuthority : last;
     let hidden = false;
     if (at > lead) {
       const login = text.slice(lead, at);
@@ -610,482 +456,333 @@ class ValueFinder {
       const named = colon >= 0 && !/[/?#\s]/.test(login.slice(0, colon));
       // Without a colon, a repository's address with a token alone as its login (`https://ab/cd@host.example/r.git`).
       hidden = named ? !isPath && !/^localhost:/i.test(login) : git && colon < 0 && /^[^./]+\/[^/]+$/.test(login) && host;
-      if (hidden) this.hide(word, start + lead, start + at);
+      if (hidden) this.hide(word, start + lead, sure, start + at);
     }
+    // An operator or a line break outside quote marks ended the word inside the login; what follows is a command and prints.
+    if (last < 0 && git && /^[a-z][a-z0-9+.-]*:\/\/[^\s:/?#@]+:(?!\W{0,3}port\b|\d{1,5}(?:[/?#]|$)|\$)[^@]+$/i.test(text) && !text.startsWith("localhost:", lead)) this.hide(word, start + lead, sure);
     const query = text.indexOf("?", hidden ? at : lead);
     if (query < 0) return;
     for (const pair of text.slice(query).matchAll(/[?&]([\w.[\]-]{1,128})=([^&]*)/g)) {
       const from = query + pair.index + pair[0].length - pair[2]!.length;
-      if (isPasswordFlag(pair[1]!)) this.hide(word, start + from, start + from + pair[2]!.length);
+      if (isPasswordName(pair[1]!)) this.hide(word, start + from, sure, start + from + pair[2]!.length);
     }
   }
 
-  // An address that ends inside its login, because a blank or an operator in the password ended the word: the login up to there, and up to
-  // the `@` in the next word. What an operator starts is a command and prints.
-  private brokenAddress(list: readonly Word[], i: number, start: number, git: boolean): void {
-    const word = list[i]!;
-    const text = word.chars.slice(start);
-    const login = /^["'\\]*[a-z][a-z0-9+.-]{0,30}:\/\/(?=[^\s:/?#@]+:(?!\W{0,3}port\b|\d{1,5}(?:[/?#]|$)|\$)[^@]+$)/i.exec(text)?.[0].length;
-    if (login === undefined || /^localhost:/i.test(text.slice(login))) return;
-    const end = list[i + 1]?.chars.lastIndexOf("@") ?? -1;
-    if (end > 0) this.hide(list[i + 1]!, 0, end);
-    if (end > 0 || DATABASE.test(text) || /^["'\\]*git\+/.test(text) || git) this.hide(word, start + login);
-  }
-
-  // Whether the script uses the variable again and may run what it holds.
-  private runsLater(name: string): boolean {
-    return this.startsShell && this.referenced.has(name);
-  }
-
-  // `NAME=value`, as the shell, env or a container takes it. False when `word` is none. A value the script uses again and may run
-  // (`X_PWD=./x.sh; $X_PWD`) is left to the row's other rules, but for the login of an address, to its first operator.
-  private assignment(written: Word): boolean {
-    const word = unmarked(written);
-    const name = /^([A-Za-z_][\w.]*)\+?=/.exec(word.chars);
-    if (name === null) return false;
-    const was = [this.handed, this.unsure] as const;
-    const used = this.runsLater(name[1]!);
-    [this.handed, this.unsure] = [this.handed || used, false];
-    if (isPasswordName(name[1]!) && !used) this.hide(word, name[0].length);
-    this.address(word, name[0].length, false);
-    [this.handed, this.unsure] = was;
+  // `NAME=value`. False when `word` is none. `program`: the listed client it is given to, if any. Another program can read a variable and
+  // run it, so there an address is hidden only when it is one plain word, and a client's password when it looks like one, and neither when the
+  // script names the variable again.
+  private assignment(word: Word, program: string, sure: boolean): boolean {
+    const name = /^([A-Za-z_]\w{0,127})\+?=/.exec(word.chars)?.[1];
+    if (name === undefined || !word.kinds.slice(0, name.length + 1).every((kind) => kind === LITERAL)) return false;
+    const start = word.chars.indexOf("=") + 1;
+    const value = word.chars.slice(start);
+    const once = this.named.get(name) === 1;
+    const plain = sure && once && !OPERATORS.test(value) && isLiteral(word);
+    if (isPasswordName(name) || name === "REDISCLI_AUTH") this.hide(word, start, (sure && once && isPasswordVariable(name, program)) || (plain && /^(?:MYSQL_PWD|PGPASSWORD|REDISCLI_AUTH)$/.test(name) && looksSecret(value)));
+    this.address(word, start, plain);
     return true;
   }
 
-  private joined(list: readonly Word[]): Text {
-    const out: Text = { chars: "", from: [], to: [], kinds: [] };
-    for (const word of list) {
-      if (out.chars !== "") {
-        out.chars += " ";
-        out.from.push(word.from[0] ?? 0);
-        out.to.push(word.from[0] ?? 0);
-        out.kinds.push(LITERAL);
-      }
-      out.chars += word.chars;
-      for (const at of word.from) out.from.push(at);
-      for (const at of word.to) out.to.push(at);
-      for (const kind of word.kinds) out.kinds.push(kind);
-    }
-    return out;
-  }
-
-  // Where the words of a command start behind the options in front of it. In joined short options (`-Hu root`) the first that takes a
-  // value takes the rest of the word, or the next one.
-  private skipOptions(list: readonly Word[], at: number, valued?: ReadonlySet<string>, whole = false): number {
+  // The index behind the options that stand at `at`. Undefined at one that is not listed, or that a variable can split in two.
+  private behindOptions(list: readonly Word[], at: number, { switches, valued }: Options): number | undefined {
     let i = at;
-    while (i < list.length && /^[-+]./.test(list[i]!.chars)) {
-      const option = list[i++]!.chars;
-      if (option === "--") break;
-      if (valued === undefined) continue;
-      if (whole || /^(?:--|\+)/.test(option)) {
+    while (i < list.length && /^-/.test(list[i]!.chars)) {
+      const word = list[i++]!;
+      const option = word.chars;
+      if (word.kinds.some((kind, k) => kind !== LITERAL && word.bare[k])) return undefined;
+      if (option === "--") return i;
+      if (option.startsWith("--")) {
+        const name = option.replace(/=.*$/s, "");
+        if (!valued.has(name) && !switches.has(name)) return undefined;
         if (valued.has(option)) i++;
-        continue;
-      }
-      for (let k = 1; k < option.length; k++) {
-        if (!valued.has(`-${option[k]!}`)) continue;
+      } else if (!switches.has(option) && !/^-\d+$/.test(option)) {
+        let k = 1;
+        while (k < option.length && switches.has(`-${option[k]!}`)) k++;
+        if (k < option.length && !valued.has(`-${option[k]!}`)) return undefined;
         if (k === option.length - 1) i++;
-        break;
       }
+      const value = list[i - 1];
+      if (value !== undefined && value !== word && value.kinds.some((kind, k) => kind !== LITERAL && value.bare[k])) return undefined;
     }
     return i;
   }
 
-  // The index of the command that the prefix `program` starts, whose own words begin at `args`.
-  private behindPrefix(list: readonly Word[], args: number, { valued, operands = 0, dashes, whole }: Omit<Prefix, "valued"> & { valued: ReadonlySet<string> }): number {
-    const dash = dashes === true ? list.findIndex((word, k) => k >= args && word.chars === "--") : -1;
-    return dash >= 0 ? dash + 1 : this.skipOptions(list, args, valued, whole) + operands;
-  }
-
-  // The index of the program a package runner starts, or of the text its `-c` hands to a shell. Undefined for its other commands.
-  private behindRunner(list: readonly Word[], program: string, args: number): { at: number; text: boolean } | undefined {
-    let i = args;
-    if (!/^(?:npx|bunx|pnpx)$/.test(program)) {
-      i = this.skipOptions(list, args, PACKAGE_VALUED, true);
-      if (!/^(?:exec|dlx|x)$/.test(list[i]?.chars ?? "")) return undefined;
-      i++;
+  // One simple command, from its word `at` on.
+  private command(list: readonly Word[], at: number, depth: number, sure: boolean): void {
+    if (this.behind >= NESTING_MAX) {
+      this.settled = false;
+      return;
     }
-    const end = this.skipOptions(list, i, PACKAGE_VALUED, true);
-    for (let k = i; k < end; k++) if (/^(?:-c|--call|--shell-mode)$/.test(list[k]!.chars)) return { at: k + 1, text: true };
-    // The word behind an option that is not listed can be its value: then the program is the one behind `--`.
-    const dash = /^--./.test(list[end - 1]?.chars ?? "") && end > i ? list.findIndex((word, k) => k >= end && word.chars === "--") : -1;
-    return { at: dash >= 0 ? dash + 1 : end, text: false };
-  }
-
-  // `docker run ... image command`, `docker exec ... container command`, `kubectl exec pod -- command`. `at`: the command, if it is
-  // given; `own`: the image's own program, when only arguments are given. Undefined for any other call.
-  private inContainer(list: readonly Word[], program: string, args: number): { at: number | undefined; own: string; environment: Word[] } | undefined {
-    let i = args;
-    let verb = "";
-    let composed = program.endsWith("-compose");
-    for (; i < list.length && verb === ""; i++) {
-      const text = list[i]!.chars;
-      if (text === "compose") composed = true;
-      else if (text === "exec" || text === "run" || text === "create") verb = text;
-      else if (!text.startsWith("-")) return undefined;
-      else if (!CONTAINER_SWITCH.test(text)) i++;
-    }
-    if (verb === "") return undefined;
-    const environment: Word[] = [];
-    let image: Word | undefined;
-    const options = (): void => {
-      for (; i < list.length && list[i]!.chars.startsWith("-") && list[i]!.chars !== "--"; i++) {
-        const option = list[i]!.chars;
-        const attached = /^(?:--env=|-e(?=[A-Za-z_]))/.exec(option);
-        const program = /^--(?:entrypoint|image)(=?)/.exec(option);
-        if (attached !== null) environment.push(part(list[i]!, attached[0].length));
-        if (program?.[1] === "=") image = part(list[i]!, program[0].length);
-        if (attached !== null || CONTAINER_SWITCH.test(option)) continue;
-        i++;
-        if (i < list.length && (option === "-e" || option === "--env")) environment.push(list[i]!);
-        if (program !== null) image = list[i];
-      }
-    };
-    options();
-    const name = list[i++];
-    const kube = program === "kubectl" || program === "oc";
-    if (kube) options(); // a pod's options can stand behind its name
-    if (list[i]?.chars === "--") i++;
-    else if (kube && verb === "run") return { at: undefined, own: "", environment };
-    if (name === undefined || i >= list.length) return { at: undefined, own: "", environment };
-    if (!list[i]!.chars.startsWith("-")) return { at: image !== undefined && !kube ? undefined : i, own: "", environment };
-    // The container of `exec`, a compose service and a buildah container have names of their own, which say nothing of the program.
-    const named = kube ? image : image ?? (verb === "exec" || composed || program === "buildah" ? undefined : name);
-    return { at: undefined, own: programOf(named).replace(/[:@].*$/, ""), environment };
-  }
-
-  // The program of a command, behind what starts it. Undefined when there is none to be read.
-  private unwrap(list: readonly Word[], at: number): number | undefined {
+    this.behind++;
     let i = at;
-    for (let steps = 0; steps < NESTING_MAX && i < list.length; steps++) {
-      while (i < list.length && /^[A-Za-z_]\w*\+?=/.test(list[i]!.chars)) i++;
-      if (i >= list.length) return undefined;
-      const program = programOf(list[i]);
-      const prefix = PREFIXES.get(program);
-      if (prefix !== undefined) i = this.behindPrefix(list, i + 1, prefix);
-      else {
-        const container = CONTAINERS.has(program) ? this.inContainer(list, program, i + 1) : undefined;
-        const runner = PACKAGE_RUNNERS.has(program) ? this.behindRunner(list, program, i + 1) : undefined;
-        if (container === undefined && (runner === undefined || runner.text)) return i;
-        const next = container === undefined ? runner!.at : container.at;
-        if (next === undefined) return undefined;
-        i = next;
+    while (i < list.length && /^[A-Za-z_]\w*\+?=/.test(list[i]!.chars)) i++;
+    if (i < list.length && !isLiteral(list[i]!) && sure) this.settled = false; // what a variable or an output names can be `eval` or `alias`
+    if (sure && list.slice(i, i + 2).some(({ chars }) => chars === ".") && (list[i]!.chars === "." || /^(?:command|builtin)$/.test(list[i]!.chars))) this.settled = false; // reads a file as commands
+    const client = sure ? this.read(list, i, depth) : undefined;
+    for (let k = at; k < i; k++) this.assignment(list[k]!, client ?? "", sure);
+    if (client === undefined && i < list.length) this.unsure(list, i, depth);
+    this.behind--;
+  }
+
+  // Reads a command that is listed, and returns the client that its variables are given to (or ""). Undefined when it is not, or when
+  // anything in front of the arguments is not.
+  private read(list: readonly Word[], i: number, depth: number): string | undefined {
+    const program = programOf(list[i]);
+    if (i >= list.length) return "";
+    if (program === "" || this.functions.has(program)) return undefined;
+    const args = i + 1;
+    const text = (value: Text): string | undefined => {
+      if (!isLiteral(value)) return undefined; // the shell that reads it finds other quote marks than those written here
+      this.text(value, depth + 1, true);
+      return "";
+    };
+    const behind = (at: number | undefined): string | undefined => {
+      if (at === undefined || at >= list.length) return undefined;
+      this.command(list, at, depth, true);
+      let k = at;
+      while (k < list.length && /^[A-Za-z_]\w*\+?=/.test(list[k]!.chars)) k++;
+      return programOf(list[k]);
+    };
+    const prefix = PREFIXES.get(program);
+    if (prefix !== undefined) {
+      if (prefix.dashes !== undefined) {
+        const dash = list.findIndex((word, k) => k >= args && word.chars === "--");
+        return dash < 0 || (prefix.dashes !== "" && list[args]?.chars !== prefix.dashes) ? undefined : behind(dash + 1);
       }
+      const at = this.behindOptions(list, args, prefix);
+      if (at === undefined || (program === "runuser" && at === args)) return undefined;
+      return list.slice(at, at + (prefix.operands ?? 0)).every(isLiteral) ? behind(at + (prefix.operands ?? 0)) : undefined;
+    }
+    if (program === "export") {
+      for (const word of list.slice(args)) this.assignment(word, "", true);
+      return "";
+    }
+    if (program === "npx") {
+      const at = this.behindOptions(list, args, { switches: words("-y --yes -q --quiet --no-install"), valued: words("") });
+      return at !== undefined && NPX_PROGRAMS.has(programOf(list[at])) ? behind(at) : undefined;
+    }
+    if (program === "find") {
+      const exec = list.findIndex((word, k) => k >= args && /^-exec(?:dir)?$/.test(word.chars));
+      const end = list.findIndex((word, k) => k > exec && /^[;+]$/.test(word.chars));
+      if (exec < 0 || end !== list.length - 1) return undefined;
+      this.command(list.slice(0, end), exec + 1, depth, true);
+      return "";
+    }
+    if (SHELLS.has(program)) return this.shellText(list, args, text);
+    if (program === "eval") return text(joined(list.slice(args)));
+    if (program === "ssh") {
+      const at = this.behindOptions(list, args, SSH_OPTIONS);
+      return at === undefined || at + 1 >= list.length ? undefined : text(joined(list.slice(at + 1)));
+    }
+    if (program === "su") {
+      const at = list.findIndex((word, k) => k >= args && /^(?:-c|--command)$/.test(word.chars));
+      return at < 0 || at + 2 !== list.length || !list.slice(args, at).every(({ chars }) => /^(?:-|-l|--login|[\w.-]+)$/.test(chars) && !/^-[^l]/.test(chars)) ? undefined : text(list[at + 1]!);
+    }
+    if (program === "sshpass") {
+      let at = this.behindOptions(list, args, SSHPASS_OPTIONS) ?? args;
+      const attached = /^-p./s.test(list[at]?.chars ?? "");
+      if (!list[at]?.chars.startsWith("-p")) return undefined;
+      if (attached) this.hide(list[at]!, 2, true);
+      else if (list[++at] !== undefined) this.hide(list[at]!, 0, true);
+      return behind(at + 1);
+    }
+    if (CONTAINERS.has(program)) {
+      const inside = this.inContainer(list, program, args);
+      if (inside !== undefined) {
+        for (const word of inside.environment) this.assignment(word, "", true);
+        return behind(inside.at);
+      }
+    }
+    if (this.login(list, i, program)) return this.client(list, args, program);
+    if (MYSQL.test(program) || PASSWORD_CLIENTS.has(program)) return this.client(list, args, program);
+    if (DATABASE_CLIENTS.has(program) || program === "curl" || program === "wget") {
+      for (let k = args; k < list.length; k++) if (program === "curl" || program === "wget") k += this.request(list[k]!, list[k + 1], program, true);
+      else this.address(list[k]!, /^--[\w-]+=/.exec(list[k]!.chars)?.[0].length ?? 0, true);
+      return program;
+    }
+    return this.repository(list, args, program) ? "" : undefined;
+  }
+
+  // `sh -c text`: undefined unless the text is the last word. Words behind it are the text's `$0`, `$1` and so on.
+  private shellText(list: readonly Word[], args: number, text: (value: Text) => string | undefined): string | undefined {
+    for (let k = args; k + 1 < list.length; k++) {
+      const option = list[k]!.chars;
+      if (!isLiteral(list[k]!)) return undefined;
+      if (/^-[a-z]*c$/.test(option) && [...option.slice(1, -1)].every((letter) => SHELL_OPTIONS.switches.has(`-${letter}`))) return k + 2 === list.length ? text(list[k + 1]!) : undefined;
+      if (SHELL_OPTIONS.valued.has(option)) k++;
+      else if (!SHELL_OPTIONS.switches.has(option)) return undefined;
     }
     return undefined;
   }
 
-  // The words a variable in a command's place stands for (`MYSQL="docker exec db mysql"; $MYSQL -p ab`), when the script gives it one
-  // plain value.
-  private valueOf(word: Word): Word[] | undefined {
-    const name = /^\$(?:(\w+)|\{(\w+)\})$/.exec(word.chars);
-    const value = name === null || word.kinds[0] !== EXPANSION ? undefined : this.variables.get(name[1] ?? name[2]!);
-    if (value === undefined || !/^[\w./:@=-]+(?: [\w./:@=-]+)*$/.test(value.chars) || value.kinds.some((kind) => kind !== LITERAL)) return undefined;
-    const out: Word[] = [];
-    for (let k = 0; k < value.chars.length;) {
-      const end = value.chars.indexOf(" ", k);
-      const stop = end < 0 ? value.chars.length : end;
-      out.push({ ...slice(value, k, stop), bare: value.bare.slice(k, stop).fill(true) });
-      k = stop + 1;
-    }
-    return out;
+  // The command that `docker exec`, `docker run` of a client's own image or `kubectl exec ... --` starts. `at` is undefined when it is not known.
+  private inContainer(list: readonly Word[], program: string, args: number): { at: number | undefined; environment: Word[] } | undefined {
+    let i = this.behindOptions(list, args, CONTAINER_OPTIONS);
+    const compose = program.endsWith("-compose") || (i !== undefined && list[i]?.chars === "compose");
+    if (i !== undefined && list[i]?.chars === "compose") i = this.behindOptions(list, i + 1, CONTAINER_OPTIONS);
+    if (i !== undefined && list[i]?.chars === "container") i++;
+    const verb = i === undefined ? "" : list[i]?.chars;
+    if (verb !== "exec" && verb !== "run") return undefined;
+    const first = i! + 1;
+    const kube = program === "kubectl" || program === "oc";
+    const name = this.behindOptions(list, first, CONTAINER_OPTIONS);
+    const environment: Word[] = [];
+    for (let k = first; k < (name ?? first) - 1; k++) if (/^(?:-e|--env)$/.test(list[k]!.chars)) environment.push(list[k + 1]!);
+    if (name === undefined || name >= list.length || (verb === "run" && (kube || compose || !CLIENT_IMAGE.test(list[name]!.chars))) || list[name]!.kinds.some((kind, k) => kind !== LITERAL && list[name]!.bare[k])) return { at: undefined, environment };
+    if (!kube) return { at: name + 1, environment };
+    const dash = this.behindOptions(list, name + 1, CONTAINER_OPTIONS);
+    return { at: dash !== undefined && list[dash - 1]!.chars === "--" ? dash : undefined, environment };
   }
 
-  private use(name: string): Use | undefined {
-    const known = this.uses.get(name);
-    if (known !== undefined) return known;
-    if (this.reading.opaque.has(name)) return "runs";
-    const body = this.functions.get(name);
-    const alias = this.aliases.get(name);
-    if (body === undefined && alias === undefined) return undefined;
-    this.uses.set(name, "runs"); // while it is read, for one that calls itself through another
-    const given = (body ?? []).filter(({ words: list }) => (list.length === 2 && list[0]!.chars === "for") || list.some((word) => POSITIONAL.test(word.chars)));
-    const expanded = alias === undefined ? undefined : readCommands(alias, this.reading);
-    const uses = given.map((command) => this.useBy(command.words, name));
-    if (expanded !== undefined) uses.push(expanded.length === 1 ? this.useBy(expanded[0]!.words, name) : "runs");
-    const answer: Use = uses.includes("runs") ? "runs" : uses.includes("passes") ? "passes" : "reads";
-    this.uses.set(name, answer);
-    return answer;
+  // Whether the command at `at` is a client's login: `docker login`, `helm registry login`.
+  private login(list: readonly Word[], at: number, program: string): boolean {
+    if (!LOGIN_CLIENTS.has(program)) return false;
+    const i = this.behindOptions(list, at + 1, CONTAINER_OPTIONS);
+    if (i === undefined) return false;
+    return list[/^(?:registry|auth)$/.test(list[i]?.chars ?? "") ? i + 1 : i]?.chars === "login";
   }
 
-  // What a command does with an argument it is given.
-  private useBy(list: readonly Word[], name: string, steps = 0): Use {
-    let first = 0;
-    for (; /^[A-Za-z_]\w*\+?=/.test(list[first]?.chars ?? ""); first++) if (POSITIONAL.test(list[first]!.chars)) return "runs"; // kept in a variable, from where it can reach a shell
-    const at = this.unwrap(list, 0);
-    if (at === undefined) return "runs";
-    const program = programOf(list[at]);
-    if (list[at]!.kinds.some((kind) => kind !== LITERAL)) {
-      const value = steps > 3 ? undefined : this.valueOf(list[at]!);
-      return value === undefined ? "runs" : this.useBy([...value, ...list.slice(at + 1)], name, steps + 1);
-    }
-    if (TESTS.has(program)) return "reads";
-    if (program === "" || RUNNERS.has(program) || WRITERS.has(program)) return "runs";
-    if (program !== name && at === first) { // behind `command`, sudo and the like a name is the program's, not the function's
-      const own = this.use(program);
-      if (own !== undefined) return own;
-    }
-    return isClient(program) || DATA_COMMANDS.has(program) || LOGIN_CLIENTS.has(program) ? "reads" : "passes";
-  }
-
-  // One simple command, from its word `at` on.
-  private command(list: readonly Word[], at: number, depth: number, shown: boolean): void {
-    if (this.behind >= NESTING_MAX) return;
-    this.behind++;
-    this.simple(list, at, depth, shown);
-    this.behind--;
-  }
-
-  private simple(list: readonly Word[], at: number, depth: number, shown: boolean): void {
-    let i = at;
-    while (i < list.length && this.assignment(list[i]!)) i++;
-    const first = list[i]?.chars ?? "";
-    if (first.includes("://")) this.address(list[i]!, 0, false); // one name of a program, whatever is in it
-    if (/^[\w.-]+:$/.test(first)) return this.values(list, i, "", false);
-    const program = programOf(list[i]);
-    const args = i + 1;
-    const own = program === "" ? undefined : this.use(program);
-    if (own === "runs") return this.addresses(list, args);
-    if (own !== undefined) return this.values(list, args, own === "reads" ? program : "", own === "reads" && (isClient(program) || this.login(list, i)));
-    const stands = i < list.length ? this.valueOf(list[i]!) : undefined;
-    if (stands !== undefined) return this.command([...stands, ...list.slice(args)], 0, depth, shown);
-    const script = (from: number, to = list.length): void => {
-      this.text(this.joined(list.slice(from, to)), depth + 1, shown);
-      // A blank in a word ends the value there, and what follows is one more argument, no command.
-      if (to < list.length || to - from < 2 || this.handed) return;
-      this.handed = true;
-      this.command(list, from, depth, shown);
-      this.handed = false;
-    };
-    if (SHELLS.has(program) || program === "su" || (program === "runuser" && list.some((word) => /^(?:-c|--command(?:=.*)?)$/.test(word.chars)))) return this.shell(list, args, SHELLS.has(program), depth, shown);
-    if (program === "eval" || program === "cross-env-shell") return script(args);
-    if (program === "ssh") return script(this.skipOptions(list, args, SSH_VALUED) + 1);
-    if (program === "watch" || program === "parallel") return script(this.skipOptions(list, args, REPEAT_VALUED));
-    if (program === "trap") return script(args, args + 1);
-    if (program === "concurrently" || program === "npm-run-all" || program === "run-p" || program === "run-s") {
-      for (let k = args; k < list.length; k++) if (!list[k]!.chars.startsWith("-")) script(k, k + 1);
-      return;
-    }
-    if (program === "echo" || program === "printf") {
-      const from = this.skipOptions(list, args);
-      // What is only shown is no script; what goes to a command, a file or a variable may be one, with its written line breaks.
-      return shown ? this.command(list, from, depth, shown) : this.text(withLineBreaks(this.joined(list.slice(from))), depth + 1, false);
-    }
-    if (program === "find") {
-      for (let k = args; k < list.length; k++) {
-        if (!/^-(?:exec|ok)(?:dir)?$/.test(list[k]!.chars)) continue;
-        const end = list.findIndex((word, n) => n > k && /^[;+]$/.test(word.chars));
-        this.command(list.slice(0, end < 0 ? list.length : end), k + 1, depth, shown);
-        if (end < 0) return;
-        k = end;
-      }
-      return;
-    }
-    const prefix = PREFIXES.get(program);
-    if (prefix !== undefined && !(program === "command" && /^-[vV]/.test(list[args]?.chars ?? ""))) {
-      for (let k = args; program === "env" && k < list.length && list[k]!.chars.startsWith("-"); k++) if (/^(?:-S|--split-string)$/.test(list[k]!.chars)) return script(k + 1, k + 2);
-      return this.command(list, this.behindPrefix(list, args, prefix), depth, shown);
-    }
-    const runner = PACKAGE_RUNNERS.has(program) ? this.behindRunner(list, program, args) : undefined;
-    if (runner !== undefined) return runner.text ? script(runner.at, runner.at + 1) : this.command(list, runner.at, depth, shown);
-    const container = CONTAINERS.has(program) ? this.inContainer(list, program, args) : undefined;
-    if (container !== undefined) {
-      for (const word of container.environment) this.assignment(word);
-      if (container.at !== undefined) this.command(list, container.at, depth, shown);
-      else if (isClient(container.own)) this.values(list, args, container.own, true);
-      return;
-    }
-    if (program === "sshpass") {
-      const next = this.skipOptions(list, args, SSHPASS_VALUED);
-      this.values(list.slice(0, next), args, program, true);
-      return this.command(list, next, depth, shown);
-    }
-    if (ENVIRONMENT.has(program)) {
-      for (let k = args; k < list.length; k++) this.assignment(list[k]!);
-      return;
-    }
-    const known = isClient(program) || this.login(list, i);
-    if (program !== "") this.values(list, args, program, known);
-    if (!known && !DATA_COMMANDS.has(program) && !RUNNERS.has(program)) this.behindUnknown(list, args);
-  }
-
-  // A shell's command text. What follows it is no command but the text's `$0`, `$1` and so on: unless the text uses those, it is read on
-  // behind the text, because quote marks that do not nest cut one text into several (`sh -c "git -C "a b" clone ..."`).
-  private shell(list: readonly Word[], args: number, plain: boolean, depth: number, shown: boolean): void {
-    for (let k = args; k < list.length; k++) {
-      const option = list[k]!.chars;
-      if (option.startsWith("--command=")) return this.text(part(list[k]!, 10), depth + 1, shown);
-      if (/^-[a-z]*c$/i.test(option) || option === "--command") {
-        const at = this.skipOptions(list, k + 1, SHELL_VALUED);
-        if (at >= list.length) return;
-        const alone = at + 1 >= list.length || !plain || /\$[\d@*{#]/.test(list[at]!.chars);
-        return this.text(alone ? list[at]! : this.joined(list.slice(at)), depth + 1, shown);
-      }
-      if (plain && !/^[-+]/.test(option) && !/^[-+]o$/.test(list[k - 1]!.chars)) return;
-    }
-  }
-
-  // Whether the command at `at` is a client's login: `docker -D login`, `helm registry login`.
-  private login(list: readonly Word[], at: number): boolean {
-    if (!LOGIN_CLIENTS.has(programOf(list[at]))) return false;
-    for (let k = at + 1; k < Math.min(list.length, at + 12); k++) {
-      const { chars } = list[k]!;
-      if (chars === "login") return true;
-      if (!/^(?:-.*|registry|auth)$/.test(chars) && !/^-/.test(list[k - 1]!.chars)) return false;
-    }
-    return false;
-  }
-
-  // Behind a command that is not known here, a client's own name starts a command of its own, up to the next name of a program. That
-  // command may join its words into a text for a shell (`tmux new mysql ...`), so no value is hidden past an operator. The name can also be
-  // the value of an option or a plain word (`foo -u mysql -p ./x.sh`), so there, and behind another plain word, only what looks like a
-  // password is hidden.
-  private behindUnknown(list: readonly Word[], args: number): void {
-    const was = this.handed;
-    this.handed = true;
-    for (let k = args; k < list.length; k++) {
-      const program = programOf(list[k]);
-      const login = this.login(list, k);
-      if (!login && (!list[k]!.bare.every(Boolean) || !(isClient(program) || DATA_COMMANDS.has(program) || ENVIRONMENT.has(program)))) continue;
-      let end = k + 1;
-      while (end < list.length && (!isKnown(programOf(list[end])) || !list[end]!.bare.every(Boolean) || /^-./.test(list[end - 1]!.chars))) end++;
-      const doubted = /^-./.test(list[k - 1]!.chars) && !/^--$|=/.test(list[k - 1]!.chars);
-      if (ENVIRONMENT.has(program)) for (let n = k + 1; n < end; n++) this.assignment(list[n]!);
-      else this.values(list.slice(0, end), k + 1, program, login || isClient(program), login ? "certain" : doubted ? "doubted" : "found");
-      k = end - 1;
-    }
-    this.handed = was;
-  }
-
-  // The addresses among the arguments of a function or alias that may run them, each to its first operator.
-  private addresses(list: readonly Word[], from: number): void {
-    const was = this.handed;
-    this.handed = true;
-    for (let k = from; k < list.length; k++) this.address(list[k]!, 0, false);
-    this.handed = was;
-  }
-
-  // The values among the words of a command from `from` on, when it reads them itself.
-  private values(list: readonly Word[], from: number, program: string, client: boolean, standing: "certain" | "found" | "doubted" = "certain"): void {
-    const was = this.unsure;
-    const git = program === "git";
-    const trusted = DATA_COMMANDS.has(program) || client;
+  // The arguments of a client whose `-p` is a password.
+  private client(list: readonly Word[], args: number, program: string): string {
     const mysql = MYSQL.test(program);
-    let doubted = standing === "doubted";
-    this.unsure = !trusted;
-    for (let i = from; i < list.length; i++) {
-      const word = unmarked(list[i]!);
-      const text = word.chars;
-      const next = list[i + 1];
-      const follows = next !== undefined && !next.chars.startsWith("-");
-      if (!trusted && RUNS_VALUE.test(text)) {
-        if (follows && !ADDRESS.test(next.chars)) i++;
-        continue;
-      }
-      if (client && text === "-p") {
-        const plain = mysql && /^[\w.-]+$/.test(next?.chars ?? "");
-        if (follows && (plain || doubted ? looksSecret(next.chars) : standing === "certain" || !/^\.{1,2}\//.test(next.chars))) this.hide(next, 0);
-        if (follows) i++;
-        continue;
-      }
-      if (client && /^-p[^]/.test(text)) {
-        const start = text[2] === "=" && !mysql ? 3 : 2;
-        if (!doubted || looksSecret(text.slice(start))) this.hide(word, start);
-        continue;
-      }
-      const user = /^(?:-[uUa]|--(?:user|proxy-user|auth)(?:=|$))/.exec(text);
-      if (user !== null && /^(?:curl|https?)$/.test(program)) {
-        const [value, start] = text === user[0] ? [next, 0] : [word, user[0].length];
-        const colon = value?.chars.indexOf(":", start) ?? -1;
-        if (colon >= 0) this.hide(value!, colon + 1);
-        if (text === user[0]) i++;
-        continue;
-      }
-      const header = /^(?:-H|--header(?:=|$))/.exec(text);
-      if (header !== null && !git) {
-        const [value, start] = text === header[0] ? [next, 0] : [word, header[0].length];
-        if (value !== undefined) this.header(value, start, text === header[0] ? `${text} ` : "");
-        if (text === header[0]) i++;
-        continue;
-      }
-      const flag = /^--?([A-Za-z][\w.[\]-]{0,127})(=?)/.exec(text);
-      if (flag !== null) {
-        if (!trusted && flag[2] === "=" && RUNS_VALUE.test(text.slice(0, flag[0].length - 1))) continue;
-        if (isPasswordFlag(flag[1]!) && text.length === flag[0].length && flag[2] === "") {
-          if (text.startsWith("--") && follows) this.hide(list[++i]!, 0, undefined, `${text} `, true);
-        } else if (isPasswordFlag(flag[1]!) && flag[2] === "=") this.hide(word, flag[0].length, undefined, "", true);
-        else if (flag[2] === "=") this.address(word, flag[0].length, git);
-        continue;
-      }
-      if (standing === "found" && !/^-/.test(list[i - 1]?.chars ?? "")) doubted = true;
-      // A key written outside the quote marks of its value (`pwd="; ab"`), or in a word of its own (`password: "ab"`).
-      const key = /^([\w.[\]-]{1,128})([=:])/.exec(text);
-      if (key !== null && isPasswordFlag(key[1]!) && !this.runsLater(key[1]!) && !text.startsWith("//", key[0].length) && word.bare.slice(0, key[0].length).every(Boolean)) {
-        if (text.length > key[0].length) this.hide(word, key[0].length, undefined, "", true);
-        else if (key[2] === ":" && follows) this.hide(list[++i]!, 0, undefined, `${text} `, true);
-        continue;
-      }
-      const start = key?.[2] === "=" ? key[0].length : 0;
-      this.address(word, start, git);
-      if (trusted || DATABASE.test(text.slice(start))) this.brokenAddress(list, i, start, git);
+    for (let k = args; k < list.length; k++) {
+      const { chars } = list[k]!;
+      const next = list[k + 1];
+      if (chars === "-p" || chars === "--password" || chars === "--pwd") {
+        if (next === undefined || next.chars.startsWith("-")) continue;
+        if (!mysql || !/^[\w.-]+$/.test(next.chars) || looksSecret(next.chars)) this.hide(next, 0, true);
+        k++;
+      } else if (/^-p/.test(chars)) this.hide(list[k]!, chars[2] === "=" && !mysql ? 3 : 2, true);
+      else if (/^--(?:password|pwd)=/.test(chars)) this.hide(list[k]!, chars.indexOf("=") + 1, true);
+      else this.address(list[k]!, chars.startsWith("--") ? chars.indexOf("=") + 1 : 0, true);
     }
-    this.unsure = was;
+    return program;
   }
 
-  private header(word: Word, start: number, lead: string): void {
-    const header = /^([\w-]{1,128}):(?!\/\/)\s*(?:(?:bearer|basic|token|digest|negotiate)\s+)?/i.exec(word.chars.slice(start));
-    if (header !== null && !PUBLIC_HEADER.test(header[1]!)) this.hide(word, start + header[0].length, undefined, lead);
+  // A word of a curl or wget command, or of one that is not known: a user, a header or an address. How many words behind it were read with it.
+  private request(word: Word, next: Word | undefined, program: string, sure: boolean): number {
+    const option = (program === "wget" ? /^(--header|--password|--http-password|--ftp-password|--proxy-password)(?:=|$)/ : /^(-u|-U|-H|-x|--user|--proxy-user|--header|--proxy)(?:=|$|(?<=^-\w))/).exec(word.chars);
+    if (option === null) {
+      this.address(word, 0, sure);
+      return 0;
+    }
+    const apart = word.chars === option[1];
+    const value = apart ? next : word;
+    const start = apart ? 0 : option[0].length;
+    if (value === undefined) return 0;
+    if (/password$/.test(option[1]!)) this.hide(value, start, sure);
+    else if (/^(?:-H|--header)$/.test(option[1]!)) this.header(value, start, sure);
+    else if (/^(?:-x|--proxy)$/.test(option[1]!)) this.address(value, start, sure);
+    else if (value.chars.includes(":", start)) this.hide(value, value.chars.indexOf(":", start) + 1, sure);
+    return apart ? 1 : 0;
+  }
+
+  private header(word: Word, start: number, sure: boolean): void {
+    const header = /^["'\\]*([\w-]{1,128}):(?!\/\/)\s*(?:(?:bearer|basic|token|digest|negotiate)\s+)?/i.exec(word.chars.slice(start));
+    if (header !== null && !PUBLIC_HEADER.test(header[1]!)) this.hide(word, start + header[0].length, sure);
+  }
+
+  // The addresses that git's own transfer commands and a package manager's install take. False for any other call.
+  private repository(list: readonly Word[], args: number, program: string): boolean {
+    const git = program === "git";
+    if (!git && !/^(?:npm|yarn|pnpm)$/.test(program)) return false;
+    const verb = git ? this.behindOptions(list, args, GIT_OPTIONS) : args;
+    if (verb === undefined || list[verb] === undefined || !isLiteral(list[verb]!)) return false;
+    const call = `${list[verb]!.chars} ${list.slice(verb + 1).find(({ chars }) => !chars.startsWith("-"))?.chars ?? ""}`;
+    if (!(git ? /^(?:clone|fetch|pull|push|ls-remote) |^remote (?:add|set-url)$|^submodule add$/ : /^(?:install|i|add) /).test(call)) return false;
+    // The value of these is a command or a setting that can name one.
+    for (let k = verb + 1; k < list.length; k++) if (!/^(?:-c|--config|-u|--upload-pack|--exec|--receive-pack|--template)$/.test(git && !(call.startsWith("push ") || call.startsWith("pull ")) ? list[k - 1]!.chars : "")) this.address(list[k]!, 0, true, true);
+    return true;
+  }
+
+  // The words of a command that may run them: what could be a value there, for the shared redactor to judge. A text among them that a shell may be
+  // handed is read the same way.
+  private unsure(list: readonly Word[], at: number, depth: number): void {
+    const text = joined(list.slice(at + 1));
+    if (programOf(list[at]) === "eval" && !isLiteral(text)) this.settled = false;
+    if (list.length > at + 1 && /^(?:echo|printf|eval|ssh|su|sh|bash|dash|zsh|watch|trap)$/.test(programOf(list[at]))) this.text(text, depth + 1, false);
+    let client = false;
+    for (let k = at; k < list.length; k++) {
+      const name = programOf(list[k]);
+      client ||= MYSQL.test(name) || PASSWORD_CLIENTS.has(name) || LOGIN_CLIENTS.has(name) || name === "sshpass";
+      const word = unmarked(list[k]!);
+      const { chars } = word;
+      const next = list[k + 1];
+      if (this.assignment(word, "", false)) continue;
+      const key = /^(-{0,2}[A-Za-z][\w.[\]-]{0,127})([=:]?)/.exec(chars);
+      if (key !== null && isPasswordName(key[1]!.replace(/^-+/, ""))) {
+        if (chars.length > key[0].length && key[2] !== "") this.hide(word, key[0].length, false);
+        else if (chars.length === key[0].length && next !== undefined) this.hide(next, 0, false);
+      } else if (client && chars === "-p" && next !== undefined) this.hide(next, 0, false);
+      else if (client && /^-p./.test(chars)) this.hide(word, 2, false);
+      else if (key?.[2] === "=") this.address(word, key[0].length, false);
+      else this.request(word, next, "", false);
+    }
   }
 }
 
-// An option whose value a command runs. Not asked of a known client or data command, where these letters mean other things.
-const RUNS_VALUE = /^(?:-[cex]|--?(?:exec|eval|command|cmd|call|run|script|to-command|print|execute))$/;
+function joined(list: readonly Word[]): Text {
+  const out: Text = { chars: "", from: [], to: [], kinds: [] };
+  for (const word of list) {
+    if (out.chars !== "") {
+      out.chars += " ";
+      out.from.push(word.from[0] ?? 0);
+      out.to.push(word.from[0] ?? 0);
+      out.kinds.push(LITERAL);
+    }
+    out.chars += word.chars;
+    for (let k = 0; k < word.chars.length; k++) {
+      out.from.push(word.from[k]!);
+      out.to.push(word.to[k]!);
+      out.kinds.push(word.kinds[k]!);
+    }
+  }
+  return out;
+}
 
 const slice = ({ chars, from, to, kinds }: Text, start: number, end?: number): Text => ({ chars: chars.slice(start, end), from: from.slice(start, end), to: to.slice(start, end), kinds: kinds.slice(start, end) });
-const part = (word: Word, start: number): Word => ({ ...slice(word, start), bare: word.bare.slice(start) });
 
 // `word` without the quote marks in front of it that the shell takes as characters (`\"--password=ab\"`).
 function unmarked(word: Word): Word {
   let marks = 0;
   while (/^["'\\$]$/.test(word.chars[marks] ?? "") && word.kinds[marks] === LITERAL) marks++;
-  return marks === 0 ? word : part(word, marks);
+  return marks === 0 ? word : { ...slice(word, marks), bare: word.bare.slice(marks) };
 }
 
-// A text that echo or printf writes, its written `\n` a line break.
-function withLineBreaks(text: Text): Text {
-  const out: Text = { chars: "", from: [], to: [], kinds: [] };
-  for (let k = 0; k < text.chars.length; k++) {
-    const escape = text.chars[k] === "\\" && /[abcefnrtv0]/.test(text.chars[k + 1] ?? "");
-    out.from.push(text.from[k]!);
-    if (escape) k++;
-    out.chars += escape ? "\n" : text.chars[k]!;
-    out.to.push(text.to[k]!);
-    out.kinds.push(text.kinds[k]!);
+/** The places in `script` that hold a credential. `shared`: the places the shared redactor hides in the whole script, in order. */
+export function installScriptValues(script: string, shared: readonly Span[]): Span[] {
+  const from = Array.from({ length: script.length }, (_, i) => i);
+  const text: Text = { chars: script, from, to: from.map((i) => i + 1), kinds: from.map(() => LITERAL) };
+  const redacted = marked(script.length, shared);
+  const read = (ansi: boolean): Uint8Array => {
+    const finder = new ValueFinder(script, WORK_PER_CHARACTER * (script.length + 256), ansi);
+    finder.text(text, 0, true);
+    const hidden = marked(script.length, finder.found.filter(({ sure }) => sure && finder.settled).map((place): Span => [place.from, place.to]));
+    const judged = marked(script.length, finder.found.map((place): Span => [place.from, place.to]));
+    for (let i = 0; i < script.length; i++) hidden[i]! |= judged[i]! & redacted[i]!;
+    return hidden;
+  };
+  const hidden = read(true);
+  // An escaped apostrophe in `$'...'` ends the text in a shell that does not know the form: only what both readings hide is hidden.
+  if (/\$'(?:[^'\\]|\\[^])*\\'/.test(script)) for (const [i, other] of read(false).entries()) hidden[i]! &= other;
+  const out: Span[] = [];
+  for (let i = 0; i < script.length; i++) {
+    if (hidden[i] === 0) continue;
+    const start = i;
+    while (hidden[i] === 1) i++;
+    out.push([start, i]);
   }
   return out;
 }
 
-/** The places in `script` that hold a credential which a command of it takes as data. */
-export function installScriptValues(script: string): Span[] {
-  const from = Array.from({ length: script.length }, (_, i) => i);
-  const text: Text = { chars: script, from, to: from.map((i) => i + 1), kinds: from.map(() => LITERAL) };
-  const read = (ansi: boolean): Span[] => {
-    const finder = new ValueFinder(script, { budget: WORK_PER_CHARACTER * (script.length + 256), ansi, opaque: new Set() });
-    finder.text(text, 0, !HANDED_ON.test(script));
-    return finder.spans;
-  };
-  const spans = read(true);
-  // An escaped apostrophe in `$'...'` ends the text in a shell that does not know the form: only what both readings hide is hidden.
-  if (!/\$'(?:[^'\\]|\\[^])*\\'/.test(script)) return spans;
-  const plain = new Uint8Array(script.length);
-  for (const [a, b] of read(false)) plain.fill(1, a, b);
-  const both: Span[] = [];
+// One mark for each character of the script that a span covers.
+function marked(length: number, spans: readonly Span[]): Uint8Array {
+  const edges = new Int32Array(length + 1);
   for (const [a, b] of spans) {
-    for (let k = a; k < b;) {
-      const start = k;
-      while (k < b && plain[k] === 1) k++;
-      if (k > start) both.push([start, k]);
-      else k++;
-    }
+    edges[a]! += 1;
+    edges[b]! -= 1;
   }
-  return both;
+  const out = new Uint8Array(length);
+  for (let i = 0, open = 0; i < length; i++) out[i] = (open += edges[i]!) > 0 ? 1 : 0;
+  return out;
 }

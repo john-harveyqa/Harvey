@@ -223,6 +223,28 @@ const END_PUNCTUATION = /(?<![.:])[.:]+$/;
 // occurrence of one replaced, as written or as an id spells it. A text that names none of them is returned as it is, so
 // ordinary names print as they did. Ids are masked here, at printing, so the stored row keeps the id other files match it by.
 export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
+  const table = nameTable(rows, (name) => runPrinted(name, redactedPath));
+  if (table === undefined) return <T>(value: T): T => value;
+  const { names, shown } = table;
+  const print = (value: unknown): unknown => {
+    if (typeof value === "string") return value.replace(names, (name) => shown.get(name)!);
+    if (value === null || typeof value !== "object") return value;
+    const entries = Object.entries(value);
+    const printed = entries.map(([key, entry]) => [key, print(entry)] as const);
+    if (printed.every(([, entry], i) => entry === entries[i]![1])) return value;
+    return Array.isArray(value) ? printed.map(([, entry]) => entry) : Object.fromEntries(printed);
+  };
+  return <T>(value: T): T => print(value) as T;
+}
+
+// GitLab #4088: where the step above would mask `text`, a sentence of a row of its own: each name's place and what prints there. Nothing is
+// numbered, so asking does not change how a report prints.
+export function maskedPlaces(text: string): { from: number; to: number; printed: string }[] {
+  const table = nameTable([{ text }], redactedPath);
+  return table === undefined ? [] : [...text.matchAll(table.names)].map((name) => ({ from: name.index, to: name.index + name[0].length, printed: table.shown.get(name[0])! }));
+}
+
+function nameTable(rows: readonly (NamedRow & { text?: string })[], print: (name: string) => string): { names: RegExp; shown: Map<string, string> } | undefined {
   const shown = new Map<string, string>();
   const seen = new Set<string>();
   const set = (name: string, printed: string): void => {
@@ -245,7 +267,7 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
   const add = (name: string): string => {
     if (!seen.has(name)) {
       seen.add(name);
-      const printed = runPrinted(name, redactedPath);
+      const printed = print(name);
       if (printed !== name) set(name, printed);
     }
     return shown.get(name) ?? name;
@@ -273,18 +295,10 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
     }
   }
   shown.delete("");
-  if (shown.size === 0) return <T>(value: T): T => value;
+  if (shown.size === 0) return undefined;
   // One pass over each text, longest name first, so a masked name is never read again.
   const names = new RegExp([...shown.keys()].sort((a, b) => b.length - a.length).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  const print = (value: unknown): unknown => {
-    if (typeof value === "string") return value.replace(names, (name) => shown.get(name)!);
-    if (value === null || typeof value !== "object") return value;
-    const entries = Object.entries(value);
-    const printed = entries.map(([key, entry]) => [key, print(entry)] as const);
-    if (printed.every(([, entry], i) => entry === entries[i]![1])) return value;
-    return Array.isArray(value) ? printed.map(([, entry]) => entry) : Object.fromEntries(printed);
-  };
-  return <T>(value: T): T => print(value) as T;
+  return { names, shown };
 }
 
 // The rows as a person reads them: each location printed, and each id, title and sentence that names one of their paths.
