@@ -1,3 +1,4 @@
+import { buildHtml } from "../report-template/render.mjs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cpSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
@@ -536,6 +537,19 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     const only = join(f.root, "only.sarif");
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, sarifOut: only });
     expect(reconcileBuiltBundleSarif(state.member, state.readiness, doc.findings, JSON.parse(readFileSync(only, "utf8")), { baseUri: f.target }).ok).toBe(true);
+  });
+
+  // GitLab#4095: the bundle section prints client text of its own, so it takes the recorded names, and its check reads them.
+  it("masks a recorded name in the bundle section, and checks the written page with it", async () => {
+    const f = retention(state); f.write();
+    const findingsOut = join(f.root, "findings.json");
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut });
+    const maskedNames = [{ name: "client.wasm", shown: "[REDACTED].wasm" }];
+    const html = buildHtml({ ...(JSON.parse(readFileSync(findingsOut, "utf8")) as FindingsDocument), maskedNames });
+    expect(html).not.toContain("client.wasm");
+    expect(html).toContain("[REDACTED].wasm");
+    expect(reconcileBuiltBundleHtml(state.member, state.readiness, html, maskedNames).errors).toEqual([]);
+    expect(reconcileBuiltBundleHtml(state.member, state.readiness, html).ok).toBe(false);
   });
 
   // GitLab #3416: the renderer withholds a prior audit's label that names a machine path, so the written page is checked

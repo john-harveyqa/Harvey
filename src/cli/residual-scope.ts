@@ -4,7 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildResidualScopeInventory } from "../residual-scope.js";
 import { admitStoredFindings, validateFindings, type FindingsDocument } from "../findings.js";
-import { recordMaskedNames, treeSecretNames } from "../scan/evidence-label.js";
+import { priorMaskedNames, recordMaskedNames, treeSecretNames } from "../scan/evidence-label.js";
+import { nameListingDisclosure, priorNamesDisclosure } from "../scan/path-identity-coverage.js";
 import { redactTerminalLine } from "../terminal-controls.js";
 
 try {
@@ -31,7 +32,10 @@ try {
   if (findingsInput) {
     // GitLab#4095: the rows added here name the target's paths, so the names the report masks are read again from that tree.
     const held = attached as FindingsDocument;
-    recordMaskedNames(held, new Map([...(held.maskedNames ?? []).map((entry) => [entry.name, entry.shown] as const), ...treeSecretNames([resolve(target)]).names]));
+    const tree = treeSecretNames([resolve(target)]);
+    const carried = priorMaskedNames(held.maskedNames, tree);
+    for (const row of [nameListingDisclosure(tree), priorNamesDisclosure(carried)]) if (row) console.error(`${row.title}. ${row.evidence}`);
+    recordMaskedNames(held, carried.names, carried.priorRowsOnly);
     const validation = validateFindings(attached);
     if (!validation.ok) throw new Error(`Residual findings document is invalid: ${validation.errors.map((e) => redactTerminalLine(e)).join("; ")}`);
   }

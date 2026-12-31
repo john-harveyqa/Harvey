@@ -30,3 +30,25 @@ export function targetPathIdentityProblem(path: string): string | undefined {
 export function encodedTargetPath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
 }
+
+// GitLab#4095: what a findings document's maskedNames entry may say. `name` is one entry name of a tree, and `shown` is a
+// form masking can make of it: at least one placeholder, and every other piece taken from `name` in the same order, each
+// placeholder standing for at least one character. So an entry can hide part of a name and can never word anything else.
+export const MASK_PLACEHOLDER = "[REDACTED]";
+const ENTRY_NAME_LIMIT = 255;
+
+export function isMaskedForm(name: unknown, shown: unknown): boolean {
+  if (typeof name !== "string" || typeof shown !== "string" || !name || name.length > ENTRY_NAME_LIMIT || /[/\0]/.test(name)) return false;
+  if (shown.length > name.length * MASK_PLACEHOLDER.length || shown.includes(name)) return false;
+  const pieces = shown.split(MASK_PLACEHOLDER);
+  const first = pieces[0]!;
+  const last = pieces.at(-1)!;
+  if (pieces.length < 2 || !name.startsWith(first) || !name.endsWith(last)) return false;
+  let end = first.length;
+  for (const piece of pieces.slice(1, -1)) {
+    const at = name.indexOf(piece, end + 1);
+    if (at < 0) return false;
+    end = at + piece.length;
+  }
+  return name.length - last.length > end;
+}

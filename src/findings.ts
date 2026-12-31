@@ -7,6 +7,7 @@ import { completenessStatement, deriveCompleteness, headlineClaimsCompletion, ma
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
 import { machinePathRefusals, RUN_PATH_PASS } from "./machine-paths.js";
+import { isMaskedForm } from "./scan/target-path-identity.js";
 import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInventory } from "./residual-scope.js";
 import { validateReadinessDiffV1 } from "./audit-diff.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
@@ -687,6 +688,8 @@ export interface LegalTerms {
 export interface MaskedName {
   name: string;
   shown: string;
+  /** Held on a prior document's word alone, for a name this run's tree does not hold: applied to prior evidence only. */
+  priorRowsOnly?: true;
 }
 
 export interface FindingsDocument {
@@ -1750,8 +1753,8 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
   }
   if (data.identityMigrations !== undefined && !Array.isArray(data.identityMigrations)) errors.push("identityMigrations: expected an array");
   // The message names no entry: the values are what the field keeps out of print.
-  if (data.maskedNames !== undefined && (!Array.isArray(data.maskedNames) || data.maskedNames.some((entry) => !isRecord(entry) || typeof entry.name !== "string" || !entry.name || typeof entry.shown !== "string" || !entry.shown || entry.shown.includes(entry.name)))) {
-    errors.push("maskedNames: expected entries of a non-empty name and a shown form that does not hold it");
+  if (data.maskedNames !== undefined && (!Array.isArray(data.maskedNames) || data.maskedNames.some((entry) => !isRecord(entry) || !isMaskedForm(entry.name, entry.shown) || (entry.priorRowsOnly !== undefined && entry.priorRowsOnly !== true)))) {
+    errors.push("maskedNames: expected entries of an entry name and a shown form that only hides parts of it");
   }
   // #1156: membership is decided before any seam reads the document. An undeclared key is refused
   // here rather than passing admission and being dropped or rendered by a consumer that never knew it.

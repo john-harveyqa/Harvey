@@ -12,7 +12,7 @@ import { entryNamesUnder } from "../fs-walk.js";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
 import type { MaskedName } from "../findings.js";
-import { encodedTargetPath } from "./target-path-identity.js";
+import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER } from "./target-path-identity.js";
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
 
@@ -259,20 +259,23 @@ function replacer(found: ReadonlyMap<string, string>): (text: string) => string 
   return (text) => text.replace(names, (name) => found.get(name)!);
 }
 
-// The last pass over a finished HTML page: a section that prints a document value without the name step still holds no recorded
-// name. Each spelling is also read as the page escapes it.
-export function maskListedInHtml(html: string, listed: readonly MaskedName[] = []): string {
+// How many recorded names a finished HTML page still spells, as written or as the page escapes it. The page is only read:
+// rewriting markup here could turn an escaped quote back into one that ends an attribute.
+export function survivingRecordedNames(html: string, listed: readonly MaskedName[] = []): number {
   const escaped = (text: string): string => text.replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"));
   const quoted = (text: string): string => escaped(text).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  const found = new Map<string, string>();
-  for (const [spelling, printed] of replacements(listed)) {
-    for (const form of [spelling, escaped(spelling), quoted(spelling)]) found.set(form, escaped(printed));
+  const owner = new Map<string, string>();
+  for (const entry of listed.filter((each) => !each?.priorRowsOnly)) {
+    for (const spelling of replacements([entry]).keys()) {
+      for (const form of [spelling, escaped(spelling), quoted(spelling)]) owner.set(form, entry.name);
+    }
   }
-  return replacer(found)(html);
+  if (owner.size === 0) return 0;
+  return new Set([...html.matchAll(new RegExp(alternatives(owner.keys()), "g"))].map(([found]) => owner.get(found)!)).size;
 }
 
 // The credential-shaped or held names of the trees, each with the form it prints in, and what the listing did not reach.
-export function treeSecretNames(roots: readonly string[], limit?: number): { names: Map<string, string>; stopped: boolean; unreadable: string[] } {
+export function treeSecretNames(roots: readonly string[], limit?: number): { names: Map<string, string>; entries: Set<string>; stopped: boolean; unreadable: string[] } {
   const names = new Map<string, string>();
   const judged = new Set<string>();
   const unreadable = new Set<string>();
@@ -293,7 +296,41 @@ export function treeSecretNames(roots: readonly string[], limit?: number): { nam
       judge(name.replace(EXTENSION, ""));
     }
   }
-  return { names, stopped, unreadable: [...unreadable].sort() };
+  return { names, entries: judged, stopped, unreadable: [...unreadable].sort() };
+}
+
+// Words and numbers only: a title, a sentence, a severity or a status, never a value the tree's listing would hide.
+const PROSE_TOKEN = /^[("'`[]*(?:\p{Lu}?\p{Ll}*|\p{Lu}+|\p{N}+)(?:['’-]\p{Ll}+)*[)\]"'`.,:;!?]*$/u;
+const readsAsProse = (name: string): boolean => name.trim().split(/\s+/).every((token) => PROSE_TOKEN.test(token));
+// A held value shorter than this is not one a name is judged by.
+const CARRIED_NAME_MIN = 4;
+
+// The names a prior document recorded, read as untrusted input. An entry must be a masked form of an entry name
+// (isMaskedForm). A name this run judges secret prints as this run masks it, or hides more of that. A name it does not judge
+// (a held value this process does not hold) keeps the prior form only when it does not read as prose, and reaches current
+// rows only when the current tree holds that name.
+export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSecretNames>): { names: Map<string, string>; priorRowsOnly: Set<string>; refused: number; onPriorWord: number } {
+  const names = new Map(tree.names);
+  const priorRowsOnly = new Set<string>();
+  let refused = prior === undefined || Array.isArray(prior) ? 0 : 1;
+  let onPriorWord = 0;
+  const values = pathValues();
+  for (const entry of Array.isArray(prior) ? (prior as Partial<MaskedName>[]) : []) {
+    const { name, shown } = entry ?? {};
+    if (!isMaskedForm(name, shown)) {
+      refused++;
+      continue;
+    }
+    const current = tree.names.get(name!) ?? (redactSecrets(name!, values) !== name ? redactedPath(name!) : undefined);
+    if (current !== undefined) names.set(name!, isMaskedForm(current, shown) ? shown! : current);
+    else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) refused++;
+    else {
+      names.set(name!, shown!);
+      onPriorWord++;
+      if (!tree.entries.has(name!)) priorRowsOnly.add(name!);
+    }
+  }
+  return { names, priorRowsOnly, refused, onPriorWord };
 }
 
 // The names among `candidates` (name to printed form) that a text of `document` holds. Only those are recorded: a tree name the
@@ -314,15 +351,17 @@ function listedNames(document: object, candidates: ReadonlyMap<string, string>):
     if (typeof value === "string") for (const [found] of value.matchAll(names)) held.add(owner.get(found)!);
     else if (value !== null && typeof value === "object") for (const entry of Object.values(value)) pending.push(entry);
   }
-  return [...held].sort().map((name) => {
+  return [...held].sort().flatMap((name) => {
     const shown = candidates.get(name)!;
-    return { name, shown: shown.includes(name) ? "[REDACTED]" : shown };
+    // A name past the entry-name limit is none of a tree's; a form masking did not make by hiding parts hides the whole name.
+    const form = isMaskedForm(name, shown) ? shown : MASK_PLACEHOLDER;
+    return isMaskedForm(name, form) ? [{ name, shown: form }] : [];
   });
 }
 
 // Records on an assembled document the candidate names it holds; a document that holds none has no field.
-export function recordMaskedNames(document: { maskedNames?: MaskedName[] }, candidates: ReadonlyMap<string, string>): void {
-  const listed = listedNames(document, candidates);
+export function recordMaskedNames(document: { maskedNames?: MaskedName[] }, candidates: ReadonlyMap<string, string>, priorRowsOnly: ReadonlySet<string> = new Set()): void {
+  const listed = listedNames(document, candidates).map((entry): MaskedName => (priorRowsOnly.has(entry.name) ? { ...entry, priorRowsOnly: true } : entry));
   if (listed.length > 0) document.maskedNames = listed;
   else delete document.maskedNames;
 }
@@ -332,12 +371,29 @@ export function recordMaskedNames(document: { maskedNames?: MaskedName[] }, cand
 // occurrence of one replaced, as written or as an id spells it. A text that names none of them is returned as it is, so
 // ordinary names print as they did. Ids are masked here, at printing, so the stored row keeps the id other files match it by.
 // The name step of one document. `listed` is its maskedNames; `step.listed` applies only those, for a text that another rule
-// prints next (a location).
-export type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string };
+// prints next (a location). `step.prior` applies them and the ones held for prior evidence only.
+export type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string; prior?: <T>(value: T) => T };
+
+// Fields that hold Harvey's own vocabulary: no name step reads them.
+const FIXED_FIELDS = new Set(["severity", "status", "confidence", "module", "taxonomy", "class", "coverageClass", "category", "disposition", "evidenceKind", "reviewStatus", "baselineStatus", "tier"]);
+
+// `replace` over every text a value holds; a value none of whose texts changes is returned as it is.
+function overTexts(replace: (text: string) => string): <T>(value: T) => T {
+  const print = (value: unknown): unknown => {
+    if (typeof value === "string") return replace(value);
+    if (value === null || typeof value !== "object") return value;
+    const entries = Object.entries(value);
+    const printed = entries.map(([key, entry]) => [key, typeof entry === "string" && FIXED_FIELDS.has(key) ? entry : print(entry)] as const);
+    if (printed.every(([, entry], i) => entry === entries[i]![1])) return value;
+    return Array.isArray(value) ? printed.map(([, entry]) => entry) : Object.fromEntries(printed);
+  };
+  return <T>(value: T): T => print(value) as T;
+}
 
 export function printedNames(rows: readonly NamedRow[], listed: readonly MaskedName[] = []): NameStep {
-  const recorded = replacements(listed);
+  const recorded = replacements(listed.filter((entry) => !entry?.priorRowsOnly));
   const listedOnly = replacer(recorded);
+  const prior = overTexts(replacer(replacements(listed)));
   const shown = new Map<string, string>(recorded);
   const seen = new Set<string>(recorded.keys());
   const set = (name: string, printed: string): void => {
@@ -388,18 +444,10 @@ export function printedNames(rows: readonly NamedRow[], listed: readonly MaskedN
     }
   }
   shown.delete("");
-  if (shown.size === 0) return Object.assign(<T>(value: T): T => value, { listed: listedOnly });
+  if (shown.size === 0) return Object.assign(<T>(value: T): T => value, { listed: listedOnly, prior });
   // One pass over each text, longest name first, so a masked name is never read again.
   const names = new RegExp(alternatives(shown.keys()), "g");
-  const print = (value: unknown): unknown => {
-    if (typeof value === "string") return value.replace(names, (name) => shown.get(name)!);
-    if (value === null || typeof value !== "object") return value;
-    const entries = Object.entries(value);
-    const printed = entries.map(([key, entry]) => [key, print(entry)] as const);
-    if (printed.every(([, entry], i) => entry === entries[i]![1])) return value;
-    return Array.isArray(value) ? printed.map(([, entry]) => entry) : Object.fromEntries(printed);
-  };
-  return Object.assign(<T>(value: T): T => print(value) as T, { listed: listedOnly });
+  return Object.assign(overTexts((text) => text.replace(names, (name) => shown.get(name)!)), { listed: listedOnly, prior });
 }
 
 // The rows as a person reads them: each location printed, and each id, title and sentence that names one of their paths.
@@ -409,7 +457,7 @@ export function printedLocations<T extends { location: string }>(rows: readonly 
     const location: unknown = row.location;
     const changed = Object.entries(row).flatMap(([key, value]) => {
       // The accounting section reads `absorbed` as recorded and prints it itself (render.mjs printedLedger).
-      const printed = key === "location" && typeof location === "string" ? printedLocation(print.listed?.(location) ?? location) : key === "location" || key === "absorbed" ? value : print(value);
+      const printed = key === "location" && typeof location === "string" ? printedLocation(print.listed?.(location) ?? location) : key === "location" || key === "absorbed" || (typeof value === "string" && FIXED_FIELDS.has(key)) ? value : print(value);
       return printed === value ? [] : [[key, printed] as const];
     });
     return changed.length === 0 ? row : { ...row, ...Object.fromEntries(changed) };

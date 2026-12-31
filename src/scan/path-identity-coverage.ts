@@ -78,6 +78,36 @@ export function nameListingDisclosure({ stopped, unreadable }: { stopped: boolea
   };
 }
 
+const PRIOR_NAMES_ID = "M1-NAMES-01";
+
+// GitLab#4095: a prior audit's name list is a file the client holds. The report says when an entry of it was refused, or was
+// followed although this run does not judge the name secret. The row names no entry.
+export function priorNamesDisclosure({ refused, onPriorWord }: { refused: number; onPriorWord: number }): Finding | undefined {
+  if (refused === 0 && onPriorWord === 0) return undefined;
+  const reasons = [
+    ...(refused > 0 ? [`${refused} entries of the prior audit document's name list were not used, because they are not a masked form of one file or folder name`] : []),
+    ...(onPriorWord > 0 ? [`${onPriorWord} name(s) are masked on the prior audit document's word, which this run does not judge secret itself`] : []),
+  ].join("; ");
+  return {
+    id: PRIOR_NAMES_ID,
+    title: "Name masking from the prior audit: not every entry rests on this run's own judgement",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — prior name list not wholly used",
+    coverageClass: "method-limit",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Reason: ${reasons}. Provenance: the name list of the prior findings document given to this run. Falsifier: run again with an unedited prior document, holding the credentials the prior run held; this row is then absent.`,
+    impact: "A name the prior audit masked may print readable here, or a name may be hidden that this run would have printed.",
+    fix: "Check that the prior findings document is the one Harvey delivered, and give this run the credentials the prior run held.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  };
+}
+
 export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN)

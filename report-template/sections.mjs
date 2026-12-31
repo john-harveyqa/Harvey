@@ -32,7 +32,28 @@ const { JOURNEY_QUALITY_OWNERSHIP, validateJourneyCoverageV1 } = await loadTs(".
 const { effectivenessClientRow, effectivenessClientSource, effectivenessCellText, effectivenessUnscoredText, effectivenessWithheldText, EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
 const { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } = await loadTs("../src/journey-coverage-delivery.ts", import.meta.url);
 
-export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
+// GitLab#4095: the document's recorded names, while a section that prints client text of its own is built. Each text takes
+// the name step before it is escaped.
+let listedNames = [];
+let listedText = (text) => text;
+export function printingNames(maskedNames, render) {
+  const held = [listedNames, listedText];
+  listedNames = maskedNames ?? [];
+  listedText = printedNames([], listedNames).listed;
+  try { return render(); } finally { [listedNames, listedText] = held; }
+}
+// A section's own check reads displayed values back against the evidence, so it reads the section as it prints with no name
+// recorded, after the page was found to hold exactly the section as it prints with them.
+function asRecorded(html, maskedNames, render) {
+  if (!maskedNames?.length) return html;
+  const shown = printingNames(maskedNames, render);
+  const plain = render();
+  return shown && shown !== plain ? html.replace(shown, () => plain) : html;
+}
+
+export const esc = (s) => listedText(String(s ?? "")).replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
+// A value inside a double-quoted attribute: a quote in it would end the attribute.
+export const escAttr = (s) => esc(s).replace(/"/g, "&quot;");
 
 const readinessAttr = (value) => esc(value).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 // The apostrophe entity is decoded first: decoding the ampersand entity first would turn escaped text that merely spells the apostrophe entity into a real apostrophe.
@@ -182,7 +203,8 @@ function readinessRegion(region, attribute, errors, label, prefix = "readiness")
 }
 
 /** Independent last-seam comparison of the emitted HTML with validated produced evidence. */
-export function reconcileReadinessHtml(input, html) {
+export function reconcileReadinessHtml(input, page, maskedNames) {
+  const html = asRecorded(page, maskedNames, () => readinessSection(input));
   const delivery = readinessInput(input);
   const errors = [];
   const sections = [...html.matchAll(/<section class="readiness" data-readiness-version="1">([\s\S]*?)<\/section>/g)];
@@ -283,7 +305,8 @@ export function builtBundleSection(input, readiness) {
 }
 
 /** Validate displayed leaves against the original resolved source, never display-carried pins. */
-export function reconcileBuiltBundleHtml(original, readiness, html) {
+export function reconcileBuiltBundleHtml(original, readiness, page, maskedNames) {
+  const html = asRecorded(page, maskedNames, () => builtBundleSection(original, readiness));
   const member = bundleInput(original, readiness);
   const source = resolveReadinessBuiltBundleSourceV1(member.source, readiness);
   const errors = [];
@@ -356,7 +379,9 @@ export function readinessDiffSection(input, current) {
 }
 
 /** Recompute from both carriers and compare with displayed values, never declared hashes. */
-export function reconcileReadinessDiffHtml(input, current, html) {
+export function reconcileReadinessDiffHtml(input, current, page, maskedNames) {
+  // The comparison prints prior evidence, so it also takes the names held for prior evidence only.
+  const html = asRecorded(page, maskedNames?.map(({ name, shown }) => ({ name, shown })), () => readinessDiffSection(input, current));
   const errors = [];
   const sections = [...html.matchAll(/<section class="readiness readiness-diff" data-readiness-diff-version="1">([\s\S]*?)<\/section>/g)];
   const markers = (html.match(/<(?:section|article|p)\b[^>]*\bdata-readiness-diff-(?:version|population|id|metadata|limits)\b/g) ?? []).length;
@@ -486,8 +511,8 @@ function printedTestQuality(tq) {
   const survivors = list(tq.survivors);
   const names = [...new Set([...scope, ...rows.map((r) => r.module), ...survivors.map((s) => s.file)])];
   // Numbered with the finding rows, so a number means the same file on every part of the page.
-  const shown = new Map(names.map((name) => [name, runPrinted(name, redactedPath)]));
-  const sentences = printedNames(names.map((location) => ({ location })));
+  const shown = new Map(names.map((name) => [name, runPrinted(name, (path) => redactedPath(listedText(path)))]));
+  const sentences = printedNames(names.map((location) => ({ location })), listedNames);
   return sentences({
     ...tq,
     ...(Array.isArray(tq.coveredScope) ? { coveredScope: scope.map((s) => shown.get(s)) } : {}),
@@ -610,7 +635,7 @@ export function printedJourneyCoverage(record) {
     }
   };
   collect(record);
-  return printedNames(places)(record);
+  return printedNames(places, listedNames)(record);
 }
 
 function journeyCoverageInput(input, coverage) {
@@ -674,7 +699,8 @@ export function journeyCoverageSection(input, coverage) {
 }
 
 /** Independent last-seam comparison of the emitted HTML with the produced journey record. */
-export function reconcileJourneyCoverageHtml(input, coverage, html) {
+export function reconcileJourneyCoverageHtml(input, coverage, page, maskedNames) {
+  const html = asRecorded(page, maskedNames, () => journeyCoverageSection(input, coverage));
   const record = journeyCoverageInput(input, coverage);
   const errors = [];
   const sections = [...html.matchAll(/<section class="journey-coverage" data-journey-version="1">([\s\S]*?)<\/section>/g)];
@@ -797,7 +823,8 @@ export function effectivenessAppendix(input, coverage) {
 }
 
 /** Independent last-seam comparison of the emitted HTML with the document's effectiveness section. */
-export function reconcileEffectivenessHtml(input, coverage, html) {
+export function reconcileEffectivenessHtml(input, coverage, page, maskedNames) {
+  const html = asRecorded(asRecorded(page, maskedNames, () => effectivenessSection(input, coverage)), maskedNames, () => effectivenessAppendix(input, coverage));
   const record = effectivenessInput(input, coverage);
   const errors = [];
   const sections = [...html.matchAll(/<section class="effectiveness" data-effectiveness-version="1">([\s\S]*?)<\/section>/g)];

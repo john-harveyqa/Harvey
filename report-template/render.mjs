@@ -25,13 +25,13 @@ import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
-import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivenessSection, esc, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
+import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivenessSection, esc, escAttr, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, printingNames, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, ledgerWithinBudget, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
 const { mayDeclareWithinBudget } = await loadTs("../src/findings.ts", import.meta.url);
-const { documentRows, maskListedInHtml, printedList, printedLocation, printedLocations, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
+const { documentRows, printedList, printedLocation, printedLocations, printedNames, redactedPath, survivingRecordedNames } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
 const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -123,7 +123,7 @@ function cweOwaspLine(f) {
 // carry no references, so the Fix line above stays the generic placeholder for those).
 function referencesLine(f) {
   if (!f.references?.length) return "";
-  const links = f.references.map((r) => `<a href="${esc(r)}">${esc(r)}</a>`).join(" · ");
+  const links = f.references.map((r) => `<a href="${escAttr(r)}">${esc(r)}</a>`).join(" · ");
   return `<div class="kv"><b>References</b> ${links}</div>`;
 }
 
@@ -188,7 +188,7 @@ function findingCard(f) {
       ${f.coverageClass === undefined ? "" : `<span class="badge" style="background:#475569">${esc(coveragePresentation(f.coverageClass).label)}</span>`}
       ${baselineBadge(f)}
       ${f.onHotspot ? `<span class="badge" style="background:#7c3aed" title="On an M3 churn×complexity hotspot — higher remediation priority">🔥 Hotspot${f.hotspotRank ? ` #${f.hotspotRank}` : ""}</span>` : ""}
-      ${f.dataClass?.escalatedFrom ? `<span class="badge" style="background:#be123c" title="${esc(f.dataClass.reason)}">↑ ${esc(f.dataClass.escalatedFrom)} · ${esc(f.dataClass.categories.join("/"))}</span>` : ""}
+      ${f.dataClass?.escalatedFrom ? `<span class="badge" style="background:#be123c" title="${escAttr(f.dataClass.reason)}">↑ ${esc(f.dataClass.escalatedFrom)} · ${esc(f.dataClass.categories.join("/"))}</span>` : ""}
     </div>
     <div class="finding-meta">${esc(f.category)} · ${esc(f.taxonomy)} · <code>${esc(f.location)}</code> · <span class="status">${esc(f.status)}</span>
       · <span class="vesc">V${f.value}·E${f.ease}·S${f.safety}</span></div>
@@ -300,7 +300,7 @@ function baselineBanner(baseline) {
   const d = c.denominators;
   const label = { "source-change": "Source changes", "same-source": "Same source revision", "same-run-checkpoint": "Same engagement checkpoint", "tool-change": "Producer or rule changes", "scope-change": "Assessed scope changes", incompatible: "Comparison not established" }[c.kind];
   return `<div class="progress">
-    <div class="progress-title" data-comparison-kind="${esc(c.kind)}">Comparison: ${esc(label)}${baseline.priorLabel ? ` (${esc(baseline.priorLabel)})` : ""}</div>
+    <div class="progress-title" data-comparison-kind="${escAttr(c.kind)}">Comparison: ${esc(label)}${baseline.priorLabel ? ` (${esc(baseline.priorLabel)})` : ""}</div>
     <div data-comparison-denominators>Prior population ${d.prior}; current population ${d.current}; matched evidence ${d.matched}. Comparable current defects/health findings ${d.comparableCurrent}; comparable prior ${d.comparablePrior}. Unresolved current ${d.unresolvedCurrent}; unresolved prior ${d.unresolvedPrior}.</div>
     ${c.limitations.map((reason) => `<div class="comparison-limit">${esc(reason)}</div>`).join("")}
     <div class="progress-stats">
@@ -337,7 +337,7 @@ function auditContextSection(context) {
   const observationRows = observations.map((row) => `<tr>
     <td>${esc(row.module)} / ${esc(row.instance)}</td><td>${esc(row.status)}</td><td>${row.unitsExamined}</td><td>${esc(row.scope)}${row.reason ? `<br><b>Reason:</b> ${esc(row.reason)}` : ""}</td>
   </tr>`).join("");
-  return `<section class="audit-context" data-audit-context="${esc(context.kind)}">
+  return `<section class="audit-context" data-audit-context="${escAttr(context.kind)}">
     <h2>Audit evidence context</h2>
     <div class="context-summary">
       <span class="context-status ${scopeClass}">${scopeStatus}</span>
@@ -603,7 +603,7 @@ function fixSection(h, findings) {
   if (!rows.length) return "";
   const delivered = rows.filter((r) => DELIVERABLE_FIX.has(r.status)).sort((a, b) => (a.mergeRank ?? 99) - (b.mergeRank ?? 99));
   const downgraded = rows.filter((r) => !DELIVERABLE_FIX.has(r.status));
-  const prCell = (r) => (r.prUrl ? `<a href="${esc(r.prUrl)}">${esc(r.prUrl)}</a>` : "—");
+  const prCell = (r) => (r.prUrl ? `<a href="${escAttr(r.prUrl)}">${esc(r.prUrl)}</a>` : "—");
   const findingCell = (r) => findings.has(r.findingId) ? findingLink(findings.get(r.findingId), r.findingId) : `${esc(r.findingId)} (details not in this report)`;
   const deliveredTable = delivered.length
     ? `<table class="cov"><tr><th>Merge #</th><th>Finding</th><th>Status</th><th>PR</th><th>Verification</th></tr>${delivered
@@ -678,15 +678,11 @@ export function buildHtml(input, validationContext = {}, options = {}) {
   return buildPage(input, validationContext, options).html;
 }
 
-// `checked` is the page the sections' own checks read; `html` is that page with the document's recorded names (GitLab#4095)
-// masked wherever one is still written, and the footer's metadata is read the same way.
+// `meta` is the metadata as the page prints it, which the printed footer reads too.
 function buildPage(input, validationContext, { publicSample = false, treeRoots = [] }) {
   // GitLab #3416, #3536: everything below reads the document from this copy only.
   let { document: data } = withholdReportMachinePaths(input, { treeRoots });
   const builtBundle = reportBuiltBundle(data, validationContext);
-  const bundleHtml = builtBundleSection(builtBundle, data.readiness);
-  const readinessHtml = readinessSection(data.readiness);
-  const readinessComparisonHtml = readinessDiffSection(data.readinessDiff, data.readiness);
   const recorded = prepareFindings(data.findings);
   const bundleAssociations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, recorded, data.readiness);
   const comparisonErrors = baselineIntegrityErrors(data.baseline, recorded);
@@ -697,12 +693,21 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
   const resolvedRows = data.baseline?.resolved ?? [];
   const rowsPrinted = documentRows(recorded, data.baseline);
   const names = printedNames(rowsPrinted, data.maskedNames);
-  const printed = printedLocations(rowsPrinted, names);
+  // GitLab#4095: prior rows also take the names held for prior evidence only.
+  const printed = printedLocations(rowsPrinted.map((row, i) => (i < recorded.length ? row : (names.prior?.(row) ?? row))), names);
+  const bundleHtml = printingNames(data.maskedNames, () => builtBundleSection(builtBundle, data.readiness));
+  const readinessHtml = printingNames(data.maskedNames, () => readinessSection(data.readiness));
+  const priorNames = data.maskedNames?.map(({ name, shown }) => ({ name, shown }));
+  const readinessComparisonHtml = printingNames(priorNames, () => readinessDiffSection(data.readinessDiff, data.readiness));
   // GitLab#4095: the sections outside the finding rows print through the same name step.
   for (const key of ["meta", "coverage", "residualScope", "auditContext", "testQuality", "auditEvidence", "legalTerms"]) {
     const value = data[key];
     const shown = value === undefined ? value : names(value);
     if (shown !== value) data = { ...data, [key]: shown };
+  }
+  if (data.maskedNames && data.baseline) {
+    const { priorLabel, comparison } = data.baseline;
+    data = { ...data, baseline: { ...data.baseline, ...names.prior({ ...(priorLabel ? { priorLabel } : {}), ...(comparison ? { comparison } : {}) }) } };
   }
   const bundleIds = new Set(bundleAssociations.map((association) => printed[association.findingIndex].id));
   const all = printed.slice(0, recorded.length).map((x) => ({ ...x, _bftb: bftb(x) }));
@@ -928,8 +933,8 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
     ${data.auditEvidence?.testQualityByScope?.length > 1
       ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(redactedPath(row.scope.workspace))} — ${esc(row.scope.tier)} / ${esc(printedList(row.scope.surface))}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
       : testQualityBlock(data)}
-    ${journeyCoverageSection(data.journeyCoverage, data.coverage)}
-    ${effectivenessSection(data.effectiveness, data.coverage)}
+    ${printingNames(data.maskedNames, () => journeyCoverageSection(data.journeyCoverage, data.coverage))}
+    ${printingNames(data.maskedNames, () => effectivenessSection(data.effectiveness, data.coverage))}
     ${data.auditEvidence ? evidenceSection(data.auditEvidence) : ""}
     <h2>Findings</h2>
     ${rolledUp.length ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">High-volume shapes are rolled up${publicSample ? "" : " (GitLab #547)"}: ${rolledUp.length} shape(s) totalling ${rolledUp.reduce((s, g) => s + g.count, 0)} findings render as grouped blocks — representatives and linked members in full, the remaining members disclosed by count with every location listed. Nothing is omitted from the underlying findings.json.</div>` : ""}
@@ -943,7 +948,7 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
     ${na.filter((finding) => bundleIds.has(finding.id)).map(findingCard).join("")}
     ${dependencyMetadataSection(all)}
     ${legalTermsSection(data)}
-    ${effectivenessAppendix(data.effectiveness, data.coverage)}
+    ${printingNames(data.maskedNames, () => effectivenessAppendix(data.effectiveness, data.coverage))}
   </div>
   <script>
   const revealFinding = () => {
@@ -962,19 +967,22 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
   });
   </script></body></html>`;
   assertFindingNavigation(html);
-  const readinessCheck = reconcileReadinessHtml(data.readiness, html);
+  const readinessCheck = reconcileReadinessHtml(data.readiness, html, data.maskedNames);
   if (!readinessCheck.ok) throw new Error(`Invalid rendered readiness: ${quoted(readinessCheck.errors)}`);
-  const readinessDiffCheck = reconcileReadinessDiffHtml(data.readinessDiff, data.readiness, html);
+  const readinessDiffCheck = reconcileReadinessDiffHtml(data.readinessDiff, data.readiness, html, data.maskedNames);
   if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${quoted(readinessDiffCheck.errors)}`);
-  const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html);
+  const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html, data.maskedNames);
   if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${quoted(bundleCheck.errors)}`);
   const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html, { baseline: data.baseline, maskedNames: data.maskedNames });
   if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${quoted(candidateCheck.errors)}`);
-  const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html);
+  const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html, data.maskedNames);
   if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${quoted(journeyCheck.errors)}`);
-  const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html);
+  const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html, data.maskedNames);
   if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${quoted(effectivenessCheck.errors)}`);
-  return { html: maskListedInHtml(html, data.maskedNames), checked: html, meta: data.meta };
+  // Every text took the name step above. A name still spelled on the page is a section that missed it: no page is delivered.
+  const surviving = survivingRecordedNames(html, data.maskedNames);
+  if (surviving) throw new Error(`Invalid rendered report: ${surviving} recorded name(s) still print on the page`);
+  return { html, meta: data.meta };
 }
 
 function sevRank(f) {
@@ -991,13 +999,12 @@ function canonicalPath(file) {
 }
 const isMain = Boolean(process.argv[1]) && canonicalPath(fileURLToPath(import.meta.url)) === canonicalPath(process.argv[1]);
 export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {}, publicSample = false, treeRoots = [] } = {}) {
-  const { html, checked, meta } = buildPage(data, validationContext, { publicSample, treeRoots });
+  const { html, meta } = buildPage(data, validationContext, { publicSample, treeRoots });
   const { withheld } = withholdReportMachinePaths(data, { treeRoots });
   if (withheld.length) console.error(`WITHHELD from the report: ${withheldNotice(withheld)}`);
   if (htmlPath) fs.writeFileSync(htmlPath, html);
-  if (!pdfPath && !screenshotPath) return { html, checked };
+  if (!pdfPath && !screenshotPath) return;
   await printHtml(html, { pdfPath, screenshotPath, footer: footerLabel(meta) });
-  return { html, checked };
 }
 
 /**
@@ -1039,7 +1046,7 @@ function evidenceSection(evidence) {
 
 export function residualScopeSection(inventory) {
   if (!inventory?.rows?.length) return "";
-  const rows = inventory.rows.map((row) => `<tr data-residual-scope-id="${esc(row.id)}"><td>${esc(row.domain)}</td><td>${esc(row.title)}<br><code>${esc(row.id)}</code>${row.sourceFindingIds?.length ? `<br>Source: ${row.sourceFindingIds.map(esc).join(", ")}` : ""}</td><td>${esc(row.status)}</td><td>${row.population.examined} examined / ${row.population.unresolved} unresolved${row.population.parseFailures?.length ? `<details><summary>${row.population.parseFailures.length} parse/discovery failure(s)</summary>${row.population.parseFailures.map(failure => `${esc(failure.file)}: ${esc(failure.reason)}`).join("<br>")}</details>` : ""}</td><td><b>Coverage:</b> ${esc(row.coverage)}<br><b>Reason:</b> ${esc(row.reason)}<br><b>Provenance:</b> ${esc(row.provenance)}<br><b>Falsifier:</b> ${esc(row.falsifier)}<br><b>Next:</b> ${esc(row.nextStep)}${row.owner ? `<br><b>Owner:</b> ${esc(row.owner)}` : ""}</td></tr>`).join("");
+  const rows = inventory.rows.map((row) => `<tr data-residual-scope-id="${escAttr(row.id)}"><td>${esc(row.domain)}</td><td>${esc(row.title)}<br><code>${esc(row.id)}</code>${row.sourceFindingIds?.length ? `<br>Source: ${row.sourceFindingIds.map(esc).join(", ")}` : ""}</td><td>${esc(row.status)}</td><td>${row.population.examined} examined / ${row.population.unresolved} unresolved${row.population.parseFailures?.length ? `<details><summary>${row.population.parseFailures.length} parse/discovery failure(s)</summary>${row.population.parseFailures.map(failure => `${esc(failure.file)}: ${esc(failure.reason)}`).join("<br>")}</details>` : ""}</td><td><b>Coverage:</b> ${esc(row.coverage)}<br><b>Reason:</b> ${esc(row.reason)}<br><b>Provenance:</b> ${esc(row.provenance)}<br><b>Falsifier:</b> ${esc(row.falsifier)}<br><b>Next:</b> ${esc(row.nextStep)}${row.owner ? `<br><b>Owner:</b> ${esc(row.owner)}` : ""}</td></tr>`).join("");
   return `<h2>Residual assessment scope</h2><div class="kv">Machine inventory schema ${inventory.schemaVersion}; ${inventory.summary.filesExamined} target file paths inventoried. ${inventory.summary.unresolved} unresolved population unit(s) remain distinct from confirmed defects.</div><table class="cov"><tr><th>Domain</th><th>Population</th><th>Disposition</th><th>Counts</th><th>Coverage, reason, provenance and next step</th></tr>${rows}</table>`;
 }
 
