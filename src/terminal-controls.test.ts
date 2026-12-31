@@ -14,7 +14,7 @@ import { capacityUnavailableFinding } from "./capacity-findings.js";
 import { trackedFiles } from "./coverage-census.js";
 import { heldNameMask, recordM2NotAssessed, redactChildOutput } from "./dynamic-validate.js";
 import { redactJsonReport } from "./journey-run-report.js";
-import { clientFailureExcerpt, detectDryRunFailure, dryRunFailureFinding, projectText } from "./mutation-scan.js";
+import { clientFailureExcerpt, detectDryRunFailure, dryRunFailureFinding, projectText, readDryRunFailure } from "./mutation-scan.js";
 import { environmentCredentialValues, heldCredentials, hideDottedPasswdThrough, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { heldRedactor, heldSpellings, NODE_REMOVED, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, clientPathText } from "./terminal-text.js";
@@ -25,6 +25,14 @@ const HELD = "Zq9lineOneBody77\r\nWx4lineTwoBody88\r\nKp2lineThree99";
 const BODY = "Zk4nBy6cQx7vLm2pRt9wAbCd";
 const VENDOR = ["glpat", BODY].join("-");
 const CLOUD = ["AK", "IAZK4NBY6CQX7VLM2P"].join("");
+
+// stripVTControlCharacters's pattern on each Node line, as Node writes it.
+const NODE_FUNCTIONS = {
+  // eslint-disable-next-line no-control-regex, no-useless-escape -- copied from Node as it is written
+  "22.22 and 24.19": /[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/\#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/\#&.:=?%@~_]*)*)?(?:\u0007|\u001B\u005C|\u009C))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g,
+  // eslint-disable-next-line no-control-regex -- copied from Node as it is written
+  "24.24": /(?:\u001B\][\s\S]*?(?:\u0007|\u001B\u005C|\u009C))|[\u001B\u009B][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g,
+};
 
 /** Each row: what a child printed, and the parts of the planted value no reader may show. */
 const ROWS: [string, string, string[]][] = [
@@ -184,6 +192,68 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
   it("names the failing test whatever stands before it in the output", () => {
     const list = `One or more tests failed in the initial test run:\n\tadds tax\n\t\texpected 3 to be 4\n${FAILED}\n`;
     for (const start of ["", `see word\x1b[31m${VENDOR}\x1b[0m\n`, "  reset password\n    \x1b[32m✓\x1b[39m \x1b[2mworks\x1b[22m\n"]) expect(detectDryRunFailure(start + list)).toEqual({ failed: true, kind: "tests-failed", detail: "adds tax: expected 3 to be 4" });
+  });
+
+  const UNQUOTED = "initial test run failed";
+  // Made-up letters that no rule knows by their shape.
+  const PLAIN = "Qzkfjwmvbrtplxnh";
+  const LIST = "One or more tests failed in the initial test run:\n\t";
+  /** The detail as main's reader prints it under each Node line's own function. */
+  const readings = (output: string): string[] => Object.values(NODE_FUNCTIONS).map((pattern) => readDryRunFailure(output, (text) => text.replace(pattern, "")).detail);
+  const isSubsequence = (part: string, whole: string): boolean => {
+    let found = 0;
+    for (const character of whole) if (character === part[found]) found++;
+    return found === part.length;
+  };
+  const beyondEither = (outputs: string[]): string[] => outputs.filter((output) => {
+    const { detail } = detectDryRunFailure(output);
+    return detail !== UNQUOTED && !readings(output).every((reading) => isSubsequence(detail!, reading));
+  }).map((output) => JSON.stringify(output));
+
+  it("prints no more than the reading under either Node line, for generated hostile output", () => {
+    const atoms = ["\x1b", "\x9b", "\x1b]", "\x1b[", "\x07", "\x1b\\", "\x9c", "\r", "\u2028", "\n", "\n\t", " ", "a", "1", ";", "?", "0;", "password: ", PLAIN, PLAIN, "✖ ", "FAIL ", "INFO", "x", "\x1b]0;", "\x1b[31m", "\x1b]8;;http://a/b?c=1\x07", "@h", "https://u:"];
+    const heads = ["", LIST, "One or more tests resulted in an error:\n\t", `${LIST}All tests\n`];
+    let seed = 7;
+    const pick = (from: string[]): string => from[(seed = (seed * 48_271) % 2_147_483_647) % from.length]!;
+    const outputs = Array.from({ length: 1_000 }, (_, n) => `${pick(heads)}${Array.from({ length: 4 + (n % 14) }, () => pick(atoms)).join("")}\n${FAILED}\n`);
+    expect(beyondEither(outputs).slice(0, 5)).toEqual([]);
+    // The bound is not met by printing nothing.
+    expect(outputs.filter((output) => detectDryRunFailure(output).detail !== UNQUOTED).length).toBeGreaterThan(500);
+  });
+
+  // The shapes of the review findings on GitHub PR 494 that are named in each row.
+  it.each<[string, string[]]>([
+    ["494-S5-1, a bare escape and bracket before a label", ["\x1b[", "\x1b[?"].flatMap((opener) => ["password: ", "secret: ", "api_key="].map((label) => `✖ adds tax ${opener}${label}${PLAIN}\n${FAILED}\n`))],
+    ["494-S5-2, a label in a title on the line above, or a cut that drops what follows", [
+      `${LIST}one \x1b]0;my password:\x07\n\t${PLAIN}\n${FAILED}\n`,
+      `✖ https://user:${PLAIN}\x1b]0;a\rb\x07@db.local/x\n${FAILED}\n`,
+      `✖ ${VENDOR.slice(0, 14)}\x1b]0;a\rb\x07${VENDOR.slice(14)}\n${FAILED}\n`,
+      `✖ ${HELD.slice(0, 9)}\x1b]0;a\rb\x07${HELD.slice(9, 17)}\n${FAILED}\n`,
+    ]],
+    ["494-S4-1, text before the failure mark", ["\r", "\u2028", "\u2029"].map((end) => `${PLAIN}\x1b]0;a${end}b\x07✖ adds tax\n${FAILED}\n`)],
+    ["494-R4-1, several removed line ends and a mark completed by the next part", ["ED ", "URE "].map((rest) => `FAIL\x1b]0;\r\x07${rest}\x1b]0;\r\x07✖ ${PLAIN}\n${FAILED}\n`)],
+    ["494-R4-2, text that only a removal of one Node line drops", ["\x1b?", "\x1b[?"].flatMap((stray) => ["\x1b[38:5:1m", "\x1b[1:2m"].map((colour) => `✖ see \x1b]${stray}${colour}12${PLAIN}\n${FAILED}\n`))],
+  ])("prints no terminal control, and no more than either Node line's reading, for %s", (_finding, outputs) => {
+    expect(beyondEither(outputs)).toEqual([]);
+    for (const output of outputs) {
+      const { detail } = detectDryRunFailure(output);
+      // eslint-disable-next-line no-control-regex -- the controls are what is looked for
+      expect(detail, JSON.stringify(output)).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+      for (const value of [PLAIN, BODY]) if (readings(output).some((reading) => !reading.includes(value))) expect(detail, JSON.stringify(output)).not.toContain(value);
+    }
+  });
+
+  it("quotes nothing where terminal titles open inside one another past the bound, which it quotes up to there", () => {
+    const titles = (openers: number): string => `✖ adds tax ${"\x1b]".repeat(openers)}x\x07end\n${FAILED}\n`;
+    expect(detectDryRunFailure(titles(9)).detail).toMatch(/^✖ adds tax/);
+    expect(detectDryRunFailure(titles(10)).detail).toBe(UNQUOTED);
+    expect(beyondEither([titles(9), titles(10), titles(40)])).toEqual([]);
+  });
+
+  it("reads ordinary coloured, linked and titled output as the same line under both Node lines", () => {
+    for (const line of ["\x1b[31m✖\x1b[39m adds tax", "\x1b]8;;file:///work/a.test.ts\x07✖ adds tax\x1b]8;;\x07", "\x1b[2K\x1b[1G✖ adds tax\x1b]0;done\x07", "\x1b]0;npm run test\x07✖ adds tax"]) {
+      expect(detectDryRunFailure(`${line}\n${FAILED}\n`).detail, JSON.stringify(line)).toBe("✖ adds tax");
+    }
   });
 
   it("marks what it leaves out of the line it names", () => {
@@ -379,14 +449,22 @@ describe("redactTerminalText", () => {
     }
   });
 
-  it("takes out what Node's own function takes out", () => {
+  it("takes out what the pinned Node's own function takes out", () => {
     const parts = ["\x1b", "\x9b", "[", "]", "(", ")", "#", ";", "?", "0", "31", "1234", "m", "B", "7", "8", "c", "=", ">", "K", "a", "/", "\x07", "\\", "\x9c", " ", "word", "~", "h"];
     let seed = 3614;
     for (let n = 0; n < 20_000; n++) {
       const text = Array.from({ length: 1 + (n % 9) }, () => parts[(seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % parts.length]!).join("");
       const joined = NODE_REMOVED.reduce((rest, sequences) => rest.replace(sequences, ""), text);
-      expect(joined, JSON.stringify(text)).toBe(stripVTControlCharacters(text));
+      expect(joined, JSON.stringify(text)).toBe(text.replace(NODE_FUNCTIONS["22.22 and 24.19"], ""));
     }
+  });
+
+  it("has each Node line's own function as one of the two the M8 detail is read under", () => {
+    const parts = ["\x1b", "\x9b", "[", "]", "(", "#", ";", ":", "?", "0", "31", "m", "q", "=", "a", "/", "\x07", "\\", "\x9c", "\r", " ", "word"];
+    let seed = 4014;
+    const texts = Array.from({ length: 20_000 }, (_, n) => Array.from({ length: 1 + (n % 11) }, () => parts[(seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % parts.length]!).join(""));
+    const unknown = texts.filter((text) => !Object.values(NODE_FUNCTIONS).some((pattern) => text.replace(pattern, "") === stripVTControlCharacters(text)));
+    expect(unknown.slice(0, 5)).toEqual([]);
   });
 
   it.each([
@@ -478,7 +556,7 @@ describe("redactTerminalText", () => {
 // Whole tree: a removal of terminal controls that is not inside a call of the shared reader is reviewed here. That counts
 // the excerpt functions of src/terminal-text.ts, which remove them too, so a new one, or one more in a reviewed file, fails.
 describe("terminal controls are removed inside a call of src/terminal-controls.ts's reader (GitLab #3614)", () => {
-  const REMOVES = new Set(["stripTerminalControls", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
+  const REMOVES = new Set(["stripTerminalControls", "stripVTControlCharacters", "NODE_STRIPS", "childOutputText", "childOutputExcerpt", "clientPathText"]);
   const READS = new Set(["redactTerminalText", "redactTerminalDocument"]);
   // An inline removal: a pattern that names escapes or the control range, in a file that also calls a redaction.
   const INLINE = /\\x1b|\\u001b|\\x00-|\\u0000-|\\p\{Cc\}|fromCharCode\((?:0x1b|27)\)/gi;
@@ -521,7 +599,7 @@ describe("terminal controls are removed inside a call of src/terminal-controls.t
     "src/guard-mutation-bundle.ts": { count: 1, why: "a bundle of Harvey's own guard-mutation run" },
     "src/journey-run-report.ts": { count: 2, why: "the colour a diagnostic's call removes, and the check that a quoted text holds no control" },
     "src/lighthouse-provenance.ts": { count: 1, why: "a character class that ends a URL; nothing is removed" },
-    "src/mutation-scan.ts": { count: 5, why: "the lookup of the failing lines, which are read as they were written, and the check of quoted text that prints it whole or not at all" },
+    "src/mutation-scan.ts": { count: 20, why: "the two Node lines' removals and the patterns that name the escapes in them; under each, the failing lines are looked up, read as they were written, and quoted text is checked to print whole or not at all" },
     "src/mutation-workspace-runner.ts": { count: 1, why: "a lookup of Stryker's plugin error; only a checked plugin name is quoted" },
     "src/review-threads-github.ts": { count: 2, why: "patterns that recognise escapes in a comment; nothing is removed" },
     "src/sandbox-denials.ts": { count: 1, why: "the sandbox's own denial lines" },
