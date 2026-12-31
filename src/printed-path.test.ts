@@ -1144,7 +1144,8 @@ describe("the names a tree holds", () => {
     const finding = document.findings[0]!;
     const plan = { findingId: finding.id, tier: "haiku", approach: `Rename ${held}.`, blastRadius: { files: [`svc/${held}/keep`], createdFiles: [] } } as never;
     const body = renderPrBody({ findingId: finding.id, outcome: "pr-opened", plan, tiersUsed: [], railEvents: [] } as never, finding, "op", document.maskedNames);
-    expect(body).toContain("Files touched: svc/[REDACTED]/keep");
+    // Numbered where an earlier name of this process printed alike.
+    expect(body).toMatch(/Files touched: svc\/\[REDACTED\](~\d+)?\/keep/);
     expect(body).not.toContain(held);
     expect(prTitle(finding, finding.title, document.maskedNames)).not.toContain(held);
   });
