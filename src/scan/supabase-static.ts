@@ -25,7 +25,7 @@ import { readEntriesSafe, readNamesSafe, WalkedFolders } from "../fs-walk.js";
 import { classifyMigrationSql, type TableDataMapEntry } from "../../tools/pii-classify.mjs";
 import { definerReviewFindings, needsAuthzReview } from "../definer-review.js";
 import type { Finding } from "../findings.js";
-import { parseDefinerFunctions, parseLivePolicies, sqlWithoutComments } from "../migration-sql-parse.js";
+import { parseDefinerFunctions, parseLivePolicies, readFunctionSql } from "../migration-sql-parse.js";
 import { classifySqlPlacement } from "../residual-scope.js";
 import { isUsingTrueGated, policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
 import { reviewFinding } from "../review-tier.js";
@@ -35,7 +35,7 @@ import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
 import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
 import { countLeftOut, LEFT_OUT_ROWS } from "./path-identity-coverage.js";
 import { blankBlockComments, squeezeBlanks } from "./sql-linear.js";
-import { bypassRlsRoles, executeGrantLookup, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
+import { bypassRlsRoles, executeGrantLookup, executeStatements, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
 
 // What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
 // or a mechanical scan context's admitted files (GitLab #2116).
@@ -890,19 +890,90 @@ const ASSUMED_DEFAULT_FUNCTION_EXPOSURE = ["anon", "authenticated"];
 // A `revoke execute on function <name> ... from <role>` for THIS function — the one static signal
 // that contradicts the PUBLIC-grant default above. Only the roles a client can actually hold
 // matter; a revoke from some other role leaves the function client-reachable.
-// A revoke written as `all`, or on a quoted name, does not count once a later grant gives a client role back: a dump
-// revokes from public and then grants anon and authenticated what they still hold (GitLab #3860).
-function revokedFromClient(sql: string): (name: string, schema: string) => boolean {
-  const code = sqlWithoutComments(sql);
-  const revoke = executeGrantLookup(code, "revoke", "from");
-  const grant = executeGrantLookup(code, "grant", "to");
-  return (name, schema) => {
-    const revoked = revoke(name, schema);
-    if (!revoked?.client) return false;
-    return revoked.at === undefined || (grant(name, schema)?.at ?? -1) < revoked.at;
+type DefinerFn = ReturnType<typeof parseDefinerFunctions>[number];
+type ClientRole = "public" | "anon" | "authenticated";
+
+// GitLab #3860: which client roles hold execute on a definer function. PostgreSQL gives a new function to PUBLIC; the
+// statements are then applied in order. Every grant that may name the function counts, wherever it stands. A revoke
+// takes a role away only where it is certain: a statement the declaring file itself runs, after the declaration, naming
+// one function that the migrations declare once. Anything less keeps the role, and so keeps the finding.
+function executeRights(migrations: { file: string; sql: string }[]): (at: number, fn: DefinerFn) => { held: ClientRole[]; anonNamed: boolean } {
+  const read = migrations.map(({ sql }) => readFunctionSql(sql));
+  const signatures = new Map<string, Map<string, Set<string>>>();
+  for (const { declared } of read) {
+    for (const fn of declared) {
+      const bySchema = signatures.get(fn.name) ?? new Map<string, Set<string>>();
+      signatures.set(fn.name, bySchema);
+      const schema = fn.schema ?? "";
+      bySchema.set(schema, (bySchema.get(schema) ?? new Set()).add(`${fn.schema ?? "public"}(${fn.parameters})`));
+    }
+  }
+  const namesOneFunction = (name: string, schema: string | undefined): boolean => {
+    const bySchema = signatures.get(name);
+    const sets = schema === undefined ? [...(bySchema?.values() ?? [])] : [bySchema?.get(schema), bySchema?.get("")];
+    const found = new Set<string>();
+    for (const set of sets) {
+      for (const signature of set ?? []) {
+        found.add(signature);
+        if (found.size > 1) return false;
+      }
+    }
+    return found.size === 1;
+  };
+
+  // Keyed by function name ("" for a schema-wide grant) and schema ("" where none is written, "*" for any).
+  const keys = (name: string, schema: string | undefined): string[] => [`${name}|${schema ?? ""}`, `${name}|*`];
+  const lastGrantFile = new Map<string, number>();
+  const lastInFile = new Map<string, { index: number; grant: boolean }>();
+  const anonNamed = new Set<string>();
+  read.forEach(({ code, topLevel }, file) => {
+    const apply = (key: string, role: ClientRole, index: number, grant: boolean): void => {
+      const at = `${file}|${key}|${role}`;
+      if (grant) lastGrantFile.set(`${key}|${role}`, file);
+      if ((lastInFile.get(at)?.index ?? -1) < index) lastInFile.set(at, { index, grant });
+    };
+    for (const statement of executeStatements(code)) {
+      if (statement.verb !== "grant") continue;
+      for (const role of statement.roles) {
+        for (const schema of statement.allIn) for (const key of keys("", schema)) apply(key, role, statement.index, true);
+        for (const target of statement.targets) {
+          for (const key of keys(target.name, target.schema)) {
+            apply(key, role, statement.index, true);
+            if (role !== "authenticated") anonNamed.add(key);
+          }
+        }
+      }
+    }
+    for (const statement of executeStatements(topLevel)) {
+      const target = statement.targets[0];
+      if (statement.verb !== "revoke" || !statement.terminated || !target?.listed || !namesOneFunction(target.name, target.schema)) continue;
+      for (const role of statement.roles) for (const key of keys(target.name, target.schema)) apply(key, role, statement.index, false);
+    }
+  });
+
+  return (file, fn) => {
+    const name = fn.name.toLowerCase();
+    // A declaration that names no schema is matched by any statement of its name.
+    const own = fn.declaredSchema === undefined ? [`${name}|*`] : [`${name}|`, `${name}|${fn.declaredSchema}`];
+    const all = [...own, `|${fn.declaredSchema ?? "*"}`];
+    const holds = (role: ClientRole): boolean => {
+      const granted = Math.max(-1, ...all.map((key) => lastGrantFile.get(`${key}|${role}`) ?? -1));
+      if (granted > file) return true;
+      let last: { index: number; grant: boolean } | undefined;
+      for (const key of all) {
+        const op = lastInFile.get(`${file}|${key}|${role}`);
+        if (op && op.index > (last?.index ?? fn.end)) last = op;
+      }
+      return last ? last.grant : role === "public" || granted !== -1;
+    };
+    return { held: (["public", "anon", "authenticated"] as const).filter(holds), anonNamed: own.some((key) => anonNamed.has(key)) };
   };
 }
 
+
+function exposedRoles(held: readonly string[]): string[] {
+  return held.includes("public") ? ASSUMED_DEFAULT_FUNCTION_EXPOSURE : [...held];
+}
 
 // Parameter names alone do not tell every function of a name apart, so two rows can come out under one id. The first
 // keeps it and the next is `<id>#2`.
@@ -931,13 +1002,14 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
   const migrations = readMigrations(target);
   const findings: Finding[] = [];
   const ownId = ownIds();
+  const rights = executeRights(migrations);
 
   for (const { file, sql } of migrations) {
-    const revoked = revokedFromClient(sql);
-    const parsed = parseDefinerFunctions(sql).filter((fn) => !revoked(fn.name, fn.schema));
-
+    const at = migrations.findIndex((other) => other.file === file);
     // One finding for each writer, in order: overloads share a name, and each takes its own signature and line.
-    const writers = parsed.map((fn) => ({ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE })).filter(needsAuthzReview);
+    // PUBLIC is every client role; without it the finding names the ones still granted.
+    const parsed = parseDefinerFunctions(sql).filter((fn) => rights(at, fn).held.length > 0);
+    const writers = parsed.map((fn) => ({ ...fn, exposedTo: exposedRoles(rights(at, fn).held) })).filter(needsAuthzReview);
 
     for (const [i, f] of definerReviewFindings(writers).entries()) {
       const fn = writers[i]!;
@@ -945,7 +1017,8 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
       // to file:line: at source tier the migration file is the actionable address. The parameter
       // list stays in the address because Postgres permits overloads — `promote(uuid)` and
       // `promote(uuid, text)` are different functions, and one may be gated where the other isn't.
-      const signature = `${f.location}(${fn.argNames.join(", ")})`;
+      // The names come from the client's SQL, so the shared step reads them before they are printed.
+      const signature = `${f.location}(${fn.argNames.map(redactedSqlText).join(", ")})`;
       // #1470: the id carries the MIGRATION as well as the signature. It used to be the signature
       // alone, which is not unique per finding — this loop runs once per migration file, and
       // `create or replace function` is how a schema evolves, so any function redefined in a later
@@ -1062,25 +1135,29 @@ const DEFINER_CALLER_AUTH = /auth\.(uid|jwt)\s*\(\)/i;
 const PRIVILEGED_WRITE_BODY = /\b(update|insert\s+into|delete\s+from|grant)\b/i;
 const RETURNS_DATA = /returns\s+(setof|table|record)\b/i;
 
-function grantedToAnon(sql: string): (name: string, schema: string) => boolean {
-  const lookup = executeGrantLookup(sqlWithoutComments(sql), "grant", "to");
-  return (name, schema) => lookup(name, schema)?.anon === true;
+function grantedToAnon(sql: string): (name: string) => boolean {
+  const lookup = executeGrantLookup(sql, "grant", "to");
+  return (name) => lookup(name)?.anon === true;
 }
 
 export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
   const findings: Finding[] = [];
   const ownId = ownIds();
-  for (const { file, sql } of readMigrations(target)) {
+  const migrations = readMigrations(target);
+  const rights = executeRights(migrations);
+  for (const [at, { file, sql }] of migrations.entries()) {
     const granted = grantedToAnon(sql);
     for (const fn of parseDefinerFunctions(sql)) {
-      if (!granted(fn.name, fn.schema)) continue;
+      const { held, anonNamed } = rights(at, fn);
+      // A `grant execute` in the file counts as it reads; any other grant naming anon has to survive the revokes.
+      if (!granted(fn.name) && !(anonNamed && (held.includes("anon") || held.includes("public")))) continue;
       // The write case is the authz pass's job; here we surface the READ/dump case it misses.
       if (PRIVILEGED_WRITE_BODY.test(fn.body)) continue;
       // A definer reader that checks its caller (auth.uid()/auth.jwt()) can be legitimately anon-scoped.
       if (DEFINER_CALLER_AUTH.test(fn.body)) continue;
       // Only a data-returning function is a dump risk: its declaration says it returns rows, or its body reads them.
       if (!RETURNS_DATA.test(fn.declaration) && !/\breturn\s+query\b/i.test(fn.body) && !/\bselect\b/i.test(fn.body)) continue;
-      const signature = `${fn.schema}.${fn.name}(${fn.argNames.join(", ")})`;
+      const signature = `${fn.schema}.${fn.name}(${fn.argNames.map(redactedSqlText).join(", ")})`;
       findings.push(
         mechanicalFinding({
           id: ownId(`SB-DEFINER-ANON-GRANT-${signature}`),

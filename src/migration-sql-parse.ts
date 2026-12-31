@@ -48,6 +48,10 @@ interface ParsedDefinerFunction {
   argNames: string[];
   /** 1-based line of the declaration. */
   line: number;
+  /** The schema the declaration names, in lower case. `schema` reads `public` where it names none. */
+  declaredSchema?: string;
+  /** Where the body ends in the file: a statement after it acts on the function as declared here. */
+  end: number;
   /** The declaration without its quoted parts and its body. */
   declaration: string;
   /** The body with its comments blanked, position for position: the text a check judges. */
@@ -703,9 +707,33 @@ function blankSqlComments(sql: string, tags: ReadonlyMap<string, number[]>, work
   return out.join("");
 }
 
-/** The text with every comment blanked, position for position, as the definer reader judges it. */
-export function sqlWithoutComments(sql: string): string {
-  return blankSqlComments(sql, dollarTags(sql), { characters: 0 });
+/**
+ * What the execute rights of a file are read from, position for position: `code` has the comments blanked, `topLevel`
+ * also every string and dollar quote, so it holds only the statements the file itself runs. `declared` is every
+ * `create function` in the file, definer or not, so that two functions of one name are told apart.
+ */
+export function readFunctionSql(sql: string): { code: string; topLevel: string; declared: { schema?: string; name: string; parameters: string }[] } {
+  const tags = dollarTags(sql);
+  const code = blankSqlComments(sql, tags, { characters: 0 });
+  const top: string[] = [];
+  let from = 0;
+  for (let i = 0; i < code.length; i++) {
+    const quoted = code[i] === "$" ? dollarQuoteAt(code, i, tags) : undefined;
+    let end: number;
+    if (quoted) end = quoted.close + quoted.tag.length;
+    else if (code[i] === "'") end = quoteEnd(code, i, code.length);
+    else {
+      // A quoted name stays: a statement may name its function with one.
+      if (code[i] === '"') i = quoteEnd(code, i, code.length) - 1;
+      continue;
+    }
+    top.push(code.slice(from, i), code.slice(i, end).replace(/[^\n]/g, " "));
+    from = end;
+    i = end - 1;
+  }
+  top.push(code.slice(from));
+  const declared = [...code.matchAll(FUNCTION_HEADER)].map((m) => ({ schema: m[1]?.toLowerCase(), name: m[2]!.toLowerCase(), parameters: m[3]!.toLowerCase().replaceAll('"', "").replace(/\s+/g, " ").trim() }));
+  return { code, topLevel: top.join(""), declared };
 }
 
 // A schema and a name may each be quoted, as `supabase db dump` writes them.
@@ -714,7 +742,9 @@ const FUNCTION_HEADER = /create\s+(?:or\s+replace\s+)?function\s+(?:"?(\w+)"?\.)
 // One `create function` statement from the `(` of its parameters: to its `;`, and never into the next declaration.
 // `SECURITY DEFINER` can stand before or after the body, so the whole statement is read. A declaration written inside a
 // body ends with that body, at `limit`, so each stretch of text is read for one declaration.
-function readDeclaration(clean: string, from: number, headers: readonly number[], next: number, limit: number, tags: ReadonlyMap<string, number[]>, work: ReadWork): { declaration: string; body?: [number, number] } {
+function readDeclaration(clean: string, from: number, headers: readonly number[], next: number, limit: number, tags: ReadonlyMap<string, number[]>, work: ReadWork): { declaration: string; body?: [number, number]; closes: number[] } {
+  // Where each quote jumped over closes, in order: a header inside one is read no further than that.
+  const closes: number[] = [];
   let declaration = "";
   let recent = "";
   let body: [number, number] | undefined;
@@ -728,6 +758,7 @@ function readDeclaration(clean: string, from: number, headers: readonly number[]
     const quoted = c === "$" ? dollarQuoteAt(clean, i, tags) : undefined;
     if (quoted && quoted.close < limit) {
       if (!body && /(?:^|[\s)])as ?$/i.test(recent)) body = [i + quoted.tag.length, quoted.close];
+      closes.push(quoted.close);
       declaration += " ";
       recent = " ";
       i = quoted.close + quoted.tag.length - 1;
@@ -736,6 +767,7 @@ function readDeclaration(clean: string, from: number, headers: readonly number[]
     if (c === "'" || c === '"') {
       const end = quoteEnd(clean, i, limit);
       work.characters += end - i;
+      closes.push(end - 1);
       declaration += " ";
       recent = " ";
       i = end - 1;
@@ -748,13 +780,20 @@ function readDeclaration(clean: string, from: number, headers: readonly number[]
     if (!/\s/.test(c)) recent = (recent + c).slice(-4);
     else if (!recent.endsWith(" ")) recent = (recent + " ").slice(-4);
   }
-  return { declaration, body };
+  return { declaration, body, closes };
 }
 
 // GitLab #3860: the names go into a finding's id and location, so no part of a default may be taken for one. The list is
-// split at the commas outside quotes. A list written inside a string has its quotes doubled, and those are undone first.
+// split at the commas outside quotes. A list written inside a string has its quotes doubled, and an ordinary string can
+// hold the same pairs, so where a list may be either, a name has to be read both ways.
 function parseArgNames(argsRaw: string): string[] {
-  const args = /(?:^|[\s=(,])''[^\s,):']/.test(argsRaw) ? argsRaw.replaceAll("''", "'") : argsRaw;
+  const names = namesOutsideQuotes(argsRaw);
+  if (!/(?:^|[\s=(,])''[^\s,):'|]/.test(argsRaw)) return names;
+  const undoubled = new Set(namesOutsideQuotes(argsRaw.replaceAll("''", "'")));
+  return names.filter((name) => undoubled.has(name));
+}
+
+function namesOutsideQuotes(args: string): string[] {
   const parts: string[] = [];
   let from = 0;
   for (let i = 0; i < args.length; i++) {
@@ -783,14 +822,14 @@ export function parseDefinerFunctions(sql: string, work: ReadWork = { characters
   let line = 1;
   let counted = 0;
   let reported = 0;
-  // Where the bodies the current header stands in close, innermost last.
+  // Where the quotes the current header stands in close, innermost last.
   const enclosing: number[] = [];
   return matches.flatMap((m, n) => {
     while (enclosing.length > 0 && enclosing.at(-1)! <= m.index) enclosing.pop();
     // A declaration written inside a reported body is part of that function, so no two bodies overlap.
     if (m.index < reported) return [];
-    const { declaration, body } = readDeclaration(clean, m.index + m[0].indexOf("("), headers, n + 1, enclosing.at(-1) ?? clean.length, tags, work);
-    if (body) enclosing.push(body[1]);
+    const { declaration, body, closes } = readDeclaration(clean, m.index + m[0].indexOf("("), headers, n + 1, enclosing.at(-1) ?? clean.length, tags, work);
+    for (let c = closes.length - 1; c >= 0; c--) enclosing.push(closes[c]!);
     if (!body || !/\bsecurity\s+definer\b/i.test(declaration)) return [];
     reported = body[1];
     const at = m.index + m[0].search(/function/i);
@@ -801,6 +840,8 @@ export function parseDefinerFunctions(sql: string, work: ReadWork = { characters
       name: m[2]!,
       argNames: parseArgNames(m[3]!),
       line,
+      declaredSchema: m[1]?.toLowerCase(),
+      end: body[1],
       declaration,
       body: clean.slice(...body),
       source: sql.slice(...body),

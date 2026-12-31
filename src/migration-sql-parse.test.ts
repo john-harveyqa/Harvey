@@ -619,6 +619,8 @@ describe("parseDefinerFunctions over several declarations in one file", () => {
     ["an escape string", `p_a text default E'x\\',PLANTED', p_b int`, ["p_a", "p_b"]],
     ["an unnamed parameter whose default follows with no space", `text='PLANTED'`, ["text"]],
     ["a default cut by a closing bracket", `p_a text default 'x),PLANTED'`, ["p_a"]],
+    ["a doubled quote inside an ordinary default", `p_a text default 'use ''id, PLANTED''', p_b int`, ["p_a", "p_b"]],
+    ["an empty string joined to a second one", `p_a text default ''|| 'q,PLANTED', p_b int`, ["p_a", "p_b"]],
     ["empty string defaults", `p_a text default '', p_b text default ''`, ["p_a", "p_b"]],
   ])("takes no name from %s", (_, params, names) => {
     const [fn] = parseDefinerFunctions(`create function public.f(${params}) returns void as $$ select 1 $$ language sql security definer;`);
@@ -659,6 +661,8 @@ describe("parseDefinerFunctions over several declarations in one file", () => {
     ["bodies that close only at the end of the file", (i: number) => `create function f() security definer as $t${i}$ `],
     ["nested comment openers", () => "/* "],
     ["plain functions written inside each other", (i: number) => `create function f${i}() as $t${i}$ `],
+    ["functions written inside each other with no `as`", (i: number) => `create function f${i}() $t${i}$ `],
+    ["escape strings that end in an escaped quote", () => "create function a() E'\\' "],
   ])("steps over a file in proportion to its size: %s", (_, part) => {
     const parts = Array.from({ length: 2000 }, (_, i) => part(i));
     const sql = parts.join("") + Array.from({ length: 2000 }, (_, i) => `$t${1999 - i}$ `).join("") + "x".repeat(20_000);

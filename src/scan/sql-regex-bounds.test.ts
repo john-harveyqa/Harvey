@@ -78,6 +78,18 @@ describe("the revoke and grant patterns read a function's statement linearly (Gi
     expect(closed.ms).toBeLessThan(BOUND_MS);
   });
 
+  // GitLab #3860: statements with no `;`, and one statement that lists many functions and many roles.
+  it.each([
+    ["heads with no end", `${"revoke all on function f(".repeat(Math.ceil(M / 25))}`],
+    ["one grant naming many functions to a long role list", `grant execute on function ${"f(), ".repeat(M / 50)}f() to ${"anon, ".repeat(M / 50)}anon;`],
+    ["a long word before no bracket", `grant execute on function ${"f".repeat(M / 2)}${" ".repeat(M / 2)}f() to anon;`],
+  ])("checkMigrationDefinerAuthz reads %s once", (_, statements) => {
+    const sql = `create function public.f() returns void language sql security definer as $$ delete from t $$;\n${statements}`;
+    const { value, ms } = timed(() => checkMigrationDefinerAuthz(migrations(sql)));
+    expect(value).toHaveLength(1);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
   it("repeated heads, with no `)` and then with a shared `)`, are read once each", () => {
     const heads = "revoke execute on function f(".repeat(Math.ceil(M / 29));
     const noClose = timed(() => executeGrantLookup(heads, "revoke", "from")("f"));

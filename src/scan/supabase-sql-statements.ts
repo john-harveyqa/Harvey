@@ -108,26 +108,14 @@ export function storageBucketInserts(sql: string): { columns: string; index: num
   return out;
 }
 
-// `<verb>\s+(execute|all [privileges])\s+on\s+function\s+[\w."]*\b<name>"?\s*\([^)]*\)\s*<preposition>\s+([^;]+);` for
-// each function name, read once per file in one pass (GitLab #2266). That pattern, built per function, retried a blank
-// run before the role list from every split, and rescanned to the `)` and the `;` from every repeated head. The answer
-// is whether the role list holds a role a client can hold (`client`: anon, authenticated, public) or the anonymous one
-// (`anon`: anon, public). A statement naming a schema answers only for that schema.
-//
-// `execute` on a plain name is answered by the first such statement, as the pattern's leftmost match did. `all` and a
-// quoted name, which `pg_dump` writes (GitLab #3860), are answered by any such statement: a dump revokes from public
-// and then grants the client roles it left, so `at` says where the last client statement stands.
-interface Roles { client: boolean; anon: boolean }
-interface Statements { first?: Roles & { index: number }; other: Roles; at: number }
-interface ExecuteLookup extends Roles {
-  /** Where the last statement naming a client role stands. For a revoke, set only when a later grant can undo it. */
-  at?: number;
-}
-
-export function executeGrantLookup(sql: string, verb: "grant" | "revoke", preposition: "from" | "to"): (name: string, schema?: string) => ExecuteLookup | undefined {
-  // By name, then by the schema the statement names: "" for none, "*" for every statement of the name.
-  const statements = new Map<string, Map<string, Statements>>();
-  const head = new RegExp(`${verb}\\s+(execute|all(?:\\s+privileges)?)\\s+on\\s+function\\s+([\\w."]*)\\s*\\(`, "gi");
+// `<verb>\s+execute\s+on\s+function\s+[\w.]*\b<name>\s*\([^)]*\)\s*<preposition>\s+([^;]+);` for each function name,
+// read once per file in one pass (GitLab #2266). That pattern, built per function, retried a blank run before the
+// role list from every split, and rescanned to the `)` and the `;` from every repeated head. The lookup answers for
+// the first such statement naming the function, as the pattern's leftmost match did: whether its role list holds a
+// role a client can hold (`client`: anon, authenticated, public) or the anonymous one (`anon`: anon, public).
+export function executeGrantLookup(sql: string, verb: "grant" | "revoke", preposition: "from" | "to"): (name: string) => { client: boolean; anon: boolean } | undefined {
+  const statements = new Map<string, { client: boolean; anon: boolean }>();
+  const head = new RegExp(`${verb}\\s+execute\\s+on\\s+function\\s+([\\w.]*)\\s*\\(`, "gi");
   const tail = new RegExp(`\\s*${preposition}(?=\\s)`, "iy");
   const close = forwardIndex(sql, ")");
   const semicolon = forwardIndex(sql, ";");
@@ -150,34 +138,59 @@ export function executeGrantLookup(sql: string, verb: "grant" | "revoke", prepos
       continue;
     }
     const inList = (hit: RegExpExecArray | null): boolean => hit !== null && hit.index < stop;
-    const roles = { client: inList(clientRole(listStart)), anon: inList(anonRole(listStart)) };
-    // The name the pattern's `[\w.]*\b<name>` matched is the token's last dotted part.
-    const path = m[2]!.toLowerCase().replaceAll('"', "").split(".");
-    const name = path.pop()!;
-    const plain = m[1]!.toLowerCase() === "execute" && !m[2]!.includes('"');
-    let bySchema = statements.get(name);
-    if (!bySchema) statements.set(name, (bySchema = new Map()));
-    for (const key of [path.pop() ?? "", "*"]) {
-      let entry = bySchema.get(key);
-      if (!entry) bySchema.set(key, (entry = { other: { client: false, anon: false }, at: -1 }));
-      if (plain) entry.first ??= { ...roles, index: m.index };
-      else {
-        entry.other.client ||= roles.client;
-        entry.other.anon ||= roles.anon;
-      }
-      if (roles.client) entry.at = m.index;
-    }
+    // The name the pattern's `[\w.]*\b<name>` matched is the token's last dotted part, and the first statement wins.
+    const named = m[1]!.toLowerCase().split(".").pop()!;
+    if (!statements.has(named)) statements.set(named, { client: inList(clientRole(listStart)), anon: inList(anonRole(listStart)) });
   }
-  return (name, schema) => {
-    const bySchema = statements.get(name.toLowerCase());
-    const found = (schema === undefined ? [bySchema?.get("*")] : [bySchema?.get(""), bySchema?.get(schema.toLowerCase())]).filter((entry) => entry !== undefined);
-    if (found.length === 0) return undefined;
-    const first = found.flatMap((entry) => entry.first ?? []).sort((a, b) => a.index - b.index)[0];
-    const client = (first?.client ?? false) || found.some((entry) => entry.other.client);
-    const anon = (first?.anon ?? false) || found.some((entry) => entry.other.anon);
-    const last = Math.max(...found.map((entry) => entry.at));
-    return last === -1 || (verb === "revoke" && first?.client) ? { client, anon } : { client, anon, at: last };
-  };
+  return (name) => statements.get(name.toLowerCase());
+}
+
+const EXECUTE_HEAD = /\b(grant|revoke)\s+(?:execute|all(?:\s+privileges)?)\s+on\s+(all\s+(?:functions|routines)\s+in\s+schema|function|routine)(?=[\s"])/gi;
+const PREPOSITION = /(?:^|\s)(to|from)(?=[\s"])/i;
+
+interface ExecuteStatement {
+  verb: "grant" | "revoke";
+  index: number;
+  /** Whether a `;` ends it before the next such statement starts. */
+  terminated: boolean;
+  /** The functions named, in order. A type written with brackets reads as one more name, after the real one. */
+  targets: { schema?: string; name: string; listed: boolean }[];
+  /** The schemas of `on all functions in schema`. */
+  allIn: string[];
+  /** The client roles of the role list: public, anon, authenticated. */
+  roles: ("public" | "anon" | "authenticated")[];
+}
+
+// GitLab #3860: every grant and revoke of execute, written as `execute` or `all`, in file order. Each one is read no
+// further than its `;` or the next statement of the kind, so the file is read once.
+export function executeStatements(sql: string): ExecuteStatement[] {
+  const heads = [...sql.matchAll(EXECUTE_HEAD)];
+  const semicolon = forwardIndex(sql, ";");
+  return heads.flatMap((head, n) => {
+    const start = head.index + head[0].length;
+    const next = heads[n + 1]?.index ?? sql.length;
+    const stop = semicolon(start);
+    const terminated = stop !== -1 && stop < next;
+    const text = sql.slice(start, terminated ? stop : next);
+    const after = text.lastIndexOf(")") + 1;
+    const preposition = PREPOSITION.exec(text.slice(after));
+    const verb = head[1]!.toLowerCase() as ExecuteStatement["verb"];
+    if (!preposition || preposition[1]!.toLowerCase() !== (verb === "grant" ? "to" : "from")) return [];
+    const list = text.slice(0, after + preposition.index);
+    // Once each: a list that repeats a role adds nothing, and the work over targets stays in proportion to the file.
+    const roles = [...new Set([...text.slice(after + preposition.index + preposition[0].length).matchAll(/\b(public|anon|authenticated)\b/gi)].map((m) => m[1]!.toLowerCase() as ExecuteStatement["roles"][number]))];
+    const identity = (token: string, listed: boolean): ExecuteStatement["targets"][number] => {
+      const path = token.toLowerCase().replaceAll('"', "").split(".");
+      return { name: path.pop()!.trim(), schema: path.pop()?.trim(), listed };
+    };
+    const schemaWide = head[2]!.toLowerCase().startsWith("all");
+    // With no bracket the list is bare names, which a revoke is not credited from.
+    const targets = schemaWide ? [] : list.includes("(")
+      ? [...list.matchAll(/(?<![\w".])[\w".]+(?=\s*\()/g)].map((m) => identity(m[0], true))
+      : list.split(",").map((token) => identity(token.trim(), false));
+    const allIn = schemaWide ? list.split(",").map((s) => s.trim().replaceAll('"', "").toLowerCase()) : [];
+    return [{ verb, index: head.index, terminated, targets, allIn, roles }];
+  });
 }
 
 // Postgres truncates an identifier to its first 63 bytes; a longer name is cut here, so a hostile one does not fill a report.

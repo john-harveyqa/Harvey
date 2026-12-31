@@ -1487,6 +1487,9 @@ describe("execute revokes and grants on the definer functions of a migration (Gi
   const after = (name: string, body: string, returns = "void") => `create function ${name}(${params}) returns ${returns} as $$ ${body} $$ language sql security definer;\n`;
   it.each([
     ["with SECURITY DEFINER after the body", after("public.f", "delete from t")],
+    ["with a doubled quote inside the default", `create function public.f(p_c text default 'use ''id, ${planted}''') returns void as $$ delete from t $$ language sql security definer;\n`],
+    ["with an empty string joined to a second one", `create function public.f(p_c text default ''|| 'q,${planted}') returns void as $$ delete from t $$ language sql security definer;\n`],
+    ["with a parameter named like a credential", `create function public.f("sk_live_51${planted}0000000000" text) returns void as $$ delete from t $$ language sql security definer;\n`],
     ["with a quoted name", `create function "public"."f"(${params}) returns void language sql security definer as $$ delete from t $$;\n`],
     ["as the first of two overloads", `create function public.f(${params}) returns void security definer as $$ delete from t $$;\ncreate function public.f() returns void security definer as $$ delete from t $$;\n`],
     ["as a reader granted to anon", `${after("public.f", "select 1", "setof int")}grant execute on function public.f(jsonb) to anon;\n`],
@@ -1496,5 +1499,131 @@ describe("execute revokes and grants on the definer functions of a migration (Gi
     expect(findings.length).toBeGreaterThan(0);
     expect(JSON.stringify(findings)).not.toContain(planted);
     expect(JSON.stringify(toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }))).not.toContain(planted);
+  });
+});
+
+// GitLab #3860: the rows are what PostgreSQL leaves callable after the statements, and where it is in doubt
+// which function or role a statement names, the finding is kept.
+describe("execute rights of a definer function, applied in order (GitLab #3860)", () => {
+  let root: string;
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  function migrations(...files: string[]): string {
+    root = mkdtempSync(join(tmpdir(), "harvey-definer-rights-"));
+    const dir = join(root, "supabase", "migrations");
+    mkdirSync(dir, { recursive: true });
+    files.forEach((sql, i) => writeFileSync(join(dir, `000${i}.sql`), sql));
+    return root;
+  }
+  const w = "create function public.w(p uuid) returns void language sql security definer as $$ delete from t $$;\n";
+  const r = "create function public.r() returns setof int language sql security definer as $$ select 1 $$;\n";
+  const revoke = (verb: string, roles: string, name = "public.w(uuid)") => `revoke ${verb} on function ${name} from ${roles};\n`;
+  const grant = (verb: string, roles: string, name = "public.w(uuid)") => `grant ${verb} on function ${name} to ${roles};\n`;
+
+  it.each([
+    ["a revoke of all from anon alone", [w + revoke("all", "anon")], "anon, authenticated"],
+    ["a role granted before PUBLIC is revoked", [w + grant("execute", "authenticated") + revoke("all", "public")], "authenticated"],
+    ["a grant in a later migration", [w + revoke("all", "public, anon, authenticated"), grant("execute", "anon")], "anon"],
+    ["a grant in an earlier migration", [grant("execute", "anon"), w + revoke("all", "public")], "anon"],
+    ["a schema-wide grant after the revoke", [`${w}${revoke("all", "public")}grant execute on all functions in schema public to authenticated;\n`], "authenticated"],
+    ["a grant listing several functions", [`${w}${revoke("all", "public")}grant execute on function public.other(), public.w(uuid) to authenticated;\n`], "authenticated"],
+    ["a revoke of all inside a string", [`${w}select '${revoke("all", "public")}';\n`], "anon, authenticated"],
+    ["a revoke of all inside another function's body", [`${w}create function public.o() returns void as $b$ ${revoke("all", "public")} $b$ language sql;\n`], "anon, authenticated"],
+    ["a revoke written before the function is created", [revoke("all", "public") + w], "anon, authenticated"],
+  ])("keeps the writer finding and names who holds it after %s", (_, files, roles) => {
+    const findings = checkMigrationDefinerAuthz(migrations(...files));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain(`granted to ${roles}.`);
+  });
+
+  it("clears the writer once no client role holds it", () => {
+    const sql = `${w}${grant("all", "anon, authenticated")}${revoke("all", "anon, authenticated")}${revoke("all", "public")}`;
+    expect(checkMigrationDefinerAuthz(migrations(sql))).toEqual([]);
+  });
+
+  it("keeps every overload when a revoke could name more than one", () => {
+    const overloads = ["uuid", "text"].map((type) => `create function public.w(p ${type}) returns void language sql security definer as $$ delete from t $$;\n`);
+    for (const order of [["uuid", "text"], ["text", "uuid"]]) {
+      const acl = order.map((type) => revoke("all", "public", `public.w(${type})`) + (type === "uuid" ? grant("all", "anon", "public.w(uuid)") : "")).join("");
+      expect(checkMigrationDefinerAuthz(migrations(overloads.join("") + acl))).toHaveLength(2);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("reports no anon grant that a later revoke of all took back, and keeps one PUBLIC still gives", () => {
+    const reader = "public.r()";
+    expect(checkMigrationDefinerAnonGrant(migrations(r + grant("all", "anon", reader) + revoke("all", "anon, public", reader)))).toEqual([]);
+    rmSync(root, { recursive: true, force: true });
+    expect(checkMigrationDefinerAnonGrant(migrations(r + grant("all", "anon", reader) + revoke("all", "anon", reader)))).toHaveLength(1);
+  });
+
+  it("matches a function declared without a schema by name, in both directions", () => {
+    const inApp = (body: string, returns: string) => `set search_path to app, public;\ncreate function f(p uuid) returns ${returns} language sql security definer as $$ ${body} $$;\n`;
+    expect(checkMigrationDefinerAuthz(migrations(inApp("delete from t", "void") + revoke("execute", "public", "app.f(uuid)")))).toEqual([]);
+    rmSync(root, { recursive: true, force: true });
+    expect(checkMigrationDefinerAnonGrant(migrations(inApp("select 1", "setof int") + grant("execute", "anon", "app.f(uuid)")))).toHaveLength(1);
+  });
+});
+
+// GitLab #3860: generated files, several functions and statements to a file, in every order the seed draws. The model
+// gives a new function to PUBLIC and applies each statement that runs to the one function it names.
+describe("execute rights over generated migrations (GitLab #3860)", () => {
+  let root: string;
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("never drops the writer finding of a function a client role can still call", () => {
+    let seed = 3860;
+    const next = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(from: readonly T[]): T => from[Math.floor(next() * from.length)]!;
+    const roles = ["public", "anon", "authenticated", "service_role"];
+    root = mkdtempSync(join(tmpdir(), "harvey-definer-generated-"));
+    const dir = join(root, "supabase", "migrations");
+    let callable = 0;
+    let cleared = 0;
+    for (let c = 0; c < 400; c++) {
+      rmSync(dir, { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      const functions = ["public.f(uuid)", "public.f(text)", "public.g(uuid)", "app.f(uuid)"].filter(() => next() < 0.5);
+      if (functions.length === 0) functions.push("public.g(uuid)");
+      type Item = { declare: string } | { grant: boolean; target: string; roles: string[]; wrap: string };
+      const files: Item[][] = [[], []];
+      for (const fn of functions) pick(files).push({ declare: fn });
+      for (let k = Math.floor(next() * 7); k > 0; k--) {
+        const file = pick(files);
+        const named = roles.filter(() => next() < 0.5);
+        file.splice(Math.floor(next() * (file.length + 1)), 0, { grant: next() < 0.4, target: pick(functions), roles: named.length ? named : [pick(roles)], wrap: pick(["", "", "", "comment", "string"]) });
+      }
+      const held = new Map<string, Set<string>>();
+      const at = new Map<string, string>();
+      files.forEach((items, i) => {
+        const lines = items.map((item, n) => {
+          if ("declare" in item) {
+            held.set(item.declare, new Set(["public"]));
+            at.set(item.declare, `supabase/migrations/000${i}.sql:${n + 1}`);
+            return `create function ${item.declare.replace("(", "(p ")} returns void language sql security definer as $$ delete from t $$;`;
+          }
+          const text = `${item.grant ? "grant" : "revoke"} ${pick(["execute", "all"])} on function ${item.target} ${item.grant ? "to" : "from"} ${item.roles.join(", ")};`;
+          if (item.wrap === "comment") return `-- ${text}`;
+          if (item.wrap === "string") return `select '${text}';`;
+          for (const role of item.roles) held.get(item.target)?.[item.grant ? "add" : "delete"](role);
+          return text;
+        });
+        writeFileSync(join(dir, `000${i}.sql`), `${lines.join("\n")}\n`);
+      });
+      const reported = new Set(checkMigrationDefinerAuthz(root).map((f) => f.location.split(" ")[0]));
+      for (const [fn, rolesHeld] of held) {
+        if (["public", "anon", "authenticated"].some((role) => rolesHeld.has(role))) {
+          callable++;
+          expect({ c, fn, reported: reported.has(at.get(fn)) }).toEqual({ c, fn, reported: true });
+        } else if (!reported.has(at.get(fn))) cleared++;
+      }
+    }
+    expect(callable).toBeGreaterThan(500);
+    expect(cleared).toBeGreaterThan(20);
   });
 });
