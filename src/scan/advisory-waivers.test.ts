@@ -55,11 +55,21 @@ describe("advisory waivers (GitLab #2485)", () => {
     expect(checkKnownDependencyCVEs({ axios: "1.20.0" }).map((finding) => finding.id)).not.toContain("DEP-GHSA-6746-99mh-37fc");
   });
 
+  // GitLab #4108: OSV carries all four (aliases CVE-2026-162250 to -162253), so the live OSV pass delivers them and the
+  // curated rows are gone.
+  it.each(["GHSA-25qv-j4h4-x525", "GHSA-8862-65x6-997w", "GHSA-rx28-c24h-x234", "GHSA-w7p6-25gg-jppr"])("holds the retired ws %s to the free report through its waiver", (advisory) => {
+    const waiver = ADVISORY_WAIVERS.find((candidate) => candidate.advisory === advisory)!;
+    expect(waiver.kind).toBe("osv-delivered-free-tier");
+    expect(waiver.reason).toContain(`Retired curated entry ${advisory}`);
+    expect(FREE_TIER_PROMISES.map((promise) => promise.advisory)).toContain(advisory);
+    expect(checkKnownDependencyCVEs({ ws: "7.4.5" }).map((finding) => finding.id)).not.toContain(`DEP-${advisory}`);
+  });
+
   it("dates each batch by the day it was recorded, and holds the helpers to taking that date as an argument", () => {
     const byDate = new Map<string, number>();
     for (const waiver of ADVISORY_WAIVERS) byDate.set(waiver.recorded, (byDate.get(waiver.recorded) ?? 0) + 1);
     // Existing waivers keep the dates they carried; a batch added later carries its own.
-    expect([...byDate.keys()].sort()).toEqual(["2026-10-22", "2026-10-23", "2026-10-30", "2026-12-02", "2026-12-24"]);
+    expect([...byDate.keys()].sort()).toEqual(["2026-10-22", "2026-10-23", "2026-10-30", "2026-12-02", "2026-12-24", "2026-12-31"]);
     expect(byDate.get("2026-12-02")).toBe(1);
     expect(ADVISORY_WAIVERS.find((waiver) => waiver.recorded === "2026-12-02")?.advisory).toBe("GHSA-37g9-w4hg-h9qr");
     // A helper with a date written into it stamps every later waiver with that date.

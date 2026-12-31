@@ -86,6 +86,7 @@ const ingestedBy = (pkg: string, recorded: string, issue: string) => (advisory: 
 const ingested = ingestedBy("undici", "2026-10-30", "#1553");
 const wsIngested = ingestedBy("ws", "2026-12-02", "#2462");
 const axiosIngested = ingestedBy("axios", "2026-12-24", "#3418");
+const wsDecemberIngested = ingestedBy("ws", "2026-12-31", "#4108");
 
 /**
  * GitLab #2485: curated entries that were retired because OSV now carries the advisory, and that reached the free report
@@ -96,6 +97,10 @@ const axiosIngested = ingestedBy("axios", "2026-12-24", "#3418");
 export const RETIRED_FREE_REPORT_CURATED: readonly { pkg: string; advisory: string; retired: string }[] = [
   { pkg: "ws", advisory: "GHSA-37g9-w4hg-h9qr", retired: "GHSA-37g9-w4hg-h9qr" },
   { pkg: "axios", advisory: "GHSA-6746-99mh-37fc", retired: "GHSA-6746-99mh-37fc" },
+  { pkg: "ws", advisory: "GHSA-25qv-j4h4-x525", retired: "GHSA-25qv-j4h4-x525" },
+  { pkg: "ws", advisory: "GHSA-8862-65x6-997w", retired: "GHSA-8862-65x6-997w" },
+  { pkg: "ws", advisory: "GHSA-rx28-c24h-x234", retired: "GHSA-rx28-c24h-x234" },
+  { pkg: "ws", advisory: "GHSA-w7p6-25gg-jppr", retired: "GHSA-w7p6-25gg-jppr" },
 ];
 
 export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
@@ -200,6 +205,10 @@ export const ADVISORY_WAIVERS: readonly AdvisoryWaiver[] = [
   waive("undici", "GHSA-vxpw-j846-p89q", "undici WebSocket client vulnerable to denial of service via fragment count bypass"),
   waive("undici", "GHSA-w293-vg96-wgc3", "undici vulnerable to TLS certificate validation bypass via dropped connect options in BalancedPool"),
   wsIngested("GHSA-37g9-w4hg-h9qr", "ws: Memory exhaustion DoS via unbounded automatic pong responses", "GHSA-37g9-w4hg-h9qr"),
+  wsDecemberIngested("GHSA-25qv-j4h4-x525", "ws: DoS via event loop blocking when parsing WebSocket frames", "GHSA-25qv-j4h4-x525"),
+  wsDecemberIngested("GHSA-8862-65x6-997w", "ws: DoS via unaborted decompression after payload limit exceeded", "GHSA-8862-65x6-997w"),
+  wsDecemberIngested("GHSA-rx28-c24h-x234", "ws: Memory exhaustion DoS via retained backing buffers", "GHSA-rx28-c24h-x234"),
+  wsDecemberIngested("GHSA-w7p6-25gg-jppr", "ws: DoS via uncaught TypeError when parsing WebSocket frames", "GHSA-w7p6-25gg-jppr"),
   waive("ws", "GHSA-3h5v-q93c-6h6q","ws affected by a DoS when handling a request with many HTTP headers"),
   waive("ws", "GHSA-5v72-xg48-5rpm", "Denial of Service in ws"),
   waive("ws", "GHSA-6663-c963-2gqg", "DoS due to excessively large websocket message in ws"),

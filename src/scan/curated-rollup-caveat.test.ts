@@ -24,7 +24,7 @@ vi.mock("./semgrep.js", async (importOriginal) => ({
 // GitLab #3260: the free report's rollup reads the exact-pin caveat and the dev-only label from each row, so the
 // curated rows have to state both on a lockfile-less manifest. Every case goes through the production registry to the
 // rendered free report. Each version draws curated rows; the OSV advisory beside them is one no curated row carries.
-const PINS: Record<string, string> = { ws: "8.17.0", axios: "1.7.6", undici: "7.20.0", jsonwebtoken: "8.5.1", next: "15.5.28" };
+const PINS: Record<string, string> = { axios: "1.7.6", undici: "7.20.0", jsonwebtoken: "8.5.1", next: "15.5.28" };
 const NAMES = Object.keys(PINS);
 
 const osvOnly = (name: string): OsvVulnerability => ({
@@ -139,8 +139,8 @@ describe("a package declared as both a peer and a dev dependency (#3359)", () =>
 
   it("leaves the label on the dev-only packages listed beside a peer in one manifest", async () => {
     for (const advised of [NAMES, []]) {
-      const result = await scan({ "package.json": { name: "lib", peerDependencies: { ws: "^8.0.0", next: ">=15" }, devDependencies: PINS } }, advised);
-      for (const name of NAMES) expectDevOnly(result, name, "package.json", name !== "ws" && name !== "next", advised);
+      const result = await scan({ "package.json": { name: "lib", peerDependencies: { undici: "^7.0.0", next: ">=15" }, devDependencies: PINS } }, advised);
+      for (const name of NAMES) expectDevOnly(result, name, "package.json", name !== "undici" && name !== "next", advised);
     }
   });
 });
