@@ -1345,3 +1345,85 @@ it("retains the true-policy review after same-file policy-name reuse", () => {
     expect(together.some(row => row.id === "SB-RLS-USING-TRUE-UNASSESSED" && row.evidence.includes("a (q)"))).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// GitLab #3860: the finding is about the function that holds the statement, under that function's name.
+describe("SECURITY DEFINER functions of one migration file (GitLab #3860)", () => {
+  let root: string;
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  function migration(sql: string): string {
+    root = mkdtempSync(join(tmpdir(), "harvey-definer-read-"));
+    const dir = join(root, "supabase", "migrations");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "0001.sql"), sql);
+    return root;
+  }
+  const rows = (findings: Finding[]) => findings.map((f) => [f.id, f.location]);
+  const row = (check: "AUTHZ" | "ANON-GRANT", signature: string, line: number, suffix = "") => [
+    `SB-DEFINER-${check}-${signature}${check === "AUTHZ" ? "@0001.sql" : ""}${suffix}`,
+    `supabase/migrations/0001.sql:${line} (${signature})`,
+  ];
+
+  const helper = "create function public.helper(p_h uuid) returns setof uuid language sql as $$ select p_h $$;\n";
+  const writer = "create function public.writer(p_a uuid) returns void language plpgsql security definer as $$\nbegin update public.t set a = 1; end $$;\n";
+  const reader = "create function public.reader() returns setof int language sql security definer as $$ select 1 $$;\n";
+
+  it("names the definer function behind a plain one, and not the plain one", () => {
+    expect(rows(checkMigrationDefinerAuthz(migration(helper + writer)))).toEqual([row("AUTHZ", "public.writer(p_a)", 2)]);
+  });
+
+  it("does not credit a plain helper's revoke to the definer writer behind it", () => {
+    const sql = `${helper}revoke execute on function public.helper(uuid) from public, anon, authenticated;\n${writer}`;
+    expect(rows(checkMigrationDefinerAuthz(migration(sql)))).toEqual([row("AUTHZ", "public.writer(p_a)", 3)]);
+  });
+
+  it("reports the definer reader granted to anon behind a plain helper", () => {
+    const sql = `${helper}${reader}grant execute on function public.reader() to anon;\n`;
+    expect(rows(checkMigrationDefinerAnonGrant(migration(sql)))).toEqual([row("ANON-GRANT", "public.reader()", 2)]);
+  });
+
+  it("honours a revoke that quotes the name the declaration quotes", () => {
+    const quoted = 'CREATE FUNCTION "public"."writer"() RETURNS void LANGUAGE sql SECURITY DEFINER AS $$ delete from t $$;\n';
+    expect(checkMigrationDefinerAuthz(migration(quoted))).toHaveLength(1);
+    rmSync(root, { recursive: true, force: true });
+    expect(checkMigrationDefinerAuthz(migration(`${quoted}REVOKE EXECUTE ON FUNCTION "public"."writer"() FROM PUBLIC;\n`))).toEqual([]);
+  });
+
+  it("gives each overload its own signature, id and line", () => {
+    const overload = (params: string) => `create function public.f(${params}) returns void language sql security definer as $$ delete from t $$;\n`;
+    const sql = overload("p_a uuid") + overload("p_a uuid, p_b text") + overload("p_a text");
+    expect(rows(checkMigrationDefinerAuthz(migration(sql)))).toEqual([
+      row("AUTHZ", "public.f(p_a)", 1),
+      row("AUTHZ", "public.f(p_a, p_b)", 2),
+      row("AUTHZ", "public.f(p_a)", 3, "#2"),
+    ]);
+  });
+
+  it("gives each anon-granted overload its own id and line", () => {
+    const overload = (params: string) => `create function public.f(${params}) returns setof int language sql security definer as $$ select 1 $$;\n`;
+    const sql = `${overload("p_a uuid")}${overload("p_a text")}grant execute on function public.f(uuid) to anon;\n`;
+    expect(rows(checkMigrationDefinerAnonGrant(migration(sql)))).toEqual([row("ANON-GRANT", "public.f(p_a)", 1), row("ANON-GRANT", "public.f(p_a)", 2, "#2")]);
+  });
+
+  const body = (statements: string) => `create function public.f() returns void language plpgsql security definer as $$\nbegin\n${statements}\nend $$;\n`;
+
+  it.each([
+    ["a write behind a dollar-quoted value holding a double dash", "perform g($c$a--b$c$); update t set a = 1;"],
+    ["a comment naming auth.uid() after a block comment with an apostrophe", "/* it's */ update t set a = 1;\n-- auth.uid() not checked"],
+    ["a comment naming auth.uid() after a dollar-quoted value holding an apostrophe", "perform g($c$it's$c$);\n-- auth.uid() not checked\nupdate t set a = 1;"],
+    ["a line comment naming auth.uid()", "-- auth.uid() is checked by the caller\nupdate t set a = 1;"],
+    ["a block comment naming auth.uid()", "/* auth.uid() */ update t set a = 1;"],
+  ])("still reports %s", (_, statements) => {
+    expect(rows(checkMigrationDefinerAuthz(migration(body(statements))))).toEqual([row("AUTHZ", "public.f()", 1)]);
+  });
+
+  // Comments are blanked from the judged text, so a key or connection string that blanking cuts is withheld with the body.
+  it.each([
+    ["a key whose header holds the dashes of a comment", "update t set k = $k$-----BEGIN PRIVATE KEY-----\nbWFkZVVwVmFsdWUwMDAwUGxhbnRlZA\n-----END PRIVATE KEY-----$k$;"],
+    ["a connection string whose password holds those dashes, in a dollar-quoted value", "update t set url = $c$postgres://svc:bWFkZVVwVmFsdWUwMDAwUGxhbnRlZA--x@db.example/app$c$;"],
+  ])("prints no part of %s", (_, statements) => {
+    const findings = checkMigrationDefinerAuthz(migration(body(statements)));
+    expect(findings).toHaveLength(1);
+    expect(JSON.stringify(findings)).not.toContain("bWFkZVVwVmFsdWUwMDAwUGxhbnRlZA");
+  });
+});

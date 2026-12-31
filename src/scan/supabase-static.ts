@@ -896,6 +896,17 @@ function revokedFromClient(sql: string): (name: string) => boolean {
 }
 
 
+// Parameter names alone do not tell every function of a name apart, so two rows can come out under one id. The first
+// keeps it and the next is `<id>#2`.
+function ownIds(): (id: string) => string {
+  const given = new Map<string, number>();
+  return (id) => {
+    const n = (given.get(id) ?? 0) + 1;
+    given.set(id, n);
+    return n === 1 ? id : `${id}#${n}`;
+  };
+}
+
 // SECURITY DEFINER caller-authorization review over committed migration SQL (#264) — the source-
 // tier feed for the class definer-review.ts already adjudicates live (detect-deeper.ts's
 // pg_get_functiondef pull). Same arrangement as checkMigrationPolicySemantics above: parse-
@@ -911,22 +922,19 @@ function revokedFromClient(sql: string): (name: string) => boolean {
 export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
   const migrations = readMigrations(target);
   const findings: Finding[] = [];
+  const ownId = ownIds();
 
   for (const { file, sql } of migrations) {
     const revoked = revokedFromClient(sql);
     const parsed = parseDefinerFunctions(sql).filter((fn) => !revoked(fn.name));
-    const byName = new Map(parsed.map((fn) => [`${fn.schema}.${fn.name}`, fn]));
-    const reviewable = parsed.map((fn) => ({ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE }));
 
-    for (const f of definerReviewFindings(reviewable)) {
+    // One function at a time: overloads share a name, and each finding takes its own signature and line.
+    for (const fn of parsed) {
       // Re-key off the function rather than definerReviewFindings' per-call index, and re-locate
       // to file:line: at source tier the migration file is the actionable address. The parameter
       // list stays in the address because Postgres permits overloads — `promote(uuid)` and
       // `promote(uuid, text)` are different functions, and one may be gated where the other isn't.
-      const fn = byName.get(f.location)!;
-      const signature = `${f.location}(${fn.argNames.join(", ")})`;
-      const at = sql.toLowerCase().indexOf(`function ${f.location.toLowerCase()}`);
-      const line = at >= 0 ? sql.slice(0, at).split("\n").length : 1;
+      const signature = `${fn.schema}.${fn.name}(${fn.argNames.join(", ")})`;
       // #1470: the id carries the MIGRATION as well as the signature. It used to be the signature
       // alone, which is not unique per finding — this loop runs once per migration file, and
       // `create or replace function` is how a schema evolves, so any function redefined in a later
@@ -936,7 +944,9 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
       // validation on the duplicate, and a 589-finding engagement exported nothing. Both rows are
       // real (each names a file:line a reviewer must read), so the fix is a distinguishing id, not
       // a collapse.
-      findings.push({ ...f, id: `SB-DEFINER-AUTHZ-${signature}@${basename(file)}`, location: `${file}:${line} (${signature})` });
+      for (const f of definerReviewFindings([{ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE }])) {
+        findings.push({ ...f, id: ownId(`SB-DEFINER-AUTHZ-${signature}@${basename(file)}`), location: `${file}:${fn.line} (${signature})` });
+      }
     }
   }
   return findings;
@@ -1050,6 +1060,7 @@ function grantedToAnon(sql: string): (name: string) => boolean {
 
 export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
   const findings: Finding[] = [];
+  const ownId = ownIds();
   for (const { file, sql } of readMigrations(target)) {
     const granted = grantedToAnon(sql);
     for (const fn of parseDefinerFunctions(sql)) {
@@ -1058,22 +1069,17 @@ export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
       if (PRIVILEGED_WRITE_BODY.test(fn.body)) continue;
       // A definer reader that checks its caller (auth.uid()/auth.jwt()) can be legitimately anon-scoped.
       if (DEFINER_CALLER_AUTH.test(fn.body)) continue;
-      // Only a data-returning function is a dump risk — the function's signature (before `as $$`) must
-      // declare it returns rows. The full declaration text precedes the body in the SQL.
-      const declStart = sql.toLowerCase().indexOf(`function ${fn.schema.toLowerCase()}.${fn.name.toLowerCase()}`);
-      const decl = declStart >= 0 ? sql.slice(declStart, sql.indexOf(fn.body, declStart)) : "";
-      if (!RETURNS_DATA.test(decl) && !/\breturn\s+query\b/i.test(fn.body) && !/\bselect\b/i.test(fn.body)) continue;
-      const at = sql.toLowerCase().indexOf(`function ${fn.schema.toLowerCase()}.${fn.name.toLowerCase()}`);
-      const line = at >= 0 ? sql.slice(0, at).split("\n").length : 1;
+      // Only a data-returning function is a dump risk: its declaration says it returns rows, or its body reads them.
+      if (!RETURNS_DATA.test(fn.declaration) && !/\breturn\s+query\b/i.test(fn.body) && !/\bselect\b/i.test(fn.body)) continue;
       const signature = `${fn.schema}.${fn.name}(${fn.argNames.join(", ")})`;
       findings.push(
         mechanicalFinding({
-          id: `SB-DEFINER-ANON-GRANT-${signature}`,
+          id: ownId(`SB-DEFINER-ANON-GRANT-${signature}`),
           title: `SECURITY DEFINER ${fn.schema}.${fn.name} is granted to anon and reads data with no caller check`,
           severity: "High",
           category: "Multi-tenant security",
           taxonomy: "SECURITY DEFINER granted to anon (static)",
-          location: `${file}:${line} (${signature})`,
+          location: `${file}:${fn.line} (${signature})`,
           evidence: `${fn.schema}.${fn.name} is SECURITY DEFINER (runs as owner, bypasses RLS), returns/reads data, has no auth.uid()/auth.jwt() caller check, and is EXPLICITLY granted execute to the anon/public role. An unauthenticated caller can invoke it to enumerate or dump data across every tenant.`,
           impact: "A SECURITY DEFINER reader reachable by anon runs with the owner's privileges and no RLS — anyone holding the anon key can dump or enumerate the data it returns for any tenant.",
           fix: "REVOKE EXECUTE … FROM anon (and public), or add a caller-authorization check (auth.uid()/role/tenant) inside the function before it returns data. Grant only to the specific authenticated role that needs it, if any.",

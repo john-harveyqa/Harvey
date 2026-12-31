@@ -586,3 +586,66 @@ it("keeps punctuation in quoted policy identities out of statement boundaries", 
   const result = parseLivePolicies([{ file: "001.sql", sql: 'create policy "p;)" on "a;b" using ("x)y" = 1);' }]);
   expect(result.unparsed).toEqual([]); expect(result.policies[0]).toMatchObject({ name: "p;)", table: "a;b", qual: '"x)y" = 1' });
 });
+
+// GitLab #3860: each declaration is read on its own, whatever stands around it in the file.
+describe("parseDefinerFunctions over several declarations in one file", () => {
+  const read = (sql: string) => parseDefinerFunctions(sql).map((f) => [f.name, f.argNames.join(","), f.line]);
+  // Made-up declarations; each is one unit with what a reader should report for it.
+  const units: { sql: string; reported?: [string, string]; at: number }[] = [
+    { sql: "create function public.helper(p_a uuid) returns void language sql as $$ select 1 $$;", at: 0 },
+    { sql: "create function public.before_as(p_b uuid)\nreturns void language plpgsql security definer as $$\nbegin update t set a = 1; end $$;", reported: ["before_as", "p_b"], at: 0 },
+    { sql: "create or replace function after_body()\nreturns trigger as $fn$\nbegin update t set a = 2; return new; end\n$fn$ language plpgsql security definer;", reported: ["after_body", ""], at: 0 },
+    { sql: "create function public.invoker() returns trigger as $$ begin return new; end $$ language plpgsql security invoker;", at: 0 },
+    { sql: 'CREATE OR REPLACE FUNCTION "public"."quoted_name"(p_c uuid) RETURNS void\n    LANGUAGE "plpgsql" SECURITY DEFINER\n    AS $$ begin delete from t; end $$;', reported: ["quoted_name", "p_c"], at: 0 },
+    { sql: "-- create function public.commented() security definer as $$ x $$;\n/* create function public.blocked() security definer as $$ x $$; */", at: 0 },
+    { sql: "create function public.no_semicolon() returns void language sql as $function$ select 1 $function$", at: 0 },
+    { sql: "create function public.says(p_d text default 'security definer') returns void language sql as $$ select 1 $$;", at: 0 },
+  ];
+
+  it.each([["in order", units], ["reversed", [...units].reverse()], ["each twice", [...units, ...units]]])("reports each definer function under its own name, parameters and line: %s", (_, order) => {
+    const expected: [string, string, number][] = [];
+    let line = 1;
+    for (const unit of order) {
+      if (unit.reported) expected.push([...unit.reported, line]);
+      line += unit.sql.split("\n").length;
+    }
+    expect(read(order.map((u) => u.sql).join("\n"))).toEqual(expected);
+  });
+
+  it("judges a body with comments removed by the quoting PostgreSQL uses", () => {
+    const [fn] = parseDefinerFunctions("create function public.f() returns void security definer as $$\nbegin\n  perform g($c$a--b$c$); /* it's /* nested */ */ update t set a = 1; -- auth.uid()\n  perform h($c$/*$c$, E'\\'--', \"--\"); delete from u;\nend $$ language plpgsql;");
+    expect(fn!.body).not.toMatch(/auth\.uid|it's|nested/);
+    expect(fn!.body).toContain("update t set a = 1;");
+    expect(fn!.body).toContain("delete from u;");
+    expect(fn!.body).toHaveLength(fn!.source.length);
+    expect(fn!.source).toContain("-- auth.uid()");
+  });
+
+  it("keeps the statement behind a block comment that never ends", () => {
+    const [fn] = parseDefinerFunctions("create function public.f() security definer as $$ /* open; update t set a = 1; $$;");
+    expect(fn!.body).toContain("update t set a = 1;");
+  });
+
+  it("reads a function that creates a function: the outer one when it is definer, else the inner", () => {
+    const inner = "create function public.inner_one() returns void security definer as $b$ select 1 $b$ language sql;";
+    const outer = (mode: string) => `create function public.outer_one() returns void language plpgsql ${mode} as $a$ begin ${inner} end $a$;`;
+    expect(read(outer("security definer")).map(([name]) => name)).toEqual(["outer_one"]);
+    expect(read(outer("security invoker")).map(([name]) => name)).toEqual(["inner_one"]);
+  });
+
+  // The bound: whatever a file leaves open, the reader steps over each character a few times at most.
+  it.each([
+    ["headers that never reach a body", (i: number) => `create function f${i}() `],
+    ["headers inside one string that is then left open", (i: number) => (i === 0 ? "create function a() ' " : i === 1999 ? "' " : "create function a() ")],
+    ["a string left open in every dollar quote", (i: number) => `$t${i}$ ' $t${i}$ `],
+    ["bodies that close only at the end of the file", (i: number) => `create function f() security definer as $t${i}$ `],
+    ["nested comment openers", () => "/* "],
+  ])("steps over a file in proportion to its size: %s", (_, part) => {
+    const parts = Array.from({ length: 2000 }, (_, i) => part(i));
+    const sql = parts.join("") + Array.from({ length: 2000 }, (_, i) => `$t${1999 - i}$ `).join("") + "x".repeat(20_000);
+    const work = { characters: 0 };
+    parseDefinerFunctions(sql, work);
+    expect(work.characters).toBeGreaterThan(0);
+    expect(work.characters).toBeLessThan(4 * sql.length);
+  });
+});

@@ -108,14 +108,14 @@ export function storageBucketInserts(sql: string): { columns: string; index: num
   return out;
 }
 
-// `<verb>\s+execute\s+on\s+function\s+[\w.]*\b<name>\s*\([^)]*\)\s*<preposition>\s+([^;]+);` for each function name,
+// `<verb>\s+execute\s+on\s+function\s+[\w."]*\b<name>"?\s*\([^)]*\)\s*<preposition>\s+([^;]+);` for each function name,
 // read once per file in one pass (GitLab #2266). That pattern, built per function, retried a blank run before the
 // role list from every split, and rescanned to the `)` and the `;` from every repeated head. The lookup answers for
 // the first such statement naming the function, as the pattern's leftmost match did: whether its role list holds a
 // role a client can hold (`client`: anon, authenticated, public) or the anonymous one (`anon`: anon, public).
 export function executeGrantLookup(sql: string, verb: "grant" | "revoke", preposition: "from" | "to"): (name: string) => { client: boolean; anon: boolean } | undefined {
   const statements = new Map<string, { client: boolean; anon: boolean }>();
-  const head = new RegExp(`${verb}\\s+execute\\s+on\\s+function\\s+([\\w.]*)\\s*\\(`, "gi");
+  const head = new RegExp(`${verb}\\s+execute\\s+on\\s+function\\s+([\\w."]*)\\s*\\(`, "gi");
   const tail = new RegExp(`\\s*${preposition}(?=\\s)`, "iy");
   const close = forwardIndex(sql, ")");
   const semicolon = forwardIndex(sql, ";");
@@ -139,7 +139,7 @@ export function executeGrantLookup(sql: string, verb: "grant" | "revoke", prepos
     }
     const inList = (hit: RegExpExecArray | null): boolean => hit !== null && hit.index < stop;
     // The name the pattern's `[\w.]*\b<name>` matched is the token's last dotted part, and the first statement wins.
-    const named = m[1]!.toLowerCase().split(".").pop()!;
+    const named = m[1]!.toLowerCase().replaceAll('"', "").split(".").pop()!;
     if (!statements.has(named)) statements.set(named, { client: inList(clientRole(listStart)), anon: inList(anonRole(listStart)) });
   }
   return (name) => statements.get(name.toLowerCase());

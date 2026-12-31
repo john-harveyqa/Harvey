@@ -18,6 +18,14 @@ export function needsAuthzReview(fn: DefinerFunction): boolean {
   return PRIVILEGED_WRITE.test(fn.body) && !CALLER_AUTH.test(fn.body);
 }
 
+// GitLab #3860: the migration feed judges a body with its comments blanked, and blanking can cut a key or a connection
+// string so that the shared step no longer knows the rest of it. Where that step hides anything in the body as written,
+// none of the blanked text is quoted.
+function quotedBody({ body, source }: DefinerFunction): string {
+  if (source !== undefined && source !== body && redactedSqlText(source) !== source) return "[REDACTED]";
+  return redactedSqlText(body.trim());
+}
+
 export function definerReviewFindings(fns: DefinerFunction[]): Finding[] {
   return fns
     .filter(needsAuthzReview)
@@ -29,7 +37,7 @@ export function definerReviewFindings(fns: DefinerFunction[]): Finding[] {
         category: "Multi-tenant security",
         taxonomy: "M1 — Multi-tenant security",
         location: `${fn.schema}.${fn.name}`,
-        evidence: `Body performs a privileged write/grant with no auth.uid()/auth.jwt() check on the caller before it runs; granted to ${fn.exposedTo.join(", ")}. Function body: ${redactedSqlText(fn.body.trim())}`,
+        evidence: `Body performs a privileged write/grant with no auth.uid()/auth.jwt() check on the caller before it runs; granted to ${fn.exposedTo.join(", ")}. Function body: ${quotedBody(fn)}`,
         question: "Does the function verify the CALLER is authorized (owns the row, holds the required role, or is in the tenant) before this privileged write or grant?",
         impact: "A SECURITY DEFINER function runs with the owner's privileges — without a caller check, any exposed role can invoke it to escalate (e.g. self-promote to admin) or write outside its own tenant.",
         fix: "Add an explicit caller-authorization guard (verify auth.uid() owns the row or holds the required role) before the privileged write, or REVOKE EXECUTE from anon/authenticated.",

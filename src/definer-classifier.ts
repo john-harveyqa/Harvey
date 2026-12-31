@@ -17,6 +17,8 @@ export interface DefinerFunction {
   exposedTo: string[];
   /** The function body text (from pg_get_functiondef), not the full CREATE statement. */
   body: string;
+  /** Migration feed only: the same body as written, where `body` has its comments blanked. */
+  source?: string;
 }
 
 export interface DefinerVerdict {
