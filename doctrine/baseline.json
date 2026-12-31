@@ -55,9 +55,9 @@
     "at": "2026-12-31"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "c0c04900249763e328be4fd6d9eded5ad331e098c227deb6167b83d9f37e19be",
-    "entryId": "DD-0387",
-    "at": "2026-12-30"
+    "sha": "ce963701be73966b24af8728ef9986f1fd937647985062e24f389fa79bfda025",
+    "entryId": "DD-0403",
+    "at": "2026-12-31"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
@@ -90,8 +90,8 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "5010544bc14234ee79bd52137a2068df1842fc90b8bad37bc31ae0a0d8192cdd",
-    "entryId": "DD-0401",
+    "sha": "68c5fb4201eafa556fbaed257f509f152d4148ed9c4857557618d5fbaa739492",
+    "entryId": "DD-0402",
     "at": "2026-12-31"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
