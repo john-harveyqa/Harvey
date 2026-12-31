@@ -640,6 +640,17 @@ else {
     }
   });
 
+  // GitLab #4078: a probe that failed was reported as git ignoring the channel, so the cause of the failure was lost.
+  it("says the override probe failed, and how, instead of saying git ignored the channel", () => {
+    for (const [probe, refusal] of [["exit 128", /failed \(git config --get core\.hooksPath: git exited 128\)/], ["kill -9 $$", /failed \(git config --get core\.hooksPath: SIGKILL\)/], ["exit 1", /did not honour the configuration override channel/]] as const) {
+      const root = scratch();
+      writeFileSync(join(root, "git"), `#!/bin/sh\nif [ "$1" = version ]; then echo "git version 2.43.0"; exit 0; fi\nif [ "$3" = core.hooksPath ]; then ${probe}; fi\n`, { mode: 0o755 });
+      withEnv({ PATH: `${root}${delimiter}${process.env.PATH ?? ""}` }, () => {
+        expect(() => runClientGit(root, ["status"])).toThrow(refusal);
+      });
+    }
+  });
+
   // 398-S1-4: a client core.worktree moved where status read and where checkout wrote.
   it("refuses a checkout whose core.worktree moves the working tree away from it", () => {
     const build = (): { client: Client; victim: string } => {

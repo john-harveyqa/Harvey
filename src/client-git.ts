@@ -219,10 +219,16 @@ function operatorGit(): OperatorGit {
     operator.refusal = `client-git: ${version ? `git ${major}.${minor}` : "an unidentified git"} is older than ${MINIMUM_GIT.join(".")}, which would ignore the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout with it`;
   } else {
     let hooksPath: string | undefined;
+    // `config --get` exits 1 for an unset key, which is the channel ignored; any other failure is no answer (GitLab #4078).
+    let unanswered: string | undefined;
     try {
       hooksPath = execFileSync(GIT, ["config", "--get", "core.hooksPath"], { cwd: neutralCwd(), env: gitEnv(operator, [], false), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    } catch { /* read below as not honoured */ }
-    if (hooksPath !== "/dev/null") operator.refusal = `client-git: this git (${major}.${minor}) did not honour the configuration override channel (core.hooksPath read back as ${JSON.stringify(hooksPath ?? "")}, not /dev/null); Harvey runs no git command in a client checkout with it`;
+    } catch (error) {
+      const { status, code, signal } = error as { status?: unknown; code?: unknown; signal?: unknown };
+      if (status !== 1) unanswered = typeof status === "number" ? `git exited ${status}` : String(code ?? signal ?? "error");
+    }
+    if (unanswered !== undefined) operator.refusal = `client-git: the read that shows this git (${major}.${minor}) honours the configuration override channel failed (git config --get core.hooksPath: ${unanswered}), so that is not known; Harvey runs no git command in a client checkout without it`;
+    else if (hooksPath !== "/dev/null") operator.refusal = `client-git: this git (${major}.${minor}) did not honour the configuration override channel (core.hooksPath read back as ${JSON.stringify(hooksPath ?? "")}, not /dev/null); Harvey runs no git command in a client checkout with it`;
   }
   OPERATOR[key] = operator;
   return operator;

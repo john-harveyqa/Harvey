@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./ci-context-test-support.js";
@@ -180,6 +180,19 @@ describe("reader-report CLI usage (GitLab #2695)", () => {
     expect(second.status).toBe(2);
     expect(second.stderr).toContain("Unexpected positional argument: stray-positional-path");
     expect(cli("check", "--manifest", "m.json").status).toBe(2);
+  });
+
+  // GitLab #4078: the launcher's refusal was thrown out of main, so node exited 1, the code of a failed report. A stand-in
+  // git makes the launcher refuse whatever git is installed.
+  it("exits 2 saying it could not answer, not 1, when something throws on the way", () => {
+    const bin = join(scratch, "refusing-git");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), '#!/bin/sh\nif [ "$1" = version ]; then echo "git version 2.43.0"; exit 0; fi\nexit 128\n', { mode: 0o755 });
+    for (const mode of ["check", "template"]) {
+      const run = spawnSync(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/reader-report.ts"), mode, "--base", "a", "--head", "b", "--report", "r.json"], { cwd: REPO_ROOT, encoding: "utf8", timeout: 25_000, env: { ...cleanCiEnv(), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` } });
+      expect({ mode, status: run.status }).toEqual({ mode, status: 2 });
+      expect(run.stderr).toContain("reader-report: could not answer: client-git:");
+    }
   });
 });
 
