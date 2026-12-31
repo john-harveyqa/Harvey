@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { BlastRadius } from "./plan.js";
 import {
@@ -13,6 +15,7 @@ import {
   parseDiffFacts,
 } from "./rails.js";
 import { isGitBranchName } from "../client-git.js";
+import { fixBranch } from "./result.js";
 
 function blast(overrides: Partial<BlastRadius> = {}): BlastRadius {
   return {
@@ -109,6 +112,89 @@ describe("branch rails", () => {
         accepted = false;
       }
       expect(isGitBranchName(name), JSON.stringify(name)).toBe(accepted);
+    }
+  });
+
+  // GitLab #3923: the branch is named after a finding id, which can hold anything a client's file or object name does.
+  // By operator ruling a slash is no reason to rename: an id git takes as written keeps its name.
+  const hex = "0123456789abcdef".repeat(2);
+  const keptIds = [
+    "CAL-UNUSED-PARAM", "M1-SEM-01", "M4_DUP.2", "SEC-GL-source-1", "SEC-GL-SOURCE-1", "a", "A", "F-1", "f-1", "F-pay-01",
+    "F@1", "-a", "a+b", `a+${hex.slice(1)}`, "x\x9b", "x\ufffd", "\u00e9", "A".repeat(250), "\u00e9".repeat(125),
+    "a/b", "M4-src/a.ts", "BAD/GREEN", `a+${hex}/b`,
+  ];
+  const renamedIds = [
+    "", "..", ".", ".a", "a.", "a..b", "a...b", "a.lock", "a@{b", "a b", "F-1:other-branch", "a\tb", "a\nb", "a\x00b", "a\x7fb",
+    `a/b+${hex}`, "a/", "a//b", "a/.b", "a/../../escaped", "a.lock/b", "x\ud800", "x\udc00",
+    "A".repeat(251), "\u00e9".repeat(126), `${"A".repeat(300)}1`, `${"A".repeat(300)}2`,
+  ];
+
+  it("keeps harvey/fix/<id> for an id git accepts, slash or not, and renames every other id", () => {
+    for (const id of keptIds) expect(fixBranch(id), JSON.stringify(id)).toBe(`harvey/fix/${id}`);
+    for (const id of renamedIds) {
+      expect(fixBranch(id), JSON.stringify(id)).toMatch(/^harvey\/fix\/[^/]*\+[0-9a-f]{32}$/);
+    }
+  });
+
+  it("gives every id a pushable branch of its own, also when an id is written as another id's branch tail", () => {
+    const tail = (id: string) => fixBranch(id).slice("harvey/fix/".length);
+    const ids = [
+      ...keptIds,
+      ...renamedIds,
+      ...Array.from({ length: 128 }, (_, i) => `q${String.fromCharCode(i)}q`),
+      // Each of these reads as the branch another id in this list is given.
+      tail("a b"), tail("a b").toUpperCase(), tail("a/../../escaped"), tail(tail("a b")),
+    ];
+    for (const order of [ids, [...ids].reverse()]) {
+      const names = order.map(fixBranch);
+      // Compared as the bytes git receives, in which two different strings can be one.
+      expect(new Set(names.map((name) => Buffer.from(name).toString("hex"))).size).toBe(new Set(order).size);
+    }
+    // A renamed id's branch is no other id's branch under any letter case either.
+    const folded = ids.map((id) => fixBranch(id).toLowerCase());
+    for (const id of renamedIds) expect(folded.filter((name) => name === fixBranch(id).toLowerCase()), JSON.stringify(id)).toHaveLength(1);
+    for (const name of ids.map(fixBranch)) {
+      expect(checkPushRef(name), name).toEqual({ ok: true });
+      expect(Buffer.byteLength(name.slice("harvey/fix/".length)), name).toBeLessThanOrEqual(250);
+      expect(() => execFileSync("git", ["check-ref-format", "--branch", name], { cwd: tmpdir(), stdio: "ignore" }), name).not.toThrow();
+    }
+  });
+
+  // The price of keeping a slash, which git itself collects: a ref name is one branch or a folder of branches.
+  it("has git refuse the second of two ids in a prefix relation, leaving the first branch as it was", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-prefix-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+      const commit = (message: string) => git("-c", "user.name=Operator", "-c", "user.email=operator@example.invalid", "commit", "--quiet", "--allow-empty", "-m", message);
+      git("init", "--quiet");
+      git("init", "--quiet", "--bare", "remote.git");
+      commit("first");
+      for (const [first, second] of [["a", "a/b"], ["c/d", "c"]] as const) {
+        const push = (id: string) => git("push", "--quiet", "./remote.git", `HEAD:refs/heads/${fixBranch(id)}`);
+        push(first);
+        const before = git("ls-remote", "./remote.git");
+        commit(second);
+        expect(checkPushRef(fixBranch(second))).toEqual({ ok: true });
+        expect(() => push(second), second).toThrow(/cannot lock ref|directory file conflict/);
+        expect(git("ls-remote", "./remote.git"), second).toBe(before);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // check-ref-format accepts a name of any length; creating the ref does not.
+  it("renames an id git can name but not create as a ref", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-ref-"));
+    try {
+      const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+      git("init", "--quiet");
+      git("-c", "user.name=Operator", "-c", "user.email=operator@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "base");
+      const create = (branch: string) => git("update-ref", `refs/heads/${branch}`, "HEAD");
+      expect(() => create(`harvey/fix/${"A".repeat(251)}`)).toThrow();
+      for (const id of ["A".repeat(250), "A".repeat(251), "\u00e9".repeat(125), "\u00e9".repeat(126)]) expect(() => create(fixBranch(id)), id).not.toThrow();
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 
