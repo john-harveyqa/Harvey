@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { normalizeDependencyUrlInput, quotedDeclaration, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { printedTreeName } from "../client-path-text.js";
+import { installScriptValues } from "./install-script-values.js";
 import { heldCredentials, hideDottedPasswdAfter, readingScript, redactSecrets, shellArguments } from "../secret-redact.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
@@ -1251,19 +1252,45 @@ function readWithCertainty(text: string): boolean {
   return open.length === 0;
 }
 
+// GitLab #4088: the values that the commands of the script take as data, at their places in the text a reading made of it.
+function commandValues({ source, edits }: ScriptReading): [number, number][] {
+  const spans = mergeSpans(installScriptValues(source));
+  if (edits.length === 0) return spans;
+  const out: [number, number][] = [];
+  let i = 0;
+  let moved = 0; // by how much the edits before a place moved it
+  for (const [a, b] of spans) {
+    let from = a;
+    for (; i < edits.length && edits[i]![1] <= from; i++) moved += edits[i]![2].length - (edits[i]![1] - edits[i]![0]);
+    for (let k = i, by = moved; from < b; k++) {
+      const edit = edits[k];
+      const to = Math.min(b, edit?.[0] ?? b);
+      if (to > from) out.push([from + by, to + by]);
+      if (edit === undefined) break;
+      by += edit[2].length - (edit[1] - edit[0]);
+      from = edit[1];
+    }
+  }
+  return out;
+}
+
 // The row with the spans above hidden as well. `row` is what the readings print once the dotted-key reader has read it: that
 // reader stops at a marker, so it runs before anything is added. Nothing is added back and no word is masked whole: the row is
 // cut where it shows a character a span covers, found through what each segment printed. The spans of givenSpans are exact
 // positions in the script, so they apply where the rest is not read with certainty too (GitLab #4073).
-function withValuesHidden({ text, segments, printed }: ScriptReading, row: string): string {
-  let more: [number, number][] = [];
-  if (readWithCertainty(text)) {
+//
+// `whole`: the row is made from the whole script as written and printed whole. Only then is what the redactor hides added, since
+// a shorter row would reach further into the script than the print limit let it.
+function valuesToHide(reading: ScriptReading, row: string, whole: boolean): [number, number][] {
+  const { text, segments, printed } = reading;
+  let more: [number, number][] = commandValues(reading);
+  if (whole && readWithCertainty(text)) {
     const quoted = quotedTexts(segments);
     const { outside, substituted } = keptCommands(text, quoted, nestedTexts(text, quoted));
-    more = mergeSpans(quotedFloor(text, segments, quoted).filter((span) => !substituted(span))).flatMap(outside);
+    more.push(...mergeSpans(quotedFloor(text, segments, quoted).filter((span) => !substituted(span))).flatMap(outside));
   }
-  more = mergeSpans([...more, ...givenSpans(text, segments)]);
-  if (more.length === 0) return row;
+  more = mergeSpans([...more, ...(whole ? givenSpans(text, segments) : [])]);
+  if (more.length === 0) return [];
   const inPlain: [number, number][] = [];
   let at = 0;
   let k = 0;
@@ -1277,10 +1304,11 @@ function withValuesHidden({ text, segments, printed }: ScriptReading, row: strin
     }
     at += printed[i]!.length;
   }
-  // A stretch of blanks is not worth a marker, and keeping it shows the words' shape.
-  const cuts = mergeSpans(shownSpans(printed.join(""), row, mergeSpans(inPlain)).filter(([a, b]) => row.slice(a, b).trim() !== ""));
-  return cuts.length === 0 ? row : cutSpans(row, 0, cuts, 0).replaceAll(/(?:\[REDACTED\]){2,}/g, SCRIPT_MASK);
+  // A stretch of blanks, or of the quote marks and written line breaks between hidden parts, is not worth a marker, and keeping
+  // it shows the words' shape.
+  return mergeSpans(shownSpans(printed.join(""), row, mergeSpans(inPlain)).filter(([a, b]) => /[^\s"'\\]/.test(row.slice(a, b))));
 }
+const withCuts = (row: string, cuts: readonly [number, number][]): string => (cuts.length === 0 ? row : cutSpans(row, 0, cuts, 0).replaceAll(/(?:\[REDACTED\]){2,}/g, SCRIPT_MASK));
 
 // `word` with the spans that fall in it hidden, each to the end of its value. In a word that holds an address, the address is
 // masked by its own rule (maskUrl) and only what it is hidden by without the words around it, or what runs on behind it, is
@@ -1505,7 +1533,7 @@ function isBlock(text: string, a: number, b: number): boolean {
 // precedes and follows it stays for the rules below. A span inside one line is left to the statement windows. Where
 // the whole script hides more than its statements do and a span is not placed, the whole lines that could hold it
 // are withheld behind a visible count, so no line is dropped silently.
-function maskBlocks(text: string): string {
+function maskBlocks(text: string): { text: string; edits: [number, number, string][] } {
   const { located, tail, hidden } = placedSpans(text);
   const edits: [number, number, string][] = located
     .filter(([a, b]) => isBlock(text, a, b))
@@ -1527,15 +1555,18 @@ function maskBlocks(text: string): string {
       edits.push([a, b, `[${lines} lines withheld]`]);
     }
   }
-  if (edits.length === 0) return text;
+  if (edits.length === 0) return { text, edits };
   let out = "";
   let at = 0;
-  for (const [a, b, replacement] of edits) {
+  const made: typeof edits = [];
+  for (const edit of edits) {
+    const [a, b, replacement] = edit;
     if (a < at) continue;
+    made.push(edit);
     out += text.slice(at, a) + replacement;
     at = b;
   }
-  return out + text.slice(at);
+  return { text: out + text.slice(at), edits: made };
 }
 
 // GitLab #2779: the bodies of the heredocs in a text, each marked whether it holds a file's text rather than commands (a
@@ -1602,15 +1633,15 @@ interface ScriptWord { printed: string; next: ScriptMode }
 
 // GitLab #3796: a script is read twice. The first reading hides what the shared redactor and the rules below hide; the second
 // (`tails`) also hides the rest of a value the redactor marked a part of, and prints nothing the first one hides.
-interface ScriptReading { text: string; segments: ScriptSegment[]; printed: string[] } // `printed`: by segment
+interface ScriptReading { source: string; edits: [number, number, string][]; text: string; segments: ScriptSegment[]; printed: string[] } // `text`: `source` with `edits` made; `printed`: by segment
 function readScript(source: string, depth: number, tails: boolean): ScriptReading {
-  const text = maskBlocks(source);
+  const { text, edits } = maskBlocks(source);
   const segments = shellSegments(text);
   const spans = floorSpans(text, segments);
   const commandLines = depth === 0 && !source.includes("<<");
   const first = readWords(text, segments, spans, commandLines, depth);
   const words = tails ? readWords(text, segments, joinedSpans(text, segments, spans), commandLines, depth, first) : first;
-  return { text, segments, printed: segments.map((segment, i) => words[i]?.printed ?? segment.text) };
+  return { source, edits, text, segments, printed: segments.map((segment, i) => words[i]?.printed ?? segment.text) };
 }
 const maskScript = (source: string, depth: number, tails: boolean): string => readScript(source, depth, tails).printed.join("");
 
@@ -1701,17 +1732,18 @@ function scriptRow(command: string): string {
   const cut = command.length > SCRIPT_READ_MAX;
   let reading: ScriptReading | undefined;
   const row = hideDottedPasswdAfter(() => (reading = readScript(cut ? cutAtWord(command) : command, 0, true)).printed.join(""));
-  // The added hiding is applied only to a row made from the whole command as written and printed whole. Otherwise a shorter
-  // row would reach further into the script than the print limit let it, and the reader would be given a text that differs
-  // from the script.
-  const hidden = reading!.text === command && row.length <= SCRIPT_PRINT_MAX ? withValuesHidden(reading!, row) : row;
-  let masked = hidden.length <= SCRIPT_PRINT_MAX ? hidden : row;
-  if (!cut && masked.length <= SCRIPT_PRINT_MAX) return masked;
-  if (masked.length > SCRIPT_PRINT_MAX) {
-    const space = Math.max(masked.lastIndexOf(" ", SCRIPT_PRINT_MAX), masked.lastIndexOf("\n", SCRIPT_PRINT_MAX));
-    masked = masked.slice(0, space > 0 ? space : SCRIPT_PRINT_MAX);
+  const whole = reading!.text === command && row.length <= SCRIPT_PRINT_MAX;
+  const cuts = valuesToHide(reading!, row, whole);
+  // Where the row is cut is decided before values are hidden in it, so hiding one brings nothing behind the limit into view and
+  // takes no command out of it.
+  if (!cut && row.length <= SCRIPT_PRINT_MAX) return withCuts(row, cuts);
+  let shown = row;
+  if (row.length > SCRIPT_PRINT_MAX) {
+    const space = Math.max(row.lastIndexOf(" ", SCRIPT_PRINT_MAX), row.lastIndexOf("\n", SCRIPT_PRINT_MAX));
+    shown = row.slice(0, space > 0 ? space : SCRIPT_PRINT_MAX);
   }
-  return `${masked} … [script truncated: first ${masked.length} of ${command.length} characters shown]`;
+  const masked = withCuts(shown, cuts.filter(([a]) => a < shown.length));
+  return `${masked} … [script truncated: first ${shown.length} of ${command.length} characters shown]`;
 }
 
 // #1231: a lifecycle script only ever exists in a manifest, so there is no tree to widen to — but a

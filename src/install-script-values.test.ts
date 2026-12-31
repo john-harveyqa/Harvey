@@ -1,0 +1,264 @@
+import { describe, expect, it } from "vitest";
+import { buildHtml } from "../report-template/render.mjs";
+import { assembleEngagementDocument } from "./audit-report.js";
+import type { Finding, ReportMeta } from "./findings.js";
+import { toSarif } from "./sarif.js";
+import { installScriptValues } from "./scan/install-script-values.js";
+import { checkInstallScripts } from "./scan/supply-chain.js";
+import { redactSecrets } from "./secret-redact.js";
+
+// GitLab #4088: a password in an install script is hidden to where the command that takes it ends it, and what the script runs is
+// printed. Shapes that stay printed on purpose are the "still prints" rows of src/install-script-quoted-values.test.ts. Every value
+// here is made up and built from pieces, so this file holds no whole credential-shaped literal.
+const A = ["Quartz", "lime7"].join("");
+const Z = ["Harbor", "fog9"].join("");
+const H = "[REDACTED]";
+const SLASH = `${A}/${Z}`;
+
+const row = (text: string): Finding => checkInstallScripts([{ label: "package.json", scripts: { postinstall: text } }])[0]!;
+const printed = (text: string): string => row(text).evidence.replace(/^.*?postinstall: /, "");
+const meta: ReportMeta = {
+  client: "Acme", subtitle: "Row review", date: "2026-12-31", commit: "abc1234", auditor: "Harvey", confidential: false,
+  overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+};
+// The three places a row reaches a client: the finding, the rendered report and the SARIF export.
+const hiddenEverywhere = (...scripts: string[]): void => {
+  for (const script of scripts) {
+    const finding = row(script);
+    const document = assembleEngagementDocument([{ module: "M3", status: "ran", detail: "fixture" }], { connected: false, dynamic: false, llm: false }, [finding], meta);
+    const places = { finding: JSON.stringify(finding), html: buildHtml(document), sarif: JSON.stringify(toSarif([finding], { coverage: [{ module: "M3", status: "ran" }] } as never)) };
+    for (const [place, text] of Object.entries(places)) {
+      expect.soft(text, `${place}: ${script}`).toContain("postinstall");
+      for (const part of [A, Z]) expect.soft(text, `${place}: ${script}`).not.toContain(part);
+    }
+  }
+};
+const address = (password: string, scheme = "https", host = "h.invalid/r.git"): string => `${scheme}://bob:${password}@${host}`;
+
+describe("a password with a slash after a short flag (row A)", () => {
+  it.each([
+    "sudo -u root mysql", "sudo -E mysql", "sudo --user=root mysql", "env -i mysql", "env -u X A=b mysql", "time -p mysql", "timeout -k 5 10s mysql", "timeout --signal=KILL 10 mysql",
+    "nice -n 10 mysql", "ls | xargs -n1 mysql", "npx cross-env A=b mysql", "cross-env A=b mysql", "if mysql", "until mysql", "while ! mysql", "A=$(date) mysql", 'A="$(date)" mysql', "ownwrapper --flag mysql",
+    'mysql -u "$(whoami)"', "mysql -u $(whoami)", "mysql -h`hostname`", "mysql.exe", "gosu root mysql", "$(which sudo) mysql",
+    "docker --config d login -u bob", "docker -H tcp://h login -u bob", "docker.exe login -u bob", "docker run --rm mysql mysql -h h", "docker run --rm -e A=b mysql:8 mysqldump -u root", "docker run --rm --entrypoint mysql x",
+    "docker run --rm mysql", "docker compose run db mysql", "kubectl exec -it pod -- mysql -u root", "helm registry login h.invalid -u bob", "mongo h/db -u bob", "mongodump -h h -u bob", "expo login -u bob", "npx npm-cli-login -u bob",
+    "twine upload dist/* -u bob", "crane auth login h -u bob", "oras login -u bob h", "ssh h mysql",
+  ])("is hidden after %j", (command) => {
+    hiddenEverywhere(...['"', "'", ""].map((q) => `${command} -p ${q}${SLASH}${q} app`));
+    expect(printed(`${command} -p "${SLASH}" app && ./x.sh`)).toMatch(/ -p "\[REDACTED\]" app && \.\/x\.sh$/);
+  });
+
+  it("prints a substitution in it, and hides what stands around one", () => {
+    expect(printed(`mysql -p "${A}/$(./x.sh)${Z}" app`)).toBe(`mysql -p "${H}$(./x.sh)${H}" app`);
+    expect(printed(`mysql -p "${A}/\`./x.sh\`${Z}" app`)).toBe(`mysql -p "${H}\`./x.sh\`${H}" app`);
+    hiddenEverywhere(`mysql -p $'${SLASH}'`, `sh -c 'mysql -p \\"${SLASH}\\" app'`, `mysql "-p" "${SLASH}"`);
+  });
+
+  // The script's own function or alias takes the name. Its value is data when all it does is call a client with it.
+  it("is hidden for a function or an alias that hands it to a client, and printed for one that runs it", () => {
+    for (const own of ['mysql() { command mysql -h db "$@"; }; ', 'function mysql { command mysql "$@"; }; ', "alias mysql='mysql -h db'\n"]) hiddenEverywhere(`${own}mysql -p "${SLASH}"`);
+    for (const own of [
+      'mysql() { sh -c "$2"; }; ', 'mysql() { "$2"; }; ', 'mysql() { a=$2; $a; }; ', 'mysql() { local a="$2"; sh -c "$a"; }; ', 'mysql() { shift; "$@"; }; ', 'mysql() { for a; do "$a"; done; }; ',
+      'mysql() { run "$@"; }; run() { eval "$2"; }; ', 'mysql() { node "$@"; }; ', 'mysql() { echo "$2" | sh; }; ', "alias mysql='sh -c'\n", "mysql() ( eval $2 ); ",
+    ]) expect.soft(printed(`${own}mysql -p "a/;./x.sh"`)).toBe(`${own}mysql -p "a/;./x.sh"`);
+  });
+});
+
+describe("a repository's address whose password holds a slash (row B)", () => {
+  const forms = (command: string): string[] => [`${command} "${address(SLASH)}"`, `${command} '${address(SLASH)}' d`, `${command} ${address(SLASH)}`, `sh -c "${command.replaceAll('"', '\\"')} '${address(SLASH)}'"`];
+  it.each(["-c a=b", "--config a=b", "--template d", "-u p", "-4", "-j8", "-qb main", "--server-option x", "--server-option=x", "--reject-shallow", "--ref-format files", "--bundle-uri u", "$OPTS", '--branch "$(cat b)"', "--branch $(cat b)"])("is hidden after git clone %s", (option) => {
+    hiddenEverywhere(...forms(`git clone ${option}`));
+  });
+  it.each([
+    'git -C "a b" clone', "git -c 'http.x=y' clone", "sudo -E git clone", "timeout 60 git clone", "env -i git clone", "npx cross-env A=b git clone", "if ! git clone", "A=$(x) git clone", "git.exe clone",
+    "git remote add origin", "git remote set-url --push origin", "git submodule add -b main", "git fetch --depth 1", "git pull --rebase", "git push -u", "git push --force", "git ls-remote --tags", "npm install", "npm i -g", "yarn add -D", "pnpm add",
+  ])("is hidden after %s", (command) => {
+    hiddenEverywhere(...forms(command));
+  });
+  it("prints ports, references and packages as before", () => {
+    for (const script of [
+      'git clone "https://h.invalid:8443/a@b/r.git"', 'git clone "https://h.invalid:$PORT/a@b"', "npm i http://reg:4873/foo@1.2.3", 'curl "http://localhost:8080/@scope/pkg@h.co"', "curl https://h.co:8443/a@b.co",
+      'curl "https://unpkg.com/react@18/x;y"', "docker run -p 8080:80 x", 'echo "see https://h.invalid/a: ask bob@b.co"', "printf 'username=ci\\npassword=%s\\n' \"$T\" | git credential approve",
+    ]) expect.soft(printed(script)).toBe(script);
+  });
+});
+
+describe("a value over a line break (row C)", () => {
+  it.each([["a plain line break", "\n"], ["a backslash break and indentation", "\\\n  "]])("is hidden over %s", (_name, mark) => {
+    const value = `${A}${mark}${Z}`;
+    for (const command of ["sudo -E mysql", "timeout 5 mysql", "helm registry login -u b", "mongo"]) hiddenEverywhere(`${command} -p "${value}" x`, `${command} -p"${value}" x`, `${command} '-p${value}' x`);
+    hiddenEverywhere(
+      `eval "mysql -p '${value}'"`, `echo mysql -p "${value}"`, `ssh h "mysql -p '${value}'"`, `su -c "mysql -p '${value}'"`, `su x -c "tool --pwd '${value}'"`, `echo "mysql -p '${value}'" | sh`,
+      `tool set --pwd "${value}"`, `mysql -h echo -p "${value}"`, `tool --pwd "${value}$(date)${Z}"`, `tool --pwd $'${value}'`, `tool "--pwd" "${value}"`, `tool() { x "$@"; }; tool --pwd "${value}"`,
+    );
+  });
+  it("is hidden where a second shell takes what follows the break as one more argument, no command", () => {
+    hiddenEverywhere(`eval mysql -p "${A}\\\n  ${Z}"`, `ssh h mysql -p "${A} ${Z}"`);
+    expect(printed(`eval mysql -p "${A}\n./x.sh"`)).toBe(`eval mysql -p "${H}\n./x.sh"`);
+  });
+});
+
+describe("a value behind text whose quote marks do not pair (row D)", () => {
+  it.each([
+    ["a here-document with an inch mark", 'cat <<E\n5" disk\nE\n'], ["a here-document with an apostrophe", "cat <<'E'\nit' x\nE\n"], ["a comment with both", "# it's 5\"\n"], ["an escaped mark", 'echo 5\\" ; '],
+    ["an alias of another command and an assignment of a client's name", "alias ll='ls -l'; mysql=x node a && "], ["an assignment of a client's path", "mysql=/usr/bin/mysql; "],
+  ])("is hidden behind %s", (_name, lead) => {
+    hiddenEverywhere(`${lead}mysql -p "${SLASH}" x`, `${lead}mysql -p '${SLASH}' x`, `${lead}mysql -p "${A}\n${Z}" x`, `${lead}git clone '${address(SLASH)}'`);
+  });
+  it("is hidden behind a mark that nothing closes, which no shell runs", () => {
+    hiddenEverywhere(`echo 5" ; mysql -p "${SLASH}"`, `git clone "https://bob:${A}$(${Z}@h.invalid/r.git"`);
+  });
+  it("is hidden with a backslash in it", () => {
+    hiddenEverywhere(`mysql -p ab\\c/${Z}`, `mysql -p ${A}\\q/${Z}`, `mysql -p ${A}/x\\4${Z}`);
+  });
+});
+
+describe("connection strings, arguments in quotes and every other key", () => {
+  it.each(["\n", "\\\n", "/", " ", "/;", " /", ";"])("a connection string whose password holds %j (items 4 and 14)", (mark) => {
+    const url = address(`${A}${mark}${Z}`, "postgres", "localhost/db");
+    hiddenEverywhere(
+      `psql "${url}" -c x`, `psql '${url}'`, `DATABASE_URL="${url}" node a.js`, `export DATABASE_URL='${url}'`, `sh -c "psql '${url}'; next"`, `OUT=$(psql "${url}")`, `OUT="$(psql "${url}")"`,
+      `prisma migrate --url "${url}"`, `tool --url="${url}" x`, `tool "${url}" x`, `mongosh "${address(`${A}${mark}${Z}`, "mongodb+srv", "h/db")}"`,
+    );
+  });
+  it("a bare connection string with a slash", () => {
+    hiddenEverywhere(`psql ${address(SLASH, "postgres")}`, `DATABASE_URL=${address(SLASH, "postgres")} node a`, `sh -c "psql postgres://bob:${A} ${Z}@localhost/db"`);
+  });
+  it("an argument in quotes with its key (item 5)", () => {
+    hiddenEverywhere(
+      `tool "--password=${A} ${Z}" go`, `tool '--pwd=${A} ${Z}' go`, `sh -c "tool '--password=${A} ${Z}'"`, `env "API_KEY=${A} ${Z}" go`, `docker run -e "DB_PASSWORD=${A} ${Z}" img`, `env "MYSQL_PWD=${A} ${Z}" go`, `tool pwd="; ${A}"`,
+    );
+  });
+  it("a value with an escaped quoted part (item 6)", () => {
+    hiddenEverywhere(`sh -c "tool password=${A}\\"b ${Z}\\"tail" go`, `sh -c "tool --password=ab\\"${A} b\\"${Z}" go`, `sh -c "mysql -p${A}\\"b ${Z}\\"tail" go`);
+  });
+  it.each([";", "]", "}", ",", ")"])("mysql's attached flag in quotes with %j in the value (item 15)", (mark) => {
+    hiddenEverywhere(`mysql "-p${A}${mark}${Z}" db`, `mysql '-p${mark}${A}${Z}' db`, `sh -c "mysql '-p${A}${mark}${Z}' db"`);
+  });
+  it.each(["\n", " ", "\\\n"])("every other key, over %j (item 16)", (mark) => {
+    const value = `${A}${mark}${Z}`;
+    hiddenEverywhere(`curl "https://h.invalid/x?token=${value}" go`, `curl 'https://h.invalid/x?v=1&token=${value}' go`, `sh -c "curl https://h.invalid/x?token=\\"${value}\\" h"`);
+    for (const key of ["password: ", "pwd: ", "MYSQL_PWD=", "DB_PASSWORD=", "db.passwd=", "tool --password=", "mysql -p", "tool --token "]) hiddenEverywhere(`x ${key}"${value}" go`, `sh -c "x ${key}'${value}' go"`, `${key}'${value}' go`);
+  });
+  it("a MYSQL_PWD value that starts with a slash (item 17)", () => {
+    hiddenEverywhere(`MYSQL_PWD=/${A} mysql`, `export MYSQL_PWD=/${SLASH}`, `sh -c "MYSQL_PWD=/${A} mysql"`, `env MYSQL_PWD=/${A} mysql`, `docker run -e MYSQL_PWD=/${A} x`);
+  });
+  it.each([";", "|", "&", "(", ")", "[", " ", "\n"])("curl's values in escaped quotes with %j (item 18)", (mark) => {
+    const value = `${A}${mark}${Z}`;
+    hiddenEverywhere(`sh -c "curl -u \\"bob:${value}\\" https://h.invalid"`, `sh -c "curl --user \\"bob:${value}\\" https://h.invalid"`, `sh -c "curl -H \\"Authorization: Bearer ${value}\\" https://h.invalid"`, `sh -c "curl -H \\"X-Api-Key: ${value}\\" https://h.invalid"`);
+  });
+});
+
+describe("the row beside the shared redactor (criteria 1 to 5)", () => {
+  const VALUES = [
+    `psql "${address(`${A};${Z}`, "postgres")}"`, `git clone "${address(`${A};${Z}`)}"`, `curl "https://h.invalid/x?token=${A};${Z}"`, `curl -H "Authorization: Bearer ${A};${Z}" h`, `tool --password "${A};${Z}"`, `mysql -p"${A};${Z}"`, `PGPASSWORD="${A};${Z}" psql`,
+  ];
+  it("hides them in more pieces than are placed, behind the print limit and beside withheld lines (items 7 and 8)", () => {
+    for (const value of VALUES) hiddenEverywhere(`${"tool --token abcdefgh1; ".repeat(100)}${value}`);
+    hiddenEverywhere(`${VALUES[0]}; ${"echo aaaaaaa; ".repeat(1_300)}`, `${VALUES[0]}; echo ${"w ".repeat(2_100)}`);
+    const block = ["-----BEGIN PRIVATE", " KEY-----\nabcd\n-----END PRIVATE", " KEY-----"].join("");
+    for (const value of VALUES) hiddenEverywhere(`echo '${block}'; ${value} && echo '${block}'; ${value}`);
+  });
+  it.each([["a dollar bracket", "$(", ")"], ["backquotes", "`", "`"]])("hides them in %s that stands in double quotes (items 9 and 10)", (_name, open, close) => {
+    for (const value of VALUES) hiddenEverywhere(`OUT="${open}${value}${close}"`, `sh -c "${open}${value.replaceAll('"', "'")}${close}"`, `eval "${open}${value.replaceAll('"', "'")}${close}"`, `echo ${open}${value}${close} | sh`);
+  });
+  it("hides one behind another statement's open call, and up to where the shell ends it (items 11 and 12)", () => {
+    hiddenEverywhere(`crypt(a; ${VALUES[0]}`, `echo "crypt(a"; sh -c './a.sh --password "${A};${Z}"'`);
+    expect(printed(`sh -c "tool --token ${A};)"`)).toBe(`sh -c "tool --token ${H};)"`);
+    hiddenEverywhere(`tool "--password=${A})"`);
+  });
+  it.each(['echo "a\\.b"; ', 'echo "a\\\\b"; ', "a=(1 2); ", "echo $#; ", "echo a #b\n", 'echo "a"#b; ', "echo case esac alias; ", "echo '`'; ", "echo $\\\n(date); ", "for x in a b; do echo $x; done; ", "f() { date; }; ", "[[ a < b ]] && ", "cat <<-E > f\n\tx\n\tE\n", 'V="$(cat <<E\nit\'s\nE\n)"; '])("hides them behind %j (item 13)", (lead) => {
+    for (const value of VALUES) hiddenEverywhere(`${lead}${value}`);
+  });
+
+  // Scripts of several commands, in every order of their constructs. Where the redactor hides a part and the row prints it, the shell
+  // ended the value in front of it: it stands behind an operator or a break that no quote mark covers.
+  it("ends no value earlier than the redactor does, in generated scripts", () => {
+    const leads = ["", "# it's\n", "cat <<E\n5\" x\nE\n", "x=$((1+2)); ", "case a in a) true;; esac; ", "sudo -E ", "timeout 5 ", "A=$(date) "];
+    const shells: ((command: string) => string)[] = [
+      (c) => c, (c) => `(${c})`, (c) => `V=$(${c})`, (c) => `V="$(${c})"`, (c) => `sh -c "${c.replace(/["\\$`]/g, "\\$&")}"`, (c) => `eval "${c.replace(/["\\$`]/g, "\\$&")}"`, (c) => `echo '${c.replaceAll("'", `'\\''`)}' | sh`, (c) => `sh <<'E'\n${c}\nE\n`,
+    ];
+    const marks = [";", "|", "&", "(", ")", "]", "<", " ", "\n", "/;", "#", "'", "`x`", "$(x)"];
+    const keys: ((value: string) => string)[] = [
+      (v) => `mysql -p"${v}" db`, (v) => `mysql -p "${v}" db`, (v) => `tool "--password=${v}" x`, (v) => `psql "${address(v, "postgres")}"`, (v) => `git clone "${address(v)}" d`, (v) => `curl -u "bob:${v}" h`, (v) => `curl -H "X-Api-Key: ${v}" h`, (v) => `curl "https://h.invalid/x?token=${v}"`, (v) => `DB_PASSWORD="${v}" x`,
+    ];
+    const leaks: string[] = [];
+    let judged = 0;
+    for (const [i, lead] of leads.entries()) for (const [j, shell] of shells.entries()) for (const [k, mark] of marks.entries()) for (const [n, key] of keys.entries()) {
+      const other = keys[(i + j + k + n) % keys.length]!(`${A}${marks[(k + n) % marks.length]!}${Z}`);
+      const script = n % 2 === 0 ? `${lead}${shell(key(`${A}${mark}${Z}`))}; ./next.sh; ${other}` : `${other}; ./next.sh; ${lead}${shell(key(`${A}${mark}${Z}`))}`;
+      judged++;
+      const shown = printed(script);
+      if (shown.includes(A) || shown.includes(Z)) leaks.push(script);
+      // Behind a mark with no pair the row's older rules hide to the end of the script.
+      if (mark !== "'" && lead !== leads[1] && lead !== leads[2]) expect.soft(shown, script).toContain("; ./next.sh; ");
+    }
+    expect(leaks).toEqual([]);
+    expect(judged).toBe(8 * 8 * 14 * 9);
+  });
+});
+
+// GitLab#4073 criterion 5: the program of each script is one a shell runs, and the row names it.
+it.each([
+  "sh -c \"mysql -p a/;./x.sh\"", "eval \"tool --pwd a;./x.sh\"", "echo 'mysql -p a/\\n./x.sh' | sh", "{ echo \"mysql -p 'a'/;./x.sh\"; } | sh", "f() { echo 'tool --pwd a;./x.sh'; }; f | sh", "echo 'tool --pwd a;./x.sh' > f; . ./f",
+  "mysql -p \"a/$(./x.sh)\"", "sh -c \"git clone 'https://bob:a$(./x.sh)b@h.invalid/r.git'\"", "cat <<E | sh\nmysql -p 'a/`./x.sh`'\nE\n", "V=`tool --pwd \\\"a ; ./x.sh b\\\"`", "ssh h mysql -p 'a/;./x.sh'", "docker exec mysql sh -p ./x.sh",
+  "tar xf a --to-command=\"http://a:b/;./x.sh;z@h.co\"", "runall \"http://a:b/;./x.sh;z@h.co\"", "git clone https://bob:a;./x.sh", "cat <<E | sh\nmysql -p \"a/\\$(./x.sh)\"\nE\n",
+])("prints the program that %j runs", (script) => {
+  expect(printed(script)).toContain("./x.sh");
+});
+
+describe("the reader's bounds", () => {
+  it("leaves the rest of a script nested past the bound to the other rules, and reads up to it", () => {
+    hiddenEverywhere(`${"(".repeat(20)}mysql -p "${SLASH}"${")".repeat(20)}`);
+    expect(installScriptValues(`mysql -p "${SLASH}"; ${"(".repeat(40)}mysql -p "${SLASH}"${")".repeat(40)}`)).toHaveLength(1);
+    expect(installScriptValues(`${"sudo ".repeat(20)}mysql -p "${SLASH}"`)).toHaveLength(1);
+    expect(installScriptValues(`${"sudo ".repeat(40)}mysql -p "${SLASH}"`)).toEqual([]);
+  });
+  it("reads a command that nothing closes again at most eight times", () => {
+    const value = `; mysql -p "${SLASH}" x`;
+    expect(installScriptValues(`echo ${"$(".repeat(3)}${value}`).length).toBeGreaterThan(0);
+    expect(installScriptValues(`echo ${"$(".repeat(20)}${value}`)).toEqual([]);
+  });
+  // The work is counted, not timed: every character read into a word is pushed onto the word's lists.
+  it.each(["$(", "`", '"', "'", "(", "{ ", "${", 'sh -c "', 'eval "', "echo ", "sudo ", "ownwrapper mysql ", "<<E\n", "$((", "concurrently ", "eval eval x ", "alias a=b ", 'tool --pwd "a', "git clone https://a:b ", 'f() { x "$@"; }; f -p a/b; '])("reads %j repeated in linear work", (piece) => {
+    // An odd and an even number of pieces: a last quote mark that pairs and one that does not are read differently.
+    const cost = (length: number): number => work(piece.repeat(2 * Math.floor(length / piece.length / 2))) + work(piece.repeat(2 * Math.floor(length / piece.length / 2) + 1));
+    const work = (text: string): number => {
+      const push = Array.prototype.push;
+      let pushed = 0;
+      Array.prototype.push = function (this: unknown[], ...items: unknown[]): number {
+        pushed += items.length;
+        return push.apply(this, items);
+      };
+      try {
+        installScriptValues(text);
+      } finally {
+        Array.prototype.push = push;
+      }
+      return pushed;
+    };
+    expect(cost(16_000) / Math.max(cost(8_000), 1_000)).toBeLessThan(2.5);
+  });
+});
+
+// Review finding 520-R2-1: two rules of the shared redactor's own mark reader that no test held.
+describe("the shared redactor's reading of quote marks", () => {
+  it("takes the apostrophe of a contraction for no mark", () => {
+    expect(redactSecrets(`echo it's; mysql -p '${SLASH}' app`)).toBe(`echo it's; mysql -p '${H}' app`);
+  });
+  it("looks through at most 64 open marks at each step", () => {
+    const search = Array.prototype.lastIndexOf;
+    let longest = 0;
+    Array.prototype.lastIndexOf = function (this: unknown[], ...args: [unknown, number?]): number {
+      longest = Math.max(longest, this.length);
+      return search.apply(this, args);
+    };
+    try {
+      redactSecrets(`${'$("'.repeat(500)} mysql -p "${SLASH}" app`);
+    } finally {
+      Array.prototype.lastIndexOf = search;
+    }
+    expect(longest).toBeGreaterThan(32);
+    expect(longest).toBeLessThanOrEqual(65);
+  });
+});
