@@ -203,6 +203,11 @@ try {
     ...checkUnreadSourceExtensions(
       scanDir,
       allSources.map((f) => f.path),
+      // GitLab #3990: a file this run left out for another reason must not be blamed on its extension.
+      {
+        excludedBy: (path) => sourceScope.inventory.excludedDirectoryFor(path)?.reason,
+        tooDeep: new Set(unwalkableUnion(unwalkable, inventoryUnwalkable).map((file) => file.path)),
+      },
     ),
     // #1503 — the same doctrine one level in: the files were read, and the EDGES between them were
     // not resolved. `sources` is the exact set the boundary/perf passes hand to buildImportGraph,
