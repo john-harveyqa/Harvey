@@ -18,7 +18,7 @@ import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
 import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, redactSecretsWithoutQuotedValues, safeNativeDiagnostic } from "./secret-redact.js";
-import { FORMER_REMOVED, heldRedactor, NODE_REMOVED, nodeLineParts, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripNodeSequences, stripTerminalControls, upToControls, withControls } from "./terminal-controls.js";
+import { FORMER_REMOVED, heldRedactor, keptBy, NODE_REMOVED, NOTHING_REMOVED, OLDER_NODE_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripNodeSequences, stripTerminalControls, upToControls, withControls } from "./terminal-controls.js";
 import { childOutputText, clientPathText, joinedExcerpt } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
@@ -1626,50 +1626,65 @@ function dryRunFailure(output: string): { kind: DryRunFailureKind; quoted: strin
   // Stryker colours its log lines, and its INFO line "Starting initial test run" also names the phase: neither is a reason.
   // Only Stryker's own output is evidence: Harvey's mutation child ends its output with an echo of its own verdict, carrying a
   // failure mark, which is neither a test nor an error and must not be read back as one.
-  // No sequence stripNodeSequences removes holds a line end, so a line of `text` is a line of the output.
+  // No sequence a reading removes holds a line end, so a line of either reading is a line of the output.
   const written = output.split("\n").filter((line) => !/^[✗✖×✘]\s*(?:Stryker's initial dry run failed|M8 mutation tier did not run)/.test(stripNodeSequences(line)));
-  const parts = written.map(nodeLineParts);
-  const text = parts.map((line) => line.join("")).join("\n");
-  const asWritten = (match: RegExpMatchArray | null, groups: readonly number[] = [0]): string | undefined => match === null ? undefined : groups.flatMap((group) => {
-    const [from, to] = match.indices![group] ?? [0, 0];
-    if (to === from) return [];
-    const line = text.slice(0, from).split("\n").length - 1;
-    const start = from - (text.lastIndexOf("\n", from - 1) + 1);
-    const blank = group === 0 ? match[0].length - match[0].trimStart().length : 0;
-    const end = group === 0 ? match[0].trimEnd().length : to - from;
-    const plain = text.slice(from + blank, from + end);
-    // Where no word stands before the quoted text, what is removed before it is kept for the readings: a label can stand there.
-    const whole = text.slice(from - start, from + blank).trim() === "" ? upToControls(written[line]!, NODE_REMOVED, start + end) : undefined;
-    if (whole !== undefined && stripNodeSequences(whole).trimStart() === plain) return [whole];
-    const piece = withControls(written[line]!, NODE_REMOVED, start + blank, start + end);
-    return [stripNodeSequences(piece) === plain ? piece : plain];
-  }).join(": ");
-  // A line quoted whole ends with the first of its parts by which the pattern finds it: the former reader's line ended there.
-  // It is searched for by halves, as one line can have any number of parts.
-  const quotedLine = (pattern: RegExp): string | undefined => {
-    const match = text.match(pattern);
+  const joined = written.map(stripNodeSequences);
+  const text = joined.join("\n");
+  // Node 22.22 and 24.19 keep the text of a title that holds a line end of its own, and a reader's line ends at that character;
+  // later versions take the title whole. `former` is the first of those readings and `text` the second, and only what both
+  // would quote is quoted.
+  const former = written.map((line) => OLDER_NODE_REMOVED.reduce((left, sequences) => left.replace(sequences, ""), line)).join("\n");
+  /** Where a quoted text stands: a line, and the characters `from` to `to` of what a reading leaves of it. */
+  type Span = { line: number; from: number; to: number };
+  const spanAt = (source: string, from: number, to: number): Span => {
+    const start = source.lastIndexOf("\n", from - 1) + 1;
+    return { line: source.slice(0, from).split("\n").length - 1, from: from - start, to: to - start };
+  };
+  const quotedLine = (source: string, pattern: RegExp): Span[] | undefined => {
+    const match = source.match(pattern);
     if (match === null) return undefined;
-    const lines = text.slice(0, match.index).split("\n");
-    let at = -lines.at(-1)!.length;
-    const cuts = parts[lines.length - 1]!.map((part) => (at += part.length)).filter((cut) => cut > 0 && cut < match[0].length);
-    let low = 0;
-    for (let high = cuts.length; low < high;) {
-      const middle = (low + high) >> 1;
-      if (pattern.test(match[0].slice(0, cuts[middle]))) high = middle;
-      else low = middle + 1;
-    }
-    match[0] = match[0].slice(0, cuts[low]);
-    return asWritten(match);
+    return [spanAt(source, match.index! + match[0].length - match[0].trimStart().length, match.index! + match[0].trimEnd().length)];
+  };
+  const listed = (source: string, pattern: RegExp, groups: readonly number[]): Span[] | undefined => {
+    const match = source.match(pattern);
+    return match === null ? undefined : groups.flatMap((group) => {
+      const at = match.indices![group];
+      return at ? [spanAt(source, at[0], at[1])] : [];
+    });
   };
   // Stryker's own list of failed tests, or of tests that errored, first. GitLab #3312: its command runner names every suite
   // "All tests", so there the first test the suite's own output marks as failed (node:test's spec or TAP line) is named.
-  const failing = (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(text) ? quotedLine(/^.*(?:✖|\bnot ok \d+ - ).*$/dm) : undefined)
-    ?? asWritten(text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/d), [1, 2])
-    ?? asWritten(text.match(/tests resulted in an error:[ \t]*\n[ \t]*(\S[^\n]*)/d), [1])
-    ?? quotedLine(FAILING_TEST_LINE);
-  const configError = quotedLine(/^(?!.*\bINFO\b).*initial test run.*$/dim);
+  const quotedBy = (source: string): Span[] => (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(source) ? quotedLine(source, /^.*(?:✖|\bnot ok \d+ - ).*$/m) : undefined)
+    ?? listed(source, /tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/d, [1, 2])
+    ?? listed(source, /tests resulted in an error:[ \t]*\n[ \t]*(\S[^\n]*)/d, [1])
+    ?? quotedLine(source, FAILING_TEST_LINE)
+    ?? quotedLine(source, /^(?!.*\bINFO\b).*initial test run.*$/im)
+    ?? [];
+  const asWritten = ({ line, from, to }: Span, joinedFrom: number): string => {
+    const plain = joined[line]!.slice(from, to);
+    // What this line has before it in the joined reading can be the label that hides it.
+    if (joinedFrom < from && !secondRead(joined[line]!.slice(joinedFrom, to)).endsWith(secondRead(plain))) return "[REDACTED]";
+    // Where no word stands before the quoted text, what is removed before it is kept for the readings: a label can stand there.
+    const whole = joined[line]!.slice(0, from).trim() === "" ? upToControls(written[line]!, NODE_REMOVED, to) : undefined;
+    if (whole !== undefined && stripNodeSequences(whole).trimStart() === plain) return whole;
+    const piece = withControls(written[line]!, NODE_REMOVED, from, to);
+    return stripNodeSequences(piece) === plain ? piece : plain;
+  };
+  // The part of `span` that stands between the ends of `other`, a quote of the former reading, in the line as written.
+  const inBoth = (span: Span, other: Span): string[] => {
+    if (span.line !== other.line || other.from >= other.to) return [];
+    const [here, there] = [keptBy(written[span.line]!, NODE_REMOVED), keptBy(written[span.line]!, OLDER_NODE_REMOVED)];
+    let { from, to } = span;
+    while (from < to && here.at[from]! < there.at[other.from]!) from++;
+    while (to > from && here.at[to - 1]! > there.at[other.to - 1]!) to--;
+    if (from > span.from) while (from < to && /\s/.test(here.text[from]!)) from++;
+    if (to < span.to) while (to > from && /\s/.test(here.text[to - 1]!)) to--;
+    return from < to ? [asWritten({ line: span.line, from, to }, span.from)] : [];
+  };
+  const before = quotedBy(former);
+  const quoted = quotedBy(text).flatMap((span) => before.flatMap((other) => inBoth(span, other))).join(": ");
   const kind: DryRunFailureKind = /failed tests in the initial test run/i.test(text) ? "tests-failed" : /initial test run timed out/i.test(text) ? "timed-out" : "errored";
-  return { kind, quoted: failing ?? configError ?? "Stryker reported a failed initial test run" };
+  return { kind, quoted: quoted || "Stryker reported a failed initial test run" };
 }
 
 // detectTestEnv's sources are files of the project, but for the one label the command gives package.json's scripts.

@@ -74,21 +74,8 @@ export const REMOVED_BY_LINE: Removal = [/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1
 export const NODE_REMOVED: Removal = [NODE_SEQUENCE];
 /** Node's stripVTControlCharacters, the same on every Node version Harvey runs on. */
 export const stripNodeSequences = (text: string): string => text.replace(NODE_SEQUENCE, "");
-/** A line without those sequences, in the parts that one holding a line end of its own separates: the former removal left
- *  that character in place, and a reader's line ended at it. */
-export function nodeLineParts(line: string): string[] {
-  const parts: string[] = [];
-  let part = "";
-  let from = 0;
-  for (const { 0: sequence, index } of line.matchAll(NODE_SEQUENCE)) {
-    part += line.slice(from, index);
-    from = index + sequence.length;
-    if (!/[\r\u2028\u2029]/.test(sequence)) continue;
-    parts.push(part);
-    part = "";
-  }
-  return [...parts, part + line.slice(from)];
-}
+/** What stripVTControlCharacters takes out on Node 22.22 and 24.19, for a reader that compares the two readings. */
+export const OLDER_NODE_REMOVED: Removal = [OLDER_SEQUENCE];
 
 // A hyperlink's opener and address, with what ends them.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
@@ -194,6 +181,11 @@ export function upToControls(raw: string, removes: Removal, to: number): string 
   const blanks = new Set(at.subarray(0, text.length - text.trimStart().length));
   const part = to > 0 ? raw.slice(0, at[to - 1]! + 1) : "";
   return blanks.size === 0 ? part : part.split("").filter((_, place) => !blanks.has(place)).join("");
+}
+
+/** What `removes` leaves of `raw`, and for each character of it the place it has in `raw`. */
+export function keptBy(raw: string, removes: Removal): { text: string; at: ArrayLike<number> } {
+  return removedFrom(wholeReading(raw), removes);
 }
 
 /** The part of `raw` that `removes` leaves as the characters `from` to `to` of what it leaves, the controls inside it kept. */

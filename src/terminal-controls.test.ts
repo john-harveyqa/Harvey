@@ -14,6 +14,7 @@ import { capacityUnavailableFinding } from "./capacity-findings.js";
 import { trackedFiles } from "./coverage-census.js";
 import { heldNameMask, recordM2NotAssessed, redactChildOutput } from "./dynamic-validate.js";
 import { redactJsonReport } from "./journey-run-report.js";
+import { buildEvidence } from "./heavy-weigh-evidence.js";
 import { clientFailureExcerpt, detectDryRunFailure, dryRunFailureFinding, projectText } from "./mutation-scan.js";
 import { environmentCredentialValues, heldCredentials, hideDottedPasswdThrough, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { heldRedactor, heldSpellings, redactTerminalLine, redactTerminalText, stripNodeSequences, stripTerminalControls } from "./terminal-controls.js";
@@ -239,21 +240,33 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
     expect(leaking([`\x1b]0;${quoted}\x07${quoted}`, `\x1b]8;;${quoted}\x1b\\${quoted}`, `\x1b]0;see word${VENDOR}\x07see word\x1b[1m${VENDOR}`], BODY)).toEqual([]);
   });
 
+  // The heavy re-weigh evidence is the other reader that removes by NODE_REMOVED; its title and failure line are both committed.
+  const published = (line: string): string => buildEvidence(
+    [{ id: 3, name: "heavy:cli: [1]", status: "failed", failure_reason: "script_failure", started_at: "2026-01-02T08:00:00Z", duration: 1, ref: "main", pipeline: { id: 1, source: "schedule" }, commit: { id: "a".repeat(40) } }],
+    new Map([[3, { startTime: 0, testResults: [{ name: "/builds/group/project/src/a.test.ts", status: "failed", startTime: 0, endTime: 1, assertionResults: [{ status: "failed", title: line, duration: 1, failureMessages: [line] }] }] }]]),
+    { window: { since: "2026-01-01T00:00:00Z", until: "2026-01-15T00:00:00Z" }, cut: 1.5, splitTests: new Map(), sourceAt: () => undefined },
+  ).excludedSamples.failedRuns[0]!.cause.detail;
+  const marked = (lines: string[], value: string): void => {
+    expect(leaking(lines, value)).toEqual([]);
+    expect(lines.filter((line) => published(line).includes(value)).map((line) => JSON.stringify(line))).toEqual([]);
+  };
+
   it("marks what the former removal dropped after a title opener that no number follows", () => {
     const lines = [" ", "ab ", "`", "\x1b[", "\x1b[secret "].flatMap((after) => ["\x9c", "\x1b\x1b\\"].map((end) => `see \x1b]${after}${end}${PLAIN}`));
-    expect(leaking(lines, PLAIN)).toEqual([]);
+    marked(lines, PLAIN);
+    expect(published(lines[0]!)).toContain("see [REDACTED]");
     expect(detailOf(lines[0]!)).toBe("see [REDACTED]");
   });
 
   it("hides a value after a stray escape, a colon colour code and a glued letter", () => {
     const lines = ["\x1b", "\x9b"].flatMap((stray) => ["\x1b[38:5:1m", "\x1b[1:2m", "\x1b[4:3m"].flatMap((colour) => ["a", "B"].map((glued) => `word${stray}${colour}${glued}${VENDOR}`)));
-    expect(leaking(lines, BODY)).toEqual([]);
+    marked(lines, BODY);
   });
 
   it("marks what only the newer former removal dropped", () => {
     // An unfinished opener, a stray escape and question mark, a colon colour code and digits glued to the value.
     const lines = ["\x1b?", "\x1b[?"].flatMap((stray) => ["\x1b[38:5:1m", "\x1b[1:2m", "\x1b[4:3m"].flatMap((colour) => ["1", "12"].map((glued) => `see \x1b]${stray}${colour}${glued}${PLAIN}`)));
-    expect(leaking(lines, PLAIN.slice(4))).toEqual([]);
+    marked(lines, PLAIN.slice(4));
     expect(detailOf(lines[0]!)).toMatch(/^see \[REDACTED\]/);
   });
 
@@ -268,11 +281,47 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
     expect(detectDryRunFailure(`✖ adds \x1b]0;a\x07tax\n${FAILED}\n`).detail).toBe("✖ adds tax");
   });
 
-  it("finds the same line with a removed line end in it as without one, and quotes no more of it than that", () => {
+  it("quotes of a line with a removed line end in it only what both readings of that end quote", () => {
     const list = (line: string): string => detectDryRunFailure(`initial test run failed\n${line}\n`).detail!;
     // FAIL glued to the letter before it is no mark, whatever stands between them.
-    expect(list(`h\x1b]0;\u2028\x07FAIL ${PLAIN}`)).toBe("initial test run failed");
-    expect(detectDryRunFailure(`x\x1b]0;\r\x07 ✖ adds tax\x1b]0;\r\x07 and more\n${FAILED}\n`).detail).toBe("x ✖ adds tax");
+    // The reading that ends the line there finds FAIL on it, and the one that joins the sides does not.
+    expect(list(`h\x1b]0;\u2028\x07FAIL ${PLAIN}`)).toBe("Stryker reported a failed initial test run");
+    expect(detectDryRunFailure(`x\x1b]0;\r\x07 ✖ adds tax\x1b]0;\r\x07 and more\n${FAILED}\n`).detail).toBe("✖ adds tax");
+  });
+
+  const ENDS = ["\r", "\u2028", "\u2029"];
+  const cut = (end: string): string => `\x1b]0;a${end}b\x07`;
+  const onItsOwn = (line: string): string => detectDryRunFailure(`initial test run failed\n${line}\n`).detail!;
+  const allTests = (line: string): string => detectDryRunFailure(`One or more tests failed in the initial test run:\n\tAll tests\n${line}\n${FAILED}\n`).detail!;
+
+  it("ends a quoted line at the first removed line end by which it is found, however many follow", () => {
+    for (const end of ENDS) {
+      const t = cut(end);
+      for (const read of [onItsOwn, (line: string): string => detectDryRunFailure(`${line}\n${FAILED}\n`).detail!]) {
+        // The next part makes FAIL a longer word, so the first two parts together do not match and three do.
+        expect(read(`FAIL${t}ED${t} ✖ ${PLAIN}`)).toBe("FAIL");
+        expect(read(`x FAIL${t}ED${t}${t} ✖ ${PLAIN}`)).toBe("x FAIL");
+      }
+      // INFO glued to the next part is no longer the word the pattern refuses.
+      expect(detectDryRunFailure(`initial test run${t} INFO${t}x ${PLAIN}\n${FAILED}\n`).detail).toBe("initial test run");
+      expect(detectDryRunFailure(`initial test run${t}${t} INFO${t}x ${PLAIN}${t}\n${FAILED}\n`).detail).toBe("initial test run");
+    }
+  });
+
+  it("starts a quoted line after the removed line end that stands before its mark", () => {
+    for (const end of ENDS) {
+      const t = cut(end);
+      for (const line of [`${PLAIN} ${t}✖ adds tax`, `${PLAIN}${t} ✖ adds tax`, `ab ${t}${PLAIN} ${t}✖ adds tax`, `${PLAIN}${t}✖ adds tax${t}${PLAIN}`]) {
+        for (const read of [onItsOwn, allTests]) expect(read(line), JSON.stringify(line)).toBe("✖ adds tax");
+      }
+      // Glued to the mark, the value hides it from the reading that joins the two sides; the other still names the test.
+      expect(allTests(`${PLAIN}${t}not ok 1 - adds tax`)).toBe("not ok 1 - adds tax");
+      expect(allTests(`${PLAIN}${t}✖ adds tax`)).toBe("✖ adds tax");
+    }
+  });
+
+  it("hides a value the start of a quoted line would take away from its label", () => {
+    for (const end of ENDS) expect(onItsOwn(`password: ${cut(end)}${PLAIN} ✖ adds tax`)).not.toContain(PLAIN);
   });
 
   it("quotes the right line after several removed line ends, on its own line and on earlier ones", () => {
@@ -610,7 +659,7 @@ describe("redactTerminalText", () => {
 // Whole tree: a removal of terminal controls that is not inside a call of the shared reader is reviewed here. That counts
 // the excerpt functions of src/terminal-text.ts, which remove them too, so a new one, or one more in a reviewed file, fails.
 describe("terminal controls are removed inside a call of src/terminal-controls.ts's reader (GitLab #3614)", () => {
-  const REMOVES = new Set(["stripTerminalControls", "stripNodeSequences", "nodeLineParts", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
+  const REMOVES = new Set(["stripTerminalControls", "stripNodeSequences", "keptBy", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
   const READS = new Set(["redactTerminalText", "redactTerminalDocument"]);
   // An inline removal: a pattern that names escapes or the control range, in a file that also calls a redaction.
   const INLINE = /\\x1b|\\u001b|\\x00-|\\u0000-|\\p\{Cc\}|fromCharCode\((?:0x1b|27)\)/gi;
@@ -653,13 +702,48 @@ describe("terminal controls are removed inside a call of src/terminal-controls.t
     "src/guard-mutation-bundle.ts": { count: 1, why: "a bundle of Harvey's own guard-mutation run" },
     "src/journey-run-report.ts": { count: 2, why: "the colour a diagnostic's call removes, and the check that a quoted text holds no control" },
     "src/lighthouse-provenance.ts": { count: 1, why: "a character class that ends a URL; nothing is removed" },
-    "src/mutation-scan.ts": { count: 6, why: "the lookup of the failing lines, which are read as they were written, and the two checks of quoted text that prints it whole or not at all" },
+    "src/mutation-scan.ts": { count: 8, why: "the lookup of the failing lines in the two readings of a line, which are quoted as they were written, and the two checks of quoted text that prints it whole or not at all" },
     "src/mutation-workspace-runner.ts": { count: 1, why: "a lookup of Stryker's plugin error; only a checked plugin name is quoted" },
     "src/review-threads-github.ts": { count: 2, why: "patterns that recognise escapes in a comment; nothing is removed" },
     "src/sandbox-denials.ts": { count: 1, why: "the sandbox's own denial lines" },
     "src/secret-redact.ts": { count: 3, why: "the URL parser's own trim, and the redactor's view without invisible characters" },
     "src/terminal-text.ts": { count: 3, why: "the excerpt functions themselves; each call of them is counted where it stands" },
   };
+
+  // NODE_REMOVED takes out more than the removals it replaced, so a site that removes by it marks what those left out too.
+  // Any other use of the name is one of the two that only map places.
+  function unmarked(text: string): number {
+    let count = 0;
+    const source = ts.createSourceFile("a.ts", text, ts.ScriptTarget.Latest, true);
+    const marks = (node: ts.Node): boolean => ts.isObjectLiteralExpression(node) && node.properties.some((property) => property.name?.getText() === "former" && property.getText().includes("FORMER_REMOVED"));
+    const visit = (node: ts.Node, inside: boolean): void => {
+      if (ts.isImportDeclaration(node)) {
+        // Under another name, or through a namespace, the uses below would not be seen.
+        const bindings = node.importClause?.namedBindings;
+        if (/terminal-controls/.test(node.moduleSpecifier.getText()) && bindings && (ts.isNamespaceImport(bindings) || bindings.elements.some((each) => each.propertyName?.text === "NODE_REMOVED"))) count++;
+        return;
+      }
+      if (ts.isExportDeclaration(node) && /NODE_REMOVED|terminal-controls[^{]*$/.test(node.getText()) && !/FORMER_REMOVED/.test(node.getText())) count++;
+      const mapped = ts.isCallExpression(node) && ["upToControls", "withControls", "keptBy"].includes(node.expression.getText());
+      if (ts.isIdentifier(node) && node.text === "NODE_REMOVED" && !inside) count++;
+      ts.forEachChild(node, (child) => visit(child, inside || mapped || marks(node)));
+    };
+    visit(source, false);
+    return count;
+  }
+
+  it("marks what the former removals left out wherever NODE_REMOVED removes", () => {
+    const found = trackedFiles(ROOT).map(({ path }) => path)
+      .filter((path) => /^(?:src|tools)\/.*\.(?:ts|mts|mjs|js)$/.test(path) && !/\.test\.|\.d\.ts$|\/__fixtures__\//.test(path) && path !== "src/terminal-controls.ts")
+      .map((path): [string, string] => [path, readFileSync(join(ROOT, path), "utf8")])
+      .filter(([, text]) => text.includes("NODE_REMOVED") || /import \* as \w+ from "[^"]*terminal-controls/.test(text));
+    expect(found.map(([path]) => path)).toEqual(expect.arrayContaining(["src/heavy-weigh-evidence.ts", "src/mutation-scan.ts"]));
+    expect(found.filter(([, text]) => unmarked(text) > 0).map(([path]) => path), "give the redactTerminalText call `former: FORMER_REMOVED`, each followed by the removal its second step makes").toEqual([]);
+    expect(unmarked("redactTerminalText(a, b, { removes: NODE_REMOVED });")).toBe(1);
+    expect(unmarked("const removes = NODE_REMOVED; redactTerminalText(a, b, { removes, former: FORMER_REMOVED });")).toBe(1);
+    expect(unmarked('import { NODE_REMOVED as other } from "./terminal-controls.js";')).toBe(1);
+    expect(unmarked("redactTerminalText(a, b, { removes: [...NODE_REMOVED], former: FORMER_REMOVED.map((r) => r) });")).toBe(0);
+  });
 
   it("finds each removal in a reviewed place", () => {
     const found = new Map<string, number>();
