@@ -42,7 +42,7 @@ import { conservationIntegrityErrors, findingModule, prepareFindings } from "../
 import { conservationSection, printedLedger } from "../report-template/render.mjs";
 import { builtBundleSection, printedJourneyCoverage, readinessSection, testQualityBlock } from "../report-template/sections.mjs";
 import { auditTargetId } from "./audit-diff.js";
-import { printedLocations } from "./scan/evidence-label.js";
+import { documentRows, printedLocations, printedNames } from "./scan/evidence-label.js";
 import { affectsRow, foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, modulesOfLedger, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
@@ -1587,7 +1587,8 @@ function boundSections(document: FindingsDocument, ledger: FindingsDocument["con
 /** The texts each bound section prints for a document and how many times a render holds each, read again only when the bound blocks change. */
 let boundValues: { key: string; sections: (readonly [string, Map<string, PrintedValue>])[]; expected: Map<string, number> } | undefined;
 function boundValuesOf(document: FindingsDocument) {
-  const ledger = printedLedger(document.conservation, prepareFindings(document.findings));
+  const recorded = prepareFindings(document.findings);
+  const ledger = printedLedger(document.conservation, recorded, printedNames(documentRows(recorded, document.baseline)));
   const key = JSON.stringify([document.readiness ?? null, document.builtBundle ?? null, ledger ?? null]);
   if (boundValues?.key !== key) {
     const sections = boundSections(document, ledger).map(([what, html]) => [what, printedValues(html)] as const);
@@ -1619,7 +1620,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
   const footer = (digits: number) => new RegExp(`${compact(document.meta.client).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\d{${digits}}`, "g");
   const haystacks = [1, 2, 3].map((digits) => whole.replace(footer(digits), ""));
   const haystack = haystacks[0]!;
-  const findings = printedLocations(document.findings);
+  const findings = printedLocations(document.findings, printedNames(documentRows(document.findings, document.baseline)));
   const required: [string, string][] = [
     ["the sample's name", document.meta.client],
     ["the synthetic-source notice", document.legalTerms?.text.split("\n")[0] ?? ""],

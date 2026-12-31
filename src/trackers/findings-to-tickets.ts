@@ -27,7 +27,7 @@ import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } f
 import { FIX_WITHHELD_NOTE, renderFixSection } from "./fix-diff.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
 import { affectedRangeSentence } from "../affected-range.js";
-import { printedLocations } from "../scan/evidence-label.js";
+import { printedLocations, printedNames } from "../scan/evidence-label.js";
 import type { CreatedRef, ItemInput, Tracker } from "./types.js";
 
 export type Grouping = "flat" | "grouped";
@@ -49,7 +49,13 @@ export interface FileOptions extends FindingIdentityOptions {
   // #747: rate-limiter for the bulk write. Default paces nothing but backs off on a 429; a caller can
   // pass a configured pacer (spacing/interval) for a large audit against a strict tracker quota.
   pacer?: Pacer;
+  // GitLab #4065: the findings document's other rows (documentRows), whose paths a filed finding's sentences may name.
+  documentRows?: readonly Finding[];
 }
+
+// One name step for every ticket of a plan, over the same rows the report reads.
+const ticketNames = (findings: readonly Finding[], opts: FileOptions): ReturnType<typeof printedNames> =>
+  printedNames(withholdReportMachinePaths({ findings: [...findings, ...(opts.documentRows ?? [])] }).document.findings);
 
 // #824: filing eligibility. Free-tier output is Info-severity / Review-confidence *indicators* (M6
 // hand-rolled hints, jscpd small-clones, perf heuristics) — too noisy to file into a client's own
@@ -195,13 +201,13 @@ function ticketBody(f: Finding, marker: string, paid: boolean): string {
 }
 
 // Finding -> tracker item. The single source of truth for what a filed ticket says.
-export function findingToTicket(f: Finding, opts: FileOptions = {}): PlannedTicket {
+export function findingToTicket(f: Finding, opts: FileOptions = {}, names = ticketNames([f], opts)): PlannedTicket {
   const engagement = opts.engagement ?? "harvey";
   const marker = findingMarker(f, engagement, opts);
   const legacyMarker = legacyFindingMarker(f, engagement, opts);
   // GitLab #3536: a ticket is read in the client's tracker. The markers above come from the finding as held.
   // GitLab #4065: and a credential-shaped or held name in one of its paths is masked, as the report masks it.
-  const shown = printedLocations(withholdReportMachinePaths({ findings: [f] }).document.findings)[0]!;
+  const shown = printedLocations(withholdReportMachinePaths({ findings: [f] }).document.findings, names)[0]!;
   return {
     finding: f,
     shown,
@@ -222,7 +228,8 @@ export function planTickets(findings: Finding[], opts: FileOptions = {}): Ticket
   // #824: only fileworthy findings are planned; the rest are carried as `excluded` (with reasons) so
   // a preview/confirm can disclose "N not filed, why" rather than silently dropping them.
   const { fileable, excluded } = filingEligibility(findings, opts.paid ?? false);
-  const tickets = fileable.map((f) => findingToTicket(f, { ...opts, grouping }));
+  const names = ticketNames(findings, opts);
+  const tickets = fileable.map((f) => findingToTicket(f, { ...opts, grouping }, names));
 
   if (grouping === "flat") return { grouping, epics: [], tickets, excluded };
 

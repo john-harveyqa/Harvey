@@ -25,7 +25,8 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDirectorySafe } from "../fs-walk.js";
 import { resolveTrackerFromEnv } from "../trackers/from-env.js";
-import type { Finding } from "../findings.js";
+import type { Finding, FindingsDocument } from "../findings.js";
+import { documentRows } from "../scan/evidence-label.js";
 import { fileFindings, planTickets, ticketSummaryLine, type FileOptions, type Grouping } from "../trackers/findings-to-tickets.js";
 import { makePacer } from "../trackers/rate-limit.js";
 import { intakeDoc, TRACKER_INTAKE, type TrackerKind } from "../trackers/scoped-tokens.js";
@@ -52,10 +53,11 @@ function flags(args: string[], name: string): string[] {
   return out;
 }
 
-function loadFindings(path: string): Finding[] {
-  const doc = JSON.parse(readFileSync(path, "utf8")) as { findings?: Finding[] };
+// `rows` is every finding and baseline row of the document, the ones a category filter or the tier gate leaves unfiled too.
+function loadFindings(path: string): { findings: Finding[]; rows: Finding[] } {
+  const doc = JSON.parse(readFileSync(path, "utf8")) as Partial<FindingsDocument>;
   if (!Array.isArray(doc.findings)) throw new Error(`${path} has no findings[] array`);
-  return doc.findings;
+  return { findings: doc.findings, rows: documentRows<Finding>(doc.findings, doc.baseline) };
 }
 
 // #747: optional JSON config supplying defaults; explicit flags win over it.
@@ -148,7 +150,9 @@ async function main(): Promise<void> {
 
   // #747: --category filters the findings set to the named categories before planning.
   const categories = [...flags(args, "--category"), ...(cfg.categories ?? [])];
-  let findings = loadFindings(path);
+  const loaded = loadFindings(path);
+  opts.documentRows = loaded.rows;
+  let { findings } = loaded;
   if (categories.length) {
     const before = findings.length;
     findings = findings.filter((f) => categories.includes(f.category));

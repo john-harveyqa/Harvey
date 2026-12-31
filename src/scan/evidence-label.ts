@@ -165,9 +165,29 @@ const LINE_SUFFIX = /(?<=\.[A-Za-z][A-Za-z0-9]{0,7})(?::\d+(?:-\d+)?){1,2}$/;
 // A location may name two files or more (`a.ts:1-2 \u2194 b.ts:3-4` or `a.ts, b.ts`, then a count of the ones not listed).
 const BETWEEN_PLACES = /( \u2194 |, )/;
 const MORE_PLACES = / \(\+\d+ more\)$/;
-const placesIn = (location: string): string[] => location.replace(MORE_PLACES, "").split(BETWEEN_PLACES).filter((_, i) => i % 2 === 0);
 const lineOf = (place: string): string => LINE_SUFFIX.exec(place)?.[0] ?? "";
 const pathOf = (place: string): string => place.slice(0, place.length - lineOf(place).length);
+
+// The places a list names, at the even indexes, with the separators between them. A separator may also be part of one name (a
+// quoted or held value), so the list is cut only where each place, masked alone, is found in order in the whole list masked:
+// cutting then leaves nothing showing that masking the whole would hide. Otherwise the list is read as one place.
+function cutPlaces(list: string): string[] {
+  const parts = list.split(BETWEEN_PLACES);
+  if (parts.length === 1) return parts;
+  const whole = redactedPath(parts.map((part, i) => (i % 2 ? part : pathOf(part))).join(""));
+  let from = 0;
+  for (let i = 0; i < parts.length; i += 2) {
+    const alone = redactedPath(pathOf(parts[i]!));
+    const at = whole.indexOf(alone, from);
+    if (at < 0) return [list];
+    from = at + alone.length;
+  }
+  return parts;
+}
+const placesIn = (location: string): string[] => cutPlaces(location.replace(MORE_PLACES, "")).filter((_, i) => i % 2 === 0);
+// Each place keeps its line, and two that mask alike print apart.
+export const printedList = (list: string): string =>
+  cutPlaces(list).map((place, i) => (i % 2 ? place : `${runPrinted(pathOf(place), redactedPath)}${lineOf(place)}`)).join("");
 
 // GitLab #3970: a row's location as the report prints it. A stored row keeps the real location, which excerpts, SARIF and fix
 // execution read. The line is set aside first, because an assignment rule takes it with the value. A location that holds a
@@ -176,11 +196,15 @@ const pathOf = (place: string): string => place.slice(0, place.length - lineOf(p
 export function printedLocation(location: string): string {
   if (location.includes("://") || redactedPath(location) === location) return location;
   const more = MORE_PLACES.exec(location)?.[0] ?? "";
-  // The odd parts are the separators.
-  return `${location.slice(0, location.length - more.length).split(BETWEEN_PLACES).map((place, i) => (i % 2 ? place : `${runPrinted(pathOf(place), redactedPath)}${lineOf(place)}`)).join("")}${more}`;
+  return `${printedList(location.slice(0, location.length - more.length))}${more}`;
 }
 
 interface NamedRow { location?: unknown; absorbed?: readonly { location?: unknown }[]; reachability?: { files?: readonly unknown[] }; intake?: { producer?: unknown } }
+
+// The rows one findings document's name step reads: its findings and its baseline's. The page, its checks and its tickets all
+// build the step from this set, or a sentence prints one way in one of them and another way in the next.
+export const documentRows = <T>(findings: readonly T[], baseline?: { resolved?: readonly T[]; unresolved?: readonly T[] }): T[] =>
+  [...findings, ...(baseline?.resolved ?? []), ...(baseline?.unresolved ?? [])];
 
 // A name whose extension a sentence may leave off.
 const EXTENSION = /\.[A-Za-z][A-Za-z0-9]{0,7}$/;
@@ -208,6 +232,7 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
   };
   // Each folder and file name of a path, and the file name without its extension.
   const split = new Set<string>();
+  const read = new Set<string>();
   const addNames = (path: string): void => {
     if (split.has(path)) return;
     split.add(path);
@@ -230,7 +255,8 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
     // as /resetPassword would be hidden everywhere (GitLab #2192). A dependency row also lists the files that import the package.
     const absorbed = mayDeclareWithinBudget(row) ? [] : (row.absorbed ?? []);
     for (const location of [row.location, ...absorbed.map((part) => part.location), ...(row.reachability?.files ?? [])]) {
-      if (typeof location !== "string" || location.includes("://")) continue;
+      if (typeof location !== "string" || location.includes("://") || read.has(location)) continue;
+      read.add(location);
       for (const path of placesIn(location).map(pathOf)) {
         if (split.has(path)) continue;
         add(path);

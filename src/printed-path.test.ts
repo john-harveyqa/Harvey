@@ -14,9 +14,9 @@ import { emitMergeOrder } from "./fix/schedule.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
 import { discoverRoutes, routeDiscoveryNotRoutedFinding } from "./pentest/discovery.js";
 import { detectHookDepFindings } from "./detectors/hook-deps.js";
-import { findingMarker, findingToTicket } from "./trackers/findings-to-tickets.js";
+import { findingMarker, findingToTicket, planTickets } from "./trackers/findings-to-tickets.js";
 import { planWriteback } from "./trackers/verify-writeback.js";
-import type { GateReport } from "./fix/gate.js";
+import { runGate } from "./fix/gate.js";
 import { detectExpressPoweredByFindings } from "./scan/express-powered-by.js";
 import { setDeclaredCredentials } from "./secret-redact.js";
 import type { ModuleCoverage } from "./audit-coverage.js";
@@ -35,7 +35,7 @@ import { buildQuickScanReport } from "./quick-scan.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
 import { pdfProblems } from "./sample-report.js";
 import { toSarif } from "./sarif.js";
-import { distinctPrinted, printedLocations, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { distinctPrinted, printedList, printedLocations, printedPath, redactedPath } from "./scan/evidence-label.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { runRegisteredConfigurationDetectors } from "./scan/mechanical-configuration-registry.js";
 import { resolveScanScope } from "./scan/scan-scope.js";
@@ -690,16 +690,67 @@ describe.each(CLIENT_SHAPES)("a row that names a path holding %s", (_label, name
     if (!name.includes(" ")) absent(page([{ ...rows[0]!, location: "(repo-wide)" }]));
   });
 
-  it("masks a filed ticket's title, body and write-back comment, under the same marker", () => {
+  it("masks a filed ticket's title and body, under the same marker", () => {
     const location = `src/${name}/a.ts:3`;
     const finding = { id: "F-1", severity: "High", confidence: "Confirmed", category: "Security", title: `Unsafe read in src/${name}/a.ts`, location, evidence: `Read in ${location}.`, impact: "i", fix: "f", taxonomy: "t", status: "Open" } as unknown as Finding;
     const ticket = findingToTicket(finding, { paid: true });
     absent(`${ticket.title}\n${ticket.body}`);
     expect(ticket.body).toContain("REDACTED");
     expect(ticket.marker).toBe(findingMarker(finding));
-    const [planned] = planWriteback({ commit: "abc", results: [{ findingId: "F-1", taxonomy: "t", location, status: "resolved", detail: "d" }] } as unknown as GateReport);
-    expect(planned!.comment).toContain("REDACTED");
-    absent(planned!.comment!);
+  });
+
+  it("masks the closed and reopened write-back comments, the detector's id and detail included", async () => {
+    const path = `src/${name}/server.ts`;
+    const code = 'import express from "express";\nconst app = express();\napp.listen(3000);\n';
+    const root = tree({ [path]: code });
+    const findings = detectExpressPoweredByFindings([{ path, text: code }]);
+    const fired = await runGate(findings, root);
+    writeFileSync(join(root, path), code.replace("express();\n", 'express();\napp.disable("x-powered-by");\n'));
+    const resolved = await runGate(findings, root, { prior: fired });
+    writeFileSync(join(root, path), code);
+    const regressed = await runGate(findings, root, { prior: resolved });
+    for (const [report, status, words] of [[resolved, "resolved", "clean at"], [regressed, "regressed", "still firing at"]] as const) {
+      const [row] = report.results;
+      expect(row!.status).toBe(status);
+      expect(row!.detail).toContain(`${words} src/${name}/`);
+      const [planned] = planWriteback(report);
+      absent(planned!.comment!);
+      expect(planned!.comment).toContain(`${words} src/`);
+      expect(planned!.comment).toContain("REDACTED");
+      // The lookup still reads the row as held.
+      expect(planned).toMatchObject({ findingId: findings[0]!.id, marker: findingMarker(findings[0]!, "harvey", { root }) });
+    }
+  });
+
+  // Two rows name one file: the first sits at it, the second only mentions it in a sentence. A sentence ends a path at a
+  // space, so for a spaced name the second is masked only by a step that read the first.
+  const file = `src/${name}/a.ts`;
+  const sitting = { id: "AT-1", severity: "High", confidence: "Confirmed", category: "Security", title: "Unsafe read", location: `${file}:3`, evidence: "e", impact: "i", fix: "f", taxonomy: "t", status: "Open", value: 3, ease: 3, safety: 3 } as unknown as Finding;
+  const mentioning = { ...sitting, id: "SAYS-1", title: `Manifest names ${file}`, location: "package.json", evidence: `Listed beside ${file}.` } as Finding;
+  const reaudit = {
+    meta: META, findings: [mentioning],
+    baseline: { priorLabel: "prior", counts: { new: 0, persistent: 0, resolved: 0 }, resolved: [], unresolved: [{ ...sitting, baselineReason: "not compared" }] },
+    conservation: { ok: true, produced: 2, delivered: 1, deliveredFromProduced: 1, deduped: 1, suppressed: 0, capped: 0, notApplicable: 0, unaccounted: 0, synthesized: 0, rows: [{ id: "r@package.json", disposition: "deduped", reason: `Folded with the read in ${file}.` }] },
+  } as unknown as FindingsDocument;
+
+  it("passes the report checks on a re-audit where only a baseline row sits at the path a sentence names", () => {
+    const html = buildHtml(reaudit);
+    absent(html);
+    expect(renderFidelityBreaches(reaudit, html)).toEqual([]);
+    const text = html.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+    expect(pdfProblems(text, reaudit).filter((problem) => /finding|raw occurrence/.test(problem))).toEqual([]);
+  });
+
+  it("masks every ticket of a plan from one step over all its rows, the unfiled ones included", () => {
+    const bodies = (plan: ReturnType<typeof planTickets>): string => plan.tickets.map((ticket) => `${ticket.title}\n${ticket.body}`).join("\n");
+    absent(bodies(planTickets([sitting, mentioning], { paid: true })));
+    // A category filter or a baseline row leaves the file's own row unfiled; the command passes every row of the document.
+    absent(bodies(planTickets([mentioning], { paid: true, documentRows: [mentioning, sitting] })));
+    const root = tree({ "findings.json": JSON.stringify(reaudit) });
+    const [command, ...args] = tsxArgs("file-findings.ts", [join(root, "findings.json"), "--target", root, "--connected"]);
+    const preview = execFileSync(command!, args, { cwd: REPO, encoding: "utf8" });
+    expect(preview).toContain("REDACTED");
+    absent(preview);
   });
 
   it("masks a private route folder before it is encoded (M2-ROUTE-DISCOVERY-01)", () => {
@@ -743,6 +794,30 @@ describe.each(CLIENT_SHAPES)("a row that names a path holding %s", (_label, name
   });
 });
 
+// GitLab #4065: a comma and a space, or a double arrow, separates the files of a location, and may also sit inside one name.
+describe("a name that holds a list separator", () => {
+  const [HEAD_HALF, TAIL_HALF] = [VALUE, "Kd8otherTwo7xLm4"];
+  const HELD = "Zq9heldOpaque, 7xLmTailPart";
+  afterEach(() => setDeclaredCredentials([]));
+
+  it.each([
+    ["a quoted value holding a comma", `password="${HEAD_HALF}, ${TAIL_HALF}"`, [HEAD_HALF, TAIL_HALF]],
+    ["a quoted value holding a double arrow", `password="${HEAD_HALF} \u2194 ${TAIL_HALF}"`, [HEAD_HALF, TAIL_HALF]],
+    ["a held value holding a comma", HELD, HELD.split(", ")],
+  ])("%s is masked whole in the report and the ticket", (label, name, hidden) => {
+    if (label.startsWith("a held")) setDeclaredCredentials([HELD]);
+    for (const files of [[`src/${name}/a.ts`], [`src/b.ts, src/${name}/a.ts`]]) {
+      const rows = knipToFindings({ files: ["src/a.ts"], issues: [] }).map((row) => ({ ...row, title: `Unused file: ${files[0]}`, location: files[0]!, evidence: `Nothing imports ${files[0]}.` }));
+      const texts = [page(rows), findingToTicket(rows[0]!, { paid: true }).body, printedLocations(rows)[0]!.location, printedList(files[0]!)];
+      for (const text of texts) for (const part of hidden) expect(text).not.toContain(part);
+    }
+  });
+
+  it("still cuts a list whose names hold none, each place keeping its line", () => {
+    expect(printedList(`cut/password=${VALUE}/a.ts:1-2 \u2194 cut/b.ts:3-4`)).toBe("cut/password=[REDACTED]:1-2 \u2194 cut/b.ts:3-4");
+  });
+});
+
 // GitLab #4067: the M8 section's names come from the mutation artifact, not from a finding row.
 describe.each(CLIENT_SHAPES)("the M8 test-quality section for folders holding %s", (_label, name, secret) => {
   const { names, absent } = twinsOf(name, secret);
@@ -761,6 +836,20 @@ describe.each(CLIENT_SHAPES)("the M8 test-quality section for folders holding %s
       expect(file).toContain("REDACTED");
       expect(html).toContain(`<code>${file}</code>:3`);
     }
+  });
+
+  it("gives a file the number its finding card gives it, whatever order the findings list the files in", () => {
+    const files = names.map((folder) => `rev/${folder}/a.ts`) as [string, string];
+    const summary = { overall: { mutationScore: 50 }, coveredScope: files, survivingMutants: [] };
+    const testQuality = testQualityFromArtifact({ summary, reportRows: [], scope: { verified: false, scoped: true, note: "n" } })!;
+    const found = knipToFindings({ files, issues: [] }).reverse();
+    expect(found.map((row) => row.location)).toEqual([files[1], files[0]]);
+    const html = buildHtml({ meta: META, findings: found, testQuality });
+    absent(html);
+    const cards = printedLocations(found).map((row) => row.location);
+    expect(cards[1]).toMatch(/~\d+$/);
+    const scope = html.slice(html.indexOf("<b>Covered scope</b>")).split("</div>")[0]!;
+    expect([...scope.matchAll(/<code>([^<]*)<\/code>/g)].map((m) => m[1])).toEqual([cards[1], cards[0]]);
   });
 });
 

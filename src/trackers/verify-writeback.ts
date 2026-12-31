@@ -12,7 +12,7 @@
 
 import { createHash } from "node:crypto";
 import type { GateReport, GateResult } from "../fix/gate.js";
-import { printedLocation } from "../scan/evidence-label.js";
+import { printedLocations } from "../scan/evidence-label.js";
 import { legacyClass, mentionsClass } from "./findings-to-tickets.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
 import type { CreatedRef, TicketState, TicketWriteback, Tracker } from "./types.js";
@@ -49,7 +49,7 @@ function resolvedComment(r: GateResult, report: GateReport): string {
   return [
     `**Harvey fix-verification: resolved** (${r.findingId})`,
     "",
-    `The detector that produced this finding (\`${r.taxonomy}\`) no longer fires at \`${printedLocation(r.location)}\` — verified against commit \`${report.commit}\`.`,
+    `The detector that produced this finding (\`${r.taxonomy}\`) no longer fires at \`${r.location}\` — verified against commit \`${report.commit}\`.`,
     "",
     `Detector re-run: ${r.detail}`,
   ].join("\n");
@@ -59,7 +59,7 @@ function regressedComment(r: GateResult, report: GateReport): string {
   return [
     `**Harvey fix-verification: reintroduced** (${r.findingId})`,
     "",
-    `A prior run verified this finding resolved, but its detector (\`${r.taxonomy}\`) fires again at \`${printedLocation(r.location)}\` as of commit \`${report.commit}\`. Reopening.`,
+    `A prior run verified this finding resolved, but its detector (\`${r.taxonomy}\`) fires again at \`${r.location}\` as of commit \`${report.commit}\`. Reopening.`,
     "",
     `Detector re-run: ${r.detail}`,
   ].join("\n");
@@ -69,15 +69,18 @@ function regressedComment(r: GateResult, report: GateReport): string {
 // acts only on TRANSITIONS — a finding already verified resolved by the prior run is not re-closed,
 // so repeated gate runs don't churn tickets.
 export function planWriteback(report: GateReport): PlannedWriteback[] {
-  return report.results.map((r): PlannedWriteback => {
+  // GitLab #4065: a comment is read in the client's tracker, and its id and detector detail name the path as its location
+  // does. All of it prints from one masked copy of the rows; markers and lookups read the rows as held.
+  const shown = printedLocations(report.results);
+  return report.results.map((r, i): PlannedWriteback => {
     const base = { findingId: r.findingId, marker: r.marker, ...(r.legacyMarker ? { legacyMarker: r.legacyMarker } : {}) };
     switch (r.status) {
       case "resolved":
         return r.previousStatus === "resolved"
           ? { ...base, intent: "none", reason: "already verified resolved by the prior gate run" }
-          : { ...base, intent: "closed", reason: "detector no longer fires — verified resolved", comment: resolvedComment(r, report) };
+          : { ...base, intent: "closed", reason: "detector no longer fires — verified resolved", comment: resolvedComment(shown[i]!, report) };
       case "regressed":
-        return { ...base, intent: "reopened", reason: "previously verified resolved; detector fires again", comment: regressedComment(r, report) };
+        return { ...base, intent: "reopened", reason: "previously verified resolved; detector fires again", comment: regressedComment(shown[i]!, report) };
       case "persistent":
         return { ...base, intent: "none", reason: "still detected — ticket stays open" };
       case "unverifiable":

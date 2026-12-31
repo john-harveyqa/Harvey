@@ -31,7 +31,7 @@ const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/mach
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { redactTerminalLine } = await loadTs("../src/terminal-controls.ts", import.meta.url);
 const { mayDeclareWithinBudget } = await loadTs("../src/findings.ts", import.meta.url);
-const { printedLocation, printedLocations, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
+const { documentRows, printedList, printedLocation, printedLocations, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
 const quoted = (errors) => errors.map((error) => redactTerminalLine(error)).join("; ");
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -379,15 +379,12 @@ export function conservationSection(ledger, { publicSample = false } = {}) {
   </section>`;
 }
 
-// An evidence scope's surface can be a list of files (GitLab #4067): each is masked on its own.
-const printedList = (surface) => surface.split(", ").map(redactedPath).join(", ");
-
 // GitLab #3970: the accounting rows quote locations inside their sentences. Each recorded one prints as its card does; the
 // rest of the sentence is masked around it, because a second pass over a masked name would take its number and line. A row is
 // compared only with the locations recorded under its own id. A budget measurement's rows quote routes, not paths, and their
 // producer redacted them: a second pass hides the word after a route such as /resetPassword (GitLab #2192). The render checks
-// read the ledger this returns.
-export function printedLedger(ledger, findings) {
+// read the ledger this returns. `names` is the name step of the whole document.
+export function printedLedger(ledger, findings, names = printedNames(findings)) {
   if (!ledger) return ledger;
   const quoted = new Map();
   const measured = new Set();
@@ -398,7 +395,6 @@ export function printedLedger(ledger, findings) {
       if (mayDeclareWithinBudget(f)) measured.add(id);
     }
   }
-  const names = printedNames(findings);
   const shown = (text, places) => places
     .reduce((parts, place) => parts.flatMap((part) => (part.done ? [part] : part.text.split(place).flatMap((piece, i) => [...(i ? [{ text: printedLocation(place), done: true }] : []), { text: piece }]))), [{ text }])
     .map((part) => (part.done ? part.text : redactedPath(part.text)))
@@ -636,11 +632,12 @@ function reportBuiltBundle(data, validationContext) {
 }
 
 /** Compare the actual normal cards with separately held original candidate observations. */
-export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [] } = {}) {
+export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [], baseline } = {}) {
   const errors = [];
-  const recorded = prepareFindings(withholdReportMachinePaths({ findings }, { treeRoots }).document.findings);
+  const held = withholdReportMachinePaths({ findings, baseline }, { treeRoots }).document;
+  const recorded = prepareFindings(held.findings);
   const associations = reconcileReadinessBuiltBundleFindingsV1(original, recorded, readiness);
-  const prepared = printedLocations(recorded);
+  const prepared = printedLocations(recorded, printedNames(documentRows(recorded, held.baseline)));
   const cardsByOpening = new Map();
   for (const match of html.matchAll(/(<article class="finding"[^>]*>)[\s\S]*?<\/article>/g)) {
     const cards = cardsByOpening.get(match[1]) ?? [];
@@ -690,8 +687,7 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   if (ledgerErrors.length) throw new Error(`Invalid conservation: ${ledgerErrors.join("; ")}`);
   // GitLab #3970: locations are masked in one pass over every row printed, so two that mask alike print apart.
   const resolvedRows = data.baseline?.resolved ?? [];
-  const unresolvedRows = data.baseline?.unresolved ?? [];
-  const rowsPrinted = [...recorded, ...resolvedRows, ...unresolvedRows];
+  const rowsPrinted = documentRows(recorded, data.baseline);
   const names = printedNames(rowsPrinted);
   const printed = printedLocations(rowsPrinted, names);
   const bundleIds = new Set(bundleAssociations.map((association) => printed[association.findingIndex].id));
@@ -914,7 +910,7 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
     ${readinessComparisonHtml}
     ${readinessHtml}
     ${bundleHtml}
-    ${conservationSection(printedLedger(data.conservation, recorded), { publicSample })}
+    ${conservationSection(printedLedger(data.conservation, recorded, names), { publicSample })}
     ${data.auditEvidence?.testQualityByScope?.length > 1
       ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(redactedPath(row.scope.workspace))} — ${esc(row.scope.tier)} / ${esc(printedList(row.scope.surface))}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
       : testQualityBlock(data)}
@@ -958,7 +954,7 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${quoted(readinessDiffCheck.errors)}`);
   const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html);
   if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${quoted(bundleCheck.errors)}`);
-  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html);
+  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html, { baseline: data.baseline });
   if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${quoted(candidateCheck.errors)}`);
   const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html);
   if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${quoted(journeyCheck.errors)}`);

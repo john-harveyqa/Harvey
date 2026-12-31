@@ -43,6 +43,7 @@ import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocume
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { BUILT_BUNDLE_SCAN_LIMITS, type BuiltBundleScanInput, type BuiltBundleScanResult } from "./scan/built-bundle-secrets.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
+import { setDeclaredCredentials } from "./secret-redact.js";
 import { prepareFindings } from "../report-template/dispositions.mjs";
 import { capturePublicProblems, NEUTRAL_ROOT, pathRulesOf, pdfProblems, sampleKeyEvidence, sampleOutputs, sampleEvidence, sampleProblems, SAMPLE_FILES, type SampleCapture, type SampleManifest } from "./sample-report.js";
 // The #1417 wording (operator ruling 2026-10-17) every row but a method note keeps (GitLab #3157, src/coverage-presentation.mjs).
@@ -742,6 +743,19 @@ describe("built-bundle JSON to actual client outputs (#2140)", () => {
       expect(card).not.toContain("<b>CWE/OWASP</b>");
       expect(reconcileBuiltBundleFindingsHtml(state.member, state.readiness, data.findings, rendered)).toEqual({ ok: true, errors: [] });
     } finally { cweMap.mapCandidateTaxonomy = false; }
+  });
+
+  // GitLab #4065: the candidate's id holds a value that only a baseline row's location gives the name step.
+  it("checks the candidate card with the name step the page used, baseline rows included", () => {
+    const value = state.findings[0]!.id.slice("SEC-BUILT-".length);
+    setDeclaredCredentials([value]);
+    try {
+      const unresolved = [{ ...finding({ id: "PRIOR-1", location: `cfg/${value}/a.ts:1` }), baselineReason: "not compared" }];
+      const data = doc([...state.findings], { readiness: state.readiness, builtBundle: state.member, baseline: { priorLabel: "prior", counts: { new: 0, persistent: 0, resolved: 0 }, resolved: [], unresolved } });
+      const rendered = buildHtml(data, { expectedBuiltBundle: state.member });
+      expect(rendered).toContain('<span class="fid">SEC-BUILT-[REDACTED]');
+      expect(reconcileBuiltBundleFindingsHtml(state.member, state.readiness, data.findings, rendered, { baseline: data.baseline })).toEqual({ ok: true, errors: [] });
+    } finally { setDeclaredCredentials([]); }
   });
 
   it("retains candidate details through normal large-group rollups", () => {

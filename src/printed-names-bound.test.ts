@@ -12,7 +12,7 @@ vi.mock("./secret-redact.js", async (actual) => {
 const judged = (rows: number): number => {
   vi.mocked(redactSecrets).mockClear();
   const files = ["src/password=Zq9hunterTwo7xLm4/a.ts", "src/b.ts"];
-  printedNames(Array.from({ length: rows }, () => ({ location: `${files[0]}:1`, reachability: { files }, evidence: `Read in ${files[1]} and ${files[0]}.` })));
+  printedNames(Array.from({ length: rows }, () => ({ location: `${files[0]}:1, ${files[1]}:2`, reachability: { files }, evidence: `Read in ${files[1]} and ${files[0]}.` })));
   return vi.mocked(redactSecrets).mock.calls.length;
 };
 

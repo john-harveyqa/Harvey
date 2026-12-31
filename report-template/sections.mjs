@@ -18,7 +18,7 @@ import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-pr
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
 // installed public loader API instead of maintaining another readiness validator.
-const { distinctPrinted, printedNames, redactedPath } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
+const { printedNames, redactedPath, runPrinted } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 const { withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await loadTs("../src/audit-readiness-delivery.ts", import.meta.url);
 const { READINESS_POPULATIONS, readinessConservationLedger } = await loadTs("../src/readiness-conservation.ts", import.meta.url);
@@ -485,8 +485,8 @@ function printedTestQuality(tq) {
   const rows = list(tq.rows);
   const survivors = list(tq.survivors);
   const names = [...new Set([...scope, ...rows.map((r) => r.module), ...survivors.map((s) => s.file)])];
-  const masked = distinctPrinted(names, redactedPath);
-  const shown = new Map(names.map((name, i) => [name, masked[i]]));
+  // Numbered with the finding rows, so a number means the same file on every part of the page.
+  const shown = new Map(names.map((name) => [name, runPrinted(name, redactedPath)]));
   const sentences = printedNames(names.map((location) => ({ location })));
   return sentences({
     ...tq,
