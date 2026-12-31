@@ -36,31 +36,10 @@ export function heldSpellings(held: readonly string[]): string[] {
   return [...new Set([...held, ...plain.filter((value) => value.length >= MIN_SPELLING)])];
 }
 
-// What Node's stripVTControlCharacters removes, in Harvey's own pattern. The function gives no positions, and Node 24.24 takes
-// out other things than 22.22 and 24.19 do, so production code removes by this pattern and never by the function
-// (GitLab #4014). It takes out what either version does, within a line: 24.24 also takes a title across lines, which would
-// take with it the lines a reader quotes.
-// A run of openers of any length is taken once: the lookahead holds all of it, and the lookbehind, last as the function tries
-// it last, gives back the `;` that starts a parameter. One bound, without which a long run is read again from each of its characters: 8 more titles opened
-// inside a title before its end.
+// What Node's stripVTControlCharacters removes, as a pattern: the function gives no positions. The test compares the two.
+// The run of openers has a bound, without which a long one is read again from each of its characters.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const NODE_SEQUENCE = /\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*(?:\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*){0,8}(?:\x07|\x1b\x5c|\x9c)|[\x1b\x9b](?=([[\]()#;?]*))\1(?:(?:[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~])|(?<=;[#?]*)[-a-zA-Z\d/#&.:=?%@~_]+(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*(?:\x07|\x1b\x5c|\x9c))/g;
-
-// Further removals, each read only to hide more: a reading taken away can show a value another one hid. First the pattern
-// NODE_SEQUENCE replaced, which kept most of a title's text, so a label there stood before the value after it.
-// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const NARROW_SEQUENCE = /[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g;
-// The removal of 22.22 and 24.19 with a run of openers of any length, taken as NODE_SEQUENCE takes it.
-// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const OLDER_SEQUENCE = /[\x1b\x9b](?=([[\]()#;?]*))\1(?:(?:[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~])|(?<=;[#?]*)[-a-zA-Z\d/#&.:=?%@~_]+(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*(?:\x07|\x1b\x5c|\x9c))/g;
-// Node 24.24's own removal in one pass, which takes less than NODE_SEQUENCE wherever it takes another way through a sequence.
-// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const NEWER_SEQUENCE = /\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*(?:\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b\x9c\n]*)*){0,8}(?:\x07|\x1b\x5c|\x9c)|[\x1b\x9b][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g;
-// A title's opener and its end alone, which keeps every character of its own text.
-// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const TITLE_MARKS = /\x1b\]|\x9d|\x07|\x1b\x5c|\x9c/g;
-// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const TITLE_OPENER = /^(?:\x1b\]|\x9d)$/;
+const NODE_SEQUENCE = /[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g;
 
 /** What a site takes out of a text before it redacts it: each pattern in turn, from what the one before it left. */
 type Removal = readonly RegExp[];
@@ -70,32 +49,8 @@ export const NOTHING_REMOVED: Removal = [];
 /** stripTerminalControls run on each line by itself: a link's text does not carry over a line end. */
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
 export const REMOVED_BY_LINE: Removal = [/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g, CONTROL];
-/** What stripNodeSequences takes out, for a site that reads the positions too. */
+/** Node's stripVTControlCharacters. */
 export const NODE_REMOVED: Removal = [NODE_SEQUENCE];
-/** Node's stripVTControlCharacters, the same on every Node version Harvey runs on. */
-export const stripNodeSequences = (text: string): string => text.replace(NODE_SEQUENCE, "");
-/** What stripVTControlCharacters takes out on Node 22.22 and 24.19, for a reader that compares the two readings. */
-export const OLDER_NODE_REMOVED: Removal = [OLDER_SEQUENCE];
-
-// A hyperlink's opener and address, with what ends them.
-// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const LINK_ADDRESS = /(?:\x1b\]|\x9d)8;[^\x07\x1b\x9c\x9d\n]*(?:\x07|\x1b\x5c|\x9c)/g;
-// Where a link's address has a query or a fragment, joining its end to the first linked word makes that word a query value,
-// which is hidden (GitLab #4034): the text reads after a space there. An address that ends by asking for a value, with a
-// space or with a parameter like a credential's that has none, stays joined: the text can be that value.
-const asksForValue = (address: string): boolean => {
-  const last = address.slice(Math.max(address.lastIndexOf("?"), address.lastIndexOf("#"), address.lastIndexOf("&")) + 1);
-  const [, name, value] = /^([^=:]*)[=:]?([\s\S]*)$/.exec(last)!;
-  return /\s$/.test(last) || (value === "" && /pass|pwd|secret|token|key|auth|cred|sig|session|cookie|code|bearer|basic/i.test(name!));
-};
-const endsAddressWithQuery = (text: string): Set<number> => new Set([...text.matchAll(LINK_ADDRESS)].flatMap(({ 0: link, index }) => {
-  const end = link.length - (link.endsWith("\x1b\\") ? 2 : 1);
-  return /[?#]/.test(link.slice(0, end)) && !asksForValue(link.slice(0, end)) ? [index + end] : [];
-}));
-
-/** NODE_REMOVED as it was before it covered both Node versions: on the text as written, and on what each Node function had
- *  left of it, which a site read where the two disagreed. */
-export const FORMER_REMOVED: readonly Removal[] = [[NARROW_SEQUENCE], [OLDER_SEQUENCE, NARROW_SEQUENCE], [NEWER_SEQUENCE, NARROW_SEQUENCE]];
 
 /** A site's redaction of a text, and the one its other readings are given. */
 export interface TerminalRedactor {
@@ -126,8 +81,6 @@ interface TerminalSite {
   /** What is hidden on top of `cut`'s result: `shown` gives that, made once and only when it is asked for, `text` is what
    *  was redacted and `redacted` its redaction. */
   finish?: (shown: () => string, text: string, redacted: string) => string;
-  /** What the site took out before `removes` covered more: what only one of these dropped is hidden. */
-  former?: readonly Removal[];
   /** For a site whose result is redacted again: that redaction. Its steps then run inside hideDottedPasswdThrough. */
   again?: (shown: string) => string;
   /** The caller cuts or reads the result again: what is hidden is written `*`, one for each character. */
@@ -140,7 +93,7 @@ interface TerminalSite {
 // One reading of a text: its characters, and for each the place it has in the text (-1 for one the reading put in).
 interface Reading { text: string; at: Int32Array }
 const wholeReading = (text: string): Reading => ({ text, at: Int32Array.from({ length: text.length }, (_, i) => i) });
-function without(source: Reading, sequences: RegExp, instead?: (sequence: string, index: number) => { text: string; from?: number }): Reading {
+function without(source: Reading, sequences: RegExp, instead?: (sequence: string) => { text: string; from?: number }): Reading {
   const parts: string[] = [];
   let at = new Int32Array(source.text.length);
   let length = 0;
@@ -153,7 +106,7 @@ function without(source: Reading, sequences: RegExp, instead?: (sequence: string
   };
   for (const match of source.text.matchAll(sequences)) {
     copy(match.index);
-    const put = instead?.(match[0], match.index);
+    const put = instead?.(match[0]);
     if (put) {
       parts.push(put.text);
       // What is put in can be longer than what it stands for.
@@ -171,22 +124,6 @@ function without(source: Reading, sequences: RegExp, instead?: (sequence: string
   return { text: parts.join(""), at: at.subarray(0, length) };
 }
 const removedFrom = (whole: Reading, removes: Removal): Reading => removes.reduce((left, sequences) => without(left, sequences), whole);
-
-/**
- * `raw` up to the character before `to` of what `removes` leaves of it, the controls inside kept, and without the blanks
- * that stand before its first word there, whatever controls stand between them.
- */
-export function upToControls(raw: string, removes: Removal, to: number): string {
-  const { text, at } = removedFrom(wholeReading(raw), removes);
-  const blanks = new Set(at.subarray(0, text.length - text.trimStart().length));
-  const part = to > 0 ? raw.slice(0, at[to - 1]! + 1) : "";
-  return blanks.size === 0 ? part : part.split("").filter((_, place) => !blanks.has(place)).join("");
-}
-
-/** What `removes` leaves of `raw`, and for each character of it the place it has in `raw`. */
-export function keptBy(raw: string, removes: Removal): { text: string; at: ArrayLike<number> } {
-  return removedFrom(wholeReading(raw), removes);
-}
 
 /** The part of `raw` that `removes` leaves as the characters `from` to `to` of what it leaves, the controls inside it kept. */
 export function withControls(raw: string, removes: Removal, from: number, to: number): string {
@@ -477,8 +414,7 @@ function closedOverCuts(text: string, hidden: Uint8Array, laters: readonly ((tex
 }
 
 // What the other readings of `raw` hide of it: the controls read as a space between words, as nothing, as each of the two
-// removals takes them, with the letters after them kept, and in stretches of a word they cut into several parts; then as the
-// further removals above take them, and a space where a removal took something out.
+// removals takes them, with the letters after them kept, and in stretches of a word they cut into several parts.
 function hiddenInReadings(raw: string, own: Reading, read: (text: string) => string): Uint8Array {
   const whole = wholeReading(raw);
   const joined = without(whole, SEQUENCE);
@@ -486,22 +422,6 @@ function hiddenInReadings(raw: string, own: Reading, read: (text: string) => str
   // A site that removes nothing prints what stands inside an unfinished sequence too.
   if (own.text === raw) readings.push(without(whole, CONTROL));
   readings.push(without(without(whole, SEQUENCE, (sequence) => (LETTERS_AFTER.test(sequence) ? { text: sequence.slice(1), from: 1 } : { text: "" })), CONTROL));
-  const space = (): { text: string } => ({ text: " " });
-  const linked = endsAddressWithQuery(raw);
-  readings.push(
-    removedFrom(whole, [NARROW_SEQUENCE, ...REMOVED]),
-    removedFrom(without(whole, NODE_SEQUENCE, space), REMOVED),
-    removedFrom(without(whole, NARROW_SEQUENCE, space), REMOVED),
-    removedFrom(whole, [OLDER_SEQUENCE, NARROW_SEQUENCE, ...REMOVED]),
-    removedFrom(whole, [NEWER_SEQUENCE, NARROW_SEQUENCE, ...REMOVED]),
-    // Each removal, then every control it left, the 8-bit ones too.
-    removedFrom(whole, [NODE_SEQUENCE, SEQUENCE]),
-    removedFrom(whole, [NEWER_SEQUENCE, SEQUENCE]),
-    // And each sequence left after the removal as a space: a stray escape left beside it still parts the words it did.
-    without(removedFrom(whole, [NODE_SEQUENCE]), SEQUENCE, space),
-    removedFrom(without(whole, TITLE_MARKS, (_, index) => ({ text: linked.has(index) ? " " : "" })), REMOVED),
-    removedFrom(without(whole, TITLE_MARKS, (mark) => ({ text: TITLE_OPENER.test(mark) ? "" : " " })), REMOVED),
-  );
 
   const hidden = new Uint8Array(raw.length);
   for (const one of new Map(readings.map((each) => [each.text, each])).values()) {
@@ -535,10 +455,6 @@ function marksOn({ raw, own, redacted, rewritten }: Steps, redactor: TerminalRed
   const places = placed(left.text, part, end === undefined ? undefined : end === "start" ? "end" : "start");
   if (!places) return undefined;
   const inRaw = hiddenInReadings(rawPart, left, redactor.read);
-  for (const removes of site.former ?? []) {
-    const kept = new Set(removedFrom(wholeReading(rawPart), removes).at);
-    for (const place of left.at) if (!kept.has(place)) inRaw[place] = 1;
-  }
   // What the site hides by itself is no other reading's to hide.
   const shown = [shownIn(left.text.length, places, false)];
   const itself = site.within ?? (site.again && redactor.redact);

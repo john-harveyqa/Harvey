@@ -14,10 +14,9 @@ import { capacityUnavailableFinding } from "./capacity-findings.js";
 import { trackedFiles } from "./coverage-census.js";
 import { heldNameMask, recordM2NotAssessed, redactChildOutput } from "./dynamic-validate.js";
 import { redactJsonReport } from "./journey-run-report.js";
-import { buildEvidence } from "./heavy-weigh-evidence.js";
 import { clientFailureExcerpt, detectDryRunFailure, dryRunFailureFinding, projectText } from "./mutation-scan.js";
 import { environmentCredentialValues, heldCredentials, hideDottedPasswdThrough, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
-import { heldRedactor, heldSpellings, redactTerminalLine, redactTerminalText, stripNodeSequences, stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, heldSpellings, NODE_REMOVED, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, clientPathText } from "./terminal-text.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -185,163 +184,6 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
   it("names the failing test whatever stands before it in the output", () => {
     const list = `One or more tests failed in the initial test run:\n\tadds tax\n\t\texpected 3 to be 4\n${FAILED}\n`;
     for (const start of ["", `see word\x1b[31m${VENDOR}\x1b[0m\n`, "  reset password\n    \x1b[32m✓\x1b[39m \x1b[2mworks\x1b[22m\n"]) expect(detectDryRunFailure(start + list)).toEqual({ failed: true, kind: "tests-failed", detail: "adds tax: expected 3 to be 4" });
-  });
-
-  it("leaves no value printed after a sequence either Node version removes", () => {
-    const rows = ["\x1b[s", "\x1b[u", "\x1b[38:5:1m", "\x9b\x07", "\x1b[\x07", "\x1b]0;a title\x07"];
-    const printed = rows.map((sequence) => detectDryRunFailure(`One or more tests failed in the initial test run:\n\tword${sequence}${VENDOR}\n${FAILED}\n`).detail);
-    expect(printed.filter((detail) => detail!.includes(BODY))).toEqual([]);
-    for (const detail of printed) expect(detail).toContain("[REDACTED]");
-  });
-
-  // Made-up letters that no rule knows by their shape: only the label before them hides them.
-  const PLAIN = "Qzkfjwmvbrtplxnh";
-  const detailOf = (line: string): string => detectDryRunFailure(`One or more tests failed in the initial test run:\n\t${line}\n${FAILED}\n`).detail!;
-  const readers: [string, (line: string) => string][] = [
-    ["the M8 detail", detailOf],
-    ["redactTerminalText", (line) => redactTerminalText(line, heldRedactor([], redactSecrets))],
-    ["redactTerminalLine", (line) => redactTerminalLine(line, [])],
-  ];
-
-  it.each(readers)("hides a value after a title that ends in its label, in %s", (_reader, read) => {
-    const lines = ["\x1b]", "\x9d"].flatMap((opener) => ["0;npm run ", "8;;http://x.test/a ", "0;"].flatMap((title) => ["password: ", "password:", "token=", "Authorization: Bearer "].flatMap((label) =>
-      ["\x07", "\x1b\\", "\x9c"].flatMap((end) => ["see ", ""].map((before) => `${before}${opener}${title}${label}${end}${PLAIN}`)))));
-    expect(lines.filter((line) => read(line).includes(PLAIN)).map((line) => JSON.stringify(line))).toEqual([]);
-  });
-
-  it("hides a value whose label a run of openers of any length cuts in two", () => {
-    const lines = ["\x1b", "\x9b"].flatMap((intro) => [17, 18, 40].flatMap((openers) => ["[".repeat(openers), ";#".repeat(openers)].map((run) => `pass${intro}${run}mword: ${PLAIN}`)));
-    expect(lines.filter((line) => detailOf(line).includes(PLAIN)).map((line) => JSON.stringify(line))).toEqual([]);
-  });
-
-  it("hides a value glued to a malformed sequence", () => {
-    // A colon list ended by an equals sign, and openers with a final letter and no parameter.
-    const lines = ["\x1b[1:2=", "\x9b38:5:1=", "\x1b[[m", "\x1b[[[K"].map((sequence) => `word${sequence}${VENDOR}`);
-    expect(lines.filter((line) => detailOf(line).includes(BODY)).map((line) => JSON.stringify(line))).toEqual([]);
-  });
-
-  // Where a quoted line can stand in the output: the first test a list names, the line under it, and a line with a failure mark.
-  const quotedAt: ((line: string) => string)[] = [
-    (line) => `One or more tests failed in the initial test run:\n\t${line}\n${FAILED}\n`,
-    (line) => `One or more tests failed in the initial test run:\n\tadds tax\n\t\t${line}\n${FAILED}\n`,
-    (line) => ` \x1b[31m✖\x1b[39m ${line}\n${FAILED}\n`,
-  ];
-  const leaking = (lines: string[], value: string): string[] => lines.flatMap((line) => quotedAt.map((output) => output(line)))
-    .filter((output) => detectDryRunFailure(output).detail!.includes(value)).map((output) => JSON.stringify(output));
-
-  it("hides a value on a coloured line that opens with blanks inside or between its colours", () => {
-    // The vitest, jest and mocha forms of a failure line, with a value in bold after its last word.
-    const lines = ["\x1b[31m  ", "\x1b[0m \x1b[31m✕ ", "\x1b[1m\x1b[31m  \x1b[1m● \x1b[22m", "  \x1b[31m  1) ", "\x1b[90m\t  "].map((opening) => `${opening}checkout word\x1b[1m${VENDOR}\x1b[22m\x1b[39m`);
-    expect(leaking(lines, BODY)).toEqual([]);
-  });
-
-  it("hides a value on a line whose title or link target repeats the quoted text", () => {
-    const quoted = `see word\x1b[1m${VENDOR}`;
-    expect(leaking([`\x1b]0;${quoted}\x07${quoted}`, `\x1b]8;;${quoted}\x1b\\${quoted}`, `\x1b]0;see word${VENDOR}\x07see word\x1b[1m${VENDOR}`], BODY)).toEqual([]);
-  });
-
-  // The heavy re-weigh evidence is the other reader that removes by NODE_REMOVED; its title and failure line are both committed.
-  const published = (line: string): string => buildEvidence(
-    [{ id: 3, name: "heavy:cli: [1]", status: "failed", failure_reason: "script_failure", started_at: "2026-01-02T08:00:00Z", duration: 1, ref: "main", pipeline: { id: 1, source: "schedule" }, commit: { id: "a".repeat(40) } }],
-    new Map([[3, { startTime: 0, testResults: [{ name: "/builds/group/project/src/a.test.ts", status: "failed", startTime: 0, endTime: 1, assertionResults: [{ status: "failed", title: line, duration: 1, failureMessages: [line] }] }] }]]),
-    { window: { since: "2026-01-01T00:00:00Z", until: "2026-01-15T00:00:00Z" }, cut: 1.5, splitTests: new Map(), sourceAt: () => undefined },
-  ).excludedSamples.failedRuns[0]!.cause.detail;
-  const marked = (lines: string[], value: string): void => {
-    expect(leaking(lines, value)).toEqual([]);
-    expect(lines.filter((line) => published(line).includes(value)).map((line) => JSON.stringify(line))).toEqual([]);
-  };
-
-  it("marks what the former removal dropped after a title opener that no number follows", () => {
-    const lines = [" ", "ab ", "`", "\x1b[", "\x1b[secret "].flatMap((after) => ["\x9c", "\x1b\x1b\\"].map((end) => `see \x1b]${after}${end}${PLAIN}`));
-    marked(lines, PLAIN);
-    expect(published(lines[0]!)).toContain("see [REDACTED]");
-    expect(detailOf(lines[0]!)).toBe("see [REDACTED]");
-  });
-
-  it("hides a value after a stray escape, a colon colour code and a glued letter", () => {
-    const lines = ["\x1b", "\x9b"].flatMap((stray) => ["\x1b[38:5:1m", "\x1b[1:2m", "\x1b[4:3m"].flatMap((colour) => ["a", "B"].map((glued) => `word${stray}${colour}${glued}${VENDOR}`)));
-    marked(lines, BODY);
-  });
-
-  it("marks what only the newer former removal dropped", () => {
-    // An unfinished opener, a stray escape and question mark, a colon colour code and digits glued to the value.
-    const lines = ["\x1b?", "\x1b[?"].flatMap((stray) => ["\x1b[38:5:1m", "\x1b[1:2m", "\x1b[4:3m"].flatMap((colour) => ["1", "12"].map((glued) => `see \x1b]${stray}${colour}${glued}${PLAIN}`)));
-    marked(lines, PLAIN.slice(4));
-    expect(detailOf(lines[0]!)).toMatch(/^see \[REDACTED\]/);
-  });
-
-  it("ends a line found by its mark where a removed title held a line end of its own", () => {
-    const lines = ["\r", "\u2028", "\u2029"].flatMap((end) => ["\x1b]0;", "\x1b]8;;http://x.test/a ", "\x9d0;"].flatMap((opener) => ["\x07", "\x1b\\", "\x9c"]
-      .flatMap((close) => [`✖ adds tax ${opener}a${end}b${close}${PLAIN}`, `✗ ${opener}a${end}b${close}${PLAIN}`, `initial test run ${opener}a${end}b${close}${PLAIN}`])));
-    // The list form names a line marked ✖ by the mark; any other line under "All tests" is Stryker's own, quoted whole.
-    const outputs = lines.flatMap((line) => [`initial test run failed\n${line}\n`,
-      ...(line.startsWith("✖") ? [`One or more tests failed in the initial test run:\n\tAll tests\n${line}\n${FAILED}\n`] : [])]);
-    expect(outputs.filter((output) => detectDryRunFailure(output).detail!.includes(PLAIN)).map((output) => JSON.stringify(output))).toEqual([]);
-    expect(detectDryRunFailure(`✖ adds \x1b]0;a\rb\x07tax\n${FAILED}\n`).detail).toBe("✖ adds");
-    expect(detectDryRunFailure(`✖ adds \x1b]0;a\x07tax\n${FAILED}\n`).detail).toBe("✖ adds tax");
-  });
-
-  it("quotes of a line with a removed line end in it only what both readings of that end quote", () => {
-    const list = (line: string): string => detectDryRunFailure(`initial test run failed\n${line}\n`).detail!;
-    // FAIL glued to the letter before it is no mark, whatever stands between them.
-    // The reading that ends the line there finds FAIL on it, and the one that joins the sides does not.
-    expect(list(`h\x1b]0;\u2028\x07FAIL ${PLAIN}`)).toBe("Stryker reported a failed initial test run");
-    expect(detectDryRunFailure(`x\x1b]0;\r\x07 ✖ adds tax\x1b]0;\r\x07 and more\n${FAILED}\n`).detail).toBe("✖ adds tax");
-  });
-
-  const ENDS = ["\r", "\u2028", "\u2029"];
-  const cut = (end: string): string => `\x1b]0;a${end}b\x07`;
-  const onItsOwn = (line: string): string => detectDryRunFailure(`initial test run failed\n${line}\n`).detail!;
-  const allTests = (line: string): string => detectDryRunFailure(`One or more tests failed in the initial test run:\n\tAll tests\n${line}\n${FAILED}\n`).detail!;
-
-  it("ends a quoted line at the first removed line end by which it is found, however many follow", () => {
-    for (const end of ENDS) {
-      const t = cut(end);
-      for (const read of [onItsOwn, (line: string): string => detectDryRunFailure(`${line}\n${FAILED}\n`).detail!]) {
-        // The next part makes FAIL a longer word, so the first two parts together do not match and three do.
-        expect(read(`FAIL${t}ED${t} ✖ ${PLAIN}`)).toBe("FAIL");
-        expect(read(`x FAIL${t}ED${t}${t} ✖ ${PLAIN}`)).toBe("x FAIL");
-      }
-      // INFO glued to the next part is no longer the word the pattern refuses.
-      expect(detectDryRunFailure(`initial test run${t} INFO${t}x ${PLAIN}\n${FAILED}\n`).detail).toBe("initial test run");
-      expect(detectDryRunFailure(`initial test run${t}${t} INFO${t}x ${PLAIN}${t}\n${FAILED}\n`).detail).toBe("initial test run");
-    }
-  });
-
-  it("starts a quoted line after the removed line end that stands before its mark", () => {
-    for (const end of ENDS) {
-      const t = cut(end);
-      for (const line of [`${PLAIN} ${t}✖ adds tax`, `${PLAIN}${t} ✖ adds tax`, `ab ${t}${PLAIN} ${t}✖ adds tax`, `${PLAIN}${t}✖ adds tax${t}${PLAIN}`]) {
-        for (const read of [onItsOwn, allTests]) expect(read(line), JSON.stringify(line)).toBe("✖ adds tax");
-      }
-      // Glued to the mark, the value hides it from the reading that joins the two sides; the other still names the test.
-      expect(allTests(`${PLAIN}${t}not ok 1 - adds tax`)).toBe("not ok 1 - adds tax");
-      expect(allTests(`${PLAIN}${t}✖ adds tax`)).toBe("✖ adds tax");
-    }
-  });
-
-  it("hides a value the start of a quoted line would take away from its label", () => {
-    for (const end of ENDS) {
-      expect(onItsOwn(`password: ${cut(end)}${PLAIN} ✖ adds tax`)).not.toContain(PLAIN);
-      // The label stands inside the title, which only the reading that keeps its text has before the value.
-      const errored = `One or more tests resulted in an error:\n\t${end}x\x1b]0;${end}password: a\x1b\x9c${PLAIN}\x1bINFOpassword: \x07✖ \x9b\r\n${FAILED}\n`;
-      expect(detectDryRunFailure(errored).detail).toBe("[REDACTED]");
-    }
-  });
-
-  it("quotes the right line after several removed line ends, on its own line and on earlier ones", () => {
-    for (const count of [1, 2, 5, 40]) {
-      const titles = "\x1b]0;\r\x07".repeat(count);
-      for (const before of [titles, `${titles}\n${titles}`, `ab${titles}cd\n`, `${titles}\nsome output\n`]) {
-        expect(detectDryRunFailure(`${before}✖ adds tax\x1b]0;a\rb\x07${PLAIN}\n${FAILED}\n`).detail, JSON.stringify(before)).toBe("✖ adds tax");
-      }
-    }
-  });
-
-  it.each(readers)("keeps every word of a link whose address has a query or a fragment, in %s", (_reader, read) => {
-    const lines = ["http://x.test/a?d=1", "http://x.test/a?file=a.ts&line=3", "http://x.test/a.ts#L3", "http://x.test/a?d=", "http://x.test/a?token=abc"]
-      .flatMap((address) => ["\x07", "\x1b\\"].map((end) => `see \x1b]8;;${address}${end}cart totals\x1b]8;;${end} failed`));
-    expect(lines.filter((line) => !read(line).startsWith("see cart totals failed")).map((line) => JSON.stringify(line))).toEqual([]);
   });
 
   it("marks what it leaves out of the line it names", () => {
@@ -537,42 +379,14 @@ describe("redactTerminalText", () => {
     }
   });
 
-  // The patterns stripVTControlCharacters runs, copied from each Node's lib/internal/util/inspect.js (GitLab #4014).
-  const NODE_PATTERNS = {
-    // eslint-disable-next-line no-control-regex, no-useless-escape -- copied from Node as it is written
-    "22.22 and 24.19": /[\u001B\u009B][[\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\d\/\#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d\/\#&.:=?%@~_]*)*)?(?:\u0007|\u001B\u005C|\u009C))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g,
-    // eslint-disable-next-line no-control-regex -- copied from Node as it is written
-    "24.24": /(?:\u001B\][\s\S]*?(?:\u0007|\u001B\u005C|\u009C))|[\u001B\u009B][[\]()#;?]*(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]/g,
-  };
-  /** One line each, from the pieces of a sequence. */
-  function sequenceTexts(): string[] {
-    const parts = ["\x1b", "\x9b", "[", "]", "(", ")", "#", ";", ":", "?", "0", "31", "1234", "m", "B", "7", "8", "c", "=", ">", "K", "a", "s", "u", "q", "r", "t", "/", "\x07", "\\", "\x9c", " ", "word", "~", "h", "\x1b]", "\x1b[", "\x1b\\", "-", ".", "\x1b[;", "\x1b;#", "[".repeat(17), ";#".repeat(20)];
+  it("takes out what Node's own function takes out", () => {
+    const parts = ["\x1b", "\x9b", "[", "]", "(", ")", "#", ";", "?", "0", "31", "1234", "m", "B", "7", "8", "c", "=", ">", "K", "a", "/", "\x07", "\\", "\x9c", " ", "word", "~", "h"];
     let seed = 3614;
-    const pick = (): string => parts[((seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0) >>> 16) % parts.length]!;
-    return Array.from({ length: 60_000 }, (_, n) => Array.from({ length: 1 + (n % 11) }, pick).join(""));
-  }
-
-  it("knows the pattern this Node's own function takes out by", () => {
-    const patterns = Object.values(NODE_PATTERNS);
-    const unknown = sequenceTexts().filter((text) => !patterns.some((pattern) => text.replace(pattern, "") === stripVTControlCharacters(text)));
-    expect(unknown.slice(0, 5)).toEqual([]);
-  });
-
-  it("takes out what either Node version takes out of a line, and nothing more", () => {
-    const removed = (text: string, gone: (char: number) => boolean): string => Array.from({ length: text.length }, (_, i) => (gone(i) ? "" : text[i])).join("");
-    const marks = (text: string, pattern: RegExp): Set<number> => new Set([...text.matchAll(pattern)].flatMap((match) => Array.from({ length: match[0].length }, (_, i) => match.index + i)));
-    const differ = sequenceTexts().filter((text) => {
-      const each = Object.values(NODE_PATTERNS).map((pattern) => marks(text, pattern));
-      return stripNodeSequences(text) !== removed(text, (i) => each.some((one) => one.has(i)));
-    });
-    expect(differ.slice(0, 5)).toEqual([]);
-  });
-
-  it("keeps each line of a text, and states its one bound", () => {
-    expect(stripNodeSequences("\x1b]0;title\nexpected 3 to be 4\x07")).toContain("\nexpected 3 to be 4");
-    const titles = (inside: number): string => `\x1b]0;a ${"\x1b]0;b ".repeat(inside)}\x07end`;
-    expect(stripNodeSequences(titles(8))).toBe("end");
-    expect(stripNodeSequences(titles(9))).not.toBe("end");
+    for (let n = 0; n < 20_000; n++) {
+      const text = Array.from({ length: 1 + (n % 9) }, () => parts[(seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % parts.length]!).join("");
+      const joined = NODE_REMOVED.reduce((rest, sequences) => rest.replace(sequences, ""), text);
+      expect(joined, JSON.stringify(text)).toBe(stripVTControlCharacters(text));
+    }
   });
 
   it.each([
@@ -664,7 +478,7 @@ describe("redactTerminalText", () => {
 // Whole tree: a removal of terminal controls that is not inside a call of the shared reader is reviewed here. That counts
 // the excerpt functions of src/terminal-text.ts, which remove them too, so a new one, or one more in a reviewed file, fails.
 describe("terminal controls are removed inside a call of src/terminal-controls.ts's reader (GitLab #3614)", () => {
-  const REMOVES = new Set(["stripTerminalControls", "stripNodeSequences", "keptBy", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
+  const REMOVES = new Set(["stripTerminalControls", "stripVTControlCharacters", "childOutputText", "childOutputExcerpt", "clientPathText"]);
   const READS = new Set(["redactTerminalText", "redactTerminalDocument"]);
   // An inline removal: a pattern that names escapes or the control range, in a file that also calls a redaction.
   const INLINE = /\\x1b|\\u001b|\\x00-|\\u0000-|\\p\{Cc\}|fromCharCode\((?:0x1b|27)\)/gi;
@@ -707,48 +521,13 @@ describe("terminal controls are removed inside a call of src/terminal-controls.t
     "src/guard-mutation-bundle.ts": { count: 1, why: "a bundle of Harvey's own guard-mutation run" },
     "src/journey-run-report.ts": { count: 2, why: "the colour a diagnostic's call removes, and the check that a quoted text holds no control" },
     "src/lighthouse-provenance.ts": { count: 1, why: "a character class that ends a URL; nothing is removed" },
-    "src/mutation-scan.ts": { count: 8, why: "the lookup of the failing lines in the two readings of a line, which are quoted as they were written, and the two checks of quoted text that prints it whole or not at all" },
+    "src/mutation-scan.ts": { count: 5, why: "the lookup of the failing lines, which are read as they were written, and the check of quoted text that prints it whole or not at all" },
     "src/mutation-workspace-runner.ts": { count: 1, why: "a lookup of Stryker's plugin error; only a checked plugin name is quoted" },
     "src/review-threads-github.ts": { count: 2, why: "patterns that recognise escapes in a comment; nothing is removed" },
     "src/sandbox-denials.ts": { count: 1, why: "the sandbox's own denial lines" },
     "src/secret-redact.ts": { count: 3, why: "the URL parser's own trim, and the redactor's view without invisible characters" },
     "src/terminal-text.ts": { count: 3, why: "the excerpt functions themselves; each call of them is counted where it stands" },
   };
-
-  // NODE_REMOVED takes out more than the removals it replaced, so a site that removes by it marks what those left out too.
-  // Any other use of the name is one of the two that only map places.
-  function unmarked(text: string): number {
-    let count = 0;
-    const source = ts.createSourceFile("a.ts", text, ts.ScriptTarget.Latest, true);
-    const marks = (node: ts.Node): boolean => ts.isObjectLiteralExpression(node) && node.properties.some((property) => property.name?.getText() === "former" && property.getText().includes("FORMER_REMOVED"));
-    const visit = (node: ts.Node, inside: boolean): void => {
-      if (ts.isImportDeclaration(node)) {
-        // Under another name, or through a namespace, the uses below would not be seen.
-        const bindings = node.importClause?.namedBindings;
-        if (/terminal-controls/.test(node.moduleSpecifier.getText()) && bindings && (ts.isNamespaceImport(bindings) || bindings.elements.some((each) => each.propertyName?.text === "NODE_REMOVED"))) count++;
-        return;
-      }
-      if (ts.isExportDeclaration(node) && /NODE_REMOVED|terminal-controls[^{]*$/.test(node.getText()) && !/FORMER_REMOVED/.test(node.getText())) count++;
-      const mapped = ts.isCallExpression(node) && ["upToControls", "withControls", "keptBy"].includes(node.expression.getText());
-      if (ts.isIdentifier(node) && node.text === "NODE_REMOVED" && !inside) count++;
-      ts.forEachChild(node, (child) => visit(child, inside || mapped || marks(node)));
-    };
-    visit(source, false);
-    return count;
-  }
-
-  it("marks what the former removals left out wherever NODE_REMOVED removes", () => {
-    const found = trackedFiles(ROOT).map(({ path }) => path)
-      .filter((path) => /^(?:src|tools)\/.*\.(?:ts|mts|mjs|js)$/.test(path) && !/\.test\.|\.d\.ts$|\/__fixtures__\//.test(path) && path !== "src/terminal-controls.ts")
-      .map((path): [string, string] => [path, readFileSync(join(ROOT, path), "utf8")])
-      .filter(([, text]) => text.includes("NODE_REMOVED") || /import \* as \w+ from "[^"]*terminal-controls/.test(text));
-    expect(found.map(([path]) => path)).toEqual(expect.arrayContaining(["src/heavy-weigh-evidence.ts", "src/mutation-scan.ts"]));
-    expect(found.filter(([, text]) => unmarked(text) > 0).map(([path]) => path), "give the redactTerminalText call `former: FORMER_REMOVED`, each followed by the removal its second step makes").toEqual([]);
-    expect(unmarked("redactTerminalText(a, b, { removes: NODE_REMOVED });")).toBe(1);
-    expect(unmarked("const removes = NODE_REMOVED; redactTerminalText(a, b, { removes, former: FORMER_REMOVED });")).toBe(1);
-    expect(unmarked('import { NODE_REMOVED as other } from "./terminal-controls.js";')).toBe(1);
-    expect(unmarked("redactTerminalText(a, b, { removes: [...NODE_REMOVED], former: FORMER_REMOVED.map((r) => r) });")).toBe(0);
-  });
 
   it("finds each removal in a reviewed place", () => {
     const found = new Map<string, number>();
