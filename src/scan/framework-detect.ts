@@ -406,12 +406,12 @@ export function detectWorkspaceFrameworks(root: string, scope?: SourceInventoryS
     const memberRoot = scope ? resolve(scope.root, rel) : app.path;
     // GitLab #2218: the paths the caller already disclosed as unreadable, named relative to the member.
     const prefix = rel === "" ? "" : `${rel}/`;
+    const disclosed = scope?.disclosedUnreadable;
     const memberScope = scope ? {
       root: memberRoot,
       inventory: productSourceInventoryForScope(scope.root, memberRoot, scope.inventory),
-      ...(scope.disclosedUnreadable
-        ? { disclosedUnreadable: new Set([...scope.disclosedUnreadable].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length))) }
-        : {}),
+      // Asked through the caller's, not copied from it: a copy holds only the paths listed by name (GitLab #4104).
+      ...(disclosed ? { disclosedUnreadable: { has: (path: string) => disclosed.has(prefix + path) } } : {}),
     } : undefined;
     const orm = rel === "" ? "unknown" : detectOrm(app.path, memberScope);
     return { rel, framework: detectTargetFramework(app.path, memberScope), ...(orm === "unknown" ? {} : { orm }) };
