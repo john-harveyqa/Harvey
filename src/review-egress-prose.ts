@@ -362,7 +362,8 @@ const LONGEST_SECTION = 100;
 // address or is joined on after one. So all of the run in front of the `#` has to be one address and nothing else:
 // opening marks or the end of a Markdown link's text, the scheme, a host, and a path of the characters listed. A port
 // needs a slash behind it and a host that a user name is not spelled like: dotted, `localhost` or bracketed.
-const OPENING = "(?:[(<*_\"'`~]*!?\\[?[\\w.`*-]*\\]\\()?[(\\[<*_\"'`~]*";
+// The marks in front of a link's text are capped, or one long run of them is read over once for each mark.
+const OPENING = "(?:[(<*_\"'`~]{0,20}!?\\[?[\\w.`*-]*\\]\\()?[(\\[<*_\"'`~]*";
 const IPV6 = "\\[[0-9A-Fa-f:.]+\\]";
 const HOST = `(?:(?:${IPV6}|localhost|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+):\\d{1,5}/|(?:${IPV6}|[A-Za-z0-9.-]+)(?:/|$))`;
 const ONE_ADDRESS = new RegExp(`^${OPENING}https?://${HOST}[A-Za-z0-9./_~%+@-]*$`, "i");
@@ -389,7 +390,10 @@ export function sectionLinksAsWords(text: string): string {
     if (found?.[0] !== "#" || run.length - found.index - 1 > LONGEST_SECTION) return run;
     const section = run.slice(found.index + 1);
     if (!SECTION.test(section)) return run;
-    if (!ONE_ADDRESS.test(run.slice(0, found.index))) return run;
+    // 527-R3-1: the text of a Markdown link is not judged. Where one link opens right before the first scheme, the
+    // address is judged alone.
+    const opening = run.indexOf("](");
+    if (!ONE_ADDRESS.test(run.slice(opening >= 0 && opening === scheme.index - 2 ? scheme.index : 0, found.index))) return run;
     ASSIGNED_AFTER.lastIndex = at + found.index + 1 + section.replace(/[^A-Za-z0-9]+$/, "").length;
     if (ASSIGNED_AFTER.test(text)) return run;
     return `${run.slice(0, found.index)} ${run.slice(found.index + 1)}`;

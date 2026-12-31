@@ -455,3 +455,46 @@ describe("an ordinary link still posts (527-S2-1)", () => {
     expect(refused(`see ${link} for this`)).toBe(true);
   });
 });
+
+// 527-R3-1: the usual way of citing code is a link whose text is a path, a path and line, or a pull request number.
+const BLOB = "https://github.com/owner/repo/blob/main/src/a.ts";
+describe("a link behind a Markdown link text (527-R3-1)", () => {
+  it.each([
+    ["a path", `[src/scan/a.ts](${BLOB}#L12)`],
+    ["a path and line", `[src/scan/a.ts:12](${BLOB}#L12-L20)`],
+    ["a pull request number", "[#527](https://github.com/owner/repo/pull/527#issuecomment-4567890123)"],
+    ["a quoted name and a call", `["run(a)"](${BLOB}#adding-a-test)`],
+  ])("posts %s as the link text", (_name, link) => {
+    for (const [, post] of PATHS) expect(() => post(`see ${link} for this`)).not.toThrow();
+  });
+
+  it.each([...JOINED_ON, ...CUT_OFF])("keeps refusing %s behind a link text", (_name, shape) => {
+    for (const anchor of EVERY_ANCHOR) for (const text of [`[the-guide](${shape(anchor)}`, `[src/a.ts:12](${shape(anchor)}`]) expect(refused(text), text).toBe(true);
+  });
+
+  it.each(PATHS)("keeps refusing them behind a link text when posting %s", (_name, post) => {
+    for (const [, shape] of [...JOINED_ON, ...CUT_OFF]) for (const tail of ["12", "history"]) expect(() => post(`[src/a.ts](${shape(tail)}`), shape(tail)).toThrow(/refusing to publish/);
+  });
+
+  // A value as the link text stays with the rules that read it, whatever the address's fragment.
+  it.each<[string, string]>([
+    ["a provider key", VENDOR],
+    ["a named value", `token = ${MIXED}`],
+    ["a cut-off login address", `${LOGIN}#12`],
+    ["a login address and a second bracket pair", `a](b)[${LOGIN}#12`],
+  ])("refuses %s as the link text in front of an allowed fragment", (_name, text) => {
+    for (const anchor of EVERY_ANCHOR) expect(refused(`[${text}](${PAGE}#${anchor})`), anchor).toBe(true);
+  });
+
+  it("judges the whole run where two link openings stand in front of the address", () => {
+    for (const anchor of EVERY_ANCHOR) expect(refused(`[a](b)[c](${PAGE}#${anchor})`), anchor).toBe(true);
+    for (const anchor of EVERY_ANCHOR) expect(refused(`[${LETTERS_ONLY}](b),[c](${PAGE}#${anchor})`), anchor).toBe(true);
+  });
+
+  // The cap on those marks, seen where the whole run is judged: a link whose address stands in angle brackets.
+  it("reads at most twenty opening marks in front of a link's text", () => {
+    const link = (marks: number): string => `${"_".repeat(marks)}[x](<${PAGE}#history>)`;
+    expect(refused(link(20))).toBe(false);
+    expect(refused(link(21))).toBe(true);
+  });
+});
