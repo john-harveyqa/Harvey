@@ -243,6 +243,89 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
     }
   });
 
+  const MARKER = "[REDACTED]";
+  const HIDDEN = ["9f3a6c1e8b2d4075af1c9e6b3d80a2f4", "Qk7mZ2vR9tLp4XwB8nHs", "Qzkfjwmvbrtplxnh"];
+  /** The values printed that the reading under either Node line replaced with the marker. */
+  const unhidden = (output: string, values: readonly string[]): string[] => {
+    const { detail } = detectDryRunFailure(output);
+    return values.filter((value) => detail!.includes(value) && readings(output).some((reading) => reading.includes(MARKER) && !reading.includes(value)));
+  };
+  // A title ending in a label, the value, and a title that spells the value in order: one reading hides the value behind
+  // the label and keeps both titles' text, the other drops both titles and leaves the value with no label.
+  const spelled = (value: string): string => `see ${[...value].join(".")} at the end`;
+  const behindALabel = (value: string, label: string, second = spelled(value)): string => `✖ adds tax \x1b]0;${label}\x07${value}\x1b]0;${second}\x07\n${FAILED}\n`;
+
+  it("prints no value that either Node line's reading replaced with the marker, for generated titles", () => {
+    const filler = ["see ", "the ", ".", " ", "a", "password: ", "token=", "x y "];
+    let seed = 11;
+    const next = (below: number): number => (seed = (seed * 48_271) % 2_147_483_647) % below;
+    const rows = Array.from({ length: 300 }, (_, n) => {
+      const value = HIDDEN[n % HIDDEN.length]!;
+      const second = [...value].map((character) => `${filler[next(filler.length)]}${character}`).join("");
+      return { value, output: behindALabel(value, `${filler[next(filler.length)]}${["password: ", "secret: ", "api_key="][n % 3]}`, n % 7 === 0 ? "short one" : second) };
+    });
+    expect(rows.flatMap(({ value, output }) => unhidden(output, [value]).map(() => JSON.stringify(output))).slice(0, 5)).toEqual([]);
+  });
+
+  it.each(HIDDEN)("keeps %s hidden where a later title spells it", (value) => {
+    for (const label of ["npm password: ", "my secret: "]) {
+      const output = behindALabel(value, label);
+      expect(readings(output).some((reading) => reading.includes(MARKER) && !reading.includes(value)), "a reading hides it").toBe(true);
+      expect(unhidden(output, [value]), JSON.stringify(output)).toEqual([]);
+    }
+  });
+
+  // Each reading marks one value, a different one: the counts and the order of the characters agree.
+  it("keeps a value one reading hid where the other marks a different one", () => {
+    const [value, first] = ["Qk7mZ2vR9tLp4XwB8nHs", "Hd8sPq3LzR6vTn2Kc9Wm"];
+    const output = `✖ adds tax pass\x1b]0;z z\x07word: ${first}; \x1b]0;password: \x07${value}\x1b]0;see ${[...value].join(".")} end\x07\n${FAILED}\n`;
+    const [older, newer] = readings(output);
+    expect([older!.includes(value), newer!.includes(value)], "one reading hides it").toEqual([false, true]);
+    expect(unhidden(output, [value]), JSON.stringify(output)).toEqual([]);
+  });
+
+  // The output's own "[REDACTED]" stands where the other reading's mark stands.
+  it("keeps a value one reading hid where the output spells a mark of its own", () => {
+    const value = "Qk7mZ2vR9tLp4XwB8nHs";
+    const output = `✖ adds tax and \x1b]0;${[...value].join(" ")}\x07\x1b]0;; secret: \x07${value}[REDACTED] and ; \x1b[31m[REDACTED]pass\n${FAILED}\n`;
+    const [older, newer] = readings(output);
+    expect([older!.includes(value), newer!.includes(value)], "one reading hides it").toEqual([false, true]);
+    expect(unhidden(output, [value]), JSON.stringify(output)).toEqual([]);
+  });
+
+  // The older reading's mark lies past the cut, and a title before it spells the value.
+  it("prints no value the other reading hid past the cut", () => {
+    const value = "Qk7mZ2vR9tLp4XwB8nHs";
+    const output = `✖ adds tax \x1b]0;see ${[...value].join(".")}\x07\x1b]0;${"pad ".repeat(1_100)}password: \x07${value}\n${FAILED}\n`;
+    const older = readDryRunFailure(output, (text) => text.replace(NODE_FUNCTIONS["22.22 and 24.19"], ""), undefined, Number.POSITIVE_INFINITY).detail;
+    expect([older.includes(MARKER), older.includes(value)], "the whole older reading hides it").toEqual([true, false]);
+    expect(detectDryRunFailure(output).detail).not.toContain(value);
+  });
+
+  it("quotes nothing, rather than nothing at all, where a reading is blank", () => {
+    for (const output of [`One or more tests resulted in an error:\n\t\x1b[2K\x1b[1G\x1b\\\nSomething went wrong in the initial test run\n`, `\x1b]✖\x07\n${FAILED}\n`]) {
+      expect(detectDryRunFailure(output).detail?.trim(), JSON.stringify(output)).not.toBe("");
+    }
+  });
+
+  // Ordinary lines longer than the 4,096 characters a detail holds, with a sequence the two Node lines remove differently.
+  const long = `adds tax: expected [${Array.from({ length: 1_200 }, (_, i) => i).join(", ")}]`;
+  it.each<[string, (line: string) => string]>([
+    ["a window title", (line) => `\x1b]0;npm run test\x07${line}`],
+    ["a link whose address holds parentheses", (line) => `\x1b]8;;file:///work/src/(app)/page.test.tsx\x07${line}\x1b]8;;\x07`],
+    ["a link whose address holds a space", (line) => `\x1b]8;;file:///work/my app/page.test.tsx\x1b\\${line}\x1b]8;;\x1b\\`],
+    ["a colour written with colons", (line) => `\x1b[38:2::255:0:0m${line}\x1b[0m`],
+    ["a colour written with colons after the mark", (line) => line.startsWith("✖ ") ? `✖ \x1b[38:2::255:0:0m${line.slice(2)}\x1b[0m` : `\x1b[38:2::255:0:0m${line}\x1b[0m`],
+  ])("names the test on a long line with %s, in the marked-line and list forms", (_shape, decorate) => {
+    for (const output of [`${decorate(`✖ ${long}`)}\n${FAILED}\n`, `${LIST}${decorate(long)}\n${FAILED}\n`]) {
+      const { detail } = detectDryRunFailure(output);
+      expect(detail, JSON.stringify(output.slice(0, 80))).toContain("adds tax: expected [0, 1, 2,");
+      expect(detail!.length).toBeGreaterThan(3_900);
+      expect(detail!.length).toBeLessThanOrEqual(4_096);
+      expect(beyondEither([output])).toEqual([]);
+    }
+  });
+
   it("quotes nothing where terminal titles open inside one another past the bound, which it quotes up to there", () => {
     const titles = (openers: number): string => `✖ adds tax ${"\x1b]".repeat(openers)}x\x07end\n${FAILED}\n`;
     expect(detectDryRunFailure(titles(9)).detail).toMatch(/^✖ adds tax/);

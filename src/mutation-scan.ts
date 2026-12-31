@@ -1618,37 +1618,97 @@ type Strip = (text: string) => string;
 const NODE_STRIPS: readonly [Strip, Strip] = [(text) => text.replace(NODE_22_SEQUENCES, ""), (text) => text.replace(NODE_24_SEQUENCES, "")];
 const DRY_RUN_UNQUOTED = "initial test run failed";
 
-const isSubsequence = (part: string, whole: string): boolean => {
-  let found = 0;
-  for (let i = 0; i < whole.length && found < part.length; i++) if (whole[i] === part[found]) found++;
-  return found === part.length;
-};
+// A mark of something hidden. The split keeps it, at each odd place.
+const HIDDEN_MARK = /(\[REDACTED[^\]\n]*\])/;
+
+/** How much of the start of `piece` `other` holds: unbroken, or else with its characters in order. */
+function heldLength(piece: string, other: string, unbroken: boolean): number {
+  if (!unbroken) {
+    let found = 0;
+    for (let at = 0; at < other.length && found < piece.length; at++) if (other[at] === piece[found]) found++;
+    return found;
+  }
+  let [low, high] = [0, piece.length];
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (other.includes(piece.slice(0, middle))) low = middle;
+    else high = middle - 1;
+  }
+  return low;
+}
+
+const isMarked = (text: string): boolean => text.split(HIDDEN_MARK).length > 1;
+
+/** The longest start of `part` that `whole` holds, each stretch between marks in the stretch of the same place: its
+ *  characters in order, or `unbroken`. A value printed holds no mark, so an unbroken stretch leaves it readable in both
+ *  readings; characters in order alone can spell out a value the other reading marked as hidden. */
+function startHeldBy(part: string, whole: string, unbroken: boolean): string {
+  const mine = part.split(HIDDEN_MARK);
+  const others = whole.split(HIDDEN_MARK);
+  let held = "";
+  for (let i = 0; i < mine.length; i += 2) {
+    const piece = mine[i]!;
+    const found = heldLength(piece, others[i]!, unbroken);
+    held += piece.slice(0, found);
+    if (found < piece.length || mine[i + 1] === undefined || mine[i + 1] !== others[i + 1]) break;
+    held += mine[i + 1];
+  }
+  return held;
+}
+
+/** The shorter of two readings where the longer holds all of it: with no mark in either, its characters in order; with
+ *  one, the same number of marks and each stretch unbroken. */
+function heldByBoth(one: string, other: string): string | undefined {
+  const [shorter, longer] = one.length <= other.length ? [one, other] : [other, one];
+  const marks = shorter.split(HIDDEN_MARK).length;
+  return marks === longer.split(HIDDEN_MARK).length && startHeldBy(shorter, longer, marks > 1) === shorter ? shorter : undefined;
+}
+
+/** What two readings of a line cut by the limit, which so end at different places, both hold from the start of the newer:
+ *  unbroken, or in order where neither whole reading marks anything as hidden. A mark can lie past the cut, so only the
+ *  whole readings say so, and they are read only where the two starts differ. */
+function startOfCut(older: string, newer: string, whole: () => readonly DryRunReading[]): string {
+  const unbroken = startHeldBy(newer, older, true);
+  const inOrder = startHeldBy(newer, older, false);
+  return inOrder === unbroken || isMarked(older) || isMarked(newer) || whole().some((reading) => isMarked(reading.detail)) ? unbroken : inOrder;
+}
+
+// What a reading keeps of a line. It ends the two readings of one long line at different places of its text.
+const DRY_RUN_DETAIL_LIMIT = 4_096;
 
 // `paths` writes this machine's folders in the detail; it runs before the dotted keys' values are hidden, which can end inside a folder name.
 export function detectDryRunFailure(output: string, paths: (detail: string) => string = (detail) => detail): { failed: boolean; detail?: string; kind?: DryRunFailureKind } {
   if (!DRY_RUN_FAILURE.test(output)) return { failed: false };
-  // The two removals can leave different text to find a line and a credential in. A detail is printed only where one reading
-  // has nothing that the other lacks, so it prints nothing that either of them hid.
-  const [older, newer] = NODE_STRIPS.map((strip) => readDryRunFailure(output, strip, paths)) as [DryRunReading, DryRunReading];
-  const [shorter, longer] = older.detail.length <= newer.detail.length ? [older.detail, newer.detail] : [newer.detail, older.detail];
-  const quotable = !TITLE_OPENERS_PAST_THE_BOUND.test(output) && isSubsequence(shorter, longer);
-  return { failed: true, kind: older.kind, detail: quotable ? shorter : DRY_RUN_UNQUOTED };
+  // The two removals can leave different text to find a line and a credential in. A detail is printed only where the two
+  // readings agree on it (heldByBoth), so what is printed is in both and, beside any mark of something hidden, unbroken in both.
+  const read = (limit: number): [DryRunReading, DryRunReading] => NODE_STRIPS.map((strip) => readDryRunFailure(output, strip, paths, limit)) as [DryRunReading, DryRunReading];
+  const [older, newer] = read(DRY_RUN_DETAIL_LIMIT);
+  const quoted = older.cut || newer.cut ? startOfCut(older.detail, newer.detail, () => read(Number.POSITIVE_INFINITY)) : heldByBoth(older.detail, newer.detail);
+  // An empty detail reads as no failure, so nothing blank is quoted.
+  const detail = !TITLE_OPENERS_PAST_THE_BOUND.test(output) && quoted?.trim() ? quoted : DRY_RUN_UNQUOTED;
+  return { failed: true, kind: older.kind, detail };
 }
 
-interface DryRunReading { kind: DryRunFailureKind; detail: string }
+/** `cut` says that the limit on a reading's length was reached. */
+interface DryRunReading { kind: DryRunFailureKind; detail: string; cut: boolean }
 
 /** The failure as it reads when `strip` is what takes the terminal sequences out of the output. */
-export function readDryRunFailure(output: string, strip: Strip, paths: (detail: string) => string = (detail) => detail): DryRunReading {
+export function readDryRunFailure(output: string, strip: Strip, paths: (detail: string) => string = (detail) => detail, limit: number = DRY_RUN_DETAIL_LIMIT): DryRunReading {
   const { kind, quoted } = dryRunFailure(output, strip);
   // The detail quotes the client's test output, which can carry a credential its assertion message interpolated. Only the lines
   // it quotes are read again with the controls they were written with: what stands before them in the output hides nothing.
   const redactor = heldRedactor(heldCredentials(), redactSecretsWithoutQuotedValues);
+  let cut = false;
   const detail = redactTerminalText(quoted, redactor, {
     removes: [...NODE_REMOVED, ...REMOVED_BY_LINE],
-    rewrite: (whole) => paths(whole.slice(0, 4_096).replace(BIDI_FORMAT, "")),
-    finish: (_shown, text) => hideDottedPasswdThrough(() => paths(safeNativeDiagnostic(text).replace(BIDI_FORMAT, "")), (shown) => shown, secondRead),
+    rewrite: (whole) => {
+      cut = whole.length > limit;
+      return paths(whole.slice(0, limit).replace(BIDI_FORMAT, ""));
+    },
+    finish: (_shown, text) => hideDottedPasswdThrough(() => paths((limit === DRY_RUN_DETAIL_LIMIT ? safeNativeDiagnostic(text) : redactSecrets(text, heldCredentials())).replace(BIDI_FORMAT, "")), (shown) => shown, secondRead),
   });
-  return { kind, detail };
+  // A mark can lengthen a text past the limit, which safeNativeDiagnostic then cuts to it.
+  return { kind, detail, cut: cut || detail.length >= limit };
 }
 
 /** `quoted` is the lines that name the failure, as the output wrote them. */
