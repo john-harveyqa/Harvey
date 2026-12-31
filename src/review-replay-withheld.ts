@@ -66,6 +66,8 @@ function statusOf(api: Api, issue: IssueRow): IssueStatus {
 }
 
 interface Entries {
+  about?: string;
+  notReplayable?: readonly unknown[];
   cases: readonly { id: string; kind: string; issue: number; expected?: readonly { issue?: number; class?: string }[]; known?: readonly { issue?: number; note?: string }[] }[];
   escapeExclusions: readonly { issue: number; reason: string; falsifier?: string }[];
 }
@@ -105,7 +107,10 @@ function fixedFormTracking(x: Entries["escapeExclusions"][number]): number | und
  * word for word, the issues its free text names beyond its own references (`named`). `onMain` entries are public already.
  */
 function recordings(set: Entries, published: Entries | null): { key: string; onMain: boolean; own: number; issues: number[]; named: number[]; exclusion?: Entries["escapeExclusions"][number] }[] {
-  const held = new Set(published ? [...published.cases, ...published.escapeExclusions].map((e) => JSON.stringify(e)) : []);
+  const held = new Set(published ? [...published.cases, ...published.escapeExclusions, ...(published.notReplayable ?? [])].map((e) => JSON.stringify(e)) : []);
+  // `about` is one long text that cites many issues, so only a number main's copy does not already name is read.
+  const aboutHeld = namedIn(published?.about);
+  const about = { key: "about", onMain: published !== null && set.about === published.about, own: 0, issues: [], named: [...new Set(namedIn(set.about))].filter((n) => !aboutHeld.includes(n)) };
   const row = (key: string, entry: unknown, own: number, issues: number[], allowed: readonly (number | undefined)[]) => {
     const onMain = held.has(JSON.stringify(entry));
     return { key, onMain, own, issues, named: onMain ? [] : [...new Set(namedIn(entry))].filter((n) => !allowed.includes(n) && !issues.includes(n)) };
@@ -116,6 +121,8 @@ function recordings(set: Entries, published: Entries | null): { key: string; onM
       return row(`case ${c.id}`, c, c.issue, [...new Set([...(c.kind === "positive" ? [c.issue] : []), ...cited])], [c.issue]);
     }),
     ...set.escapeExclusions.map((x) => ({ ...row(`escapeExclusions #${x.issue}`, x, x.issue, [], [x.issue, fixedFormTracking(x)]), exclusion: x })),
+    ...(set.notReplayable ?? []).map((n, at) => row(`notReplayable[${at}]`, n, 0, [], [])),
+    about,
   ];
 }
 
@@ -128,7 +135,7 @@ interface WithheldEntries { refused: string[]; published: string[]; unread: numb
  * `published` is the cases file as main holds it, or null after a failed read. An entry main already holds word
  * for word is public already, so it is listed apart; a new or edited one is refused.
  */
-export function withheldEntries(set: Entries, statuses: ReadonlyMap<number, IssueStatus>, published: Entries | null): WithheldEntries {
+export function withheldEntries(set: Entries, statuses: ReadonlyMap<number, IssueStatus>, published: Entries | null, { newOnly = false } = {}): WithheldEntries {
   const out: WithheldEntries = { refused: [], published: [], unread: [] };
   const whyOf = (iid: number): string | undefined => {
     const status = statuses.get(iid) ?? { state: "unread" };
@@ -136,6 +143,7 @@ export function withheldEntries(set: Entries, statuses: ReadonlyMap<number, Issu
     return status.state === "withheld" ? status.why : undefined;
   };
   for (const { key, onMain, own, issues, named, exclusion } of recordings(set, published)) {
+    if (newOnly && onMain) continue;
     const add = (line: string): void => { (onMain ? out.published : out.refused).push(`${key}: ${line}`); };
     for (const iid of issues) {
       const why = whyOf(iid);
@@ -151,4 +159,27 @@ export function withheldEntries(set: Entries, statuses: ReadonlyMap<number, Issu
     }
   }
   return out;
+}
+
+/**
+ * The entries main does not hold word for word, across several versions of the cases file, with GitLab read once
+ * for all of them (GitLab#4064). An entry main holds is public already and costs no read, so a file that says
+ * nothing new reaches GitLab not at all. A failed read throws.
+ */
+export function checkNewText(versions: readonly Entries[], published: Entries | null, api: Api): { refused: string[]; unread: number[]; issuesRead: number } {
+  const added = versions.map((set) => {
+    const fresh = recordings(set, published).filter((r) => !r.onMain);
+    return { set, issues: fresh.flatMap((r) => [...r.issues, ...r.named, ...(r.exclusion ? [r.own] : [])]) };
+  });
+  const wanted = [...new Set(added.flatMap((a) => a.issues))];
+  const statuses = readIssueStatuses(api, wanted);
+  const refused = new Set<string>();
+  const unread = new Set<number>();
+  for (const { set } of added) {
+    // Entries main holds were never asked for, so only the new ones are judged.
+    const found = withheldEntries(set, statuses, published, { newOnly: true });
+    found.refused.forEach((line) => refused.add(line));
+    found.unread.forEach((iid) => unread.add(iid));
+  }
+  return { refused: [...refused], unread: [...unread], issuesRead: wanted.length };
 }

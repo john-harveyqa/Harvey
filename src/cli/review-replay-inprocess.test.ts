@@ -330,6 +330,18 @@ describe("review-replay: the withheld check in-process (GitLab#3526)", () => {
     expect({ code: down.code, said: down.err.includes("so author no case") }).toEqual({ code: 1, said: true });
   });
 
+  // GitLab#4064: the number form used to answer about the numbers alone, leaving new case text unread.
+  it("also reads new case text when asked about issue numbers, and fails on a planted reference", async () => {
+    const cases = JSON.parse(readFileSync(join(REPO_ROOT, "src", "review-replay-cases.json"), "utf8")) as { cases: { issue: number; intent: string }[] };
+    cases.cases.find((c) => c.issue === 1938)!.intent += " Leaves GitLab #900001.";
+    const file = join(scratch, "planted-intent.json");
+    writeFileSync(file, JSON.stringify(cases));
+    const r = await run(["--withheld", "12", "--cases", file, "--published-ref", "HEAD"], { setup: glabAnswering({ 900001: { labels: ["security"] } }) });
+    expect(r.out).toContain("#12: a case may be authored");
+    expect(r.err).toContain("case 1938-tracer-node-options: its text names #900001, which is open and labelled security");
+    expect(r.code).toBe(1);
+  });
+
   it.each([
     ["a --withheld value that is no issue", ["--withheld", "abc"], "--withheld: `all`, or GitLab issue numbers"],
     ["a --published-ref that is an option", ["--withheld", "all", "--published-ref", "-x"], "--published-ref: not a git ref: -x"],

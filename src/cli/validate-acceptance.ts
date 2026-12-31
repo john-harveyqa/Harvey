@@ -96,6 +96,7 @@ import {
 import { dispositionedIssues, gateRetryBudget, GitLabReadError, gitLabTracker, resolveProject, retryingGitLabRead, retryingGlabApi, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
 import { blockingSleep, glabReader } from "../rate-limit-retry.js";
 import { cliDeadlineSeconds, deadlineOptions, killedByDeadline, noAnswer } from "../host-deadline.js";
+import { checkNewText } from "../review-replay-withheld.js";
 import { asyncGitLab, eventHead, formatPublicAcceptance, gitBlobId, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, testTitles, withGitHubVenues } from "../acceptance-github-pr.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -282,7 +283,7 @@ async function openGitHubPullRequest(pr: number, repo: string, project: string) 
     const pulls = gitHubPulls(httpGet, env.GITHUB_API_URL || "https://api.github.com", repo, env.GH_TOKEN || env.GITHUB_TOKEN || undefined, githubRetry);
     const base = gitLabTracker(gitlab.api, await gitlab.settle(() => resolveProject(gitlab.api, project)));
     const merged = await pulls.mergedPullRequests();
-    return { repo, pr, pulls, settle: gitlab.settle, merged: merged.length, event, tracker: { ...base, lookup: withGitHubVenues(base.lookup, merged, repo, pr) } };
+    return { repo, pr, pulls, settle: gitlab.settle, api: gitlab.api, projectId: base.project.id, merged: merged.length, event, tracker: { ...base, lookup: withGitHubVenues(base.lookup, merged, repo, pr) } };
   } catch (e) {
     if (e instanceof GitHubReadError || e instanceof GitLabReadError) die(e.message);
     throw e;
@@ -633,6 +634,39 @@ if (hostProblems.length > 0) {
   report.noop = false;
   report.ok = false;
 }
+/**
+ * GitLab #4064: the replay-case text the pull request's head adds to the default branch's, read from GitHub as data
+ * and held to the rule of `review-replay.ts --withheld` (GitLab #3526). True when an entry is refused or unread. A
+ * public Actions log gets counts only: which issue is withheld is not for it.
+ */
+async function withheldCaseText(head: string): Promise<boolean> {
+  if (!remote) return false;
+  const path = "src/review-replay-cases.json";
+  try {
+    const [proposed, published] = await Promise.all([remote.pulls.fileAt(head, path), remote.pulls.fileAt("main", path)]);
+    if (!proposed || proposed.sha === published?.sha) return false;
+    const parse = (text: string) => JSON.parse(text) as Parameters<typeof checkNewText>[0][number];
+    const set = parse(await proposed.text());
+    const onMain = published ? parse(await published.text()) : null;
+    const api = (p: string): unknown => {
+      const r = remote.api(p.replace(":id", String(remote.projectId)));
+      if (r.status !== 0) throw new GitLabReadError(`GET ${p} on GitLab failed: ${r.stderr}`);
+      return JSON.parse(r.stdout);
+    };
+    const found = await remote.settle(() => checkNewText([set], onMain, api));
+    const bad = found.refused.length + found.unread.length > 0;
+    console.log(`\n${bad ? "✗" : "✓"} replay-case text (GitLab#4064): ${found.refused.length} refused, ${found.unread.length} issue(s) not read, among the entries of ${path} that main does not hold.`);
+    if (!bad) return false;
+    if (process.env.GITHUB_ACTIONS === "true") console.log("  Run `tools/harvey-tsx src/cli/review-replay.ts --withheld all` locally for the entries. This text is already public: take it out of the branch before merging.");
+    else for (const line of [...found.refused, ...found.unread.map((n) => `#${n}: GitLab did not return it`)]) console.log(`  ${line}`);
+    return true;
+  } catch (e) {
+    // Exit 2, never a pass: nothing here has judged the text.
+    if (process.env.GITHUB_ACTIONS === "true") die(`the replay-case text of ${path} could not be checked (GitLab#4064): a read of GitHub or GitLab, or the file itself, failed`);
+    die(`the replay-case text of ${path} could not be checked (GitLab#4064): ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+const textRefused = initialPr ? await withheldCaseText(initialPr.head) : false;
 if (initialPr) {
   const finalPr = await readChange(prFlag!, "after scoring");
   inputProvenance(prFlag!, "after", finalPr, event);
@@ -652,4 +686,4 @@ else if (report.issues.length + report.remainders.length === 0 && report.parseEr
   // recordMeasured would end the log on a stack trace instead of on the reason.
   console.log(`\n✗ nothing was scored: the ${source} carries ${report.parseErrors.length} refused or malformed grammar line(s), listed above, and no line the gate could score. Fix them and run again.`);
 } else recordMeasured("acceptance-pr", report.issues.length + report.remainders.length, `issue(s) and remainder(s) held to their stated criteria from ${source}`);
-process.exit(report.ok ? 0 : 1);
+process.exit(report.ok && !textRefused ? 0 : 1);

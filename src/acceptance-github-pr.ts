@@ -296,6 +296,30 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
       throw new GitHubReadError("more than 50 pages of closed pull requests; refusing a partial read");
     },
     /**
+     * One file at a commit or branch, read as data, or undefined where it holds no such path. The blob id comes
+     * first and `text` reads the bytes only when asked, so two refs that hold the same file cost no download.
+     */
+    fileAt: async (ref: string, path: string): Promise<{ sha: string; text: () => Promise<string> } | undefined> => {
+      let file: unknown;
+      try {
+        file = await json(`/contents/${path}?ref=${ref}`);
+      } catch (e) {
+        if ((e as { status?: number }).status === 404) return undefined;
+        throw e;
+      }
+      if (!isRecord(file) || typeof file.sha !== "string" || !/^[a-f0-9]{40}$/.test(file.sha)) throw new GitHubReadError(`${path} at ${ref} has no blob id; refusing to read it`);
+      const sha = file.sha;
+      return {
+        sha,
+        // The contents route leaves out a file over 1 MB; the blob route holds up to 100 MB.
+        text: async () => {
+          const blob = await json(`/git/blobs/${sha}`);
+          if (!isRecord(blob) || blob.encoding !== "base64" || typeof blob.content !== "string") throw new GitHubReadError(`${path} at ${ref} has no base64 content; refusing to judge it unread`);
+          return Buffer.from(blob.content, "base64").toString("utf8");
+        },
+      };
+    },
+    /**
      * What `met` evidence is checked against: the pull request's head, read as data. In GitHub Actions the gate
      * runs the default branch's code (.github/workflows/acceptance.yml), so the checkout holds main's tree and not
      * the files the pull request adds. Paths and top-level entries come from the head's git tree, scripts from its
