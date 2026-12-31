@@ -1913,4 +1913,12 @@ describe("production spawn policy (#1778)", () => {
     const errors = validatePolicy({ ...census, errors: unreviewed }, policy, readSource);
     expect(errors, errors.join("\n")).toEqual([]);
   });
+
+  // GitLab #4069: the merge gate carries a review verdict across a merge of main only when the merged policy is byte for
+  // byte the print it derives (src/review-policy-merge.ts, printedId). A file written any other way, such as with an
+  // escaped dash, fails that comparison for every branch.
+  it("is written as the print the merge gate compares against", () => {
+    const text = readFileSync(join(PROJECT_ROOT, POLICY_PATH), "utf8");
+    expect(text).toBe(`${JSON.stringify(JSON.parse(text), null, 2)}\n`);
+  });
 });
