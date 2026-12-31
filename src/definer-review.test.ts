@@ -33,7 +33,70 @@ describe("needsAuthzReview", () => {
   });
 });
 
+// GitLab #1245: any auth.uid() in the text used to pass for a check of the caller.
+describe("needsAuthzReview looks for a check, not a mention (GitLab #1245)", () => {
+  const WRITE = "UPDATE public.profiles SET role = 'admin' WHERE id = target_user_id;";
+  const needs = (body: string, exposedTo = ["authenticated"]) => needsAuthzReview({ ...promoteToAdmin, exposedTo, body });
+
+  it.each([
+    ["a comment", `-- auth.uid() is checked by the caller\n${WRITE}`],
+    ["an audit row", `BEGIN INSERT INTO audit (actor, action) VALUES (auth.uid(), 'promote'); ${WRITE} END;`],
+    ["a signed-in test", `BEGIN IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sign in'; END IF; ${WRITE} END;`],
+    ["a check after the write", `BEGIN ${WRITE} IF NOT EXISTS (SELECT 1 FROM admins WHERE user_id = auth.uid() AND active) THEN RAISE NOTICE 'late'; END IF; END;`],
+    ["a check in one branch", `BEGIN IF target_user_id IS NOT NULL THEN ${promoteToAdminChecked.body.split("UPDATE")[0]} END IF; ${WRITE} END;`],
+    ["a check whose error is caught", `BEGIN BEGIN ${promoteToAdminChecked.body.split("UPDATE")[0]} EXCEPTION WHEN OTHERS THEN NULL; END; ${WRITE} END;`],
+    ["a lookup that only shows the caller has a profile", `DECLARE v uuid; BEGIN SELECT tenant_id INTO v FROM profiles WHERE id = auth.uid(); IF v IS NULL THEN RAISE EXCEPTION 'no'; END IF; ${WRITE} END;`],
+    ["a new row for another tenant", "INSERT INTO members (tenant_id, user_id, role) VALUES (target_user_id, auth.uid(), 'owner')"],
+    ["SQL kept in a string", "BEGIN PERFORM auth.uid(); EXECUTE 'update profiles set role = ''admin'' where true'; END;"],
+    ["a write inside a WITH list", "WITH w AS (UPDATE profiles SET role = 'admin' RETURNING id) SELECT * FROM w WHERE id = auth.uid()"],
+  ])("keeps a write whose auth reference is %s", (_, body) => {
+    expect(needs(body)).toBe(true);
+  });
+
+  it.each([
+    ["a role read first", `DECLARE v text; BEGIN SELECT role INTO v FROM profiles WHERE id = auth.uid(); IF v IS DISTINCT FROM 'admin' THEN RAISE EXCEPTION 'no'; END IF; ${WRITE} END;`],
+    ["FOUND after a lookup", `BEGIN PERFORM 1 FROM profiles WHERE id = auth.uid() AND role = 'admin'; IF NOT FOUND THEN RAISE EXCEPTION 'no'; END IF; ${WRITE} END;`],
+    ["a flag set from EXISTS", `DECLARE v boolean; BEGIN SELECT EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin') INTO v; IF NOT v THEN RETURN; END IF; ${WRITE} END;`],
+    ["the write inside the checked branch", `BEGIN IF EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin') THEN ${WRITE} END IF; END;`],
+    ["a helper given the caller's id", `BEGIN IF NOT public.has_role(auth.uid(), 'admin') THEN RAISE EXCEPTION 'no'; END IF; ${WRITE} END;`],
+    ["the write's own WHERE", "UPDATE public.profiles SET name = 'x' WHERE id = target_user_id AND owner_id = auth.uid();"],
+    ["a new row of the caller's own", "INSERT INTO posts (user_id, body) VALUES (auth.uid(), 'hello')"],
+    ["the caller's address, against the invitation's", `DECLARE mine text; invite invitations; BEGIN IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sign in'; END IF; SELECT email INTO mine FROM auth.users WHERE id = auth.uid(); SELECT * INTO invite FROM invitations WHERE token = target_user_id; IF lower(invite.email) <> lower(mine) THEN RAISE EXCEPTION 'no'; END IF; ${WRITE} END;`],
+    ["the owner of the row, read first", `DECLARE v uuid; BEGIN SELECT owner_id INTO v FROM profiles WHERE id = target_user_id; IF v IS DISTINCT FROM auth.uid() THEN RAISE EXCEPTION 'no'; END IF; ${WRITE} END;`],
+  ])("clears a write checked by %s", (_, body) => {
+    expect(needs(body)).toBe(false);
+  });
+
+  it("counts `<> auth.uid()` as a check only where auth.uid() cannot be NULL", () => {
+    const body = "BEGIN IF target_user_id <> auth.uid() THEN RAISE EXCEPTION 'no'; END IF; UPDATE profiles SET name = 'x' WHERE id = target_user_id; END;";
+    expect(needs(body, ["authenticated"])).toBe(false);
+    expect(needs(body, ["anon", "authenticated"])).toBe(true);
+    expect(needs(body.replace("IF target", "IF auth.uid() IS NULL OR target"), ["anon", "authenticated"])).toBe(false);
+  });
+
+  it("does not take a row lock for a write", () => {
+    expect(needs("SELECT * FROM profiles WHERE id = target_user_id FOR UPDATE;")).toBe(false);
+  });
+});
+
 describe("definerReviewFindings", () => {
+  it("names the function and the reason for an incidental auth reference, and leaves out a checked write and a read (GitLab #1245)", () => {
+    const audited: DefinerFunction = {
+      ...promoteToAdmin,
+      name: "promote_with_audit",
+      body: `BEGIN INSERT INTO audit (actor) VALUES (auth.uid()); ${promoteToAdmin.body} END;`,
+    };
+    const readOnly: DefinerFunction = { ...promoteToAdmin, name: "read_profile", body: "SELECT * FROM profiles WHERE id = target_user_id AND auth.uid() IS NOT NULL;" };
+    const findings = definerReviewFindings([readOnly, audited, promoteToAdminChecked, promoteToAdmin]);
+    expect(findings.map((f) => [f.id, f.location, f.title])).toEqual([
+      ["M1-DEF-AUTHZ-01", "public.promote_with_audit", "SECURITY DEFINER public.promote_with_audit — caller-authorization review"],
+      ["M1-DEF-AUTHZ-02", "public.promote_to_admin", "SECURITY DEFINER public.promote_to_admin — caller-authorization review"],
+    ]);
+    expect(findings[0]!.evidence).toContain("mentions auth.uid()/auth.jwt(), but nothing shows that the mention limits the write to an authorized caller");
+    expect(findings[1]!.evidence).toContain("with no auth.uid()/auth.jwt() check on the caller before it runs");
+    expect(findings.every((f) => f.precisionTier === "review")).toBe(true);
+  });
+
   it("emits a review-tier finding only for the unauthorized privileged write", () => {
     const findings = definerReviewFindings([promoteToAdmin, promoteToAdminChecked]);
     expect(findings).toHaveLength(1);

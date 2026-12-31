@@ -4,6 +4,7 @@
 // advisor's summary. Pure transform: src/cli/detect-deeper.ts does the live
 // pg_get_functiondef query.
 
+import { checkCaller, type CallerCheck } from "./definer-caller-check.js";
 import type { Finding } from "./findings.js";
 
 export type Verdict = "ok" | "flag" | "ambiguous";
@@ -28,10 +29,9 @@ export interface DefinerVerdict {
 
 const CLIENT_ROLES = new Set(["anon", "authenticated"]);
 const DYNAMIC_SQL = /\bexecute\b/i;
-const AUTH_REF = /auth\.(uid|jwt)\s*\(\s*\)/i;
-// auth.uid()/auth.jwt() on either side of a comparison operator — the shape a
-// caller-scoping predicate actually takes (`user_id = auth.uid()`, `auth.jwt()->>'org' = org_id`).
-const AUTH_COMPARISON = /(=|<>|!=|in\s*\()\s*auth\.(uid|jwt)\s*\(\)|auth\.(uid|jwt)\s*\(\)\s*(->>?\s*'[^']*'\s*)?(=|<>|!=|::)/i;
+// auth.uid()/auth.jwt() next to a comparison operator. That it is there does not make it a constraint (GitLab #1245): it
+// only decides whether an unproved body is "ambiguous" or, with an id parameter in use, "flag".
+const AUTH_COMPARISON = /(=|<>|!=|\bin\s*\(|\bdistinct from)\s*auth\.(uid|jwt)\(\)|auth\.(uid|jwt)\(\)\s*(->>?\s*''\s*)?(=|<>|!=|is\b)/i;
 const ID_PARAM = /(^id$|_id$|tenant|conversation|account|^org$|org_id)/i;
 
 function qualifiedName(fn: Pick<DefinerFunction, "schema" | "name">): string {
@@ -42,6 +42,11 @@ function paramUsedInBody(body: string, param: string): boolean {
   return new RegExp(`\\b${param}\\b`, "i").test(body);
 }
 
+/** What the body does with its caller. `acceptHelpers` takes a function given auth.uid() as a check. */
+export function callerCheck(fn: DefinerFunction, acceptHelpers: boolean): CallerCheck {
+  return checkCaller({ ...fn, isIdName: (name) => ID_PARAM.test(name), acceptHelpers });
+}
+
 export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
   const exposedTo = fn.exposedTo.filter((r) => CLIENT_ROLES.has(r));
   const name = qualifiedName(fn);
@@ -50,7 +55,9 @@ export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
     return { function: name, verdict: "ok", exposedTo, reason: "Not EXECUTE-granted to anon/authenticated — not client-callable." };
   }
 
-  if (DYNAMIC_SQL.test(fn.body)) {
+  const check = callerCheck(fn, false);
+
+  if (DYNAMIC_SQL.test(check.code)) {
     return {
       function: name,
       verdict: "ambiguous",
@@ -59,18 +66,18 @@ export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
     };
   }
 
-  if (AUTH_COMPARISON.test(fn.body)) {
+  if (check.proven) {
     return {
       function: name,
       verdict: "ok",
       exposedTo,
-      reason: "auth.uid()/auth.jwt() appears in a comparison — the query is constrained by the calling user.",
+      reason: "Everything the body reads out or writes is tied to auth.uid()/auth.jwt() by its own WHERE clause, or runs after a check that stops other callers.",
     };
   }
 
   const idParams = fn.argNames.filter((p) => ID_PARAM.test(p));
-  const usedIdParams = idParams.filter((p) => paramUsedInBody(fn.body, p));
-  if (usedIdParams.length > 0) {
+  const usedIdParams = idParams.filter((p) => paramUsedInBody(check.code, p));
+  if (usedIdParams.length > 0 && !AUTH_COMPARISON.test(check.code)) {
     return {
       function: name,
       verdict: "flag",
@@ -79,12 +86,12 @@ export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
     };
   }
 
-  if (AUTH_REF.test(fn.body)) {
+  if (check.mentionsCaller) {
     return {
       function: name,
       verdict: "ambiguous",
       exposedTo,
-      reason: "References auth.uid()/auth.jwt() but not in a recognizable comparison — can't confirm the query is actually constrained by it.",
+      reason: "References auth.uid()/auth.jwt(), but nothing shows that it limits what the body returns or writes to the calling user — needs manual review.",
     };
   }
 

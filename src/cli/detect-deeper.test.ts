@@ -120,3 +120,44 @@ describe("detect-deeper's session is read-only (GitLab #2263, #1985)", () => {
     expect(driver.statements).toHaveLength(1);
   });
 });
+
+// GitLab #1245: the seam where a function the classifier cleared was dropped before the authorization review.
+describe("detect-deeper hands every unproved function to the authorization review (GitLab #1245)", () => {
+  const write = "UPDATE profiles SET role = 'admin' WHERE id = target;";
+  const rows = [
+    { name: "promote_audited", body: `BEGIN INSERT INTO audit (actor) VALUES (auth.uid()); ${write} END;` },
+    { name: "read_own", body: "SELECT * FROM records WHERE owner_id = auth.uid();" },
+    { name: "touch_others", body: "UPDATE profiles SET seen = true WHERE id <> auth.uid();" },
+    { name: "promote_checked", body: `BEGIN IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin') THEN RAISE EXCEPTION 'no'; END IF; ${write} END;` },
+    { name: "read_others", body: "SELECT * FROM records WHERE owner_id <> auth.uid();" },
+  ];
+  const run = async (functions: typeof rows) => {
+    const { runDetectDeeper } = await import("./detect-deeper.js");
+    const sql = {
+      unsafe: async (text: string) => (text.includes("prosecdef")
+        ? functions.map(({ name, body }) => ({ schema: "public", name, arg_names: ["target"], full_definition: `CREATE FUNCTION public.${name}() AS $function$${body}$function$`, exposed_to: ["authenticated"] }))
+        : []),
+    };
+    const { definer, findings } = await runDetectDeeper(sql as unknown as Parameters<typeof runDetectDeeper>[0]);
+    return {
+      verdicts: definer.map((v) => [v.function, v.verdict]),
+      review: findings.filter((f) => f.id.startsWith("M1-DEF-AUTHZ-")).map((f) => [f.id, f.location]),
+    };
+  };
+
+  it("keeps each function's name, place and verdict, and reviews the two unchecked writes", async () => {
+    const verdicts = [
+      ["public.promote_audited", "ambiguous"],
+      ["public.read_own", "ok"],
+      ["public.touch_others", "ambiguous"],
+      ["public.promote_checked", "ok"],
+      ["public.read_others", "ambiguous"],
+    ];
+    expect(await run(rows)).toEqual({ verdicts, review: [["M1-DEF-AUTHZ-01", "public.promote_audited"], ["M1-DEF-AUTHZ-02", "public.touch_others"]] });
+    expect(await run([...rows].reverse())).toEqual({ verdicts: [...verdicts].reverse(), review: [["M1-DEF-AUTHZ-01", "public.touch_others"], ["M1-DEF-AUTHZ-02", "public.promote_audited"]] });
+  });
+
+  it("reviews nothing when the database has no such function", async () => {
+    expect(await run([])).toEqual({ verdicts: [], review: [] });
+  });
+});

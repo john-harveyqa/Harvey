@@ -905,8 +905,8 @@ function revokedFromClient(sql: string): (name: string) => boolean {
 // P-SECDEF-PRIV-WRITE-NOAUTH (b16-storage-secdef.entries.ts) was filed as an LLM-tier miss on the
 // grounds that function-body semantics need semantic reasoning. That was true of the CLASSIFIER's
 // job (is this function's exposure intended?) but not of this one: needsAuthzReview asks only
-// whether a privileged write runs with no auth.uid()/auth.jwt() anywhere in the body — a textual
-// fact. It clears promote_to_admin_checked (which does check the caller) and flags
+// whether a privileged write runs with no auth.uid()/auth.jwt() check on its path, which the body's
+// own text answers (src/definer-caller-check.ts). It clears promote_to_admin_checked (which does check the caller) and flags
 // promote_to_admin (which does not), which is exactly the pair the corpus plants.
 export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
   const migrations = readMigrations(target);
