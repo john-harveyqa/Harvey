@@ -4,10 +4,11 @@
 // failed session start. Run here against a stub `glab` on PATH and a temporary HOME: no network.
 
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { readNamesSafe } from "./fs-walk.js";
 
 const ROOT = process.cwd();
 const HOOK = join(ROOT, ".claude/hooks/cloud-user-skills.sh");
@@ -59,7 +60,7 @@ describe("cloud-user-skills session-start hook", () => {
       const { result, home, calls } = run(env as Record<string, string>);
       expect(result.status).toBe(0);
       expect(calls).toEqual([]);
-      expect(readdirSync(home)).toEqual([]);
+      expect(readNamesSafe(home)).toEqual([]);
       expect(result.stderr).toBe("");
     },
   );
@@ -74,7 +75,7 @@ describe("cloud-user-skills session-start hook", () => {
     for (const [from, to] of FILES) {
       expect(readFileSync(join(home, ".claude", to), "utf8")).toContain(`files/${from.replace("/", "%2F")}/raw`);
     }
-    expect(readdirSync(join(home, ".claude")).sort()).toEqual(["commands-reference", "skills"]);
+    expect(readNamesSafe(join(home, ".claude")).sort()).toEqual(["commands-reference", "skills"]);
     const out = JSON.parse(result.stdout);
     expect(out.hookSpecificOutput.hookEventName).toBe("SessionStart");
     expect(out.hookSpecificOutput.reloadSkills).toBe(true);
@@ -84,8 +85,8 @@ describe("cloud-user-skills session-start hook", () => {
   it.each([["fail"], ["empty"]])("leaves no file and still exits 0 when the fetch is %s", (mode) => {
     const { result, home } = run({ CLAUDE_CODE_REMOTE: "true", STUB_MODE: mode });
     expect(result.status).toBe(0);
-    expect(readdirSync(join(home, ".claude", "skills", "issue-sweep"))).toEqual([]);
-    expect(readdirSync(join(home, ".claude", "commands-reference"))).toEqual([]);
+    expect(readNamesSafe(join(home, ".claude", "skills", "issue-sweep"))).toEqual([]);
+    expect(readNamesSafe(join(home, ".claude", "commands-reference"))).toEqual([]);
     for (const [from] of FILES) expect(result.stderr).toContain(`could not fetch ${from}`);
     expect(result.stdout).toBe("");
   });
@@ -107,7 +108,7 @@ describe("cloud-user-skills session-start hook", () => {
     const { result, home } = run({ CLAUDE_CODE_REMOTE: "true" }, false);
     expect(result.status).toBe(0);
     expect(result.stderr).toContain("glab is not installed");
-    expect(readdirSync(home)).toEqual([]);
+    expect(readNamesSafe(home)).toEqual([]);
   });
 
   it("is wired to session start by the committed settings, and to nothing else", () => {
