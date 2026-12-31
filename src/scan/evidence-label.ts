@@ -9,6 +9,7 @@
 // chains into one string.
 import ts from "typescript";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
+import { mayDeclareWithinBudget } from "../audit-completeness.js";
 import { encodedTargetPath } from "./target-path-identity.js";
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
@@ -179,7 +180,7 @@ export function printedLocation(location: string): string {
   return `${location.slice(0, location.length - more.length).split(BETWEEN_PLACES).map((place, i) => (i % 2 ? place : `${runPrinted(pathOf(place), redactedPath)}${lineOf(place)}`)).join("")}${more}`;
 }
 
-interface NamedRow { location?: unknown; absorbed?: readonly { location?: unknown }[]; reachability?: { files?: readonly unknown[] } }
+interface NamedRow { location?: unknown; absorbed?: readonly { location?: unknown }[]; reachability?: { files?: readonly unknown[] }; intake?: { producer?: unknown } }
 
 // A name whose extension a sentence may leave off.
 const EXTENSION = /\.[A-Za-z][A-Za-z0-9]{0,7}$/;
@@ -225,8 +226,10 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
     return shown.get(name) ?? name;
   };
   for (const row of rows) {
-    // A dependency row also lists the source files that import the package.
-    for (const location of [row.location, ...(row.absorbed ?? []).map((part) => part.location), ...(row.reachability?.files ?? [])]) {
+    // A budget measurement's absorbed rows name routes, which its producer redacted: read as paths, the word after a route such
+    // as /resetPassword would be hidden everywhere (GitLab #2192). A dependency row also lists the files that import the package.
+    const absorbed = mayDeclareWithinBudget(row) ? [] : (row.absorbed ?? []);
+    for (const location of [row.location, ...absorbed.map((part) => part.location), ...(row.reachability?.files ?? [])]) {
       if (typeof location !== "string" || location.includes("://")) continue;
       for (const path of placesIn(location).map(pathOf)) {
         if (split.has(path)) continue;
