@@ -9928,7 +9928,9 @@
     ["src/stub-check.ts#stubCheckInterruptedModuleRecord <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk]", "unread"],
     ["src/stub-check.ts#stubCheckInterruptedModuleRecord <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"],
     ["src/terminal-text.ts#relativizeFindingProse <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk]", "unread"],
-    ["src/terminal-text.ts#relativizeFindingProse <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"]
+    ["src/terminal-text.ts#relativizeFindingProse <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"],
+    ["src/vitals-history.ts#vitalsAvailabilityFinding <- readOpenedRegularFile: file.read: readFileSync(descriptor) [wider walk]", "unread"],
+    ["src/vitals-history.ts#vitalsAvailabilityFinding <- readOpenedRegularFile: file.read: readSync(descriptor, buffer, total, buffer.length - total, n [wider walk]", "unread"]
   ],
   "src/journey-discovery.ts": [
     ["src/audit-diff.ts#diffAgainstBaseline <- staticValue: node.text: node.text [wider walk]", "unread"],
@@ -12377,26 +12379,6 @@
     ["src/quality-scan.ts#knipUnavailableFinding <- readJsonc: ts.text: typescript().parseConfigFileTextToJson(path, text)", "unread"],
     ["src/quality-scan.ts#knipUnavailableFinding <- staticValue: node.text: value.text [wider walk]", "unread"],
     ["src/quality-scan.ts#uncheckedCredentialFilesFinding <- readJsonc: ts.text: typescript().parseConfigFileTextToJson(path, text) [wider walk]", "unread"]
-  ],
-  "src/source-revision.ts": [
-    ["src/sample-report.ts#keyReview <- readRevisionText: file.read: readFileSync(join(gitDir, \"HEAD\"), \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#keyReview <- readRevisionText: file.read: readFileSync(loose, \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#keyReview <- readRevisionText: file.read: readFileSync(packed, \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#sampleCoverage <- readRevisionText: file.read: readFileSync(join(gitDir, \"HEAD\"), \"utf8\")", "unread"],
-    ["src/sample-report.ts#sampleCoverage <- readRevisionText: file.read: readFileSync(join(gitDir, \"HEAD\"), \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#sampleCoverage <- readRevisionText: file.read: readFileSync(loose, \"utf8\")", "unread"],
-    ["src/sample-report.ts#sampleCoverage <- readRevisionText: file.read: readFileSync(loose, \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#sampleCoverage <- readRevisionText: file.read: readFileSync(packed, \"utf8\")", "unread"],
-    ["src/sample-report.ts#sampleCoverage <- readRevisionText: file.read: readFileSync(packed, \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#sampleFindings <- readRevisionText: file.read: readFileSync(join(gitDir, \"HEAD\"), \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#sampleFindings <- readRevisionText: file.read: readFileSync(loose, \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#sampleFindings <- readRevisionText: file.read: readFileSync(packed, \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#webModel <- readRevisionText: file.read: readFileSync(join(gitDir, \"HEAD\"), \"utf8\")", "unread"],
-    ["src/sample-report.ts#webModel <- readRevisionText: file.read: readFileSync(join(gitDir, \"HEAD\"), \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#webModel <- readRevisionText: file.read: readFileSync(loose, \"utf8\")", "unread"],
-    ["src/sample-report.ts#webModel <- readRevisionText: file.read: readFileSync(loose, \"utf8\") [wider walk]", "unread"],
-    ["src/sample-report.ts#webModel <- readRevisionText: file.read: readFileSync(packed, \"utf8\")", "unread"],
-    ["src/sample-report.ts#webModel <- readRevisionText: file.read: readFileSync(packed, \"utf8\") [wider walk]", "unread"]
   ],
   "src/workspaces.ts": [
     ["src/detectors/app-router.ts#flagAttr <- workspacePackages: file.text: m.text [wider walk via src/detectors/app-router.ts#collectPathAliases: pkg.entryBases]", "text"],
