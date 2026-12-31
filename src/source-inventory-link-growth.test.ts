@@ -1,7 +1,7 @@
 // GitLab #3908: the inventory's work grows with the folders, files and links a tree holds, and not with the number of
 // names links give them. Counted, never timed: the entries written, and the real-path calls.
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -35,7 +35,10 @@ const LOWER = 10_000;
 
 const bounded = createQuickScanTestHarness({ cpuBound: { budgetMs: 20_000, stallMs: 15_000, wallCeilingMs: 27_000 } });
 const dirs: string[] = [];
+// Thousands of folders whose own paths are too long to remove them by. Removed here, so a test is not timed for it.
+const shortNames: string[] = [];
 afterEach(async () => {
+  for (const name of shortNames.splice(0)) rmdirSync(name);
   await bounded.cleanup();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -55,9 +58,12 @@ function workOf(shape: TreeShape): { written: number; realpath: number; inventor
 
 const leftOut = (inventory: ProductSourceInventory, path: string): string | undefined => inventory.excludedDirectoryFor(path)?.reason;
 
-// Two links to the deep folder. What the first says it leads to is made longer, so names of more than 33 bytes in the folder
-// open by the second alone.
-const twoLinks = (base: string): TreeShape["links"] => [["0/l", `../${"./".repeat(Math.floor((Buffer.byteLength(join(base, "root")) + 18) / 2))}<deep>`], ["y/l", "../<deep>"]];
+// Links to the deep folder. What each but the last says it leads to is made longer, so names of more than 33 bytes in the
+// folder open by the last alone.
+const longThenShort = (base: string, long = 1): TreeShape["links"] => [
+  ...Array.from({ length: long }, (_, index) => [`${index}/l`, `../${"./".repeat(Math.floor((Buffer.byteLength(join(base, "root")) + 18) / 2))}<deep>`] as const),
+  ["y/l", "../<deep>"],
+];
 
 describe("growth with links (GitLab #3908)", () => {
   it("writes each declared folder once, however many links lead to it", () => {
@@ -276,37 +282,32 @@ describe("growth with links (GitLab #3908)", () => {
   it.runIf(process.platform === "darwin")("leaves nothing out where more folders than the limit all open", () => {
     const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
     dirs.push(base);
-    // As above, with a folder for each file: each is entered, and opened by the name it is entered by.
+    // As above, with folders: each is entered, and opened by the name it is entered by.
     const { root } = writeShape(base, {
       files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42,
       links: [["0/l", "../<deep>"]],
     });
-    const folders = Array.from({ length: 10_500 }, (_, index) => `${"d".repeat(20)}${String(index).padStart(6, "0")}`);
+    const folders = Array.from({ length: 2_100 }, (_, index) => `${"d".repeat(20)}${String(index).padStart(6, "0")}`);
     for (const name of folders) {
       mkdirSync(join(root, "0/l", name));
-      writeFileSync(join(root, "0/l", name, "a.ts"), "");
+      shortNames.push(join(root, "0/l", name));
     }
-    let inventory: ProductSourceInventory;
-    try {
-      inventory = productSourceInventory(root, [], [], LOWER);
-    } finally {
-      for (const name of folders) rmSync(join(root, "0/l", name), { recursive: true });
-    }
+
+    const inventory = productSourceInventory(root, [], [], 2_000);
 
     expect(folders.filter((name) => inventory.exclusionsFor(`0/l/${name}/a.ts`).length > 0)).toEqual([]);
     expect(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
   });
 
-  it.runIf(process.platform === "darwin")("still stops among folders that open nothing, after others opened", () => {
+  // By `0/l` the files open and the link out of the tree does not. The names from `c00` are too long to reach the deep folder,
+  // so thousands of folders are entered by them and no try fails there: only the folders entered can end the search.
+  const meshThatOpensNothing = (levels: number): { root: string; outward: string; files: string[]; meshLink: string; remove: () => void } => {
     const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
     dirs.push(base);
     const longerRoot = 42;
     const before = Buffer.byteLength(join(base, "root")) + longerRoot + 1;
     const padding = "./".repeat(Math.floor((Buffer.byteLength(join(base, "root")) - 13) / 2));
-    // By `0/l` the files open and the link out of the tree does not. The names from `c00` are too long to reach the
-    // deep folder, so over 30,000 folders are entered by them and no try fails there: only the folders entered can end the search.
     const outward = `out${"k".repeat(110)}`;
-    const levels = 14;
     const wide = Math.floor((1023 - before - 7) / levels);
     const folder = (index: number): string => `c${String(index).padStart(2, "0")}`;
     const mesh = Array.from({ length: levels }, (_, index) => ["a", "b"].map((name) => [`${folder(index)}/${name.repeat(wide)}`, `../${folder(index + 1)}`] as const)).flat();
@@ -316,7 +317,12 @@ describe("growth with links (GitLab #3908)", () => {
     });
     const files = Array.from({ length: 200 }, (_, index) => `${"f".repeat(20)}${String(index).padStart(6, "0")}.ts`);
     for (const name of files) writeFileSync(join(root, "y/l", name), "");
-    Object.assign(calls, { tried: 0, trying: `/${"b".repeat(wide)}` });
+    return { root, outward, files, meshLink: `/${"b".repeat(wide)}`, remove: () => { for (const name of [outward, ...files]) rmSync(join(root, "y/l", name)); } };
+  };
+
+  it.runIf(process.platform === "darwin")("still stops among folders that open nothing, after others opened", () => {
+    const { root, outward, files, meshLink, remove } = meshThatOpensNothing(12);
+    Object.assign(calls, { tried: 0, trying: meshLink });
     // The search is the first walk over the names. A later one names a link left out under each name of its folder.
     const walks: Array<{ entered: number; tried: number }> = [];
     const each = FolderNames.prototype.each;
@@ -327,23 +333,39 @@ describe("growth with links (GitLab #3908)", () => {
     });
     let inventory: ProductSourceInventory;
     try {
-      inventory = productSourceInventory(root, [], [], LOWER);
-      // The names go on past the limit a scan has too, and a higher one is not taken.
-      const before = walks.length;
-      productSourceInventory(root, [], [], Infinity);
-      expect(walks[before]!.entered).toBe(50_001);
+      inventory = productSourceInventory(root, [], [], 2_000);
     } finally {
       spy.mockRestore();
       calls.trying = "";
-      for (const name of [outward, ...files]) rmSync(join(root, "y/l", name));
+      remove();
     }
 
-    expect(walks[0]!.tried).toBeGreaterThan(1_000);
-    expect(walks[0]!.tried).toBeLessThan(10_000);
-    expect(walks[0]!.entered).toBe(10_001);
+    expect(walks[0]!.tried).toBeGreaterThan(200);
+    expect(walks[0]!.tried).toBeLessThan(2_000);
+    expect(walks[0]!.entered).toBe(2_001);
     expect(files.filter((name) => inventory.exclusionsFor(`0/l/${name}`).length > 0)).toEqual([]);
     expect(leftOut(inventory, `y/l/${outward}/lib.ts`)).toContain("resolves outside");
     expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(outward)).map((gap) => gap.kind)).toEqual(["source-alias"]);
+  });
+
+  it.runIf(process.platform === "darwin")("stops a scan's own search at 50,000, and takes no higher limit", () => {
+    const { root, remove } = meshThatOpensNothing(14);
+    const entered: number[] = [];
+    const each = FolderNames.prototype.each;
+    // Ended after the search: what follows it here is a row for each of 65,000 names.
+    const spy = vi.spyOn(FolderNames.prototype, "each").mockImplementation(function (this: FolderNames, ...given) {
+      entered.push(each.apply(this, given));
+      throw new Error("the search has ended");
+    });
+    try {
+      expect(() => productSourceInventory(root)).toThrow("the search has ended");
+      expect(() => productSourceInventory(root, [], [], Infinity)).toThrow("the search has ended");
+    } finally {
+      spy.mockRestore();
+      remove();
+    }
+
+    expect(entered).toEqual([50_001, 50_001]);
   });
 
   // The limit a scan has. Each of these is read by `main`, and was left out while the limit was 10,000.
@@ -351,7 +373,7 @@ describe("growth with links (GitLab #3908)", () => {
     const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
     dirs.push(base);
     const files = Array.from({ length: 10_500 }, (_, index) => `${"f".repeat(30)}${String(index).padStart(6, "0")}.ts`);
-    const { root } = writeShape(base, { files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42, links: twoLinks(base) });
+    const { root } = writeShape(base, { files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42, links: longThenShort(base) });
     for (const name of files) writeFileSync(join(root, "y/l", name), "");
     let inventory: ProductSourceInventory;
     try {
@@ -364,22 +386,23 @@ describe("growth with links (GitLab #3908)", () => {
     expect(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
   });
 
-  it.runIf(process.platform === "darwin")("reads a file that only the second link opens, in the last of more than ten thousand folders", () => {
+  it.runIf(process.platform === "darwin")("reads a file that only the last link opens, after more than ten thousand folders entered", () => {
     const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
     dirs.push(base);
-    const folders = Array.from({ length: 10_500 }, (_, index) => `${"d".repeat(16)}${String(index).padStart(6, "0")}`);
+    // Opened by the first link and entered again by each of the next five, where nothing is left to open.
+    const folders = Array.from({ length: 2_100 }, (_, index) => `${"d".repeat(16)}${String(index).padStart(6, "0")}`);
     const last = `${folders.at(-1)}/${"g".repeat(14)}.ts`;
-    const { root } = writeShape(base, { files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42, links: twoLinks(base) });
+    const { root } = writeShape(base, { files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42, links: longThenShort(base, 6) });
     for (const name of folders) {
       mkdirSync(join(root, "y/l", name));
-      writeFileSync(join(root, "y/l", name, "a.ts"), "");
+      shortNames.push(join(root, "y/l", name));
     }
     writeFileSync(join(root, "y/l", last), "");
     let inventory: ProductSourceInventory;
     try {
       inventory = productSourceInventory(root);
     } finally {
-      for (const name of folders) rmSync(join(root, "y/l", name), { recursive: true });
+      rmSync(join(root, "y/l", last));
     }
 
     expect([...folders.map((name) => `${name}/a.ts`), last].filter((name) => inventory.exclusionsFor(`y/l/${name}`).length > 0)).toEqual([]);
