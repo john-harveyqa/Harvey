@@ -174,6 +174,19 @@ describe("detect-deeper hands every unproved function to the authorization revie
     expect(signedIn.flagged).toEqual([["M1-DEF-01", "public.read_tenant"]]);
   });
 
+  it("clears a cast inside a subselect, and reviews a check against a list the caller sent", async () => {
+    const update = "UPDATE public.profiles SET role = 'admin' WHERE id = target;";
+    expect(await run([
+      { name: "listed", body: `BEGIN IF auth.uid() NOT IN (SELECT u.id FROM unnest(target) u(id)) THEN RAISE EXCEPTION 'no'; END IF; ${update} END;` },
+      { name: "read_cast", body: "SELECT * FROM documents WHERE tenant_id = p_tenant_id AND owner_id = (SELECT auth.uid()::text);" },
+      { name: "listed_row", body: "UPDATE public.profiles t SET role = 'admin' FROM jsonb_to_recordset(target) x(who uuid, id uuid) WHERE t.id = x.id AND auth.uid() IN (x.who);" },
+    ])).toEqual({
+      verdicts: [["public.listed", "ambiguous"], ["public.read_cast", "ok"], ["public.listed_row", "ambiguous"]],
+      flagged: [],
+      review: [["M1-DEF-AUTHZ-01", "public.listed"], ["M1-DEF-AUTHZ-02", "public.listed_row"]],
+    });
+  });
+
   it("reviews nothing when the database has no such function", async () => {
     expect(await run([])).toEqual({ verdicts: [], flagged: [], review: [] });
   });

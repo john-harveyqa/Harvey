@@ -788,6 +788,59 @@ $$;`,
     expect(checkMigrationDefinerAuthz(dir).map((f) => f.id)).toEqual(["SB-DEFINER-AUTHZ-public.bulk(ids)@0001_secdef.sql"]);
   });
 
+  // GitLab #1245: comparing the caller with something the caller sent says nothing, however the value got there. Each file
+  // holds the functions of one guard beside two that are checked, so a verdict that leaked between them would show.
+  describe("a check against what the caller sent", () => {
+    const queries = [
+      "select p_who", "select u.id from unnest(p_whos) u(id)", "select id from unnest(p_whos) id where id is not null", "select * from unnest(p_whos)",
+      "select x.who from jsonb_to_recordset(p_json) x(who uuid, org uuid)", "select (e->>'who')::uuid from jsonb_array_elements(p_json) e", "values (p_who)",
+      "select x::uuid from regexp_split_to_table(p_text, ',') x", "select max(u.id) from unnest(p_whos) u(id)",
+      "select p_who from public.profiles where id = auth.uid()", "select p_who from public.members m where m.role = 'admin'", "select p_who as user_id from public.members m where m.user_id = auth.uid() and m.role = 'admin'",
+      "select coalesce(p_who, m.user_id) from public.members m where m.role = 'admin'", "select case when m.role = 'admin' then p_who end from public.members m where m.org = p_org",
+      "with w as (select p_who as id) select id from w", "with a as (select unnest(p_whos) as id), b as (select id from a) select b.id from b where b.id is not null",
+      "with w as (select p_who as id from public.profiles where id = auth.uid()) select w.id from w", "select d.id from (select p_who as id) d", "select d.id from (select p_who as id from public.profiles where id = auth.uid()) d where d.id is not null",
+      "select u.id from unnest(p_whos) u(id) join public.members m on m.org = p_org where m.role = 'admin'", "select u.id from public.members m, unnest(p_whos) u(id) where m.role = 'admin'",
+      "select m.user_id from public.members m where m.role = 'admin' union select p_who", "select id from (values (p_who)) v(id)", "select (p_json->>'who')::uuid",
+    ];
+    const write = "update public.profiles set role = 'admin' where id = p_target;";
+    const guards: [string, (query: string) => string][] = [
+      ["not in", (q) => `begin if auth.uid() not in (${q}) then raise exception 'no'; end if; ${write} end;`],
+      ["not (in)", (q) => `begin if not (auth.uid() in (${q})) then raise exception 'no'; end if; ${write} end;`],
+      ["is distinct from", (q) => `begin if auth.uid() is distinct from (${q}) then raise exception 'no'; end if; ${write} end;`],
+      ["turned round", (q) => `begin if (${q}) <> auth.uid() then raise exception 'no'; end if; ${write} end;`],
+      ["any", (q) => `begin if not (auth.uid() = any (${q})) then raise exception 'no'; end if; ${write} end;`],
+      ["the checked branch", (q) => `begin if auth.uid() in (${q}) then ${write} end if; end;`],
+      ["case", (q) => `begin case when auth.uid() in (${q}) then null; else raise exception 'no'; end case; ${write} end;`],
+      ["the write's where", (q) => `begin update public.profiles set role = 'admin' where id = p_target and auth.uid() in (${q}); end;`],
+      ["into", (q) => `declare v uuid; begin v := (${q}); if v is distinct from auth.uid() then raise exception 'no'; end if; ${write} end;`],
+      ["a loop", (q) => `declare v uuid; begin for v in ${q} loop if v = auth.uid() then ${write} end if; end loop; end;`],
+      ["exists", (q) => `begin if not exists (select 1 from (${q}) q(id) where q.id = auth.uid() and q.id is not null) then raise exception 'no'; end if; ${write} end;`],
+      ["exists over with", (q) => `begin if not exists (with q as (${q}) select 1 from q join public.members m on m.org = p_org where q.id = auth.uid() and m.role = 'admin') then raise exception 'no'; end if; ${write} end;`],
+      ["the row to write", (q) => `begin update public.profiles set role = 'admin' where id = (${q}) and auth.uid() is not null; end;`],
+      ["the rows to write", (q) => `begin perform auth.uid(); delete from public.members where user_id in (${q}); end;`],
+      ["a helper of PostgreSQL's own", (q) => `begin if not array_contains(array(${q}), auth.uid()) then raise exception 'no'; end if; ${write} end;`],
+    ];
+    const definer = (name: string, body: string): string =>
+      `create or replace function public.${name}(p_target uuid, p_who uuid, p_whos uuid[], p_json jsonb, p_text text, p_org uuid)\nreturns void language plpgsql security definer set search_path = public as $$\n${body}\n$$;`;
+    const signedIn = (body: string): string => body.replace("begin ", "begin if auth.uid() is null then raise exception 'sign in'; end if; ");
+    const checked = [
+      definer("checked_owner", `begin if auth.uid() is distinct from (select p.owner_id from public.profiles p where p.id = p_target) then raise exception 'no'; end if; ${write} end;`),
+      definer("checked_admin", `begin if auth.uid() is null or auth.uid() not in (select user_id from public.members where role = 'admin') then raise exception 'no'; end if; ${write} end;`),
+    ];
+
+    it.each(guards)("is reviewed: %s", (_, guard) => {
+      const unchecked = queries.map((q, i) => definer(`unchecked_${i}`, signedIn(guard(q))));
+      const names = (files: string[]): string[] => {
+        const found = checkMigrationDefinerAuthz(writeMigrations({ "0001_secdef.sql": files.join("\n") })).map((f) => /public\.(\w+)\(/.exec(f.location)![1]!);
+        rmSync(root, { recursive: true, force: true });
+        return found;
+      };
+      const expected = queries.map((_q, i) => `unchecked_${i}`);
+      expect(names([checked[0]!, ...unchecked, checked[1]!])).toEqual(expected);
+      expect(names([checked[1]!, ...[...unchecked].reverse(), checked[0]!])).toEqual([...expected].reverse());
+    });
+  });
+
   it("does not end the registered scan on a body nested 8,000 deep, and reports it", () => {
     const dir = writeMigrations({ "0001_secdef.sql": promoteToAdmin.replace("= target_user_id", `= ${"lower(".repeat(8_000)}target_user_id${")".repeat(8_000)} and auth.uid() is not null`) });
     const context = new MechanicalScanContext(dir);

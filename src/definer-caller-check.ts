@@ -37,11 +37,11 @@ type Tokens = readonly Token[];
 /**
  * caller: is the caller's id. derived: a column of the caller's own rows. held: the same, from a query that also asks for
  * something else (a role, a tenant), so finding a row says more than "signed in". solid: a count or a yes/no of that kind,
- * never NULL. own: from the caller's rows, but says nothing about what the caller may do. tainted: read without a
- * constraint. param: under the caller's control.
+ * never NULL. own: from the caller's rows, but says nothing about what the caller may do. stored: a column of a table, read
+ * without a constraint. tainted: anything else read without one. param: under the caller's control.
  */
-type Known = "caller" | "derived" | "held" | "solid" | "own" | "tainted" | "param";
-type Source = Exclude<Known, "tainted" | "param"> | "link";
+type Known = "caller" | "derived" | "held" | "solid" | "own" | "stored" | "tainted" | "param";
+type Source = Exclude<Known, "stored" | "tainted" | "param"> | "link";
 /** scoped: every row is the caller's. narrowed: scoped, and the query asks for something besides the caller. */
 type Outcome = "narrowed" | "scoped" | "neutral" | "open";
 
@@ -52,9 +52,13 @@ interface State {
   vars: Map<string, Known>;
   /** Table names and aliases whose rows are already the caller's, for a subquery inside that query. */
   links: Set<string>;
-  /** WITH queries that hold only the caller's rows. */
-  ctes: Set<string>;
+  /** The tables in reach by name, and whether their columns hold what a table stores rather than what the caller sent. */
+  tables: Map<string, boolean>;
+  /** WITH queries: whether every row is the caller's, and whether every column is stored. */
+  ctes: Map<string, Pick<Relation, "scoped" | "stored">>;
 }
+
+interface Relation { name: string; scoped: boolean; stored: boolean; on: Tokens; outer: boolean; joined: boolean }
 
 type Node =
   | { type: "leaf"; tokens: Tokens; declares: boolean }
@@ -79,6 +83,11 @@ const OUTER_WORDS = words("left right full");
 const COMPARISONS = words("= <> != < > <= >=");
 // Functions that hand back only what they are given, and the words that can stand before a bracket.
 const PLAIN_CALLS = words("and or not in as on any all some exists values over filter then else when case select from where by distinct is like ilike between using union intersect except coalesce nullif greatest least now count sum min max avg bool_or bool_and every lower upper trim btrim ltrim rtrim length substring substr left right concat concat_ws replace split_part md5 round floor ceil abs mod date_trunc extract to_char to_jsonb to_json row_to_json json_build_object jsonb_build_object json_build_array jsonb_build_array json_agg jsonb_agg json_object_agg jsonb_object_agg array_agg string_agg array_length cardinality format row array cast row_number rank dense_rank gen_random_uuid interval");
+
+// PostgreSQL's own functions on arrays, JSON and text compare the caller with what they are given; they look nothing up.
+const BUILT_IN = /^(array|json|text|uuid|regexp|string|starts_with|pg_|like|hash|to_|set_config|current_setting|encode|decode|digest)/;
+// Words that stand where a column could and are none.
+const NOT_COLUMNS = words("true false null default array row case not user current_user session_user current_role current_date current_time current_timestamp localtime localtimestamp");
 
 // ---------------------------------------------------------------- tokens
 
@@ -171,6 +180,9 @@ function normalize(raw: Tokens): Token[] {
   return out;
 }
 
+const isSetWord = (token: Token): boolean => isWord(token, "union") || isWord(token, "intersect") || isWord(token, "except");
+/** Read from a table without a constraint, so not to be handed back. */
+const isRead = (known: Known | undefined): boolean => known === "tainted" || known === "stored";
 const isScoped = (outcome: Outcome): boolean => outcome === "scoped" || outcome === "narrowed";
 const isWord = (token: Token | undefined, text: string): boolean => token?.kind === "word" && token.text === text;
 const isSign = (token: Token | undefined, text: string): boolean => token?.kind === "sign" && token.text === text;
@@ -325,6 +337,12 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
 
   // --- token helpers
 
+  /** A copy of part of a list, which costs its length. */
+  const cut = (t: Tokens, from: number, to = t.length): Tokens => {
+    const part = t.slice(from, to);
+    spend(part.length);
+    return part;
+  };
   const closing = (t: Tokens, open: number): number => {
     const at = open + (t[open]?.span ?? t.length);
     if (at >= t.length) throw new Unreadable();
@@ -334,7 +352,7 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     while (isSign(t[0], "(")) {
       spend(t.length);
       if (closing(t, 0) !== t.length - 1) break;
-      t = t.slice(1, -1);
+      t = cut(t, 1, -1);
     }
     return t;
   };
@@ -350,10 +368,9 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     return found;
   };
   const splitAt = (t: Tokens, match: (token: Token) => boolean): Tokens[] => {
-    const parts: Tokens[] = [];
-    let from = 0;
-    for (const i of topLevel(t, match)) { parts.push(t.slice(from, i)); from = i + 1; }
-    return [...parts, t.slice(from)];
+    const at = topLevel(t, match);
+    if (at.length === 0) return [t];
+    return [...at, t.length].map((end, n) => cut(t, n === 0 ? 0 : at[n - 1]! + 1, end));
   };
   const commas = (t: Tokens): Tokens[] => splitAt(t, (x) => isSign(x, ","));
   /** Every subquery not inside another one. */
@@ -361,16 +378,16 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     spend(t.length);
     const found: Tokens[] = [];
     for (let i = 0; i < t.length; i++) {
-      if (!isSign(t[i], "(") || !isQuery(t.slice(i + 1, i + 2))) continue;
+      if (!isSign(t[i], "(") || !isQuery(t[i + 1] ? [t[i + 1]!] : [])) continue;
       const end = closing(t, i);
-      found.push(t.slice(i + 1, end));
+      found.push(cut(t, i + 1, end));
       i = end;
     }
     return found;
   };
   const clone = (st: State): State => {
-    spend(COPY_WORK * (st.vars.size + st.links.size + st.ctes.size));
-    return { ...st, vars: new Map(st.vars), links: new Set(st.links), ctes: new Set(st.ctes) };
+    spend(COPY_WORK * (st.vars.size + st.links.size + st.tables.size + st.ctes.size));
+    return { ...st, vars: new Map(st.vars), links: new Set(st.links), tables: new Map(st.tables), ctes: new Map(st.ctes) };
   };
 
   // --- expressions
@@ -392,35 +409,33 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     // `t.tenant_id` is a column even where a parameter is called tenant_id; `tenant_id` alone may be either.
     return params.has(ref.base);
   };
-  /** Whether any part of `t` reads the caller, something derived from it, or a parameter. */
-  const mentions = (st: State, t: Tokens, kinds: readonly (Known | "link")[]): boolean => {
+  /** Whether any part of `t` reads one of `kinds`. */
+  const mentions = (st: State, t: Tokens, kinds: readonly Known[]): boolean => {
     spend(t.length);
     return t.some((token, i) => {
       if (token.kind === "caller") return kinds.includes("caller");
       if (token.kind === "param") return kinds.includes(st.vars.get(token.text) ?? "param");
       if (!isName(token) || (isSign(t[i - 1], ".") && t[i - 2]?.text !== functionName)) return false;
-      if (kinds.includes("link") && st.links.has(token.text) && isSign(t[i + 1], ".")) return true;
       const known = st.vars.get(token.text) ?? (params.has(token.text) && !(isSign(t[i + 1], ".") && token.text !== functionName) ? "param" : undefined);
       return known !== undefined && kinds.includes(known);
     });
   };
   const DATA = ["derived", "held", "solid", "own"] as const;
-  const UNFREE = ["caller", "param", "link", ...DATA] as const;
 
   /** What a value comes from, when that is the caller. */
   const source = (raw: Tokens, st: State): Source | undefined => {
     const t = strip(raw);
     if (isQuery(t)) {
       const parts = clauses(t);
-      if (isWord(t[0], "select") && parts.select && Object.keys(parts).length === 1) return source(parts.select, st);
-      return isScoped(query(t, st)) ? "derived" : undefined;
+      if (isWord(t[0], "select") && parts.select && Object.keys(parts).length === 1) return source(unalias(parts.select), st);
+      return isScoped(query(t, st)) && storedOutput(t, st, 1) ? "derived" : undefined;
     }
     if (isWord(t[0], "cast") && isSign(t[1], "(") && closing(t, 1) === t.length - 1) {
-      const as = topLevel(t.slice(2, -1), (x) => isWord(x, "as")).at(-1);
-      return as === undefined ? undefined : source(t.slice(2, 2 + as), st);
+      const as = topLevel(cut(t, 2, -1), (x) => isWord(x, "as")).at(-1);
+      return as === undefined ? undefined : source(cut(t, 2, 2 + as), st);
     }
     // The same text in another case is the same value.
-    if ((isWord(t[0], "lower") || isWord(t[0], "upper") || isWord(t[0], "btrim")) && isSign(t[1], "(") && closing(t, 1) === t.length - 1) return source(t.slice(2, -1), st);
+    if ((isWord(t[0], "lower") || isWord(t[0], "upper") || isWord(t[0], "btrim")) && isSign(t[1], "(") && closing(t, 1) === t.length - 1) return source(cut(t, 2, -1), st);
     let kind: Source | undefined;
     let length = 1;
     if (t[0]?.kind === "caller") kind = "caller";
@@ -433,15 +448,69 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       if (!ref) return undefined;
       length = ref.length;
       const known = st.vars.get(ref.base);
-      if (known !== undefined && known !== "tainted" && known !== "param") kind = known;
+      if (known !== undefined && known !== "stored" && known !== "tainted" && known !== "param") kind = known;
       else if (known === undefined && ref.qualified && st.links.has(ref.base)) kind = "link";
     }
-    // After it, only a JSON path. user_metadata is excluded: the signed-in user can write it.
-    for (let i = length; i < t.length; i += 2) {
-      if (!["->", "->>", "#>", "#>>"].includes(t[i]!.text) || !["string", "number"].includes(t[i + 1]?.kind ?? "")) return undefined;
-      if (/user_meta/i.test(t[i + 1]!.text)) return undefined;
+    return isPath(t, length) ? kind : undefined;
+  };
+  /** Whether only a JSON path follows. user_metadata is excluded: the signed-in user can write it. */
+  const isPath = (t: Tokens, from: number): boolean => {
+    for (let i = from; i < t.length; i += 2) {
+      if (!["->", "->>", "#>", "#>>"].includes(t[i]!.text) || !["string", "number"].includes(t[i + 1]?.kind ?? "")) return false;
+      if (/user_meta/i.test(t[i + 1]!.text)) return false;
     }
-    return kind;
+    return true;
+  };
+  /** An output item without the name it is given. */
+  const unalias = (t: Tokens): Tokens => {
+    if (t.length > 2 && isWord(t.at(-2), "as")) return cut(t, 0, -2);
+    return t.length > 1 && isName(t.at(-1)) && (isName(t.at(-2)) || t.at(-2)!.kind === "caller" || isSign(t.at(-2), ")")) ? cut(t, 0, -1) : t;
+  };
+  const items = (select: Tokens | undefined): Tokens[] => commas(select && isWord(select[0], "distinct") ? cut(select, 1) : select ?? []).map(unalias);
+
+  /**
+   * Whether `raw` is a value a table holds. Only such a value says something when it equals the caller's: whatever a
+   * parameter, or a row made from one, holds is the caller's to choose. So this names what counts, and no more.
+   */
+  const stored = (raw: Tokens, st: State): boolean => {
+    const t = strip(raw);
+    if (isWord(t[0], "select")) {
+      const c = clauses(t);
+      if (!c.from) return Object.keys(c).length === 1 && stored(unalias(c.select ?? []), st);
+      if (!storedOutput(t, st, 1)) return false;
+      const inner = within(st, relations(c.from, st));
+      return c.where !== undefined && conjuncts(c.where).some((f) => asks(f, inner, new Set()));
+    }
+    if ((isWord(t[0], "lower") || isWord(t[0], "upper") || isWord(t[0], "btrim")) && isSign(t[1], "(") && closing(t, 1) === t.length - 1) return stored(cut(t, 2, -1), st);
+    const ref = reference(t);
+    if (!ref || !isPath(t, ref.length)) return false;
+    const known = st.vars.get(ref.base);
+    if (known !== undefined) return known === "stored";
+    if (ref.qualified) return st.tables.get(ref.base) ?? ref.base === "old";
+    return !params.has(ref.base) && !NOT_COLUMNS.has(ref.base) && st.tables.size > 0 && [...st.tables.values()].every(Boolean);
+  };
+  /** Whether every column a SELECT gives is a stored value, the caller's own, or a constant. */
+  const storedOutput = (t: Tokens, outer: State, columns?: number): boolean => {
+    const { main, st } = withList(strip(t), outer);
+    const c = clauses(main);
+    if (!isWord(main[0], "select") || splitAt(main, isSetWord).length > 1) return false;
+    const rels = relations(c.from ?? [], st);
+    const inner = within(st, rels);
+    const list = items(c.select);
+    if (columns !== undefined && list.length !== columns) return false;
+    return list.every((item) => storedItem(item, rels, inner, columns === undefined));
+  };
+  const storedItem = (item: Tokens, rels: readonly Relation[], inner: State, constants: boolean): boolean => {
+    if (isSign(item.at(-1), "*")) return item.length === 1 ? rels.length > 0 && rels.every((x) => x.stored) : item.length === 3 && inner.tables.get(item[0]!.text) === true;
+    if (item.length === 1 && (item[0]!.kind === "number" || item[0]!.kind === "string")) return constants;
+    const from = source(item, inner);
+    return from === "caller" || from === "derived" || from === "held" || stored(item, inner);
+  };
+  /** The state inside a query over `rels`. */
+  const within = (st: State, rels: readonly Relation[]): State => {
+    const inner = clone(st);
+    for (const x of rels) { inner.links.delete(x.name); inner.tables.set(x.name, x.stored); }
+    return inner;
   };
   const callName = (t: Tokens): { name: string; open: number } | undefined => {
     const open = isSign(t[1], "(") ? 1 : isSign(t[1], ".") && isSign(t[3], "(") ? 3 : -1;
@@ -449,36 +518,37 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
   };
   const helperCall = (t: Tokens, st: State): boolean => {
     const call = input.acceptHelpers ? callName(t) : undefined;
-    if (!call || PLAIN_CALLS.has(call.name) || closing(t, call.open) !== t.length - 1) return false;
-    return commas(t.slice(call.open + 1, -1)).some((arg) => arg.length > 0 && source(arg, st) === "caller");
+    if (!call || PLAIN_CALLS.has(call.name) || BUILT_IN.test(call.name) || t[0]!.text === "pg_catalog" || closing(t, call.open) !== t.length - 1) return false;
+    return commas(cut(t, call.open + 1, -1)).some((arg) => arg.length > 0 && source(arg, st) === "caller");
   };
 
   interface Comparison { op: string; left: Tokens[]; right: Tokens[] }
   const comparison = (t: Tokens): Comparison | undefined => {
     const at = topLevel(t, (x) => (x.kind === "sign" && COMPARISONS.has(x.text)) || isWord(x, "in") || isWord(x, "is"))[0];
     if (at === undefined || at === 0) return undefined;
-    const rest = t.slice(at + 1);
+    const rest = cut(t, at + 1);
     if (isWord(t[at], "is")) {
       const not = isWord(rest[0], "not") ? 1 : 0;
       if (!isWord(rest[not], "distinct") || !isWord(rest[not + 1], "from")) return undefined;
-      return { op: not ? "same" : "distinct", left: [t.slice(0, at)], right: [rest.slice(not + 2)] };
+      return { op: not ? "same" : "distinct", left: [cut(t, 0, at)], right: [cut(rest, not + 2)] };
     }
     if (isWord(t[at], "in")) {
       const not = isWord(t[at - 1], "not");
       const list = strip(rest);
-      return { op: not ? "<>" : "=", left: [t.slice(0, not ? at - 1 : at)], right: isQuery(list) ? [list] : commas(list) };
+      return { op: not ? "<>" : "=", left: [cut(t, 0, not ? at - 1 : at)], right: isQuery(list) ? [list] : commas(list) };
     }
     const op = t[at]!.text === "!=" ? "<>" : t[at]!.text;
     const all = isWord(rest[0], "all");
     if (all || isWord(rest[0], "any") || isWord(rest[0], "some")) {
       if (op !== (all ? "<>" : "=")) return undefined;
-      return { op, left: [t.slice(0, at)], right: [rest.slice(1)] };
+      return { op, left: [cut(t, 0, at)], right: [cut(rest, 1)] };
     }
-    return { op, left: [t.slice(0, at)], right: [rest] };
+    return { op, left: [cut(t, 0, at)], right: [rest] };
   };
 
   // `expr` is known to be `value`, or, with `maybe`, known only not to be the opposite (so it may be NULL).
   type Truth = { value: boolean; maybe: boolean };
+  const HOLDS: Truth = { value: true, maybe: false };
   /** The parts of a condition, and whether all of them hold or only one of them must. */
   const parts = (raw: Tokens, truth: Truth): { t: Tokens; truth: Truth; arms?: Tokens[]; every: boolean } => {
     let t = strip(raw);
@@ -487,18 +557,24 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       if (or.length > 1) return { t, truth, arms: or, every: !truth.value };
       const and = splitAt(t, (x) => isWord(x, "and"));
       if (and.length > 1) return { t, truth, arms: and, every: truth.value };
-      if (isWord(t[0], "not")) { t = strip(t.slice(1)); truth = { value: !truth.value, maybe: truth.maybe }; continue; }
+      if (isWord(t[0], "not")) {
+        let nots = 1;
+        while (isWord(t[nots], "not")) { spend(1); nots++; }
+        t = strip(cut(t, nots));
+        truth = { value: truth.value === (nots % 2 === 0), maybe: truth.maybe };
+        continue;
+      }
       const is = topLevel(t, (x) => isWord(x, "is"))[0];
       const not = is !== undefined && isWord(t[is + 1], "not");
       const literal = is === undefined ? undefined : t[is + (not ? 2 : 1)]?.text;
       if (is !== undefined && t.length === is + (not ? 3 : 2) && (literal === "true" || literal === "false")) {
         const holds = truth.value !== not;
         truth = { value: (literal === "true") === holds, maybe: !holds };
-        t = strip(t.slice(0, is));
+        t = strip(cut(t, 0, is));
         continue;
       }
       if (isWord(t[0], "coalesce") && isSign(t[1], "(") && closing(t, 1) === t.length - 1) {
-        const args = commas(t.slice(2, -1));
+        const args = commas(cut(t, 2, -1));
         const fallback = args[1]?.[0]?.text;
         if (args.length === 2 && args[1]!.length === 1 && (fallback === "true" || fallback === "false")) {
           truth = { value: truth.value, maybe: truth.value === (fallback === "true") };
@@ -522,7 +598,7 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     const is = topLevel(t, (x) => isWord(x, "is"))[0];
     if (is !== undefined && isWord(t.at(-1), "null")) {
       const isNull = t.length === is + 2;
-      if ((isNull || (t.length === is + 3 && isWord(t[is + 1], "not"))) && isNull !== p.truth.value && source(t.slice(0, is), st) === "caller") st.nonNull = true;
+      if ((isNull || (t.length === is + 3 && isWord(t[is + 1], "not"))) && isNull !== p.truth.value && source(cut(t, 0, is), st) === "caller") st.nonNull = true;
       return;
     }
     const c = comparison(t);
@@ -530,7 +606,8 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     for (const [one, other] of [[c.left[0]!, c.right[0]!], [c.right[0]!, c.left[0]!]] as const) {
       const from = source(one, st);
       const name = strip(other);
-      if (from !== undefined && from !== "link" && isParam(st, name)) {
+      // One field of a parameter says nothing about its other fields.
+      if ((from === "caller" || from === "derived" || from === "held") && isParam(st, name) && !reference(name)?.qualified) {
         st.vars.set(name[0]!.kind === "param" ? name[0]!.text : reference(name)!.base, from);
       }
     }
@@ -547,11 +624,11 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       return p.arms.some((arm) => proves(arm, p.truth, st));
     }
     const { t } = p;
-    if (isWord(t[0], "exists") && isSign(t[1], "(") && closing(t, 1) === t.length - 1) return p.truth.value && query(strip(t.slice(1)), st) === "narrowed";
+    if (isWord(t[0], "exists") && isSign(t[1], "(") && closing(t, 1) === t.length - 1) return p.truth.value && query(strip(cut(t, 1)), st) === "narrowed";
     const is = topLevel(t, (x) => isWord(x, "is"))[0];
     if (is !== undefined && isWord(t.at(-1), "null")) {
       const isNull = t.length === is + 2;
-      return (isNull || t.length === is + 3) && isNull !== p.truth.value && source(t.slice(0, is), st) === "held";
+      return (isNull || t.length === is + 3) && isNull !== p.truth.value && source(cut(t, 0, is), st) === "held";
     }
     const c = comparison(t);
     if (c) return c.left.every((l) => c.right.every((r) => pairProves(l, r, c.op, p.truth, st)));
@@ -578,10 +655,20 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     }
     if (!equalityHolds(op, truth, st, from === "solid")) return false;
     // Every signed-in or anonymous caller carries these claims.
-    if (literal?.kind === "string") return !["authenticated", "anon", ""].includes(literal.text);
-    if (free.length === 0) return false;
-    if (isQuery(free)) return !mentions(st, clauses(free).select ?? free, UNFREE);
-    return !mentions(st, free, UNFREE);
+    if (literal?.kind === "string") return from !== "link" && !["authenticated", "anon", ""].includes(literal.text);
+    return stored(free, st);
+  };
+  const conjuncts = (t: Tokens): Tokens[] => {
+    const p = parts(t, HOLDS);
+    return p.arms && p.every && p.truth.value ? p.arms.flatMap(conjuncts) : [t];
+  };
+  /** Whether a condition asks something of a stored column that is not one of `besides`. */
+  const asks = (raw: Tokens, st: State, besides: ReadonlySet<string>): boolean => {
+    const p = parts(raw, HOLDS);
+    if (p.arms) return p.arms.every((arm) => asks(arm, st, besides));
+    if (isWord(p.t[0], "exists")) return !mentions(st, p.t, ["param", "tainted"]);
+    const c = comparison(p.t);
+    return (c ? [...c.left, ...c.right] : [p.t]).some((side) => stored(side, st) && !besides.has(strip(side).at(-1)!.text));
   };
 
   // --- queries
@@ -598,11 +685,10 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       return true;
     });
     const out: Partial<Record<Clause, Tokens>> = {};
-    starts.forEach((start, n) => { out[t[start]!.text as Clause] ??= t.slice(start + 1, starts[n + 1] ?? t.length); });
+    starts.forEach((start, n) => { out[t[start]!.text as Clause] ??= cut(t, start + 1, starts[n + 1] ?? t.length); });
     return out;
   };
 
-  interface Relation { name: string; scoped: boolean; on: Tokens; outer: boolean; joined: boolean }
   const relations = (from: Tokens, st: State): Relation[] => {
     spend(from.length);
     const found: Relation[] = [];
@@ -639,39 +725,34 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     flush();
     return found;
   };
-  const relation = (raw: Tokens, st: State): Pick<Relation, "name" | "scoped"> => {
+  const relation = (raw: Tokens, st: State): Pick<Relation, "name" | "scoped" | "stored"> => {
     let t = raw;
-    while (isWord(t[0], "lateral") || isWord(t[0], "only")) t = t.slice(1);
+    while (isWord(t[0], "lateral") || isWord(t[0], "only")) t = cut(t, 1);
     const alias = (rest: Tokens, own: string): string => {
       const next = isWord(rest[0], "as") ? rest[1] : rest[0];
       return isName(next) && !isWord(next, "using") ? next!.text : own;
     };
     if (isSign(t[0], "(")) {
       const end = closing(t, 0);
-      const inner = strip(t.slice(1, end));
-      return { name: alias(t.slice(end + 1), ""), scoped: isQuery(inner) && isScoped(query(inner, st)) };
+      const inner = strip(cut(t, 1, end));
+      return { name: alias(cut(t, end + 1), ""), scoped: isQuery(inner) && isScoped(query(inner, st)), stored: isQuery(inner) && storedOutput(inner, st) };
     }
     const call = callName(t);
     // Rows a function makes are whatever it was given, such as unnest(p_ids): never the caller's by themselves.
-    if (call) return { name: alias(t.slice(closing(t, call.open) + 1), call.name), scoped: false };
+    if (call) return { name: alias(cut(t, closing(t, call.open) + 1), call.name), scoped: false, stored: false };
     const length = isSign(t[1], ".") ? 3 : 1;
     const own = t[length - 1]?.text ?? "";
-    return { name: alias(t.slice(length), own), scoped: length === 1 && st.ctes.has(own) };
+    const cte = length === 1 ? st.ctes.get(own) : undefined;
+    return { name: alias(cut(t, length), own), scoped: cte?.scoped ?? false, stored: cte?.stored ?? true };
   };
 
   /** Whether every row the joined tables give is tied to the caller, and whether the query asks for something besides. */
   const tied = (rels: readonly Relation[], where: Tokens | undefined, st: State): "narrowed" | "scoped" | "open" => {
     if (rels.length === 0) return "open";
-    const inner = clone(st);
-    for (const r of rels) inner.links.delete(r.name);
-    const holds: Truth = { value: true, maybe: false };
+    const inner = within(st, rels);
     const outerJoin = rels.some((r) => r.outer);
-    const conjuncts = (t: Tokens): Tokens[] => {
-      const p = parts(t, holds);
-      return p.arms && p.every && p.truth.value ? p.arms.flatMap(conjuncts) : [t];
-    };
     const filters = [where ?? [], ...(outerJoin ? [] : rels.map((r) => r.on))].filter((t) => t.length > 0).flatMap(conjuncts);
-    for (let round = 0; round < 2; round++) for (const f of filters) learn(f, holds, inner);
+    for (let round = 0; round < 2; round++) for (const f of filters) learn(f, HOLDS, inner);
     const parent = rels.map((_, i) => i);
     const root = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]!]!; i = parent[i]!; spend(0); } return i; };
     const byName = new Map(rels.map((r, i) => [r.name, i]));
@@ -679,8 +760,8 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       const operand = strip(t);
       const ref = reference(operand);
       if (!ref || ref.length !== operand.length) return undefined;
-      if (ref.qualified) return byName.get(ref.base);
-      return isParam(inner, operand) || inner.vars.has(ref.base) || ["true", "false", "null"].includes(ref.base) ? undefined : "plain";
+      if (!stored(operand, inner)) return undefined;
+      return ref.qualified ? byName.get(ref.base) : "plain";
     };
     /** Joins two of the tables where `condition` equates a column of each. */
     const link = (condition: Tokens, own: number | undefined): boolean => {
@@ -693,22 +774,20 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       else return false;
       return true;
     };
-    let narrowed = false;
+    const proving = filters.map((f) => proves(f, HOLDS, inner));
+    // The columns the caller is compared with: `id = p_id` beside `id = auth.uid()` asks nothing more.
+    const compared = new Set(filters.flatMap((f, i) => { const c = proving[i] ? comparison(strip(f)) : undefined; return c ? [...c.left, ...c.right].map((side) => strip(side).at(-1)?.text ?? "") : []; }));
+    const narrowed = filters.some((f, i) => !proving[i] && !link(f, undefined) && asks(f, inner, compared));
     rels.forEach((r, i) => {
-      if (r.joined && i > 0) parent[root(i)] = root(i - 1);
+      if (r.joined && i > 0 && r.stored && rels[i - 1]!.stored) parent[root(i)] = root(i - 1);
       if (r.on.length > 0) for (const c of conjuncts(r.on)) link(c, i);
     });
     if (where) for (const c of conjuncts(where)) link(c, undefined);
     const marked = new Set<number>();
     if (rels.length === 1 || !outerJoin) rels.forEach((r, i) => { if (r.scoped) marked.add(root(i)); });
     const connected = rels.every((_, i) => root(i) === root(0));
-    for (const f of filters) {
-      if (!proves(f, holds, inner)) {
-        // `deleted_at IS NULL` asks nothing about the caller, nor does a join condition.
-        const only = strip(f);
-        if (!isWord(only.at(-1), "null") && !(only.length === 1 && isWord(only[0], "true")) && !link(f, undefined)) narrowed = true;
-        continue;
-      }
+    for (const [n, f] of filters.entries()) {
+      if (!proving[n]) continue;
       const named = f.flatMap((token, i) => (isName(token) && isSign(f[i + 1], ".") && !isSign(f[i - 1], ".") && byName.has(token.text) ? [byName.get(token.text)!] : []));
       spend(f.length);
       if (connected) marked.add(root(0));
@@ -731,27 +810,28 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       if (isWord(t[i], "materialized")) i++;
       if (!isSign(t[i], "(")) throw new Unreadable();
       const end = closing(t, i);
-      const body = strip(t.slice(i + 1, end));
-      inner.ctes.delete(name);
+      const body = strip(cut(t, i + 1, end));
+      inner.ctes.set(name, { scoped: false, stored: false });
       visit?.(body, inner);
-      if (isScoped(isQuery(body) ? query(body, inner) : statementOutcome(body, inner))) inner.ctes.add(name);
+      const read = isQuery(body);
+      inner.ctes.set(name, { scoped: isScoped(read ? query(body, inner) : statementOutcome(body, inner)), stored: read && storedOutput(body, inner) });
       i = end + 1;
-      if (!isSign(t[i], ",")) return { main: t.slice(i), st: inner };
+      if (!isSign(t[i], ",")) return { main: cut(t, i), st: inner };
       i++;
     }
   };
 
   const query = (raw: Tokens, outer: State): Outcome => {
     const { main, st } = withList(strip(raw), outer);
-    const arms = splitAt(main, (x) => isWord(x, "union") || isWord(x, "intersect") || isWord(x, "except"));
+    const arms = splitAt(main, isSetWord);
     if (arms.length > 1) {
-      const outcomes = arms.map((arm) => query(isWord(arm[0], "all") || isWord(arm[0], "distinct") ? arm.slice(1) : arm, st));
+      const outcomes = arms.map((arm) => query(isWord(arm[0], "all") || isWord(arm[0], "distinct") ? cut(arm, 1) : arm, st));
       if (outcomes.includes("open")) return "open";
       return outcomes.every((o) => o === "narrowed") ? "narrowed" : outcomes.some(isScoped) ? "scoped" : "neutral";
     }
     const t = strip(main);
     if (t !== main && isQuery(t) && !isWord(t[0], "values")) return query(t, st);
-    if (!isWord(t[0], "select")) return isWord(t[0], "values") ? value(t.slice(1), st) : "open";
+    if (!isWord(t[0], "select")) return isWord(t[0], "values") ? value(cut(t, 1), st) : "open";
     const c = clauses(t);
     if (!c.from) return value([...(c.select ?? []), ...(c.where ?? [])], st);
     const rels = relations(c.from, st);
@@ -760,14 +840,14 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
   };
   /** Whether each subquery in what a constrained statement returns or stores is constrained too. */
   const exposesOnly = (exposed: readonly (Tokens | undefined)[], rels: readonly Relation[], st: State): boolean => {
-    const inner = clone(st);
-    for (const r of rels) inner.links.add(r.name);
+    const inner = within(st, rels);
+    for (const r of rels) if (r.stored) inner.links.add(r.name);
     return exposed.every((t) => t === undefined || subqueries(t).every((q) => query(q, inner) !== "open"));
   };
   /** What an expression that reads no table itself hands back. */
   const value = (t: Tokens, st: State): Outcome => {
     const inner = subqueries(t).map((q) => query(q, st));
-    if (inner.includes("open") || mentions(st, t, ["tainted"])) return "open";
+    if (inner.includes("open") || mentions(st, t, ["tainted", "stored"])) return "open";
     for (let i = 1; i < t.length; i++) {
       if (isSign(t[i], "(") && isName(t[i - 1]) && !(PLAIN_CALLS.has(t[i - 1]!.text) && (!isSign(t[i - 2], ".") || t[i - 3]?.text === "pg_catalog"))) return "open";
     }
@@ -781,15 +861,15 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
 
   const statementOutcome = (t: Tokens, st: State): Outcome => {
     const verb = t[0]?.text;
-    if (verb === "insert") return insertOutcome(t.slice(2), st);
+    if (verb === "insert") return insertOutcome(cut(t, 2), st);
     if (verb !== "update" && verb !== "delete") return "open";
     const c = clauses(t);
-    const target = verb === "update" ? t.slice(1, topLevel(t, (x) => isWord(x, "set"))[0] ?? t.length) : c.from;
+    const target = verb === "update" ? cut(t, 1, topLevel(t, (x) => isWord(x, "set"))[0] ?? t.length) : c.from;
     if (!target || !c.where) return "open";
     const more = verb === "update" ? c.from : c.using;
     const rels = [...relations(target, st), ...(more ? relations(more, st) : [])];
     // A target that shares its name with a WITH query is still the table.
-    if (rels[0]) rels[0].scoped = false;
+    if (rels[0]) { rels[0].scoped = false; rels[0].stored = true; }
     return exposesOnly([c.set, c.returning], rels, st) ? tied(rels, c.where, st) : "open";
   };
   // An INSERT has no rows to own yet: it is the caller's when each new row carries the caller's id and no other row,
@@ -799,20 +879,20 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     const end = topLevel(t, (x, i) => isWord(x, "returning") || (isWord(x, "on") && isWord(t[i + 1], "conflict")))[0] ?? t.length;
     const start = topLevel(t, (x) => isWord(x, "values") || isWord(x, "select") || isWord(x, "with"))[0];
     if (start === undefined || start >= end) return "open";
-    const rows = t.slice(start, end);
+    const rows = cut(t, start, end);
     spend(rows.length);
     const names = rows.some((token, i) => {
       if (token.kind === "param") return (st.vars.get(token.text) ?? "param") === "param";
       if (!isName(token) || isSign(rows[i - 1], ".") || isSign(rows[i + 1], ".")) return false;
       const known = st.vars.get(token.text);
-      return known === undefined ? params.has(token.text) && input.isIdName(token.text) : known === "param" || known === "tainted";
+      return known === undefined ? params.has(token.text) && input.isIdName(token.text) : known === "param" || known === "tainted" || known === "stored";
     });
     if (names) return "open";
     const own = (items: Tokens[]): boolean => items.some((item) => { const from = item.length > 0 ? source(item, st) : undefined; return from === "caller" || from === "derived" || from === "held"; });
-    if (isWord(rows[0], "values")) return commas(rows.slice(1)).every((row) => own(commas(strip(row)))) ? "scoped" : "open";
+    if (isWord(rows[0], "values")) return commas(cut(rows, 1)).every((row) => own(commas(strip(row)))) ? "scoped" : "open";
     const outcome = query(rows, st);
-    if (outcome !== "neutral") return outcome;
-    return own(commas(clauses(rows).select ?? [])) ? "scoped" : "open";
+    if (outcome === "neutral") return own(items(clauses(rows).select)) ? "scoped" : "open";
+    return storedOutput(rows, st) ? outcome : "open";
   };
 
   // --- execution order
@@ -855,13 +935,14 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
   };
 
   // One field that holds the caller's id does not make the rest of a record the caller's.
-  const assignField = (name: string, st: State): void => { st.vars.set(name, st.vars.get(name) === "tainted" ? "tainted" : "param"); };
+  const assignField = (name: string, st: State): void => { st.vars.set(name, isRead(st.vars.get(name)) ? "tainted" : "param"); };
   const assign = (name: string, expr: Tokens, st: State): void => {
     const t = strip(expr);
     const from = t.length > 0 ? source(t, st) : undefined;
     let known: Known | undefined;
     if (from !== undefined && from !== "link") known = from;
     else if (t.length > 0 && proves(t, { value: true, maybe: false }, st)) known = isWord(t[0], "exists") || isWord(t[0], "coalesce") ? "solid" : "derived";
+    else if (t.length > 0 && stored(t, st)) known = "stored";
     else if (mentions(st, t, ["param"])) known = "param";
     if (known === undefined || known === "param") { 
       const outcome = value(t, st);
@@ -871,22 +952,37 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     if (known === undefined) st.vars.delete(name);
     else st.vars.set(name, known);
   };
+  /** Gives each name what the query's column of that place holds; one name for several columns is a record. */
+  const loaded = (t: Tokens, outcome: Outcome, names: readonly string[], outer: State): void => {
+    const { main, st } = withList(strip(t), outer);
+    const c = clauses(main);
+    const rels = relations(c.from ?? [], st);
+    const inner = within(st, rels);
+    const list = items(c.select);
+    const record = names.length === 1 && list.length > 1;
+    const holds = (item: Tokens | undefined): Known => {
+      if (!isScoped(outcome)) return item && splitAt(main, isSetWord).length === 1 && storedItem(item, rels, inner, false) ? "stored" : "tainted";
+      if (!item || mentions(inner, item, ["param", "tainted", "stored"])) return "param";
+      const narrowed = outcome === "narrowed";
+      const call = isSign(item[1], "(") && closing(item, 1) === item.length - 1 ? item[0]!.text : "";
+      if (call === "count") return narrowed ? "solid" : "own";
+      if (item.length === 1 && (item[0]!.kind === "number" || isWord(item[0], "true"))) return narrowed ? "held" : "own";
+      if (call === "coalesce" && isWord(item.at(-2), "false") && isSign(item.at(-3), ",")) return stored(cut(item, 2, -3), inner) ? "solid" : "own";
+      return storedItem(item, rels, inner, false) ? (narrowed ? "held" : "derived") : rels.every((x) => x.stored) ? "own" : "param";
+    };
+    const known = list.map(holds);
+    const all: Known = known.every((k) => k === "stored") ? "stored" : known.every((k) => k === "derived" || k === "held") ? "derived" : isScoped(outcome) ? "param" : "tainted";
+    names.forEach((name, i) => outer.vars.set(name, record ? all : known[i] ?? holds(undefined)));
+  };
   /** SELECT ... INTO, and whether the query found a row (FOUND). */
   const load = (t: Tokens, targets: readonly string[], st: State): void => {
     const outcome = query(t, st);
     const c = clauses(t);
-    const items = commas(c.select ?? []);
+    if (!c.from && items(c.select).length === targets.length) items(c.select).forEach((item, i) => assign(targets[i]!, item, st));
+    else loaded(t, outcome, targets, st);
     const reads = (...names: string[]): boolean => c.select?.some((token) => token.kind === "word" && names.includes(token.text)) ?? false;
-    const counted = reads("count", "exists");
-    const row = items.length === 1 && items[0]!.length === 1 && (items[0]![0]!.kind === "number" || isWord(items[0]![0], "true"));
-    const flag = isWord(c.select?.[0], "coalesce") && (isWord(c.select?.at(-2), "false"));
-    const loaded: Known = !isScoped(outcome) ? "tainted"
-      : outcome === "narrowed" ? (counted || flag ? "solid" : "held")
-      : counted || row ? "own" : flag ? "solid" : "derived";
-    if (!c.from && items.length === targets.length) targets.forEach((name, i) => assign(name, items[i]!, st));
-    else for (const name of targets) st.vars.set(name, loaded);
     // An aggregate always gives a row, so FOUND says nothing after one.
-    if (outcome === "narrowed" && c.from && !counted && !reads("sum", "min", "max", "avg", "bool_or", "bool_and", "array_agg", "string_agg", "json_agg", "jsonb_agg")) st.vars.set("found", "solid");
+    if (outcome === "narrowed" && c.from && !reads("count", "sum", "min", "max", "avg", "bool_or", "bool_and", "array_agg", "string_agg", "json_agg", "jsonb_agg")) st.vars.set("found", "solid");
     else st.vars.delete("found");
     // An OUT parameter is returned to the caller without a RETURN that names it.
     if (targets.some((name) => params.has(name))) record(outcome, st);
@@ -903,16 +999,16 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       targets.push(t[i++]!.text);
       if (isSign(t[i], ".")) fields.push(targets.at(-1)!);
       while (isSign(t[i], ".")) i += 2;
-      if (!isSign(t[i], ",")) return { rest: [...t.slice(0, at), ...t.slice(i)], targets, fields };
+      if (!isSign(t[i], ",")) return { rest: [...cut(t, 0, at), ...cut(t, i)], targets, fields };
       i++;
     }
   };
   const target = (t: Tokens): { name: string; field: boolean; expr: Tokens } | undefined => {
     if (!isName(t[0])) return undefined;
     const at = topLevel(t, (x) => isSign(x, ":=") || isSign(x, "="))[0];
-    if (at === undefined || t.slice(1, at).some((x, i) => i % 2 === 0 && !isSign(x, ".") && !isSign(x, "["))) return undefined;
+    if (at === undefined || cut(t, 1, at).some((x, i) => i % 2 === 0 && !isSign(x, ".") && !isSign(x, "["))) return undefined;
     const own = t[0]!.text === functionName && isSign(t[1], ".") ? 2 : 0;
-    return { name: t[own]!.text, field: at > own + 1, expr: t.slice(at + 1) };
+    return { name: t[own]!.text, field: at > own + 1, expr: cut(t, at + 1) };
   };
 
   const leaf = (node: Extract<Node, { type: "leaf" }>, st: State): State | null => {
@@ -922,7 +1018,7 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       const at = topLevel(t, (x) => isSign(x, ":=") || isSign(x, "=") || isWord(x, "default"))[0];
       const name = t[0]!.text;
       writtenInText(t, st);
-      if (at !== undefined) assign(name, t.slice(at + 1), st);
+      if (at !== undefined) assign(name, cut(t, at + 1), st);
       else if (t.some((x) => isWord(x, "cursor"))) st.vars.set(name, "tainted");
       else if (isWord(t[1], "alias")) st.vars.set(name, "param");
       else st.vars.delete(name);
@@ -939,14 +1035,14 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     writtenInText(t, st);
     if (first === "return") {
       if (isWord(t[1], "query")) {
-        const q = t.slice(2);
+        const q = cut(t, 2);
         writes(q, st);
         if (isWord(q[0], "execute")) record("open", st);
         else if (!isWrite(withList(q, st).main)) record(query(q, st), st);
         return st;
       }
       const next = isWord(t[1], "next");
-      record(value(t.slice(next ? 2 : 1), st), st);
+      record(value(cut(t, next ? 2 : 1), st), st);
       return next ? st : null;
     }
     // EXIT with a label goes on after the block or loop of that name, which is not followed here.
@@ -954,7 +1050,7 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     if (first === "exit" || first === "continue") return t.some((x) => isWord(x, "when")) ? st : null;
     if (first === "null" || first === "close") return st;
     if (first === "get") {
-      for (const part of commas(t.slice(t.findIndex((x) => isWord(x, "diagnostics")) + 1))) {
+      for (const part of commas(cut(t, t.findIndex((x) => isWord(x, "diagnostics")) + 1))) {
         const found = st.vars.get("found");
         if (part[2]?.text === "row_count" && found) st.vars.set(part[0]!.text, found);
         else if (part[0]) st.vars.delete(part[0].text);
@@ -964,9 +1060,9 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     const to = target(t);
     if (to) { if (to.field) assignField(to.name, st); else assign(to.name, to.expr, st); if (params.has(to.name)) record(value(to.expr, st), st); return st; }
     if (first === "perform") {
-      const q: Tokens = [{ kind: "word", text: "select" }, ...t.slice(1)];
+      const q: Tokens = [{ kind: "word", text: "select" }, ...cut(t, 1)];
       load(q, [], st);
-      if (!clauses(q).from) record(value(t.slice(1), st), st);
+      if (!clauses(q).from) record(value(cut(t, 1), st), st);
       return st;
     }
     if (isQuery(t) || isWrite(t)) {
@@ -976,8 +1072,12 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
         const outcome = statementOutcome(main, inner);
         if (outcome === "narrowed") st.vars.set("found", "solid");
         else st.vars.delete("found");
-        const returned = intoList(main.slice(topLevel(main, (x) => isWord(x, "returning"))[0] ?? main.length));
-        for (const name of returned?.targets ?? []) st.vars.set(name, isScoped(outcome) ? "derived" : "tainted");
+        const returned = intoList(cut(main, topLevel(main, (x) => isWord(x, "returning"))[0] ?? main.length));
+        const output = items(returned && cut(returned.rest, 1));
+        const given = isWord(main[0], "insert") ? cut(main, 0, topLevel(main, (x) => isWord(x, "returning"))[0]) : clauses(main).set ?? [];
+        // A column of the row just written holds what the statement put there, unless it does not name that column.
+        const untouched = (item: Tokens | undefined): boolean => item?.length === 1 && isName(item[0]) && !given.some((x) => x.text === item[0]!.text);
+        returned?.targets.forEach((name, i) => st.vars.set(name, !isScoped(outcome) ? "tainted" : untouched(output[i]) && output.length === returned.targets.length ? "derived" : "param"));
         for (const name of returned?.fields ?? []) assignField(name, st);
         return st;
       }
@@ -986,6 +1086,8 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       else record(query(t, st), st);
       return st;
     }
+    // A table made here can hold what the caller sent, and would read as any other table.
+    if (first === "create") throw new Unreadable();
     // EXECUTE, CALL, FETCH, OPEN and whatever else is not read here.
     const into = intoList(t);
     for (const name of into?.targets ?? []) st.vars.set(name, "tainted");
@@ -1001,7 +1103,7 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       if (node.type === "leaf") {
         const to = node.declares ? undefined : target(node.tokens);
         const into = isQuery(node.tokens) || isWord(node.tokens[0], "fetch") || isWord(node.tokens[0], "execute") ? intoList(node.tokens) : undefined;
-        for (const name of [...(to ? [to.name] : []), ...(into?.targets ?? [])]) if (st.vars.has(name) || params.has(name)) st.vars.set(name, st.vars.get(name) === "tainted" ? "tainted" : "param");
+        for (const name of [...(to ? [to.name] : []), ...(into?.targets ?? [])]) if (st.vars.has(name) || params.has(name)) st.vars.set(name, isRead(st.vars.get(name)) ? "tainted" : "param");
         if (!to) st.vars.delete("found");
       } else if (node.type === "if") for (const b of node.branches) forget(b.body, st);
       else if (node.type === "block") { forget(node.body, st); for (const h of node.handlers) forget(h, st); }
@@ -1016,7 +1118,7 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       const x = a.vars.get(name);
       const y = b.vars.get(name);
       if (x === y) vars.set(name, x!);
-      else if (x === "tainted" || y === "tainted") vars.set(name, "tainted");
+      else if (isRead(x) || isRead(y)) vars.set(name, "tainted");
       else if (name === "found") continue;
       else if (x !== undefined && y !== undefined && ![x, y].some((k) => k === "caller" || k === "param")) vars.set(name, x === "own" || y === "own" ? "own" : "derived");
       else vars.set(name, "param");
@@ -1048,7 +1150,7 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
         const inner = clone(st);
         loopHeader(node.header, inner);
         run(node.body, inner);
-        for (const [name, known] of inner.vars) if (known === "tainted" && name !== "found") st.vars.set(name, "tainted");
+        for (const [name, known] of inner.vars) if (isRead(known) && name !== "found") st.vars.set(name, "tainted");
         st.vars.delete("found");
       } else {
         let after: State | null = null;
@@ -1069,18 +1171,20 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     return st;
   };
   const loopHeader = (header: Tokens, st: State): void => {
-    if (isWord(header[0], "while")) { assume(header.slice(1), { value: true, maybe: false }, st); return; }
+    if (isWord(header[0], "while")) { assume(cut(header, 1), { value: true, maybe: false }, st); return; }
     const at = topLevel(header, (x) => isWord(x, "in"))[0];
     if (at === undefined) return;
-    const over = strip(header.slice(at + 1));
-    const names = header.slice(1, at).filter(isName).map((x) => x.text);
+    const over = strip(cut(header, at + 1));
+    const names = cut(header, 1, at).filter(isName).map((x) => x.text);
     const read = isQuery(over) || isWrite(over);
     if (read) writes(over, st);
-    const outcome = isQuery(over) ? query(over, st) : read || isWord(over[0], "execute") ? "open" : value(over, st);
-    for (const name of names) st.vars.set(name, isScoped(outcome) ? "derived" : outcome === "open" ? "tainted" : "param");
+    if (isQuery(over)) { loaded(over, query(over, st), names, st); return; }
+    const from = isWord(over[0], "array") ? source(cut(over, 1), st) : undefined;
+    const known: Known = from !== undefined && from !== "link" ? "derived" : read || isWord(over[0], "execute") || value(over, st) === "open" ? "tainted" : "param";
+    for (const name of names) st.vars.set(name, known);
   };
 
-  run(parse(tokens), { guarded: false, nonNull: !input.exposedTo.includes("anon"), vars: new Map(), links: new Set(), ctes: new Set() });
+  run(parse(tokens), { guarded: false, nonNull: !input.exposedTo.includes("anon"), vars: new Map(), links: new Set(), tables: new Map(), ctes: new Map() });
   // What the walk did not come to, such as code after a RETURN, is not something it can vouch for.
   tokens.forEach((token, i) => {
     if (!judged.has(token) && (token.kind === "string" ? writesInText(token.text) : writesAt(tokens, i))) result.unprovenWrite = true;

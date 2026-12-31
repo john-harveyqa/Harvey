@@ -171,6 +171,7 @@ describe("the caller check's work grows with the body, not with its square (GitL
   const slice = Array.prototype.slice;
   const reads = (body: string): number => {
     let count = 0;
+    // The proxy also sees the copying: a cut from a wrapped list reads every element it copies.
     const spy = vi.spyOn(Array.prototype, "slice").mockImplementation(function (this: unknown[], ...range: [number?, number?]) {
       return new Proxy(slice.apply(this, range), { get: (list, key, self): unknown => { count++; return Reflect.get(list, key, self); } });
     });
@@ -181,13 +182,20 @@ describe("the caller check's work grows with the body, not with its square (GitL
   it.each([
     ["nested calls, past the limit", (n: number) => `SELECT 1 FROM t WHERE ${"lower(".repeat(n)}a${")".repeat(n)} = auth.uid()`],
     ["a call nested to the limit, many times", (n: number) => `SELECT 1 FROM t WHERE a = auth.uid() ${`AND ${"lower(".repeat(90)}b${")".repeat(90)} = 'x' `.repeat(n / 100)}`],
+    ["NOT repeated before a long list", (n: number) => `SELECT 1 FROM t WHERE ${"NOT ".repeat(4 * Math.sqrt(n))}a IN (${"b, ".repeat(n)}auth.uid())`],
+    ["IS TRUE repeated after a long list", (n: number) => `SELECT 1 FROM t WHERE (a IN (${"b, ".repeat(n)}auth.uid())) ${"IS TRUE ".repeat(4 * Math.sqrt(n))}`],
+    ["conditions before a long list", (n: number) => `SELECT 1 FROM t WHERE ${"c = 1 AND ".repeat(4 * Math.sqrt(n))}a IN (${"b, ".repeat(n)}auth.uid())`],
+    ["coalesce nested around a long list", (n: number) => `SELECT 1 FROM t WHERE ${"coalesce(".repeat(90)}a IN (${"b, ".repeat(n)}auth.uid())${", false)".repeat(90)}`],
+    ["NOT and brackets nested around a long list", (n: number) => `SELECT 1 FROM t WHERE ${"NOT (".repeat(90)}a IN (${"b, ".repeat(n)}auth.uid())${")".repeat(90)}`],
+    ["statements in a row", (n: number) => `BEGIN ${"UPDATE t SET a = 1 WHERE b = auth.uid(); ".repeat(n / 10)} END;`],
     ["brackets side by side", (n: number) => `SELECT 1 FROM t WHERE a = auth.uid() ${"AND lower(b) = lower(c) ".repeat(n / 10)}`],
     ["GRANT with no TO, in a string", (n: number) => `SELECT 1 FROM t WHERE a = auth.uid() AND b = '${"grant a ".repeat(n)}'`],
     ["GRANT with no TO, in code", (n: number) => `SELECT 1 FROM t WHERE a = auth.uid(); ${"grant a ".repeat(n)}`],
   ])("over %s", (_, body) => {
     const [small, large] = [reads(body(1_000)), reads(body(4_000))];
     expect(large).toBeLessThanOrEqual(5 * small + 1_000);
-    expect(large).toBeLessThan(200_000 + 400 * 4_000 * 4);
+    // The budget the module states, over the body's length in characters, which is more than its tokens.
+    expect(large).toBeLessThan(2 * (200_000 + 400 * body(4_000).length));
   });
 
   // A lazy or greedy wildcard rescans the rest of the text from every place its first word stands, and no count sees it.
@@ -221,5 +229,40 @@ describe("classifyDefinerFunctions (GitLab #1245)", () => {
     ];
     expect(classifyDefinerFunctions(fns).map((v) => [v.function, v.verdict])).toEqual(expected);
     expect(classifyDefinerFunctions([...fns].reverse()).map((v) => [v.function, v.verdict])).toEqual([...expected].reverse());
+  });
+});
+
+// A caller limit in every spelling, beside a parameter that is used. Main clears those its comparison pattern matches; a
+// High finding that says there is no caller limit would be false for all of them.
+describe("a caller limit clears in every spelling main clears (GitLab #1245)", () => {
+  const COMPARES = /(=|<>|!=|in\s*\()\s*auth\.(uid|jwt)\s*\(\)|auth\.(uid|jwt)\s*\(\)\s*(->>?\s*'[^']*'\s*)?(=|<>|!=|::)/i;
+  const callers = [
+    "auth.uid()", "auth.uid()::text", "(auth.uid())", "(auth.uid()::text)", "(SELECT auth.uid())", "(SELECT auth.uid()::text)", "(SELECT auth.uid())::text",
+    "(SELECT auth.uid()::uuid AS uid)", "(SELECT auth.uid()::uuid uid)", "lower(auth.uid()::text)", "CAST(auth.uid()::text AS uuid)", "((SELECT (auth.uid()::text)))",
+    "auth.jwt()->>'sub'", "(auth.jwt()->>'sub')::uuid", "(SELECT auth.jwt()->>'sub')", "(auth.jwt()::jsonb->'app_metadata'->>'uid')::uuid",
+  ];
+  const uses: [string, (caller: string) => string][] = [
+    ["a read", (c) => `SELECT * FROM documents WHERE tenant_id = p_tenant_id AND owner_id = ${c}`],
+    ["a read, turned round, with an alias", (c) => `SELECT d.* FROM documents d WHERE ${c} = d.owner_id AND d.tenant_id = p_tenant_id`],
+    ["a list", (c) => `SELECT * FROM documents WHERE tenant_id = p_tenant_id AND owner_id IN (${c})`],
+    ["a membership subquery", (c) => `SELECT * FROM documents d WHERE d.tenant_id = p_tenant_id AND EXISTS (SELECT 1 FROM members m WHERE m.tenant_id = d.tenant_id AND m.user_id = ${c})`],
+    ["a guard, then a read", (c) => `BEGIN IF NOT EXISTS (SELECT 1 FROM members WHERE tenant_id = p_tenant_id AND user_id = ${c}) THEN RAISE EXCEPTION 'no'; END IF; RETURN QUERY SELECT * FROM documents WHERE tenant_id = p_tenant_id; END;`],
+    ["a guard, then a write", (c) => `BEGIN IF NOT EXISTS (SELECT 1 FROM members WHERE ${c} = user_id AND tenant_id = p_tenant_id) THEN RAISE EXCEPTION 'no'; END IF; DELETE FROM documents WHERE tenant_id = p_tenant_id; END;`],
+    ["a variable", (c) => `DECLARE v uuid := ${c}; BEGIN RETURN QUERY SELECT * FROM documents WHERE tenant_id = p_tenant_id AND owner_id = v; END;`],
+  ];
+  const fns = callers.flatMap((c) => uses.map(([use, body]): DefinerFunction => ({ schema: "public", name: `${use} by ${c}`, argNames: ["p_tenant_id"], exposedTo: ["authenticated"], body: body(c) })));
+
+  it("over every spelling and use, in either order", () => {
+    const expected = fns.map((fn) => [`public.${fn.name}`, COMPARES.test(fn.body) ? "ok" : "flag"]);
+    expect(expected.filter(([, verdict]) => verdict === "ok")).toHaveLength(77);
+    expect(classifyDefinerFunctions(fns).map((v) => [v.function, v.verdict])).toEqual(expected);
+    expect(classifyDefinerFunctions([...fns].reverse()).map((v) => [v.function, v.verdict])).toEqual([...expected].reverse());
+  });
+
+  it("and the same comparison the wrong way flags or is reviewed", () => {
+    for (const c of callers) {
+      const fn = { ...fns[0]!, body: `SELECT * FROM documents WHERE tenant_id = p_tenant_id AND owner_id <> ${c}` };
+      expect(classifyDefinerFunction(fn).verdict, fn.body).not.toBe("ok");
+    }
   });
 });

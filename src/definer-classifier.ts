@@ -68,7 +68,7 @@ export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
 
   const idParams = fn.argNames.filter((p) => ID_PARAM.test(p));
   const usedIdParams = idParams.filter((p) => paramUsedInBody(fn.body, p));
-  if (usedIdParams.length > 0 && !(AUTH_COMPARISON.test(fn.body) && AUTH_COMPARISON.test(check.code))) {
+  if (usedIdParams.length > 0 && !(AUTH_COMPARISON.test(fn.body) && (check.proven || AUTH_COMPARISON.test(check.code)))) {
     return {
       function: name,
       verdict: "flag",
