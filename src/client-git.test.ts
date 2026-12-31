@@ -645,7 +645,7 @@ else {
     for (const [onVersion, mode, how] of [["exit 128", 0o755, "git exited 128"], ["kill -9 $$", 0o755, "SIGKILL"], ["echo no-number; exit 0", 0o755, "it printed no version number"], ["exit 0", 0o644, "EACCES"]] as const) {
       const root = scratch();
       writeFileSync(join(root, "git"), `#!/bin/sh\nif [ "$1" = version ]; then ${onVersion}; fi\n`, { mode });
-      // A git that cannot be executed is passed over for a later one on PATH, so that row has no other.
+      // The non-executable stand-in is alone on PATH: the search would otherwise run the real git after it.
       withEnv({ PATH: mode === 0o755 ? `${root}${delimiter}${process.env.PATH ?? ""}` : root }, () => {
         const refusal = `client-git: the version of this git is not known (git version: ${how})`;
         expect(() => runClientGit(root, ["status"])).toThrow(refusal);
