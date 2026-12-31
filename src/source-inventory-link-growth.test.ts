@@ -266,6 +266,75 @@ describe("growth with links (GitLab #3908)", () => {
     expect(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
   });
 
+  it.runIf(process.platform === "darwin")("leaves nothing out where more folders than the limit all open", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    // As above, with a folder for each file: each is entered, and opened by the name it is entered by.
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42,
+      links: [["0/l", "../<deep>"]],
+    });
+    const folders = Array.from({ length: 10_500 }, (_, index) => `${"d".repeat(20)}${String(index).padStart(6, "0")}`);
+    for (const name of folders) {
+      mkdirSync(join(root, "0/l", name));
+      writeFileSync(join(root, "0/l", name, "a.ts"), "");
+    }
+    let inventory: ProductSourceInventory;
+    try {
+      inventory = productSourceInventory(root);
+    } finally {
+      for (const name of folders) rmSync(join(root, "0/l", name), { recursive: true });
+    }
+
+    expect(folders.filter((name) => inventory.exclusionsFor(`0/l/${name}/a.ts`).length > 0)).toEqual([]);
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
+  });
+
+  it.runIf(process.platform === "darwin")("still stops among folders that open nothing, after others opened", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const longerRoot = 42;
+    const before = Buffer.byteLength(join(base, "root")) + longerRoot + 1;
+    const padding = "./".repeat(Math.floor((Buffer.byteLength(join(base, "root")) - 13) / 2));
+    // By `0/l` the files open and the link out of the tree does not. The names from `c00` are too long to reach the
+    // deep folder, so over 30,000 folders are entered by them and no try fails there: only the folders entered can end the search.
+    const outward = `out${"k".repeat(110)}`;
+    const levels = 14;
+    const wide = Math.floor((1023 - before - 7) / levels);
+    const folder = (index: number): string => `c${String(index).padStart(2, "0")}`;
+    const mesh = Array.from({ length: levels }, (_, index) => ["a", "b"].map((name) => [`${folder(index)}/${name.repeat(wide)}`, `../${folder(index + 1)}`] as const)).flat();
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "../outside/lib.ts": "", "<deep>/z.ts": "" }, longerRoot,
+      links: [["0/l", `../${padding}<deep>`], ...mesh, [`${folder(levels)}/end`, `../${padding}<deep>`], ["y/l", "../<deep>"], [`y/l/${outward}`, "<up>../outside"]],
+    });
+    const files = Array.from({ length: 200 }, (_, index) => `${"f".repeat(20)}${String(index).padStart(6, "0")}.ts`);
+    for (const name of files) writeFileSync(join(root, "y/l", name), "");
+    Object.assign(calls, { tried: 0, trying: `/${"b".repeat(wide)}` });
+    // The search is the first walk over the names. A later one names a link left out under each name of its folder.
+    const walks: Array<{ entered: number; tried: number }> = [];
+    const each = FolderNames.prototype.each;
+    const spy = vi.spyOn(FolderNames.prototype, "each").mockImplementation(function (this: FolderNames, ...given) {
+      const entered = each.apply(this, given);
+      walks.push({ entered, tried: calls.tried });
+      return entered;
+    });
+    let inventory: ProductSourceInventory;
+    try {
+      inventory = productSourceInventory(root);
+    } finally {
+      spy.mockRestore();
+      calls.trying = "";
+      for (const name of [outward, ...files]) rmSync(join(root, "y/l", name));
+    }
+
+    expect(walks[0]!.tried).toBeGreaterThan(1_000);
+    expect(walks[0]!.tried).toBeLessThan(10_000);
+    expect(walks[0]!.entered).toBe(10_001);
+    expect(files.filter((name) => inventory.exclusionsFor(`0/l/${name}`).length > 0)).toEqual([]);
+    expect(leftOut(inventory, `y/l/${outward}/lib.ts`)).toContain("resolves outside");
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(outward)).map((gap) => gap.kind)).toEqual(["source-alias"]);
+  });
+
   it("does not double its work with each level of a doubling chain", () => {
     const [ten, twelve, fourteen] = [10, 12, 14].map((levels) => workOf(doublingChain(levels)));
 

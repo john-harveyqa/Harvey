@@ -201,9 +201,10 @@ export class FolderNames {
    * Calls `visit` for every name of each wanted folder, and then for each of its entries, in the order a walk that
    * follows links meets them. Only folders that lead to a wanted one are entered, so this costs at most such a walk; the
    * number of names is the product GitLab #3908 leaves to the readers that ask for one row per name. Answers how many
-   * folders it entered; past `most` it ends early.
+   * folders it entered; past `most` it ends early. With `opened`, a count the caller raises for what a visit opens, a
+   * folder is taken off again once it is left if that count rose in it or beneath it.
    */
-  each(wanted: ReadonlySet<TreeFolder>, visit: Visit, most = Infinity): number {
+  each(wanted: ReadonlySet<TreeFolder>, visit: Visit, most = Infinity, opened = (): number => 0): number {
     let entered = 0;
     if (wanted.size === 0) return entered;
     const from = new Map<TreeFolder, TreeFolder[]>();
@@ -221,6 +222,7 @@ export class FolderNames {
     // Answers whether to go on.
     const walk = (folder: TreeFolder, name: string, links: number): boolean => {
       if (++entered > most) return false;
+      const before = opened();
       passed.add(folder);
       const asked = wanted.has(folder);
       if (asked && visit(folder, name) === false) return false;
@@ -231,6 +233,7 @@ export class FolderNames {
         if (entry.folder && leading.has(entry.folder) && !passed.has(entry.folder) && !this.refused(at, through) && !walk(entry.folder, at, through)) return false;
       }
       passed.delete(folder);
+      if (opened() > before) entered--;
       return true;
     };
     walk(this.root, ".", 0);

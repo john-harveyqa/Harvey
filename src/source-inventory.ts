@@ -901,9 +901,11 @@ interface InventoryAnswers {
   links: UnfollowedLinks;
 }
 
-// How many folders the search for shorter names enters, and how many tries at an entry open nothing, before what is left
-// is taken for a link out of the tree: a chain of links can give a folder more names than can be tried. A try that opens
-// its entry is not counted, because there are no more of those than the tree has entries (504-R4-1).
+// How much the search for shorter names does that opens nothing before what is left is taken for a link out of the tree: a
+// chain of links can give a folder more names than can be tried. A folder entered is counted unless something was opened
+// in it or beneath it, and a try at an entry unless it opened (504-R4-1). What is not counted is bounded by the tree: an
+// entry is opened once, a real folder is listed and reopened at most once, and each of those leaves no more folders
+// uncounted than are on one path.
 const UNTOLD_NAMES = 10_000;
 
 interface StaticCopyStep {
@@ -1449,7 +1451,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   };
   let namesLeft = UNTOLD_NAMES;
   const settle = (): boolean => {
-    let any = false;
     // Each name a walk gives the folder, as a walk on disk would try them, until one opens it.
     const ask = (folder: TreeFolder, name: string, kind: "folder" | "file" | "link", within: string): boolean => {
       const at = childName(within, name);
@@ -1476,13 +1477,14 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const names = new FolderNames(tree, [...folders.values()], refused);
     const wanted = new Set([...untold.keys(), ...closed]);
     let stopped = false;
+    let opened = 0;
     const allowed = namesLeft;
     // Kept apart from `namesLeft`, which each failed try takes from while this counts the folders (504-S3-1).
     const entered = openedByLink.length === 0 ? 0 : names.each(wanted, (folder, at, entry) => {
       if (entry) return;
       if (closed.has(folder) && opens(at)) {
         reopen(folder, at, baseOf(at));
-        any = true;
+        opened++;
       }
       const open = untold.get(folder);
       for (const [name, kind] of open ?? []) {
@@ -1496,16 +1498,16 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
           namesLeft--;
           continue;
         }
-        any = true;
+        opened++;
         open!.delete(name);
       }
       if (open?.size === 0) untold.delete(folder);
       if (untold.size + closed.size === 0) return false;
       stopped = namesLeft <= 0;
       return !stopped;
-    }, allowed);
+    }, allowed, () => opened);
     namesLeft -= entered;
-    if (!stopped && entered <= allowed) return any;
+    if (!stopped && entered <= allowed) return opened > 0;
     // The search stopped before it tried every name. The links it found are opened, each folder once (504-S2-2), and what
     // is left is taken for a link out of the tree.
     openLinks();
