@@ -8,6 +8,10 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { parse as parseYaml } from "yaml";
+import { buildHtml } from "../../report-template/render.mjs";
+import { assembleEngagementDocument } from "../audit-report.js";
+import type { ReportMeta } from "../findings.js";
 
 let osvBehavior: (args: string[]) => string = () => {
   throw new Error("test forgot to set osvBehavior");
@@ -25,6 +29,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const { assertOsvExecution, inventoryOsvInputs, osvUnavailableFinding, runOsvScanner, validateOsvAssessment } = await import("./dependencies.js");
+const { runMechanicalScan } = await import("./mechanical.js");
 
 // runOsvScanner only invokes the binary when a lockfile exists — the mock never reads it.
 const dir = mkdtempSync(join(tmpdir(), "harvey-osv-crash-"));
@@ -334,15 +339,85 @@ describe("OSV input inventory and effective examination (#2033)", () => {
     expect(inventoryOsvInputs(target).inputs.find((input) => input.path === "pnpm-lock.yaml")).toMatchObject({ disposition: "selected", resolvedPackages: ["npm:plain@2.0.0"] });
   });
 
-  it.each<[string, string, string, string[]]>([
-    ["another name", '"other"', '"2.0.0"', []],
-    ["another version, unquoted", "plain", "2.0.1", []],
-    ["another version behind a merge key", '"plain"', '"2.0.1"', MERGED_SETTINGS],
-    ["a value that is not YAML", '"plain', '"2.0.0"', []],
-  ])("still refuses a peer-context entry that states %s", (_name, name, version, settings) => {
+  const REFUSAL = "pnpm v6 peer-context entry npm:plain@2.0.0 carries conflicting explicit provider metadata, so this lockfile was not handed to osv-scanner";
+  const KEY = "  /plain@2.0.0(@types/react@18.3.3):";
+  const entry = (...stated: string[]): string[] => ["packages:", KEY, "    resolution: {integrity: sha512-plain}", ...stated];
+  const merged = (...stated: string[]): string[] => ["packages:", "  <<:", `  ${KEY}`, "      resolution: {integrity: sha512-plain}", ...stated.map((line) => `  ${line}`)];
+  const inline = (stated: string): string[] => [...MERGED_SETTINGS, "packages:", `${KEY} {${stated}, resolution: {integrity: sha512-plain}}`];
+
+  it.each<[string, string[]]>([
+    ["another name", entry('    name: "other"', '    version: "2.0.0"')],
+    ["another version, unquoted", entry("    name: plain", "    version: 2.0.1")],
+    ["another version behind a merge key", [...MERGED_SETTINGS, ...entry('    name: "plain"', '    version: "2.0.1"')]],
+    ["a value that is not YAML", entry('    name: "plain', '    version: "2.0.0"')],
+    ["only a name, and another one", entry("    name: other")],
+    ["only a version, and another one", entry("    version: 2.0.1")],
+    ["another name on an entry a merge key brings in", merged("    name: other", "    version: 2.0.0")],
+    ["another name inline, with a merge key elsewhere", inline("name: other")],
+  ])("discloses, and does not hand to osv-scanner, a lockfile whose peer-context entry states %s (GitLab#4127)", (_name, lines) => {
     const target = root();
-    write(target, "pnpm-lock.yaml", `${[V6, ...settings, "packages:", ...peerEntry("  ", name, version)].join("\n")}\n`);
-    expect(() => inventoryOsvInputs(target)).toThrow("pnpm v6 peer-context entry plain@2.0.0 carries conflicting explicit provider metadata");
+    write(target, "pnpm-lock.yaml", `${[V6, ...lines].join("\n")}\n`);
+    osvBehavior = () => { throw new Error("osv-scanner must not be run on a refused lockfile"); };
+    const run = runOsvScanner(target);
+    expect(run.execution.inputs).toMatchObject([{ path: "pnpm-lock.yaml", status: "input-not-assessed", inputGap: { code: "provider-metadata-conflict" } }]);
+    expect(run.assessment).toMatchObject({ status: "not-assessed", invocations: [{ status: "not-assessed", examinedPackages: [] }] });
+    expect(run.assessment.invocations[0]!.reason).toContain(REFUSAL);
+    expect(() => assertOsvExecution(run.assessment, run.execution)).not.toThrow();
+    const row = osvUnavailableFinding(run.assessment);
+    expect(row.title).toContain("pnpm v6 peer-context entry npm:plain@2.0.0 carries conflicting explicit provider metadata");
+    expect(row.evidence).toContain(REFUSAL);
+    expect(row.evidence).toContain("Falsifier:");
+  });
+
+  it.each<[string, string, string]>([
+    ["name", ["ghp", "_", "a1B2".repeat(9)].join(""), "2.0.0"],
+    ["version", "plain", `2.0.0-${["ghp", "_", "a1B2".repeat(9)].join("")}`],
+  ])("prints no credential-shaped text from the key's %s in the refusal (GitLab#4127)", (_slot, name, version) => {
+    const target = root();
+    write(target, "pnpm-lock.yaml", `${[V6, "packages:", `  /${name}@${version}(@types/react@18.3.3):`, "    name: other"].join("\n")}\n`);
+    const reason = inventoryOsvInputs(target).inputs[0]!.providerRefusal!;
+    expect(reason).toContain("carries conflicting explicit provider metadata");
+    expect(reason).not.toContain("a1B2a1B2");
+  });
+
+  it.each<[string, string[]]>([
+    ["a name alone", entry("    name: plain")],
+    ["a version alone", entry("    version: '2.0.0'")],
+    ["a name alone, on an entry a merge key brings in", merged("    name: plain")],
+    ["a name alone inline, with a merge key elsewhere", inline("name: plain")],
+  ])("adds what a peer-context entry leaves out when it states %s (GitLab#4127)", (_name, lines) => {
+    const target = root();
+    write(target, "pnpm-lock.yaml", `${[V6, ...lines].join("\n")}\n`);
+    let handed = "";
+    osvBehavior = (args) => {
+      const path = args[args.indexOf("--lockfile") + 1]!;
+      handed = readFileSync(path, "utf8");
+      return JSON.stringify({ results: [{ source: { path }, packages: [{ package: { name: "plain", version: "2.0.0", ecosystem: "npm" } }] }] });
+    };
+    const run = runOsvScanner(target);
+    expect(run.assessment.invocations).toMatchObject([{ status: "assessed", examinedPackages: ["npm:plain@2.0.0"] }]);
+    // A field written twice would be a YAML error, so parsing the provider copy also shows nothing was repeated.
+    const packages = (parseYaml(handed) as { packages: Record<string, unknown> }).packages;
+    expect(packages["/plain@2.0.0(@types/react@18.3.3)"]).toMatchObject({ name: "plain", version: "2.0.0" });
+  });
+
+  it.each<[string, string, string]>([
+    ["first", "a", "z"],
+    ["last", "z", "a"],
+  ])("delivers the rest of the scan and a row for the refused lockfile when it is read %s (GitLab#4127)", async (_order, refused, healthy) => {
+    const target = root();
+    write(target, `${refused}/pnpm-lock.yaml`, `${[V6, ...entry("    name: other")].join("\n")}\n`);
+    write(target, `${healthy}/pnpm-lock.yaml`, lock());
+    write(target, "package.json", JSON.stringify({ name: "fixture", dependencies: { next: "14.0.0" } }));
+    osvBehavior = provider;
+    const findings = await runMechanicalScan({ dir: target, skipNetworkChecks: true });
+    const row = findings.find((finding) => finding.id === "DEP-OSV-00")!;
+    expect(row.evidence).toContain("1 of 2 selected lockfile(s) assessed");
+    expect(row.evidence).toContain(`${refused}/pnpm-lock.yaml: Not assessed: ${REFUSAL}`);
+    expect(findings.filter((finding) => finding.id.startsWith("DEP-CVE-")).length).toBeGreaterThan(0);
+    const meta: ReportMeta = { client: "Acme", subtitle: "s", date: "2026-12-31", commit: "abc1234", auditor: "Harvey", confidential: false, overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
+    const html = buildHtml(assembleEngagementDocument([{ module: "M3", status: "ran", detail: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta));
+    expect(html).toContain(REFUSAL);
   });
 
   it("normalizes pnpm v6 scoped-peer keys for the pinned provider without changing identities, dev/optional flags, or the client lock", () => {
