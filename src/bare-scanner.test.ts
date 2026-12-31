@@ -21,6 +21,10 @@ const REVIEWED: Record<string, { uses: number; why: string }> = {
     uses: 2,
     why: "tokenize applies the three re-scans at the positions the parse tree gives (GitLab #1443, #1802); regexTokens reads only the text of one regular expression, to weigh it (GitLab #2178). Neither reads comments.",
   },
+  "src/mutation-scan.ts": {
+    uses: 1,
+    why: "mayOnlyPassOn (GitLab #3985) only refuses a file, before any parse: a regular expression, template or JSX starts with a token it does not take, so it stops there, before a misread could matter. It reads no comment.",
+  },
 };
 
 function uses(path: string, text: string): number {

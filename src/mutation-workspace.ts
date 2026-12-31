@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { isSpecialFile, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
-import { detectTestRunner, inTestLocation, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, packageTestGapReason, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
+import { detectTestRunner, helperReader, inTestLocation, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, packageTestGapReason, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
 
 const sourcePattern = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -121,7 +121,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const readText = (path: string): string | undefined => { try { return readRegularFileText(join(root, path)); } catch { return undefined; } };
   // GitLab #3642: one definition of a test file for the census and the planner, each file read once.
   const listed = new Set(files.filter(file => !file.inventoryExcluded).map(file => file.path));
-  const readListed = (path: string): string | undefined => (listed.has(path) ? readText(path) : undefined);
+  const readListed = helperReader(root, listed);
   const testLocated = allSource.filter(file => !file.inventoryExcluded && isSuiteTestFile(file.path)).map(file => ({ path: file.path, text: readText(file.path) ?? "" }));
   const allTests = testLocated.filter(file => isCensusTestFile(file.path, file.text)).map(file => file.path);
   const rootManifest = readManifestObject(join(root, "package.json")).manifest;

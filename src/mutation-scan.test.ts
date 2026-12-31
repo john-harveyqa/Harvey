@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,7 @@ import {
   testSelectionGapModuleRecord,
   testSelectionGapReason,
   helperCheckGapReason,
+  helperReader,
   mutationNotRunModuleRecord,
   mutationCommandFailureReason,
   mutationExecutionFailureReason,
@@ -2377,6 +2378,7 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["a folder passed on with a slash beside a file of its name", "const { check } = require('../support');\ncheck(1);\n", { "support/index.js": "export * from './lib/';\n", "support/lib.js": "exports.check = () => {};\n", "support/lib/index.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
     ["a file beside a folder of its name, loaded without the slash", "const { check } = require('../support');\ncheck(1);\n", { "support.js": "exports.check = (a) => expect(a).toBe(1);\n", "support/index.js": "exports.check = () => {};\n" }],
     ["a helper behind a re-export", CALLS, { "test/check.js": "module.exports = require('./deeper');\n", "test/deeper.js": "const assert = require('assert');\n" }],
+    ["an index of the app over more than 16 files", "const { start } = require('../src');\nstart();\n", { "src/index.js": Array.from({ length: 20 }, (_, i) => `export * from './m${i}';`).join("\n"), ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "module.exports = require('assert');\n"])) }],
     ["a helper Harvey does not read", CALLS, {}],
     ["a helper outside the scanned folder", "const { check } = require('../../shared/check');\ncheck(1);\n", {}],
   ] as const)("is not assessed with %s", (_name, test, files) => {
@@ -2393,7 +2395,6 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["a module of the app that loads a file Harvey does not list", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "const client = require('../generated/client');\nexports.start = () => client;\n" }],
     ["a passed-on module of the app that is not listed", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "module.exports = require('../generated/client');\n" }],
     ["two files of the app that pass each other on", "const { start } = require('../src/a');\nit('starts', () => { start(); });\n", { "src/a.js": "module.exports = require('./b');\n", "src/b.js": "module.exports = require('./a');\n" }],
-    ["an index of the app over more than 16 files", "const { start } = require('../src');\nstart();\n", { "src/index.js": Array.from({ length: 20 }, (_, i) => `export * from './m${i}';`).join("\n"), ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "module.exports = require('assert');\n"])) }],
     ["an app file that loads and then does something", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "const db = require('./db');\ndb.connect();\nmodule.exports = { start: () => db };\n", "src/db.js": "require('assert');\n" }],
     ["an app file too long to be a list of exports", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": `${"// line\n".repeat(10_000)}module.exports = require('./db');\n`, "src/db.js": "require('assert');\n" }],
     ["an app file nested past what the parser takes", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": `module.exports = ${"{a:".repeat(20_000)}`, "src/db.js": "require('assert');\n" }],
@@ -2413,14 +2414,15 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     expect(helperCheckGapReason([{ path: "test/pay.test.js", text: test }], (path) => (reads.push(path), files[path]))).toBeUndefined();
     expect(reads.length).toBe(new Set(reads).size);
     expect(reads.filter((path) => path in files)).toEqual(["src/app.js"]);
-    expect(reads.length).toBeLessThanOrEqual(20);
+    // The candidates of one file, whatever the number of spellings.
+    expect(reads.length).toBeLessThanOrEqual(50);
   });
 
   it("walks a ring of files that pass each other on once", () => {
     let reads = 0;
     const files: Record<string, string> = { "src/a.js": "module.exports = require('./b');\n", "src/b.js": "export * from './a.js';\nexport * from './b.js';\n" };
     expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('../src/a').go();\nrequire('../src/b.js').go();\n" }], (path) => (reads++, files[path]))).toBeUndefined();
-    expect(reads).toBeLessThanOrEqual(6);
+    expect(reads).toBeLessThanOrEqual(60);
   });
 
   // 538-S2-2: one coarse CPU ceiling, since backtracking happens inside one call. Read from each word of the run, this
@@ -2431,21 +2433,142 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     expect(isCensusTestFile("test/a.js", text)).toBe(false);
   });
 
-  it("follows a bounded number of local files", () => {
-    let reads = 0;
-    const chain = (path: string): string => (reads++, `require('./n${Number(/n(\d+)/.exec(path)?.[1] ?? 0) + 1}');\n`);
-    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('./n0').go();\n" }], chain)).toContain("loads more helper files");
-    expect(reads).toBeLessThanOrEqual(17);
-    // Many spellings of one file are bounded too.
-    reads = 0;
-    const many = Array.from({ length: 500 }, (_, i) => `require('${"./x/../".repeat(i % 30)}./n${"/.".repeat(i)}');`).join("\n");
-    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('./m').go();\n" }], (path) => (reads++, path === "test/m" ? undefined : path === "test/m.js" ? many : "1;\n"))).toContain("loads more helper files");
-    expect(reads).toBeLessThanOrEqual(70);
-    // Files of the app that pass one another on in a long line are followed a bounded way, with no answer from it.
-    reads = 0;
-    const passed = (path: string): string => (reads++, `module.exports = require('./n${Number(/n(\d+)/.exec(path)?.[1] ?? 0) + 1}');\n`);
-    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('../src/n0').go();\n" }], passed)).toBeUndefined();
-    expect(reads).toBeLessThanOrEqual(17);
+  // One budget on files and text, whatever reaches them: a helper chain, a chain of files that pass each other on, a
+  // tree of them, or a few large ones. Running out leaves the answer open.
+  const PAY = "test/pay.test.js";
+  const chained = (prefix: string, line: (next: number) => string) => {
+    const seen = new Set<string>();
+    const read = (path: string): string | undefined => {
+      const at = new RegExp(`^${prefix}/n(\\d+)\\.js$`).exec(path);
+      if (at) seen.add(path);
+      return at ? line(Number(at[1])) : undefined;
+    };
+    return { read, examined: () => seen.size };
+  };
+  it.each([
+    ["a chain of helpers", "test", (n: number) => `require('./n${n + 1}');\n`],
+    ["a chain of files that pass each other on", "src", (n: number) => `module.exports = require('./n${n + 1}');\n`],
+    ["a tree of files that pass others on", "src", (n: number) => `export * from './n${2 * n + 1}';\nexport * from './n${2 * n + 2}';\n`],
+  ])("leaves the answer open past the file budget: %s", (_name, folder, line) => {
+    const run = chained(folder, line);
+    expect(helperCheckGapReason([{ path: PAY, text: `require('${folder === "test" ? "." : "../src"}/n0').go();\n` }], run.read)).toContain("loads more files, or larger ones, than Harvey follows");
+    expect(run.examined()).toBeLessThanOrEqual(65);
+  });
+
+  it("leaves the answer open past the text budget", () => {
+    const run = chained("test", (n) => `require('./n${n + 1}');\n${"// pad\n".repeat(200_000)}`);
+    expect(helperCheckGapReason([{ path: PAY, text: "require('./n0').go();\n" }], run.read)).toContain("larger ones");
+    expect(run.examined()).toBeLessThanOrEqual(4);
+  });
+
+  // The classes of input the search meets, each with the direction its answer takes.
+  const CHECKS = "exports.check = (a) => expect(a).toBe(1);\n";
+  const HELPER = { "support/checks.js": CHECKS };
+  const LONG = Array.from({ length: 60 }, (_, i) => `  name${i},`).join("\n");
+  const INDEX = "const { check } = require('../test-utils');\ncheck(1);\n";
+  const index = (text: string) => ({ "test-utils/index.ts": text, "test-utils/assertions.ts": CHECKS });
+  const OPEN: readonly (readonly [string, string, Record<string, string>])[] = [
+    ["load: a bare require", "require('../support/checks');\n", HELPER],
+    ["load: a side-effect import", "import '../support/checks';\n", HELPER],
+    ["load: an import clause over 300 characters", `import {\n${LONG}\n} from '../support/checks';\nname1();\n`, HELPER],
+    ["load: a second declarator", "const a = 1, h = require('../support/checks');\nit('x', () => h.check(a));\n", HELPER],
+    ["load: a require passed as an argument", "describe('pay', require('../support/checks'));\n", HELPER],
+    ["load: an unbound dynamic import", "await import('../support/checks');\n", HELPER],
+    ["load: a dynamic import with then", "import('../support/checks').then((m) => m.check(1));\n", HELPER],
+    ["load: import equals", "import h = require('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: a template specifier", "const h = require(`../support/checks`);\nh.check(1);\n", HELPER],
+    ["load: a later assignment", "let h;\nh = require('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: a name used only by spread", "const h = require('../support/checks');\nrun({ ...h });\n", HELPER],
+    ["load: bound unused once, and required again", "const h = require('../support/checks');\nrequire('../support/checks');\n", HELPER],
+    ["load: a call on the require, on the next line", "const h = require('../support/checks')\n(app);\n", HELPER],
+    ["specifier: climbing out", "require('../../shared/checks');\n", HELPER],
+    ["specifier: backslashes", "require('..\\\\support\\\\checks');\n", HELPER],
+    ["specifier: a query", "import h from '../support/checks.js?v=1';\nh();\n", HELPER],
+    ["specifier: over 300 characters", `require('../${"a/../".repeat(70)}support/checks');\n`, HELPER],
+    ["spelling: .mjs for .mts", "require('../support/checks.mjs');\n", { "support/checks.mts": CHECKS }],
+    ["layout: .js beside .ts, the check in the .ts", "require('../support/checks');\n", { "support/checks.js": "exports.x = 1;\n", "support/checks.ts": CHECKS }],
+    ["layout: a stale .js beside the .ts it is spelled as", "require('../support/checks.js');\n", { "support/checks.js": "exports.x = 1;\n", "support/checks.ts": CHECKS }],
+    ["layout: a file beside a folder", "require('../support');\n", { "support.js": "exports.x = 1;\n", "support/index.js": CHECKS }],
+    ["layout: a folder's package.json main", "require('../support');\n", { "support/package.json": '{"main":"lib/x.js"}', "support/lib/x.js": CHECKS }],
+    ["layout: a main beside an index with no check", "require('../support');\n", { "support/package.json": '{"main":"lib/x"}', "support/lib/x.js": CHECKS, "support/index.js": "exports.x = 1;\n" }],
+    ["layout: a package.json that does not parse", "require('../support');\n", { "support/package.json": "{", "support/index.js": "exports.x = 1;\n" }],
+    ["layout: declarations only", "require('../support/checks');\n", { "support/checks.d.ts": "export declare const c: number;\n" }],
+    ["pass-on: a byte order mark and a shebang", INDEX, index("\uFEFF#!/usr/bin/env node\nexport * from './assertions';\n")],
+    ["pass-on: 17 re-exports, one with the check", INDEX, { ...Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`test-utils/m${i}.ts`, i === 3 ? CHECKS : "export const x = 1;\n"])), "test-utils/index.ts": Array.from({ length: 17 }, (_, i) => `export * from './m${i}';`).join("\n") }],
+    ["parser: an overflow on marks the screen takes", INDEX, index(`module.exports = ${"a=".repeat(30_000)}a;\n`)],
+  ];
+  // Read as a suite that is absent. The second group are limits the client text names.
+  const ABSENT: readonly (readonly [string, string, Record<string, string>])[] = [
+    ["a bound name never used", "const h = require('../support/checks');\nit('x', () => {});\n", HELPER],
+    ["an imported name never used", "import { check } from '../support/checks';\nit('x', () => {});\n", HELPER],
+    ["a path alias", "import { check } from '@/support/checks';\ncheck(1);\n", HELPER],
+    ["a path built as the test runs", "require(path.join(__dirname, '../support/checks'));\n", HELPER],
+    ["pass-on: a declaration beside the export", INDEX, index("export * from './assertions';\nexport const VERSION = '1';\n")],
+    ["pass-on: a compiled barrel", INDEX, index("tslib.__exportStar(require('./assertions'), exports);\n")],
+    ["pass-on: a wrapped require", INDEX, index("module.exports = Object.freeze(require('./assertions'));\n")],
+    ["hostile: nested async calls", INDEX, index(`module.exports = ${"async(a=".repeat(40)}1${")".repeat(40)};\nexport * from './assertions';\n`)],
+    ["hostile: a decorator before await", INDEX, index("@log await\nexport * from './assertions';\n")],
+    ["hostile: a long property chain", INDEX, { "test-utils/index.ts": `module.exports = require('./plain')${".b".repeat(30_000)};\n`, "test-utils/plain.ts": "export const x = 1;\n" }],
+    ["hostile: a chain of names over the text limit", INDEX, index(`module.exports = a${".b".repeat(40_000)};\nexport * from './assertions';\n`)],
+    ["hostile: nesting past the depth the screen takes", INDEX, index(`module.exports = ${"{a:".repeat(20_000)}`)],
+    ["a check written in a form Harvey does not know", "const h = require('../support/checks');\nh(t);\n", { "support/checks.js": "module.exports = (t) => { t.equal(add(1, 2), 3); };\n" }],
+  ];
+  const search = (test: string, files: Record<string, string>) => helperCheckGapReason([{ path: PAY, text: test }], (path) => files[path]);
+
+  it.each(OPEN)("leaves the answer open: %s", (_name, test, files) => {
+    expect(search(test, files)).toContain("not assessed, not absent");
+  });
+
+  it.each(ABSENT)("reads the suite as absent: %s", (_name, test, files) => {
+    expect(cpuMsPerPass(() => search(test, files))).toBeLessThan(2_000);
+    expect(search(test, files)).toBeUndefined();
+  });
+
+  // Neither a further load nor a further file beside the one loaded may turn an open answer into an absent suite.
+  it.each(OPEN)("stays open with a load and a file added: %s", (_name, test, files) => {
+    // A file beside one that is there; a load with no file at all is left as it is.
+    const beside = ["support/checks", "support/index"].filter((base) => `${base}.js` in files || `${base}.ts` in files).map((base) => [`${base}.cts`, "exports.x = 1;\n"]);
+    const more = { ...files, "test/extra.js": "exports.x = 1;\n", ...Object.fromEntries(beside) };
+    expect(search(`require('./extra').go();\n${test}`, more)).toContain("not assessed, not absent");
+  });
+
+  it.each([
+    ["a read that throws", () => { throw Object.assign(new Error("EISDIR"), { code: "EISDIR" }); }],
+    ["a read that answers no text", () => null as unknown as string],
+    ["a read that answers nothing", () => undefined],
+  ])("answers, and leaves the answer open, on %s", (_name, read) => {
+    expect(search("require('../support/checks');\n", {})).toContain("did not read");
+    expect(helperCheckGapReason([{ path: PAY, text: "require('../support/checks');\n" }], read)).toContain("not assessed, not absent");
+  });
+
+  it("says when it could not finish, apart from a file it did not read", () => {
+    const thrown = () => { throw new Error("a bug"); };
+    expect(helperCheckGapReason([{ path: PAY, text: "require('../support/checks');\n" }], thrown)).toContain("Harvey could not finish reading the files it loads");
+  });
+
+  it("answers from a deep caller stack", () => {
+    const deep = (n: number): string | undefined => (n ? deep(n - 1) : search(INDEX, index(`module.exports = require('./assertions')${".b".repeat(20_000)};\n`)));
+    expect(deep(3_000)).toContain("not assessed, not absent");
+  });
+
+  // The one read the command, the planner and the runner share: a listed, regular file inside the root, and not huge.
+  it("reads only a listed file inside the root, within the size the search examines", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-helper-read-"));
+    const outside = mkdtempSync(join(tmpdir(), "harvey-helper-out-"));
+    try {
+      writeFileSync(join(root, "a.js"), "a");
+      writeFileSync(join(root, "big.js"), "x".repeat(4 * 1024 * 1024 + 1));
+      writeFileSync(join(outside, "o.js"), "o");
+      symlinkSync(join(outside, "o.js"), join(root, "out.js"));
+      mkdirSync(join(root, "dir.js"));
+      const read = helperReader(root, new Set(["a.js", "big.js", "out.js", "dir.js"]));
+      expect(read("a.js")).toBe("a");
+      expect(read("unlisted.js")).toBeUndefined();
+      for (const path of ["big.js", "out.js", "dir.js"]) expect(() => read(path), path).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });
 

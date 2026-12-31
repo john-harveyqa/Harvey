@@ -14,6 +14,7 @@
 // and did not.
 
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { readBytesInside } from "./fs-walk.js";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
@@ -873,62 +874,98 @@ function isPlainAssertionScript(file: { path: string; text: string }): boolean {
   return countedByFolderAlone(file.path) && hasLiveAssertion(file.text);
 }
 
-// GitLab #3985: the local files one lone test is followed into, at most, to find where its checks are.
-const HELPER_LIMIT = 16;
-const LOCAL = String.raw`["'](\.{1,2}(?:\/[^"'\n]{0,300})?)["']`;
-// Every quantifier is bounded, so a long run of blanks in a scanned file is not read over and over.
-const LOCAL_IMPORTS = [
-  new RegExp(String.raw`\bimport\s([^;'"()]{1,300}?)\bfrom\s{0,20}${LOCAL}`, "g"),
-  new RegExp(String.raw`\b(?:const|let|var)\s{1,20}([\w$]{1,80}|\{[^{}]{0,300}\})\s{0,20}=\s{0,20}(?:await\s{1,20})?(?:require|import)\s{0,20}\(\s{0,20}${LOCAL}`, "g"),
-];
-const CALLED_AT_ONCE = new RegExp(String.raw`\brequire\s{0,20}\(\s{0,20}${LOCAL}\s{0,20}\)\s{0,20}[(.]`, "g");
+// GitLab #3985: what one lone test's loads are followed through, at most, however they are reached.
+const FOLLOW_FILES = 64;
+const FOLLOW_BYTES = 4 * 1024 * 1024;
+const LOCAL = String.raw`["'\x60](\.{1,2}(?:[/\\][^"'\x60\n]*)?)["'\x60]`;
 const ANY_LOCAL_LOAD = new RegExp(String.raw`(?:\bfrom|\brequire\s{0,20}\(|\bimport\s{0,20}\(?)\s{0,20}${LOCAL}`, "g");
+// The statements that bind names to a load. Only one of these, with none of its names used, drops a load of the test.
+// Every quantifier that could start over is bounded or anchored, so a long run in a scanned file is read once.
+const BINDINGS = [
+  new RegExp(String.raw`(?:^|;)[ \t]*import\s([^;'"\x60()/]{1,300}?)\bfrom\s{0,20}${LOCAL}`, "gm"),
+  new RegExp(String.raw`\b(?:const|let|var)\s{1,20}([\w$]{1,80}|\{[^{}]{0,300}\})\s{0,20}=\s{0,20}(?:await\s{1,20})?(?:require|import)\s{0,20}\(\s{0,20}${LOCAL}\s{0,20}\)(?=[ \t]{0,200}(?:;|\r?\n(?!\s{0,200}[.(\[\x60])|(?![\s\S])))`, "g"),
+];
 const ASSERTION_LIBRARY = /(?:\bfrom|\brequire\s{0,20}\()\s{0,20}["'](?:node:)?(?:assert(?:\/strict)?|chai|expect)["']/;
 const SOURCE_EXTENSIONS = ["js", "ts", "cjs", "mjs", "jsx", "tsx", "cts", "mts"];
 
-// The local files a text loads and then uses, by specifier. A name is used when it is written more often than in the
-// statement that binds it; the file's names are counted once, however many statements it holds.
-function usedLocalImports(text: string): string[] {
+// The local specifiers a test file loads: every one, less those a binding statement gives names that are never used. A
+// load in a shape not recognised here is followed. The file's names are counted once, however many statements it holds.
+function testLoads(text: string): string[] {
   const counts = (part: string): Map<string, number> => {
     const found = new Map<string, number>();
-    for (const [name] of part.matchAll(/(?<![.\w$])[\w$]+/g)) found.set(name, (found.get(name) ?? 0) + 1);
+    // A property (`a.check`) is not a use of the name; a spread (`...check`) is.
+    for (const [name] of part.matchAll(/(?<![\w$])(?<!(?<!\.)\.)[\w$]+/g)) found.set(name, (found.get(name) ?? 0) + 1);
     return found;
   };
   const all = counts(text);
-  const used = [...text.matchAll(CALLED_AT_ONCE)].map((m) => m[1]!);
-  for (const pattern of LOCAL_IMPORTS) {
+  const loads = new Map<string, number>();
+  for (const [, specifier] of text.matchAll(ANY_LOCAL_LOAD)) loads.set(specifier!, (loads.get(specifier!) ?? 0) + 1);
+  for (const pattern of BINDINGS) {
     for (const [statement, clause, specifier] of text.matchAll(pattern)) {
       const here = counts(statement);
-      const names = clause!.split(/[{},]/).map((part) => /([\w$]+)\s*$/.exec(part)?.[1]);
-      if (names.some((name) => name !== undefined && (all.get(name) ?? 0) > (here.get(name) ?? 0))) used.push(specifier!);
+      const names = clause!.match(/[\w$]+/g) ?? [];
+      if (names.length && names.every((name) => (all.get(name) ?? 0) <= (here.get(name) ?? 0))) loads.set(specifier!, loads.get(specifier!)! - 1);
     }
   }
-  return [...new Set(used)];
+  return [...loads].flatMap(([specifier, left]) => (left > 0 ? [specifier] : []));
 }
 
-// A file that passes others on is short; a longer one is code under test, and is not parsed.
+// A file that passes others on is short and flat; any other is code under test, and is not parsed.
 const PASS_ON_TEXT_LIMIT = 64 * 1024;
+const PASS_ON_DEPTH = 8;
+const PASS_ON_TOKENS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.Identifier, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.ImportKeyword, ts.SyntaxKind.ExportKeyword, ts.SyntaxKind.DefaultKeyword,
+  ts.SyntaxKind.ConstKeyword, ts.SyntaxKind.LetKeyword, ts.SyntaxKind.VarKeyword, ts.SyntaxKind.CommaToken, ts.SyntaxKind.SemicolonToken,
+  ts.SyntaxKind.DotToken, ts.SyntaxKind.DotDotDotToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.EqualsToken, ts.SyntaxKind.ColonToken,
+]);
+
+// Whether a text holds only the words and marks a list of loads and exports is written with. It is read a token at a
+// time before any parse, because the parser takes exponential time on nested `async` calls and throws on some
+// malformed text.
+function mayOnlyPassOn(text: string): boolean {
+  if (text.length > PASS_ON_TEXT_LIMIT) return false;
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  let depth = 0;
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (token === ts.SyntaxKind.OpenBraceToken || token === ts.SyntaxKind.OpenParenToken) {
+      if (++depth > PASS_ON_DEPTH) return false;
+    } else if (token === ts.SyntaxKind.CloseBraceToken || token === ts.SyntaxKind.CloseParenToken) {
+      depth--;
+    } else if (!PASS_ON_TOKENS.has(token)) {
+      // A contextual word (`from`, `as`, `type`, `require`, `module`) is a name here; `async` and `await` are not taken.
+      const contextual = token > ts.SyntaxKind.LastFutureReservedWord && token <= ts.SyntaxKind.LastKeyword;
+      if (!contextual || token === ts.SyntaxKind.AsyncKeyword || token === ts.SyntaxKind.AwaitKeyword) return false;
+    }
+  }
+  return true;
+}
 
 // The local files a file passes on, when passing on is all it does: every statement loads or exports what another file
-// holds, in any number and over any line breaks. More than HELPER_LIMIT local files is an application's index, not a
-// helper's. Read from the parse tree, so a comment or string that looks like a load is none.
-function passedOn(text: string): string[] {
-  if (text.length > PASS_ON_TEXT_LIMIT) return [];
+// holds, in any number and over any line breaks. Read from the parse tree, so a comment or string that looks like a load
+// is none. A property chain is walked by a loop; object nesting is held by the screen above.
+function passedOn(source: string): string[] {
+  // A byte order mark would keep a shebang after it from being read as one.
+  const text = source.replace(/^\uFEFF/, "");
+  if (!mayOnlyPassOn(text)) return [];
   const targets = new Set<string>();
   const specifier = (node: ts.Node | undefined): boolean => {
     if (!node || !ts.isStringLiteralLike(node)) return false;
     if (node.text.startsWith(".")) targets.add(node.text);
     return true;
   };
+  const root = (node: ts.Expression): ts.Expression => {
+    while (ts.isPropertyAccessExpression(node)) node = node.expression;
+    return node;
+  };
   const required = (node: ts.Expression): boolean => {
-    if (ts.isPropertyAccessExpression(node)) return required(node.expression);
-    return ts.isCallExpression(node) && node.expression.getText() === "require" && node.arguments.length === 1 && specifier(node.arguments[0]);
+    const call = root(node);
+    return ts.isCallExpression(call) && call.expression.getText() === "require" && call.arguments.length === 1 && specifier(call.arguments[0]);
   };
   // What may be handed on: a require, a name, or an object of these.
   const value = (node: ts.Expression): boolean => {
-    if (ts.isIdentifier(node) || required(node)) return true;
-    if (ts.isPropertyAccessExpression(node)) return value(node.expression);
-    return ts.isObjectLiteralExpression(node) && node.properties.every((property) =>
+    const base = root(node);
+    if (ts.isIdentifier(base) || required(base)) return true;
+    return ts.isObjectLiteralExpression(base) && base.properties.every((property) =>
       ts.isShorthandPropertyAssignment(property) ||
       (ts.isSpreadAssignment(property) && value(property.expression)) ||
       (ts.isPropertyAssignment(property) && value(property.initializer)));
@@ -949,77 +986,77 @@ function passedOn(text: string): string[] {
     const [onto, ...from] = expression.arguments;
     return onto !== undefined && exported(onto) && from.every(value);
   };
-  let source: ts.SourceFile;
-  try {
-    source = ts.createSourceFile("passed-on.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  } catch {
-    // The parser throws on some malformed text (`@log await`) and on deep nesting; neither is a list of exports.
-    return [];
-  }
-  return source.statements.every(statement) && targets.size <= HELPER_LIMIT ? [...targets] : [];
+  const { statements } = ts.createSourceFile("passed-on.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  return statements.every(statement) ? [...targets] : [];
 }
 
-// The file a local specifier names, as node and TypeScript resolve it; `text` is absent for one Harvey does not read.
-function localFile(from: string, specifier: string, read: (path: string) => string | undefined): { path: string; text?: string } {
+// Every file a local specifier could name, with no precedence between them, so a sibling never stands in for the file
+// that holds the checks. A specifier that ends at a folder (`./lib/`, `..`) names that folder alone.
+function localFiles(from: string, specifier: string, read: (path: string) => string | undefined): { path: string; text: string }[] {
   const path = posix.join(posix.dirname(from), specifier).replace(/(?<!\/)\/+$/, "");
-  if (path === ".." || path.startsWith("../")) return { path: specifier };
-  // A specifier that ends at a folder (`./lib/`, `..`) loads that folder, never a file of the same name.
+  if (path === ".." || path.startsWith("../")) return [];
+  const extended = (base: string): string[] => SOURCE_EXTENSIONS.map((extension) => `${base}.${extension}`);
+  const manifest = read(posix.join(path, "package.json"));
+  const main = manifest === undefined ? undefined : (JSON.parse(manifest) as { main?: unknown }).main;
+  const named = typeof main === "string" ? [posix.join(path, main), ...extended(posix.join(path, main))] : [];
   const folder = /(?:^|\/)\.{0,2}$/.test(specifier);
-  const index = posix.join(path, "index");
-  const bases = folder ? [index] : [path.replace(/\.[cm]?jsx?$/, ""), index];
-  const tried = [...(folder ? [] : [path]), ...bases.flatMap((base) => SOURCE_EXTENSIONS.map((extension) => `${base}.${extension}`))];
-  for (const candidate of tried) {
+  const tried = [...named, ...extended(posix.join(path, "index")), ...(folder ? [] : [path, ...extended(path.replace(/\.[cm]?jsx?$/, ""))])];
+  return [...new Set(tried)].flatMap((candidate) => {
     const text = read(candidate);
-    if (text !== undefined) return { path: candidate, text };
-  }
-  return { path };
+    return text === undefined ? [] : [{ path: candidate, text }];
+  });
+}
+
+/** The one way the search reads a file: listed, a regular file inside the root, and no larger than it examines. A refusal throws. */
+export function helperReader(root: string, listed: ReadonlySet<string>): (path: string) => string | undefined {
+  return (path) => (listed.has(path) ? readBytesInside(root, join(root, path), FOLLOW_BYTES).toString("utf8") : undefined);
 }
 
 /**
  * GitLab #3985: why a lone test file that reads as a placeholder may still check something, through a local file it
- * loads. Further loads are followed only from a file named or placed as a test, or one that only passes others on.
- * That file is not named: its path comes from the test's own text.
- * `undefined` when every local file it uses was read and none holds a check. A `throw` counts only in a file
- * named or placed as a test: production code under test throws too.
+ * loads. Further loads are followed from a file named or placed as a test, and from one that only passes others on.
+ * A file is not named: its path comes from the test's own text. `undefined` when every local file reached was read and
+ * none holds a check. Anything thrown on the way, by a read, the parser or Harvey itself, answers not assessed, and
+ * nothing inside catches.
  */
 export function helperCheckGapReason(testFiles: readonly { path: string; text: string }[], read: (path: string) => string | undefined, subject: "project" | "package" = "project"): string | undefined {
   const only = testFiles.length === 1 ? testFiles[0]! : undefined;
-  if (!only || !isPlaceholderSpec(only.text).placeholder || isPlainAssertionScript(only)) return undefined;
-  const pending = usedLocalImports(only.text).map((specifier) => ({ from: only.path, specifier, forwards: 0 }));
-  // The files followed as helpers. A file of the code under test is read for a check of its own and no further, unless it
-  // only passes others on, so the imports of code that does something decide nothing.
-  const helpers = new Set<string>();
+  if (!only) return undefined;
+  const gap = (why: string): string => `the only test file (${projectPath(only.path)}) holds no check of its own and ${why}, so whether this ${subject} has an automated test suite is not assessed, not absent`;
+  try {
+    if (!isPlaceholderSpec(only.text).placeholder || isPlainAssertionScript(only)) return undefined;
+    const why = followLoads(only, read);
+    return why && gap(why);
+  } catch {
+    return gap("Harvey could not finish reading the files it loads");
+  }
+}
+
+// What keeps the answer open among the files a lone test reaches. A `throw` counts only in a file named or placed as a
+// test: production code under test throws too.
+function followLoads(only: { path: string; text: string }, read: (path: string) => string | undefined): string | undefined {
   // Each path is read once and each file looked into once, however many ways the loads spell it.
   const texts = new Map<string, string | undefined>();
   const readOnce = (path: string): string | undefined => {
     if (!texts.has(path)) texts.set(path, read(path));
     return texts.get(path);
   };
+  const pending = testLoads(only.text).map((specifier) => ({ from: only.path, specifier }));
   const looked = new Set([only.path]);
-  let resolved = 0;
-  const gap = (why: string): string => `the only test file (${projectPath(only.path)}) holds no check of its own and ${why}, so whether this ${subject} has an automated test suite is not assessed, not absent`;
-  const tooMany = gap(`loads more helper files than the ${HELPER_LIMIT} Harvey follows`);
-  for (let next = 0; next < pending.length; next++) {
-    const { from, specifier, forwards } = pending[next]!;
+  const left = { files: FOLLOW_FILES, bytes: FOLLOW_BYTES };
+  for (const { from, specifier } of pending) {
     if (/\.(?:json|css|s[ac]ss|less|svg|png|jpe?g|ya?ml|txt|html)$/i.test(specifier)) continue;
-    const byHelper = helpers.has(from);
-    if (byHelper && ++resolved > 4 * HELPER_LIMIT) return tooMany;
-    const { path, text } = localFile(from, specifier, readOnce);
-    if (looked.has(path)) continue;
-    if (text === undefined) {
-      // A load with no text, from the test or a helper, leaves the answer open; one from the code under test is passed over.
-      if (byHelper || from === only.path) return gap("uses a local file that Harvey did not read");
-      continue;
-    }
-    looked.add(path);
-    const helper = inTestLocation(path);
-    if (hasLiveAssertion(text) || ASSERTION_LIBRARY.test(text) || (helper && /\bthrow\b/.test(text))) return gap("uses a local file that may hold its checks");
-    if (helper) {
-      helpers.add(path);
-      if (helpers.size > HELPER_LIMIT) return tooMany;
-      for (const loaded of new Set([...text.matchAll(ANY_LOCAL_LOAD)].map((m) => m[1]!))) pending.push({ from: path, specifier: loaded, forwards: 0 });
-    } else if (forwards < HELPER_LIMIT) {
-      for (const onward of passedOn(text)) pending.push({ from: path, specifier: onward, forwards: forwards + 1 });
+    const found = localFiles(from, specifier, readOnce);
+    // A load with no file, from the test or a helper, leaves the answer open; one from the code under test is passed over.
+    if (!found.length && (from === only.path || inTestLocation(from))) return "uses a local file that Harvey did not read";
+    for (const { path, text } of found) {
+      if (looked.has(path)) continue;
+      looked.add(path);
+      if (--left.files < 0 || (left.bytes -= text.length) < 0) return "loads more files, or larger ones, than Harvey follows";
+      const helper = inTestLocation(path);
+      if (hasLiveAssertion(text) || ASSERTION_LIBRARY.test(text) || (helper && /\bthrow\b/.test(text))) return "uses a local file that may hold its checks";
+      // A file of the code under test that does something of its own passes nothing on, so its imports decide nothing.
+      for (const loaded of helper ? new Set([...text.matchAll(ANY_LOCAL_LOAD)].map((m) => m[1]!)) : passedOn(text)) pending.push({ from: path, specifier: loaded });
     }
   }
   return undefined;

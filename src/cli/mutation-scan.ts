@@ -168,6 +168,7 @@ import {
   projectPaths,
   projectText,
   helperCheckGapReason,
+  helperReader,
   isCensusTestFile,
   isSuiteTestFile,
   testSelection,
@@ -1419,7 +1420,7 @@ if (!reportPath) {
   }
   // GitLab #3985: read ahead of the suite-at-the-root row below, which also says this folder has no test of its own.
   const listed = missing && !reportPath && !args.includes("--single-workspace") ? new Set(walkRelPaths(targetDir)) : undefined;
-  const helperGap = listed && helperCheckGapReason(detectOnlyTestFiles, (path) => (listed.has(path) ? readRel(targetDir, path)?.text : undefined));
+  const helperGap = listed && helperCheckGapReason(detectOnlyTestFiles, helperReader(targetDir, listed));
   if (missing) {
     // #623: before declaring suite-absent, check whether the target is an app whose tests live at
     // a monorepo root — a false "no test suite" on a well-tested app reads as zero coverage.

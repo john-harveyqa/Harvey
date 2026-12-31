@@ -13,7 +13,7 @@ import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileE
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
-import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, helperCheckGapReason, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
+import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, helperCheckGapReason, helperReader, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
@@ -335,7 +335,7 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
   if (detectRootWorkspaceTestSuite(collectAncestorSignals(plan.root, repositoryRoot && realpathSync.native(repositoryRoot)))) return [];
   const read = (path: string): string => readFileSync(join(plan.root, path), "utf8");
   const listed = new Set(plan.files.filter((file) => !file.inventoryExcluded).map((file) => file.path));
-  if (helperCheckGapReason(testFiles, (path) => (listed.has(path) ? read(path) : undefined))) return [];
+  if (helperCheckGapReason(testFiles, helperReader(plan.root, listed))) return [];
   const rootFiles = plan.files.map((file) => ({ path: file.path, text: file.path.includes("/") && !mayHoldTestSettings(file.path) ? undefined : read(file.path) }));
   if (testSelectionGapReason(testSelection(manifest, rootFiles), testFiles, candidates)) return [];
   return [noTestSuiteFinding(reason!)];
