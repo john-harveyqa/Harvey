@@ -47,6 +47,8 @@ describe("needsAuthzReview looks for a check, not a mention (GitLab #1245)", () 
     ["a check whose error is caught", `BEGIN BEGIN ${promoteToAdminChecked.body.split("UPDATE")[0]} EXCEPTION WHEN OTHERS THEN NULL; END; ${WRITE} END;`],
     ["a lookup that only shows the caller has a profile", `DECLARE v uuid; BEGIN SELECT tenant_id INTO v FROM profiles WHERE id = auth.uid(); IF v IS NULL THEN RAISE EXCEPTION 'no'; END IF; ${WRITE} END;`],
     ["a new row for another tenant", "INSERT INTO members (tenant_id, user_id, role) VALUES (target_user_id, auth.uid(), 'owner')"],
+    ["one field of a record", "DECLARE r record; BEGIN r.actor := auth.uid(); UPDATE profiles SET role = 'admin' WHERE id = r.target; END;"],
+    ["one field of a record, loaded", "DECLARE r record; BEGIN SELECT id INTO r.actor FROM profiles WHERE id = auth.uid(); UPDATE profiles SET role = 'admin' WHERE id = r.target; END;"],
     ["SQL kept in a string", "BEGIN PERFORM auth.uid(); EXECUTE 'update profiles set role = ''admin'' where true'; END;"],
     ["a write inside a WITH list", "WITH w AS (UPDATE profiles SET role = 'admin' RETURNING id) SELECT * FROM w WHERE id = auth.uid()"],
   ])("keeps a write whose auth reference is %s", (_, body) => {

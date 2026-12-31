@@ -793,6 +793,8 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     if (t.some((token) => token.kind === "string" && (dynamic ? WRITE_TEXT : WRITE_STATEMENT_TEXT).test(token.text))) write("open", st);
   };
 
+  // One field that holds the caller's id does not make the rest of a record the caller's.
+  const assignField = (name: string, st: State): void => { st.vars.set(name, st.vars.get(name) === "tainted" ? "tainted" : "param"); };
   const assign = (name: string, expr: Tokens, st: State): void => {
     const t = strip(expr);
     const from = t.length > 0 ? source(t, st) : undefined;
@@ -828,26 +830,28 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
     // An OUT parameter is returned to the caller without a RETURN that names it.
     if (targets.some((name) => params.has(name))) record(outcome, st);
   };
-  const intoList = (t: Tokens): { rest: Tokens; targets: string[] } | undefined => {
+  const intoList = (t: Tokens): { rest: Tokens; targets: string[]; fields: string[] } | undefined => {
     const at = topLevel(t, (x) => isWord(x, "into"))[0];
     if (at === undefined) return undefined;
     let i = at + 1;
     if (isWord(t[i], "strict")) i++;
     const targets: string[] = [];
+    const fields: string[] = [];
     for (;;) {
       if (!isName(t[i])) throw new Unreadable();
       targets.push(t[i++]!.text);
+      if (isSign(t[i], ".")) fields.push(targets.at(-1)!);
       while (isSign(t[i], ".")) i += 2;
-      if (!isSign(t[i], ",")) return { rest: [...t.slice(0, at), ...t.slice(i)], targets };
+      if (!isSign(t[i], ",")) return { rest: [...t.slice(0, at), ...t.slice(i)], targets, fields };
       i++;
     }
   };
-  const target = (t: Tokens): { name: string; expr: Tokens } | undefined => {
+  const target = (t: Tokens): { name: string; field: boolean; expr: Tokens } | undefined => {
     if (!isName(t[0])) return undefined;
     const at = topLevel(t, (x) => isSign(x, ":=") || isSign(x, "="))[0];
     if (at === undefined || t.slice(1, at).some((x, i) => i % 2 === 0 && !isSign(x, ".") && !isSign(x, "["))) return undefined;
-    const base = t[0]!.text === functionName && isSign(t[1], ".") ? t[2]!.text : t[0]!.text;
-    return { name: base, expr: t.slice(at + 1) };
+    const own = t[0]!.text === functionName && isSign(t[1], ".") ? 2 : 0;
+    return { name: t[own]!.text, field: at > own + 1, expr: t.slice(at + 1) };
   };
 
   const leaf = (node: Extract<Node, { type: "leaf" }>, st: State): State | null => {
@@ -889,7 +893,7 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
       return st;
     }
     const to = target(t);
-    if (to) { assign(to.name, to.expr, st); if (params.has(to.name)) record(value(to.expr, st), st); return st; }
+    if (to) { if (to.field) assignField(to.name, st); else assign(to.name, to.expr, st); if (params.has(to.name)) record(value(to.expr, st), st); return st; }
     if (first === "perform") {
       const q: Tokens = [{ kind: "word", text: "select" }, ...t.slice(1)];
       load(q, [], st);
@@ -905,10 +909,11 @@ function analyse(input: CallerCheckInput, tokens: Tokens): Pick<CallerCheck, "pr
         else st.vars.delete("found");
         const returned = intoList(main.slice(topLevel(main, (x) => isWord(x, "returning"))[0] ?? main.length));
         for (const name of returned?.targets ?? []) st.vars.set(name, isScoped(outcome) ? "derived" : "tainted");
+        for (const name of returned?.fields ?? []) assignField(name, st);
         return st;
       }
       const into = intoList(t);
-      if (into) load(into.rest, into.targets, st);
+      if (into) { load(into.rest, into.targets, st); for (const name of into.fields) assignField(name, st); }
       else record(query(t, st), st);
       return st;
     }
