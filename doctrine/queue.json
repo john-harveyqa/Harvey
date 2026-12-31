@@ -6232,5 +6232,21 @@
     "approvedAt": "2026-12-31",
     "appliedAt": "2026-12-31",
     "appliedHash": "a7aa3d151c4e711db22d499c6eecf0c1fc69409c91f53dd833a2a85b81ca0c86"
+  },
+  {
+    "id": "DD-0393",
+    "file": "CLAUDE.md",
+    "anchor": "Both fail the gate, but `NRUN` points at getting the probe to run, not at a detector regression (GitLab #1634).",
+    "recommended": "Both fail the gate, but `NRUN` points at getting the probe to run, not at a detector regression (GitLab #1634). Run `validate-conservation.ts` from a plain clone: a linked worktree exits 2 (`GATE NOT RUN`), and so does a seeded control when the gate fails without its seed.",
+    "claim": "validate-conservation.ts exits 2 from a linked worktree and for a seeded control whose gate fails without its seed",
+    "provenance": "GitHub PR 503 (GitLab #4037), merged 2026-12-30; both exits measured by its acceptance verifier",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-30",
+    "status": "applied",
+    "approvedWording": "Both fail the gate, but `NRUN` points at getting the probe to run, not at a detector regression (GitLab #1634). Run `validate-conservation.ts` from a plain clone: a linked worktree exits 2 (`GATE NOT RUN`), and so does a seeded control when the gate fails without its seed.",
+    "approvedBy": "John",
+    "approvedAt": "2026-12-30",
+    "appliedAt": "2026-12-30",
+    "appliedHash": "b267377083000a55c67fc7db7a87568e3e538a5545999e18779c151527ceb8e4"
   }
 ]
