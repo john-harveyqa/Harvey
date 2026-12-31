@@ -42,7 +42,7 @@ import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkd
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
-import { readByteEntriesSafe, statSafe } from "./fs-walk.js";
+import { isSpecialFile, readByteEntriesSafe, readRegularFileText, statSafe } from "./fs-walk.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
 import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { REMOVED_BY_LINE, redactTerminalLine, redactTerminalText } from "./terminal-controls.js";
@@ -541,6 +541,43 @@ const real = (path: string): string => {
   }
 };
 
+// GitLab #4029: git opens these by name and waits for ever on a FIFO. MEASURED on git 2.43.0: each of them as a FIFO hung at
+// least one of the read commands Harvey runs. Loose refs and the work tree's .gitignore and .gitattributes files do too and
+// are not checked here: finding them takes a walk of the repository and the tree.
+const GIT_METADATA = ["HEAD", "commondir", "config", "index", "packed-refs", "shallow", "info/exclude", "info/attributes", "info/grafts", "objects/info/alternates"];
+
+/** The first of the metadata git would open for `root` that is a FIFO, socket or device, named from the audited folder. */
+function specialGitMetadata(root: string): string | undefined {
+  // git takes a folder holding these for a repository of its own (a bare one), with no `.git` in it.
+  if (isSpecialFile(join(root, "HEAD"))) return "HEAD";
+  const checkout = checkoutOf(root);
+  if (checkout === undefined) return undefined;
+  const marker = join(checkout, ".git");
+  let gitDir = marker;
+  let common: string | undefined;
+  try {
+    if (statSafe(marker)?.isFile()) {
+      const pointer = readRegularFileText(marker);
+      if (!pointer.startsWith("gitdir:")) return undefined;
+      gitDir = resolve(checkout, pointer.slice("gitdir:".length).trim());
+    }
+    if (statSafe(join(gitDir, "commondir"))?.isFile()) common = resolve(gitDir, readRegularFileText(join(gitDir, "commondir")).trim());
+  } catch {
+    // git's own read of it gives the answer.
+  }
+  for (const dir of new Set([gitDir, common ?? gitDir])) {
+    const name = GIT_METADATA.find((entry) => isSpecialFile(join(dir, entry)));
+    if (name !== undefined) return dir === marker ? `.git/${name}` : `${name} in the Git directory that .git names`;
+  }
+  return undefined;
+}
+
+function refuseSpecialGitMetadata(root: string): void {
+  const special = specialGitMetadata(root);
+  if (special === undefined) return;
+  throw Object.assign(new Error(`client-git: ${special} is not a regular file (a FIFO, socket or device), so Harvey runs no git command in this checkout`), { ownRepository: "redirected" });
+}
+
 /** The command's argv, after refusing a subcommand Harvey has not reviewed (in `reads`) and a write outside its own clones. */
 function reviewedArgv(root: string, args: readonly string[], reads: Readonly<Record<string, readonly string[]>> = READS): string[] {
   const [subcommand, ...rest] = args;
@@ -925,6 +962,7 @@ export function ownRepositoryRefusalKind(error: unknown): "enclosing" | "redirec
 function repositoryEnv(root: string, keys: string = NAMED_KEYS): Record<string, string> {
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
+  refuseSpecialGitMetadata(root);
   let named: string[] = [];
   try {
     // Without the operator's excludes override, which this read would otherwise list as a key of the client's.

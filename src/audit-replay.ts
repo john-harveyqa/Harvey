@@ -9,7 +9,7 @@ import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, shownTimestamp } from "./audi
 import { runAudit, toOutcome, type AuditRunResult, type ModuleRunner, type ProbeReport, type ProbeResult } from "./audit-runner.js";
 import { validateEffectivenessSectionV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import type { ReportMeta, TestQuality } from "./findings.js";
-import { readEntriesLstatSafe } from "./fs-walk.js";
+import { readEntriesLstatSafe, readRegularFileText } from "./fs-walk.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, parseReadinessBuiltBundleRetainedSourceV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleRetainedSourceV1 } from "./audit-built-bundle-evidence.js";
 import { validateReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
@@ -154,15 +154,15 @@ function scopePrinter(scopes: readonly AuditEvidenceScope[]): (scope: AuditEvide
 function revision(root: string): string {
   const dotGit = join(root, ".git");
   if (!existsSync(dotGit)) return "unversioned";
-  const gitDir = lstatSync(dotGit).isDirectory() ? dotGit : resolve(root, readFileSync(dotGit, "utf8").trim().replace(/^gitdir:\s*/, ""));
-  const commonDir = existsSync(join(gitDir, "commondir")) ? resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim()) : gitDir;
-  const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+  const gitDir = lstatSync(dotGit).isDirectory() ? dotGit : resolve(root, readRegularFileText(dotGit).trim().replace(/^gitdir:\s*/, ""));
+  const commonDir = existsSync(join(gitDir, "commondir")) ? resolve(gitDir, readRegularFileText(join(gitDir, "commondir")).trim()) : gitDir;
+  const head = readRegularFileText(join(gitDir, "HEAD")).trim();
   if (/^[a-f0-9]{40,64}$/.test(head)) return head;
   const ref = head.replace(/^ref:\s*/, "");
   if (!/^refs\//.test(ref) || ref.split("/").includes("..")) throw new Error("Unsupported Git HEAD in replay binding");
-  for (const dir of [gitDir, commonDir]) if (existsSync(join(dir, ref))) return readFileSync(join(dir, ref), "utf8").trim();
+  for (const dir of [gitDir, commonDir]) if (existsSync(join(dir, ref))) return readRegularFileText(join(dir, ref)).trim();
   const packed = join(commonDir, "packed-refs");
-  const value = existsSync(packed) ? readFileSync(packed, "utf8").split(/\r?\n/).find((line) => line.endsWith(` ${ref}`))?.split(" ")[0] : undefined;
+  const value = existsSync(packed) ? readRegularFileText(packed).split(/\r?\n/).find((line) => line.endsWith(` ${ref}`))?.split(" ")[0] : undefined;
   if (!value) throw new Error("Cannot resolve target revision for replay binding");
   return value;
 }

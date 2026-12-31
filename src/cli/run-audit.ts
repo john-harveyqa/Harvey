@@ -122,11 +122,12 @@ import {
   installCliConsoleRedaction,
   describeBoundaryFailure,
   isCurrentArtifact,
+  readinessNotAssessedLine,
   writeCurrentArtifact,
   type RequestedArtifactDestination,
 } from "../audit-readiness-cli-boundary.js";
 import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadinessAuthorizations } from "../audit-readiness-run.js";
-import { captureSourceSentinel, type SourceSentinelV1 } from "../disposable-target.js";
+import { captureSourceSentinel, refusedSpecialEntry, type SourceSentinelV1 } from "../disposable-target.js";
 import { formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
 import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../journey-coverage-delivery.js";
 import { engagementTextClaims } from "../effectiveness-claims.js";
@@ -397,9 +398,13 @@ if (args.includes("--artifacts-dir") && !(artifactsDir && isDirectorySafe(resolv
 // enumerates one app and the tiers behave exactly as before (no per-instance rows).
 let readinessSource: SourceSentinelV1 | undefined;
 let readinessSetupFailed = Boolean(readinessAuthorizations && !readinessExecuteOut);
+let readinessSpecialEntry: string | undefined;
 if (readinessPlanOut || readinessExecuteOut) {
   try { readinessSource = await captureSourceSentinel(targetDir); }
-  catch { readinessSetupFailed = true; }
+  catch (error) {
+    readinessSetupFailed = true;
+    readinessSpecialEntry = refusedSpecialEntry(error);
+  }
 }
 const workspaceInventory = discoverWorkspaceInventory(targetDir);
 const appList = discoverTargets(targetDir, [], workspaceInventory).apps.map((a) => ({ name: a.name, path: a.path }));
@@ -948,7 +953,7 @@ if (readinessValidationOut && readinessValidationJson) {
   }
 }
 if (readinessPlanExportWithheld) console.error("\nREADINESS PLAN EXPORT WITHHELD — the raw plan did not pass the producer-known-value export boundary. Audit execution evidence uses its redacted validation descriptor.");
-if (readinessSetupFailed) console.error("\nREADINESS NOT ASSESSED — its execution configuration or source binding was invalid; audit module collection completed independently.");
+if (readinessSetupFailed) console.error(readinessNotAssessedLine(readinessSpecialEntry, heldCredentials()));
 if (readinessExecutionFailed) console.error("\nREADINESS FAIL — execution, disposable cleanup, or evidence validation failed. Audit module collection completed independently.");
 
 // #1470: the delivery gate. Everything above proves what was PRODUCED and ASSEMBLED; this is the
