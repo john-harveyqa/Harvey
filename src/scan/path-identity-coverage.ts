@@ -17,6 +17,7 @@ import { distinctPrinted, printedPath } from "./evidence-label.js";
 import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import type { ContextAlias, LeftOutEntries } from "./mechanical-context.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
+import type { PriorNameRefusals } from "./evidence-label.js";
 
 const SHOWN = 10;
 
@@ -80,14 +81,18 @@ export function nameListingDisclosure({ stopped, unreadable }: { stopped: boolea
 
 const PRIOR_NAMES_ID = "M1-NAMES-01";
 
-// GitLab#4095: a prior audit's name list is a file the client holds. The report says when an entry of it was refused, or was
-// followed although this run does not judge the name secret. The row names no entry.
-export function priorNamesDisclosure({ refused, onPriorWord }: { refused: number; onPriorWord: number }): Finding | undefined {
-  if (refused === 0 && onPriorWord === 0) return undefined;
+// GitLab#4095: a prior audit's name list is a file the client holds. The report says when an entry of it was refused, with
+// the rule that refused it, or was followed although this run does not judge the name secret. The row names no entry.
+export function priorNamesDisclosure({ refused, onPriorWord }: { refused: PriorNameRefusals; onPriorWord: number }): Finding | undefined {
+  const unused = (count: number, why: string): string[] => (count > 0 ? [`${count} entries of the prior audit document's name list were not used, because ${why}`] : []);
+  const readable = "so such a name may print readable in this report";
   const reasons = [
-    ...(refused > 0 ? [`${refused} entries of the prior audit document's name list were not used, because they are not a masked form of one file or folder name`] : []),
+    ...unused(refused.malformed, "they are not a masked form of one file or folder name"),
+    ...unused(refused.unjudged, `the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret, ${readable}`),
+    ...unused(refused.ownText, `the name also stands in text Harvey itself writes in a report and this run does not judge it secret, ${readable}`),
     ...(onPriorWord > 0 ? [`${onPriorWord} name(s) are masked on the prior audit document's word, which this run does not judge secret itself`] : []),
   ].join("; ");
+  if (!reasons) return undefined;
   return {
     id: PRIOR_NAMES_ID,
     title: "Name masking from the prior audit: not every entry rests on this run's own judgement",
@@ -98,9 +103,9 @@ export function priorNamesDisclosure({ refused, onPriorWord }: { refused: number
     coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Reason: ${reasons}. Provenance: the name list of the prior findings document given to this run. Falsifier: run again with an unedited prior document, holding the credentials the prior run held; this row is then absent.`,
+    evidence: `Reason: ${reasons}. Provenance: the name list of the prior findings document given to this run. Falsifier: run again in a process holding the engagement credentials the prior run held, with the prior document unedited; this row is then absent.`,
     impact: "A name the prior audit masked may print readable here, or a name may be hidden that this run would have printed.",
-    fix: "Check that the prior findings document is the one Harvey delivered, and give this run the credentials the prior run held.",
+    fix: "Check that the prior findings document is the one Harvey delivered, and run again in a process holding the engagement credentials the prior run held.",
     value: 1,
     ease: 4,
     safety: 5,

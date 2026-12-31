@@ -695,8 +695,6 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
   const names = printedNames(rowsPrinted, data.maskedNames);
   // GitLab#4095: prior rows also take the names held for prior evidence only.
   const printed = printedLocations(rowsPrinted.map((row, i) => (i < recorded.length ? row : (names.prior?.(row) ?? row))), names);
-  const bundleHtml = printingNames(data.maskedNames, () => builtBundleSection(builtBundle, data.readiness));
-  const readinessHtml = printingNames(data.maskedNames, () => readinessSection(data.readiness));
   const priorNames = data.maskedNames?.map(({ name, shown }) => ({ name, shown }));
   const readinessComparisonHtml = printingNames(priorNames, () => readinessDiffSection(data.readinessDiff, data.readiness));
   // GitLab#4095: the sections outside the finding rows print through the same name step.
@@ -759,7 +757,9 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
     .map(([s, n]) => `<span class="leg"><i style="background:${SEV[s].c}"></i>${s} ${n}</span>`).join("");
 
   const m = data.meta;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+  // GitLab#4095: the whole page is written under the name step, so each section's escaper applies it and a new section has
+  // no wrapping of its own to forget. The comparison section alone takes the prior names too.
+  const html = printingNames(data.maskedNames, () => `<!doctype html><html><head><meta charset="utf-8"><style>
   :root{--ink:#0f172a;--muted:#64748b;--line:#e5e7eb;--accent:#2563eb}
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);font-size:12px;line-height:1.5}
@@ -927,14 +927,14 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
     ${data.coverage?.length ? limitationsSection(data.coverage) : ""}
     ${residualScopeSection(data.residualScope)}
     ${readinessComparisonHtml}
-    ${readinessHtml}
-    ${bundleHtml}
+    ${readinessSection(data.readiness)}
+    ${builtBundleSection(builtBundle, data.readiness)}
     ${conservationSection(printedLedger(data.conservation, recorded, names), { publicSample })}
     ${data.auditEvidence?.testQualityByScope?.length > 1
       ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(redactedPath(row.scope.workspace))} — ${esc(row.scope.tier)} / ${esc(printedList(row.scope.surface))}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
       : testQualityBlock(data)}
-    ${printingNames(data.maskedNames, () => journeyCoverageSection(data.journeyCoverage, data.coverage))}
-    ${printingNames(data.maskedNames, () => effectivenessSection(data.effectiveness, data.coverage))}
+    ${journeyCoverageSection(data.journeyCoverage, data.coverage)}
+    ${effectivenessSection(data.effectiveness, data.coverage)}
     ${data.auditEvidence ? evidenceSection(data.auditEvidence) : ""}
     <h2>Findings</h2>
     ${rolledUp.length ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">High-volume shapes are rolled up${publicSample ? "" : " (GitLab #547)"}: ${rolledUp.length} shape(s) totalling ${rolledUp.reduce((s, g) => s + g.count, 0)} findings render as grouped blocks — representatives and linked members in full, the remaining members disclosed by count with every location listed. Nothing is omitted from the underlying findings.json.</div>` : ""}
@@ -948,7 +948,7 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
     ${na.filter((finding) => bundleIds.has(finding.id)).map(findingCard).join("")}
     ${dependencyMetadataSection(all)}
     ${legalTermsSection(data)}
-    ${printingNames(data.maskedNames, () => effectivenessAppendix(data.effectiveness, data.coverage))}
+    ${effectivenessAppendix(data.effectiveness, data.coverage)}
   </div>
   <script>
   const revealFinding = () => {
@@ -965,7 +965,7 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
   document.addEventListener('click', (event) => {
     if (event.target.closest('.finding-link')) setTimeout(revealFinding, 0);
   });
-  </script></body></html>`;
+  </script></body></html>`);
   assertFindingNavigation(html);
   const readinessCheck = reconcileReadinessHtml(data.readiness, html, data.maskedNames);
   if (!readinessCheck.ok) throw new Error(`Invalid rendered readiness: ${quoted(readinessCheck.errors)}`);
@@ -979,10 +979,19 @@ function buildPage(input, validationContext, { publicSample = false, treeRoots =
   if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${quoted(journeyCheck.errors)}`);
   const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html, data.maskedNames);
   if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${quoted(effectivenessCheck.errors)}`);
-  // Every text took the name step above. A name still spelled on the page is a section that missed it: no page is delivered.
+  // Every text took the name step above. A name still spelled on the page is a text that step does not reach: no page is delivered.
   const surviving = survivingRecordedNames(html, data.maskedNames);
-  if (surviving) throw new Error(`Invalid rendered report: ${surviving} recorded name(s) still print on the page`);
+  if (surviving) throw new Error(`Invalid rendered report: ${surviving} recorded name(s) still print on the page, ${spellingSections(html, data.maskedNames)}. Nothing was written. Render in a process that holds the engagement credentials, or assemble the document again without the prior audit document.`);
   return { html, meta: data.meta };
+}
+
+// Where on a refused page the names stand, by section heading. A heading that itself spells one is left unsaid.
+function spellingSections(html, maskedNames) {
+  const found = html.split(/(?=<h2[ >])/).filter((part) => survivingRecordedNames(part, maskedNames)).map((part) => {
+    const heading = /^<h2[^>]*>([^<]*)<\/h2>/.exec(part)?.[1];
+    return heading && !survivingRecordedNames(heading, maskedNames) ? `"${heading}"` : "a part whose heading is not repeated here";
+  });
+  return `under ${[...new Set(found)].join(", ")}`;
 }
 
 function sevRank(f) {

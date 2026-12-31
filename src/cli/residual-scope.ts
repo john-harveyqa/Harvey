@@ -33,7 +33,7 @@ try {
     // GitLab#4095: the rows added here name the target's paths, so the names the report masks are read again from that tree.
     const held = attached as FindingsDocument;
     const tree = treeSecretNames([resolve(target)]);
-    const carried = priorMaskedNames(held.maskedNames, tree);
+    const carried = priorMaskedNames(held.maskedNames, tree, held.findings);
     for (const row of [nameListingDisclosure(tree), priorNamesDisclosure(carried)]) if (row) console.error(`${row.title}. ${row.evidence}`);
     recordMaskedNames(held, carried.names, carried.priorRowsOnly);
     const validation = validateFindings(attached);

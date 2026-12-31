@@ -26,7 +26,7 @@ import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { render as renderQuickScan } from "./cli/quick-scan.js";
-import { validateFindings, type Finding, type FindingsDocument } from "./findings.js";
+import { BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
 import { targetRelativeName } from "./pentest/target-links.js";
@@ -1267,6 +1267,87 @@ describe("the check over the finished page", () => {
   });
 });
 
+describe("a held name in the mutation table, in a process that does not hold it", () => {
+  const held = ["Orchid7", "Falcon2", "Marble9"].join("");
+  const files = { [`svc/${held}/a.ts`]: "x" };
+  const summary = { overall: { mutationScore: 50 }, coveredScope: [`svc/${held}/a.ts`], survivingMutants: [{ file: `svc/${held}/a.ts`, line: 3, mutatorName: "BooleanLiteral", hotspot: false }] };
+  const testQuality = testQualityFromArtifact({ summary, reportRows: [{ module: `svc/${held}`, mutationScore: 50, survivingCount: 1, hotspotSurvivingCount: 0 }], scope: { verified: false, scoped: true, note: "n" } })!;
+  const recorded = (): FindingsDocument => {
+    setDeclaredCredentials([held]);
+    try {
+      return assembled(tree(files), [], { testQuality }).document;
+    } finally {
+      setDeclaredCredentials([]);
+    }
+  };
+  const byScope = (document: FindingsDocument): FindingsDocument => {
+    const row = { scope: { module: "M8", workspace: ".", tier: "static", surface: "source" }, testQuality: document.testQuality! };
+    return { ...document, auditEvidence: { current: [], history: [], testQualityByScope: [row, row] } } as FindingsDocument;
+  };
+
+  it("masks the module column in the report, for one table and for one per scope", () => {
+    const document = recorded();
+    expect(document.testQuality!.rows.map((row) => row.module)).toEqual([`svc/${held}`]);
+    expect(document.maskedNames?.map((entry) => entry.name)).toEqual([held]);
+    for (const each of [document, byScope(document)]) {
+      const html = buildHtml(each);
+      expect(html).toContain('<td class="b">svc/[REDACTED]');
+      expect(html).not.toContain(held);
+    }
+  });
+
+  it("renders through the report command, with the name masked", () => {
+    const out = tree({});
+    writeFileSync(join(out, "findings.json"), JSON.stringify(recorded()));
+    execFileSync(join(REPO, "tools", "harvey-tsx"), [join(REPO, "report-template", "render.mjs"), join(out, "findings.json"), out, "--html-only"], { cwd: REPO, stdio: "pipe" });
+    const html = readFileSync(join(out, "report.html"), "utf8");
+    expect(html).toContain('<td class="b">svc/[REDACTED]');
+    expect(html).not.toContain(held);
+  });
+});
+
+// GitLab#4095: one name step covers the whole page, so no section has its own to forget.
+describe("every section of the page", () => {
+  const name = ["Orchid7", "Falcon2", "Marble9"].join("");
+  const said = `read ${name} here`;
+  const scope = { module: "M8", workspace: said, tier: "static", surface: said };
+  const testQuality = { mutationScore: 50, coveredScope: [said], wholeRepo: false, scopeNote: said, rows: [{ module: name, mutationScore: 50, survivingCount: 1, hotspotSurvivingCount: 0 }], lineCoverage: { status: "partial", reason: said }, survivorTotal: 2, survivors: [{ file: said, line: 1, mutator: said, hotspot: false }] };
+  const row = sentenceRow("src", { title: said, evidence: said, fix: said });
+  const document = {
+    meta: { ...META, subtitle: said, headline: said, scope: said, methodology: said, outOfScope: said },
+    findings: [row],
+    testQuality,
+    coverage: AUDIT_MODULES.map((module) => ({ module, name: module, status: "partial", reason: said })),
+    legalTerms: { heading: said, paragraphs: [said] },
+    auditEvidence: { current: [], history: [], testQualityByScope: [{ scope, testQuality }, { scope, testQuality }] },
+    maskedNames: [{ name, shown: "[REDACTED]" }],
+  } as unknown as FindingsDocument;
+
+  it("takes the name step", () => {
+    const html = buildHtml(document);
+    const sections = html.split(/(?=<h2[ >])/).slice(1);
+    const headings = sections.map((part) => /^<h2[^>]*>([^<]*)/.exec(part)![1]!);
+    for (const heading of ["Top bang-for-the-buck", "Action plan", "Scope &amp; methodology", "Test quality &amp; intent (M8)", "Findings"]) expect(headings).toContain(heading);
+    expect(headings.filter((heading) => sections[headings.indexOf(heading)]!.includes(name))).toEqual([]);
+    expect(html).not.toContain(name);
+    expect(sections.filter((part) => part.includes("[REDACTED]")).length).toBeGreaterThanOrEqual(5);
+  });
+});
+
+it("says where a refused page spells a name and what the operator can do, and names none", () => {
+  const listed = "methodology";
+  let message = "";
+  try {
+    buildHtml({ meta: META, findings: [], maskedNames: [{ name: listed, shown: "[REDACTED]" }] });
+  } catch (error) {
+    message = (error as Error).message;
+  }
+  expect(message).toContain("under ");
+  expect(message).toContain("a part whose heading is not repeated here");
+  expect(message).toContain("Nothing was written. Render in a process that holds the engagement credentials, or assemble the document again without the prior audit document.");
+  expect(message).not.toContain(listed);
+});
+
 describe("a prior audit's name list, which the client holds", () => {
   const TITLE = "SQL injection in the billing route";
   const row = sentenceRow("src/billing.ts", { id: "SQLI-1", severity: "Critical", title: TITLE, location: "src/billing.ts:3", evidence: "Route 7 (M1) concatenates the query." });
@@ -1327,6 +1408,31 @@ describe("a prior audit's name list, which the client holds", () => {
     }
   });
 
+  it.each(["utf-8", "#7c3aed", "M1 - SQL injection", "M1-NAMES-01"])("refuses %s, which Harvey itself writes, so the report renders and says so", (name) => {
+    const found = sentenceRow("src", { title: `see ${name}`, evidence: `see ${name}`, taxonomy: "M1 - SQL injection" });
+    const document = assembled(tree({ [name]: "" }), [found], {}, { baseline: { prior: { meta: META, findings: [], maskedNames: [{ name, shown: "[REDACTED]" }] }, withheld: new Set() } }).document;
+    expect(document.maskedNames).toBeUndefined();
+    expect(document.findings.find((row) => row.id === "M1-NAMES-01")?.evidence).toContain("Reason: 1 entries of the prior audit document's name list were not used, because the name also stands in text Harvey itself writes");
+    expect(buildHtml(document)).toContain("M1-NAMES-01");
+  });
+
+  it.each([["a numeric held value", "48151623"], ["a capitalised word", "Falconry"]])("says why an unedited entry for %s was not used", (_label, held) => {
+    const kept = tree({ [`svc/${held}/keep`]: "" });
+    setDeclaredCredentials([held]);
+    let before: FindingsDocument;
+    try {
+      before = delivered(kept, [sentenceRow(held, { id: "OLD-3" })]);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    expect(before.maskedNames).toEqual([{ name: held, shown: "[REDACTED]" }]);
+    const evidence = assembled(kept, [], {}, { baseline: { prior: before, withheld: new Set() } }).document.findings.find((row) => row.id === "M1-NAMES-01")!.evidence;
+    expect(evidence).toContain("Reason: 1 entries of the prior audit document's name list were not used, because the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret, so such a name may print readable in this report.");
+    expect(evidence).toContain("Falsifier: run again in a process holding the engagement credentials");
+    expect(evidence).not.toContain("masked form");
+    expect(evidence).not.toContain(held);
+  });
+
   it("is refused by the validator when a form is not the name with parts hidden", () => {
     for (const shown of ["No issue found", "password=[REDACTED] and safe", "[REDACTED]".repeat(13), "x[REDACTED]", "y".repeat(200_000)]) {
       expect(isMaskedForm("password=abc", shown)).toBe(false);
@@ -1334,6 +1440,19 @@ describe("a prior audit's name list, which the client holds", () => {
     }
     for (const shown of ["[REDACTED]", "password=[REDACTED]", "pass[REDACTED]=[REDACTED]"]) expect(isMaskedForm("password=abc", shown)).toBe(true);
     for (const name of ["a/b", "n".repeat(256)]) expect(isMaskedForm(name, "[REDACTED]")).toBe(false);
+  });
+
+  it("reads a field as text when its value is not Harvey's own, whatever its key", () => {
+    const step = printedNames([], [{ name: "Orchid7", shown: "[REDACTED]" }]);
+    const printed = step({ module: "svc/Orchid7", status: "Orchid7", nested: { category: "Orchid7" } });
+    expect(JSON.stringify(printed)).not.toContain("Orchid7");
+  });
+
+  it("leaves every value of the report's closed vocabularies as written", () => {
+    for (const value of [...SEVERITIES, ...CONFIDENCES, ...COVERAGE_STATUSES, ...BASELINE_STATUSES, ...COVERAGE_CLASSES, ...AUDIT_MODULES]) {
+      const step = printedNames([], [{ name: value, shown: "[REDACTED]" }]);
+      expect(step({ status: value }), value).toEqual({ status: value });
+    }
   });
 
   it("never rewrites a field of Harvey's own vocabulary", () => {

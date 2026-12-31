@@ -7,6 +7,7 @@
 // Truncation policy: none. Every part of a label is an identifier or this placeholder, so its
 // length is bounded by the access chain it names, and a truncated label could merge two different
 // chains into one string.
+import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { entryNamesUnder } from "../fs-walk.js";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
@@ -299,6 +300,39 @@ export function treeSecretNames(roots: readonly string[], limit?: number): { nam
   return { names, entries: judged, stopped, unreadable: [...unreadable].sort() };
 }
 
+// The keys that hold Harvey's own vocabulary, and that vocabulary. A key alone says nothing about its value: a mutation
+// table's `module` is a client folder. So a name step leaves a text as written only when both match; any other value of
+// such a key is read like every other text.
+const FIXED_FIELDS = new Set(["severity", "status", "confidence", "module", "taxonomy", "class", "coverageClass", "category", "disposition", "evidenceKind", "reviewStatus", "baselineStatus", "tier"]);
+const FIXED_VALUES = new Set([
+  "Critical", "High", "Medium", "Low", "Perf", "Info", "Watch",
+  "Confirmed", "Likely", "Review", "N/A", "Open",
+  "ran", "partial", "requires-live-run", "examined", "not-assessed", "legacy",
+  "new", "persistent", "resolved", "unresolved", "checkpoint", "tool-change", "scope-change", "incompatible",
+  "method-limit", "optional-scope", "core-not-run", "not-applicable",
+  "actionable", "confirmed", "pending-review", "false-positive", "inventory", "superseded",
+  "scanner", "source-review", "runtime", "historical", "scope", "unreviewed", "reviewed",
+  "Security", "Coverage",
+  "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11",
+]);
+
+// Text Harvey itself writes on a page: the files that hold the page's markup and headings, and the rows about these names.
+const OWN_TEXT_FILES = ["../../report-template/render.mjs", "../../report-template/sections.mjs", "./path-identity-coverage.ts"];
+
+// Whether `name` is text Harvey writes: a vocabulary value, part of its page or row text, or part of a fixed field of a row
+// this run holds. No name step rewrites those, so a name taken on a prior document's word that stands there would keep the
+// page from being delivered.
+function harveyWrites(rows: readonly object[]): (name: string) => boolean {
+  let text: string | undefined;
+  return (name) => {
+    text ??= [
+      ...OWN_TEXT_FILES.map((file) => readFileSync(new URL(file, import.meta.url), "utf8")),
+      ...rows.flatMap((row) => Object.entries(row).flatMap(([key, value]) => (FIXED_FIELDS.has(key) && typeof value === "string" ? [value] : []))),
+    ].join("\n");
+    return FIXED_VALUES.has(name) || [...replacements([{ name, shown: MASK_PLACEHOLDER }]).keys()].some((spelling) => text!.includes(spelling));
+  };
+}
+
 // Words and numbers only: a title, a sentence, a severity or a status, never a value the tree's listing would hide.
 const PROSE_TOKEN = /^[("'`[]*(?:\p{Lu}?\p{Ll}*|\p{Lu}+|\p{N}+)(?:['’-]\p{Ll}+)*[)\]"'`.,:;!?]*$/u;
 const readsAsProse = (name: string): boolean => name.trim().split(/\s+/).every((token) => PROSE_TOKEN.test(token));
@@ -307,23 +341,27 @@ const CARRIED_NAME_MIN = 4;
 
 // The names a prior document recorded, read as untrusted input. An entry must be a masked form of an entry name
 // (isMaskedForm). A name this run judges secret prints as this run masks it, or hides more of that. A name it does not judge
-// (a held value this process does not hold) keeps the prior form only when it does not read as prose, and reaches current
-// rows only when the current tree holds that name.
-export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSecretNames>): { names: Map<string, string>; priorRowsOnly: Set<string>; refused: number; onPriorWord: number } {
+// (a held value this process does not hold) keeps the prior form only when it does not read as prose and is not text Harvey
+// writes, and reaches current rows only when the current tree holds that name. Each kind of refusal is counted apart. `rows`
+// are the finding rows the report will hold.
+export interface PriorNameRefusals { malformed: number; unjudged: number; ownText: number }
+export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSecretNames>, rows: readonly object[] = []): { names: Map<string, string>; priorRowsOnly: Set<string>; refused: PriorNameRefusals; onPriorWord: number } {
   const names = new Map(tree.names);
   const priorRowsOnly = new Set<string>();
-  let refused = prior === undefined || Array.isArray(prior) ? 0 : 1;
+  const refused: PriorNameRefusals = { malformed: prior === undefined || Array.isArray(prior) ? 0 : 1, unjudged: 0, ownText: 0 };
+  const harveys = harveyWrites(rows);
   let onPriorWord = 0;
   const values = pathValues();
   for (const entry of Array.isArray(prior) ? (prior as Partial<MaskedName>[]) : []) {
     const { name, shown } = entry ?? {};
     if (!isMaskedForm(name, shown)) {
-      refused++;
+      refused.malformed++;
       continue;
     }
     const current = tree.names.get(name!) ?? (redactSecrets(name!, values) !== name ? redactedPath(name!) : undefined);
     if (current !== undefined) names.set(name!, isMaskedForm(current, shown) ? shown! : current);
-    else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) refused++;
+    else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) refused.unjudged++;
+    else if (harveys(name!)) refused.ownText++;
     else {
       names.set(name!, shown!);
       onPriorWord++;
@@ -374,16 +412,13 @@ export function recordMaskedNames(document: { maskedNames?: MaskedName[] }, cand
 // prints next (a location). `step.prior` applies them and the ones held for prior evidence only.
 type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string; prior?: <T>(value: T) => T };
 
-// Fields that hold Harvey's own vocabulary: no name step reads them.
-const FIXED_FIELDS = new Set(["severity", "status", "confidence", "module", "taxonomy", "class", "coverageClass", "category", "disposition", "evidenceKind", "reviewStatus", "baselineStatus", "tier"]);
-
 // `replace` over every text a value holds; a value none of whose texts changes is returned as it is.
 function overTexts(replace: (text: string) => string): <T>(value: T) => T {
   const print = (value: unknown): unknown => {
     if (typeof value === "string") return replace(value);
     if (value === null || typeof value !== "object") return value;
     const entries = Object.entries(value);
-    const printed = entries.map(([key, entry]) => [key, typeof entry === "string" && FIXED_FIELDS.has(key) ? entry : print(entry)] as const);
+    const printed = entries.map(([key, entry]) => [key, typeof entry === "string" && FIXED_FIELDS.has(key) && FIXED_VALUES.has(entry) ? entry : print(entry)] as const);
     if (printed.every(([, entry], i) => entry === entries[i]![1])) return value;
     return Array.isArray(value) ? printed.map(([, entry]) => entry) : Object.fromEntries(printed);
   };
@@ -457,7 +492,7 @@ export function printedLocations<T extends { location: string }>(rows: readonly 
     const location: unknown = row.location;
     const changed = Object.entries(row).flatMap(([key, value]) => {
       // The accounting section reads `absorbed` as recorded and prints it itself (render.mjs printedLedger).
-      const printed = key === "location" && typeof location === "string" ? printedLocation(print.listed?.(location) ?? location) : key === "location" || key === "absorbed" || (typeof value === "string" && FIXED_FIELDS.has(key)) ? value : print(value);
+      const printed = key === "location" && typeof location === "string" ? printedLocation(print.listed?.(location) ?? location) : key === "location" || key === "absorbed" || (typeof value === "string" && FIXED_FIELDS.has(key) && FIXED_VALUES.has(value)) ? value : print(value);
       return printed === value ? [] : [[key, printed] as const];
     });
     return changed.length === 0 ? row : { ...row, ...Object.fromEntries(changed) };

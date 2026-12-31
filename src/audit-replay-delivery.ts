@@ -102,7 +102,7 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
   // GitLab#4095: this run can list the tree. The names it judges secret are recorded on the document below, and a listing that
   // was not complete is a row of the report.
   const tree = treeSecretNames(options.treeRoots);
-  const carried = priorMaskedNames(options.baseline?.prior.maskedNames, tree);
+  const carried = priorMaskedNames(options.baseline?.prior.maskedNames, tree, [...cleaned.findings, ...(options.baseline?.prior.findings ?? [])]);
   const unlisted = nameListingDisclosure(tree);
   const untrusted = priorNamesDisclosure(carried);
   if (untrusted) console.error(untrusted.evidence);
