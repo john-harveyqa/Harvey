@@ -2202,12 +2202,16 @@ function inventoryFrom(
 
 /**
  * The paths a walk of `root` may leave out as disclosed: those `listed` by name and, where the inventory counted too-long
- * names without listing them (GitLab #4104), each path the system refuses for its length. Without it a walk meets a name
- * that has no row of its own and ends the scan.
+ * names without listing them (GitLab #4104), each folder (asked with its trailing `/`) the system refuses for its length.
+ * Without it a walk meets a name that has no row of its own and ends the scan. A file is not one the row counts, so one
+ * too long to open still ends it. A scope on a member asks through this rather than copying what is listed.
  */
-export function withUnlistedNames(inventory: ProductSourceInventory, root: string, listed: Set<string>): ReadonlySet<string> {
+export function withUnlistedNames(inventory: ProductSourceInventory, root: string, listed: ReadonlySet<string>): Pick<ReadonlySet<string>, "has"> & Iterable<string> {
   if (!inventoryOrigins().get(inventory)?.gaps.some((gap) => gap.unlisted)) return listed;
-  return Object.assign(listed, { has: (path: string): boolean => Set.prototype.has.call(listed, path) || pathIsTooLong(join(root, path)) });
+  return {
+    has: (path) => listed.has(path) || (path.endsWith("/") && pathIsTooLong(join(root, path))),
+    [Symbol.iterator]: () => listed[Symbol.iterator](),
+  };
 }
 
 /** The configurations this inventory did not read in full, as absolute paths. */

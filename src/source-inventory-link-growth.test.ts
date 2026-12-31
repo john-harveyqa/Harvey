@@ -8,7 +8,9 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQuickScanTestHarness } from "./cli/quick-scan-test-support.js";
 import { pathIsTooLong } from "./fs-walk.js";
+import { loadSourceInventory } from "./detectors/load-sources.js";
 import { measureCodebaseSize } from "./scan/codebase-size.js";
+import { nonNextWorkspaces } from "./scan/framework-detect.js";
 import { doublingChain, flatProduct, linkMesh, writeShape, type TreeShape } from "./source-inventory-shapes.js";
 import { productSourceInventory, type ProductSourceInventory, withUnlistedNames } from "./source-inventory.js";
 import { FolderNames, type TreeFolder } from "./source-links.js";
@@ -567,6 +569,29 @@ describe("more too-long names than can be listed (GitLab #4104)", () => {
     const disclosed = withUnlistedNames(inventory, root, listed());
     expect(() => measureCodebaseSize(root, inventory, disclosed)).not.toThrow();
     expect(disclosed.has("package.json")).toBe(false);
+  });
+
+  const listedUnreadable = (inventory: ProductSourceInventory): Set<string> => new Set(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "unreadable").map((gap) => gap.path));
+
+  // 536-R1-1: the member scopes copied the listed paths, so this walk met a counted name undisclosed.
+  it("lets each workspace member's walk pass the names that were counted and not listed", () => {
+    const { root } = tooLongNames(5, 40);
+    const inventory = productSourceInventory(root);
+    const disclosedUnreadable = withUnlistedNames(inventory, root, listedUnreadable(inventory));
+
+    expect(nonNextWorkspaces(root, { root, inventory, disclosedUnreadable })).toEqual([]);
+  });
+
+  // 536-R1-2: the row counts folders, so passing over a file would leave it out of the report with nothing to say so.
+  it("still ends a walk on a file whose name is too long, which the count does not stand for", () => {
+    const { root } = tooLongNames(5, 40);
+    const file = `${"f".repeat(40)}.ts`;
+    writeFileSync(join(root, "x/.pnpm-store/real", file), "export const a = 1;\n");
+    const inventory = productSourceInventory(root);
+    const disclosedUnreadable = withUnlistedNames(inventory, root, listedUnreadable(inventory));
+
+    expect(() => measureCodebaseSize(root, inventory, disclosedUnreadable)).toThrow("ENAMETOOLONG");
+    expect(() => loadSourceInventory(root, { root, inventory, disclosedUnreadable })).toThrow("ENAMETOOLONG");
   });
 });
 

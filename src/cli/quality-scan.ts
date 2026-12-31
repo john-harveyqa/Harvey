@@ -809,7 +809,7 @@ function withProductInventoryIgnore(config: Record<string, unknown>, inventory: 
 
 // GitLab #2499 (457-R1-1): the folders this run found it may not list, as detectTargetFramework's source loader is
 // told them (`root`-relative, a directory with a trailing `/`), so it leaves them out as the other walks do.
-function unlistableFolders(root: string, inventory: ProductSourceInventory): ReadonlySet<string> {
+function unlistableFolders(root: string, inventory: ProductSourceInventory): Pick<ReadonlySet<string>, "has"> {
   const folders = new Set<string>();
   for (const gap of inventory.unresolvedConfigurations) if (gap.kind === "unreadable") folders.add(gap.path);
   for (const folder of unreadablePaths) {

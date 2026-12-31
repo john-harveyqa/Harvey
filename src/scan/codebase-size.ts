@@ -67,7 +67,7 @@ export function readPopulation(size: CodebaseSize): { loc: number; files: number
  * are left out instead of ending the measurement with EACCES (GitLab #2218). Any other path the audit may not read
  * still throws.
  */
-export function measureCodebaseSize(root: string, inventory: ProductSourceInventory = productSourceInventory(root), disclosedUnreadable: ReadonlySet<string> = new Set()): CodebaseSize {
+export function measureCodebaseSize(root: string, inventory: ProductSourceInventory = productSourceInventory(root), disclosedUnreadable: Pick<ReadonlySet<string>, "has"> = new Set()): CodebaseSize {
   const scanned = countSource(root, inventory, disclosedUnreadable);
   const declared = inventoryAsDeclared(inventory);
   if (!declared) return scanned;
@@ -81,7 +81,7 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
   };
 }
 
-function countSource(root: string, inventory: ProductSourceInventory, disclosedUnreadable: ReadonlySet<string>): CodebaseSize {
+function countSource(root: string, inventory: ProductSourceInventory, disclosedUnreadable: Pick<ReadonlySet<string>, "has">): CodebaseSize {
   let loc = 0;
   let files = 0;
   let excludedFiles = 0;

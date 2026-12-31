@@ -259,7 +259,7 @@ function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refuse
 // GitLab #2218: the report passes below read the original target, not the scope copy the mechanical scan used, so a
 // path that scan already named in M1-UNREAD-00 (a directory with a trailing `/`) is left out of them too, as is a link
 // out of the target or a FIFO, which it named in M1-ALIAS-00. Any other path the audit may not read still fails loud.
-type Disclosed = ReadonlySet<string>;
+type Disclosed = Pick<ReadonlySet<string>, "has"> & Iterable<string>;
 
 // The scope copy holds only a Git target's tracked files, where the report passes walk the whole checkout, so an
 // untracked directory or file the audit may not read (a database volume, a cache another user owns) was named by
