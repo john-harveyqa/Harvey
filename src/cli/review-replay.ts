@@ -354,7 +354,8 @@ if (arg("--withheld-pushed") !== undefined) {
   try {
     top = git(["rev-parse", "--show-toplevel"], process.cwd());
     // Without main's ref every commit origin lacks is read, which is the safe direction.
-    const main = spawnSync("git", ["rev-parse", "--verify", "--quiet", publishedRef], { cwd: top, env: helperEnv() }).status === 0 ? [publishedRef] : [];
+    let main = [publishedRef];
+    try { git(["rev-parse", "--verify", "--quiet", publishedRef], top); } catch { main = []; }
     // -m shows a merge against each parent, so text a conflict resolution writes is read too.
     const raw = git(["log", "--format=", "--raw", "--no-abbrev", "--no-renames", "-m", "--full-history", ...commits, "--not", ...main, "--remotes=origin", "--", CASES_FILE], top);
     const blobs = [...new Set(raw.split("\n").flatMap((line) => (line.startsWith(":") ? [line.split(/\s+/)[3]!] : [])).filter((oid) => !/^0+$/.test(oid)))];
