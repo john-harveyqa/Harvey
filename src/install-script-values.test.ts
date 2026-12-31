@@ -138,7 +138,7 @@ describe("connection strings, arguments in quotes and every other key", () => {
   it.each(["\n", " ", "\\\n"])("every other key, over %j (item 16)", (mark) => {
     const value = `${A}${mark}${Z}`;
     hiddenEverywhere(`curl "https://h.invalid/x?token=${value}" go`, `curl 'https://h.invalid/x?v=1&token=${value}' go`, `sh -c "curl https://h.invalid/x?token=\\"${value}\\" h"`);
-    for (const key of ["password: ", "pwd: ", "MYSQL_PWD=", "DB_PASSWORD=", "db.passwd=", "tool --password=", "mysql -p", "tool --token "]) hiddenEverywhere(`x ${key}"${value}" go`, `sh -c "x ${key}'${value}' go"`, `${key}'${value}' go`);
+    for (const key of ["password: ", "pwd: ", "MYSQL_PWD=", "DB_PASSWORD=", "db.passwd=", "tool --password=", "&& mysql -p", "tool --token "]) hiddenEverywhere(`x ${key}"${value}" go`, `sh -c "x ${key}'${value}' go"`, `${key.replace("&& ", "")}'${value}' go`);
   });
   it("a MYSQL_PWD value that starts with a slash (item 17)", () => {
     hiddenEverywhere(`MYSQL_PWD=/${A} mysql`, `export MYSQL_PWD=/${SLASH}`, `sh -c "MYSQL_PWD=/${A} mysql"`, `env MYSQL_PWD=/${A} mysql`, `docker run -e MYSQL_PWD=/${A} x`);
@@ -202,7 +202,7 @@ describe("the row beside the shared redactor (criteria 1 to 5)", () => {
 it.each([
   "sh -c \"mysql -p a/;./x.sh\"", "eval \"tool --pwd a;./x.sh\"", "echo 'mysql -p a/\\n./x.sh' | sh", "{ echo \"mysql -p 'a'/;./x.sh\"; } | sh", "f() { echo 'tool --pwd a;./x.sh'; }; f | sh", "echo 'tool --pwd a;./x.sh' > f; . ./f",
   "mysql -p \"a/$(./x.sh)\"", "sh -c \"git clone 'https://bob:a$(./x.sh)b@h.invalid/r.git'\"", "cat <<E | sh\nmysql -p 'a/`./x.sh`'\nE\n", "V=`tool --pwd \\\"a ; ./x.sh b\\\"`", "ssh h mysql -p 'a/;./x.sh'", "docker exec mysql sh -p ./x.sh",
-  "tar xf a --to-command=\"http://a:b/;./x.sh;z@h.co\"", "runall \"http://a:b/;./x.sh;z@h.co\"", "git clone https://bob:a;./x.sh", "cat <<E | sh\nmysql -p \"a/\\$(./x.sh)\"\nE\n",
+  "tar xf a --to-command=\"http://a:b/;./x.sh;z@h.co\"", "runall \"http://a:b/;./x.sh;z@h.co\"", "tmux new mysql -p \"a/;./x.sh\"", "git clone https://bob:a;./x.sh", "cat <<E | sh\nmysql -p \"a/\\$(./x.sh)\"\nE\n",
 ])("prints the program that %j runs", (script) => {
   expect(printed(script)).toContain("./x.sh");
 });

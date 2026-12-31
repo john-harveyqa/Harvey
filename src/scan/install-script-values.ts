@@ -450,7 +450,7 @@ const programOf = (word: Word | undefined): string => (word === undefined || wor
 class ValueFinder {
   readonly spans: Span[] = [];
   private behind = 0; // how many commands the one that is read stands behind (`sudo env mysql`)
-  private wordsOnly = false; // the text is read by a second shell, which acts on an operator in it
+  private wordsOnly = false; // a second shell reads the words, or may, and it acts on an operator in one
   private readonly functions = new Map<string, Command[]>();
   private readonly aliases = new Map<string, Word>();
   private readonly passes = new Map<string, "data" | "client" | "runs">();
@@ -687,11 +687,18 @@ class ValueFinder {
     this.behindUnknown(list, args, depth, shown);
   }
 
-  // Behind a command that is not known here, a client's own name starts a command of its own.
+  // Behind a command that is not known here, a client's own name starts a command of its own. That command may join its words into a
+  // text for a shell (`tmux new mysql ...`), so a value that holds an operator is left to the row's other rules.
   private behindUnknown(list: readonly Word[], args: number, depth: number, shown: boolean): void {
+    const was = this.wordsOnly;
     for (let k = args; k < list.length; k++) {
       const program = programOf(list[k]);
-      if ((isClient(program) || DATA_COMMANDS.has(program) || ENVIRONMENT.has(program)) && list[k]!.bare.every(Boolean)) return this.command(list, k, depth, shown, true);
+      if ((isClient(program) || DATA_COMMANDS.has(program) || ENVIRONMENT.has(program)) && list[k]!.bare.every(Boolean)) {
+        this.wordsOnly = true;
+        this.command(list, k, depth, shown, true);
+        this.wordsOnly = was;
+        return;
+      }
     }
   }
 
@@ -798,7 +805,7 @@ class ValueFinder {
 }
 
 const isClient = (program: string): boolean => MYSQL.test(program) || PASSWORD_CLIENTS.has(program);
-const RUNNERS = new Set([...SHELLS, ...words("eval ssh su watch parallel cross-env-shell concurrently npm-run-all run-p run-s echo printf trap xargs find node ts-node tsx bun deno python python3 perl ruby php")]);
+const RUNNERS = new Set([...SHELLS, ...words("eval ssh su watch parallel cross-env-shell concurrently npm-run-all run-p run-s echo printf trap xargs find node ts-node tsx bun deno perl ruby php")]);
 const BUILTIN_RUNNERS = words("set shift . source getopts read");
 // An option whose value a command runs.
 const RUNS_VALUE = /^--?(?:c|e|x|exec|eval|command|cmd|call|run|script|to-command|print|execute)$/i;

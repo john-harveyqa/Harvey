@@ -426,6 +426,7 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     ["a slash after an unknown command's spaced short flag, in a plain word that reads as a path", 'tool -p "quartz/lime"'],
     ["an assignment in quotes handed to a command that is not known to take one, after a blank", `tool "API_KEY=${A} ${Z}" go`],
     ["a web address with a slash and an operator, handed to a command that is not known, which may run it", `tool "http://bob:${A}/;${Z}@h.invalid/r" go`],
+    ["a value with an operator of a client behind a command that is not known, which may hand its words to a shell", `tmux new mysql -p "${A}/;${Z}" db`],
     ["what follows a line break in a bare address, which is a command", `git clone https://bob:${A}\n${Z}@h.invalid/r.git`],
     ["what follows an operator in an address straight in a shell's argument, which is a command", `sh -c "git clone https://bob:${A}/;${Z}@h.invalid/r.git"`],
     ["an address in a second argument of a shell, made by quote marks that do not nest", `sh -c "git -C "a b" clone 'https://bob:${A}/${Z}@h.invalid/r.git'"`],
