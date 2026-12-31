@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, linkJudge, namedThroughCostlyLink, readFileInside, readNamesBounded, statSafe, type LinkJudge } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, LINK_STEP_LIMIT, linkJudge, namedThroughCostlyLink, readFileInside, readNamesBounded, statSafe, type LinkJudge } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
@@ -778,18 +778,18 @@ const m10CauseLine = (output: string): string | undefined => /^M10-CAUSE: ([A-Za
 const m10DataMapSources = (ctx: ExcerptContext, stderr: string): string[] =>
   [...stderr.matchAll(/^M10-DATAMAP-SOURCE: (.+)$/gm)].map((match) => recordedReason(ctx, match[1]!).slice(0, 1000));
 
-// GitLab #2919: the schema paths pii-classify refused (their real path leaves the audited tree, or a FIFO/socket/device), one
-// `M10-SCHEMA-REFUSED: <name>[ not-regular]` stderr line each (the tool percent-encodes the name). Only whole lines the tool writes are
+// GitLab #2919: the schema paths pii-classify refused (their real path leaves the audited tree, a FIFO/socket/device, or a
+// link too long to follow), one `M10-SCHEMA-REFUSED: <name>[ not-regular| too-long]` stderr line each (the tool percent-encodes the name). Only whole lines the tool writes are
 // read, so no client text can add one.
-type M10Refusal = { name: string; kind: "outside" | "not-regular" };
+type M10Refusal = { name: string; kind: "outside" | "not-regular" | "too-long" };
 const m10RefusedPaths = (stderr: string): M10Refusal[] => {
   const seen = new Map<string, M10Refusal>();
-  for (const match of stderr.matchAll(/^M10-SCHEMA-REFUSED: (\S+)(?: (not-regular))?$/gm)) seen.set(match[1]!, { name: match[1]!, kind: match[2] ? "not-regular" : "outside" });
+  for (const match of stderr.matchAll(/^M10-SCHEMA-REFUSED: (\S+)(?: (not-regular|too-long))?$/gm)) seen.set(match[1]!, { name: match[1]!, kind: (match[2] as M10Refusal["kind"] | undefined) ?? "outside" });
   return [...seen.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 };
 
 // The M10 reason and the M10-ALIAS-00 row for those paths: what the audit did not read, never what it found. A path that
-// leaves the tree and a FIFO, socket or device inside it are worded apart (as M1-ALIAS-00 words a special file). At most ten
+// leaves the tree, a FIFO, socket or device inside it and a link too long to follow are worded apart (as M1-ALIAS-00 words a special file). At most ten
 // names of each kind are shown, then "and N more".
 const M10_REFUSED_SHOWN = 10;
 const m10RefusedText = (names: readonly string[]): string => `${names.slice(0, M10_REFUSED_SHOWN).join("; ")}${names.length > M10_REFUSED_SHOWN ? `; and ${names.length - M10_REFUSED_SHOWN} more` : ""}`;
@@ -800,6 +800,8 @@ const m10RefusedSentences = (refused: readonly M10Refusal[]): string[] => {
   const one = (names: readonly string[]): boolean => names.length === 1;
   if (outside.length) sentences.push(`${outside.length} schema path${one(outside) ? "" : "s"} (${m10RefusedText(outside)}) ${one(outside) ? "resolves" : "resolve"} outside the audited tree, so pii-classify did not read ${one(outside) ? "it and the columns it declares are" : "them and the columns they declare are"} not classified`);
   if (special.length) sentences.push(`${special.length} schema path${one(special) ? "" : "s"} (${m10RefusedText(special)}) ${one(special) ? "is not a regular file" : "are not regular files"} (a FIFO, a socket or a device), so pii-classify did not open ${one(special) ? "it and the columns it declares are" : "them and the columns they declare are"} not classified`);
+  const long = refused.filter((r) => r.kind === "too-long").map((r) => r.name);
+  if (long.length) sentences.push(`${long.length} schema path${one(long) ? "" : "s"} (${m10RefusedText(long)}) ${one(long) ? "runs" : "run"} through a link whose chain is longer than ${LINK_STEP_LIMIT} path steps, the most Harvey follows, so pii-classify did not read ${one(long) ? "it and the columns it declares are" : "them and the columns they declare are"} not classified`);
   return sentences;
 };
 const m10RefusedReason = (refused: readonly M10Refusal[]): string => refused.length === 0 ? "" : ` Not assessed: ${m10RefusedSentences(refused).join("; ")} (M10-ALIAS-00).`;
@@ -810,6 +812,8 @@ const m10AliasFinding = (refused: readonly M10Refusal[]): Finding[] => refused.l
   coverageClass: "optional-scope",
   title: refused.every((r) => r.kind === "outside")
     ? (refused.length === 1 ? "1 schema path that leaves the audited tree not assessed" : `${refused.length} schema paths that leave the audited tree not assessed`)
+    : refused.some((r) => r.kind === "too-long")
+    ? `${refused.length} schema ${refused.length === 1 ? "path" : "paths"} not assessed: not read through a link too long to follow${refused.every((r) => r.kind === "too-long") ? "" : ", or outside the audited tree or not a regular file"}`
     : `${refused.length} schema ${refused.length === 1 ? "path" : "paths"} that leave the audited tree or are not regular files not assessed`,
   severity: "Info",
   confidence: "N/A",
@@ -817,9 +821,9 @@ const m10AliasFinding = (refused: readonly M10Refusal[]): Finding[] => refused.l
   taxonomy: "Coverage — schema path outside the audited tree or not a regular file not assessed",
   location: "(repo-wide)",
   status: "Open",
-  evidence: `pii-classify holds every schema read to the audited tree: it never follows a link whose real path leaves it and never opens a file that is not a regular file (a FIFO, a socket, a device). Present but not read: ${m10RefusedSentences(refused).join("; ")}. A name ending in / is a folder.`,
+  evidence: `pii-classify holds every schema read to the audited tree: it never follows a link whose real path leaves it and never opens a file that is not a regular file (a FIFO, a socket, a device).${refused.some((r) => r.kind === "too-long") ? ` Nor does it follow a link whose chain is longer than ${LINK_STEP_LIMIT} path steps; where such a link leads was not asked.` : ""} Present but not read: ${m10RefusedSentences(refused).join("; ")}. A name ending in / is a folder.`,
   impact: "No column declared behind these paths was classified, so an absence of M10 findings for those tables is not assessed, not clean.",
-  fix: "Bring the linked schema inside the repository (or audit it as a target of its own), replace a FIFO, socket or device with the schema file, and rerun the audit.",
+  fix: `Bring the linked schema inside the repository (or audit it as a target of its own), replace a FIFO, socket or device with the schema file${refused.some((r) => r.kind === "too-long") ? ", point a long link chain at the schema directly" : ""}, and rerun the audit.`,
   value: 1,
   ease: 4,
   safety: 5,

@@ -2,6 +2,7 @@
 // chain of targets thousands of path steps long. The rows count the calls that follow a link, not the time they take.
 
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -188,6 +189,34 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
     const [small, large] = [read(20), read(80)];
     expect(small).toBeGreaterThan(0);
     expect(large - small).toBe(((small - read(10)) / 10) * 60);
+  });
+
+  // 522-R4-1: a name the inventory leaves out is still a link TypeScript's own listing would follow.
+  it("keeps TypeScript's own listing off such links, whatever they are named", () => {
+    const { sys } = createRequire(import.meta.url)("typescript") as typeof import("typescript");
+    for (const name of [".pnpm", "node_modules"]) {
+      // The chain is among installed packages, which no walk lists, so the named links are the only ones it meets.
+      const tree = temporary();
+      for (const folder of ["src/real", "node_modules/chain"]) mkdirSync(join(tree, folder), { recursive: true });
+      writeFileSync(join(tree, "package.json"), '{"name":"x"}\n');
+      writeFileSync(join(tree, "src/real/a.ts"), "export const a = 1;\n");
+      writeFileSync(join(tree, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+      longLink(padded(150, "l1"), join(tree, "node_modules/chain/l0"));
+      longLink(padded(150, "../../src/real"), join(tree, "node_modules/chain/l1"));
+      for (let i = 0; i < 3; i++) {
+        mkdirSync(join(tree, `d${i}`));
+        longLink("../node_modules/chain/l0", join(tree, `d${i}/${name}`));
+      }
+      writeFileSync(join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "out" }, include: ["src/**/*", ...[0, 1, 2].map((i) => `d${i}/${name}/**/*`)] }));
+      const compiler = vi.spyOn(sys, "readDirectory");
+      try {
+        const { follow } = counted(() => productSourceInventoryForTarget(tree));
+        expect(follow, name).toEqual([]);
+        expect(compiler, name).not.toHaveBeenCalled();
+      } finally {
+        compiler.mockRestore();
+      }
+    }
   });
 
   it("still follows a short link", () => {
@@ -460,5 +489,18 @@ describe("one long link costs one judgement, whatever names it (GitLab#4079)", (
     const spelled = source.flatMap((path) => readFileSync(join(process.cwd(), "src", path), "utf8").split("\n")
       .filter((line) => line.includes("COSTLY_LINK_REASON") && /Source (directory )?alias /.test(line)).map(() => path));
     expect(spelled).toEqual(["source-links.ts"]);
+  });
+
+  // 522-S4-1: three readers sorted a refusal by its words, and none knew the new one. They ask `error.kind`.
+  it("lets no reader of a refused file sort it by the words of its message", () => {
+    const readers = ["src", "tools"].flatMap((root) => readRecursiveSafe(join(process.cwd(), root))
+      .filter((path) => /\.(ts|mjs|js)$/.test(path) && !/\.test\.|node_modules/.test(path))
+      .map((path) => ({ path: `${root}/${path}`, source: readFileSync(join(process.cwd(), root, path), "utf8") }))
+      .filter((file) => file.source.includes("RefusedTargetFileError")));
+    expect(readers.length).toBeGreaterThan(10);
+    const tested = /\.(test|exec)\([^)]*message|message\??\.(includes|match|startsWith|endsWith|search|indexOf)\(|message\s*[!=]==/;
+    // The words a refusal is written in.
+    const refusal = /regular file|outside|larger than|link chain|too long|not read|not written/i;
+    expect(readers.flatMap((file) => file.source.split("\n").filter((line) => tested.test(line) && refusal.test(line)).map((line) => `${file.path}: ${line.trim()}`))).toEqual([]);
   });
 });

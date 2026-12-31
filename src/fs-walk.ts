@@ -304,6 +304,11 @@ export class RefusedTargetFileError extends Error {
    * environment census reads this file's top level, and its grammar admits a class that extends Error directly.
    */
   limit?: number;
+  /**
+   * Why a read was refused, for a reader that words the three apart. A reader asks this field, never the message: it leads
+   * out of the root (or nothing says where), it is not a regular file, or its link chain is too long to follow.
+   */
+  kind?: "outside" | "not-regular" | "costly";
 }
 
 /**
@@ -394,8 +399,8 @@ function leavesRoot(realRoot: string, real: string): boolean {
  */
 export function readBytesInside(root: string, path: string, maxBytes = settingsBound(path)): Buffer {
   const realRoot = realpathSync.native(root);
-  const outside = (): RefusedTargetFileError => new RefusedTargetFileError("not read: it resolves outside the scanned target");
-  if (namedThroughCostlyLink(root, path)) throw new RefusedTargetFileError(`not read: ${COSTLY_LINK_REASON}`);
+  const outside = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError("not read: it resolves outside the scanned target"), { kind: "outside" as const });
+  if (namedThroughCostlyLink(root, path)) throw Object.assign(new RefusedTargetFileError(`not read: ${COSTLY_LINK_REASON}`), { kind: "costly" as const });
   let real: string;
   try {
     real = realpathSync.native(path);
@@ -495,6 +500,8 @@ export function manifestUnder(root: string, manifest: string): { path: string; a
   return { path: from < 0 ? basename(manifest) : parts.slice(from).join("/"), above: true, ...longLink };
 }
 
+const notRegular = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(NOT_REGULAR), { kind: "not-regular" as const });
+
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
 // refused as well (!431 fix round 2: a file a sandboxed child wrote).
 function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: number): Buffer {
@@ -503,12 +510,12 @@ function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: 
     descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
   } catch (error) {
     // GitLab #4000: a socket is refused at the open itself (ENXIO on Linux, EOPNOTSUPP on macOS), before fstat can say so.
-    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new RefusedTargetFileError(NOT_REGULAR);
+    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw notRegular();
     throw error;
   }
   try {
     const stat = fstatSync(descriptor);
-    if (!stat.isFile()) throw new RefusedTargetFileError(NOT_REGULAR);
+    if (!stat.isFile()) throw notRegular();
     if (maxBytes === undefined) return readFileSync(descriptor);
     const tooLarge = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`), { limit: maxBytes });
     if (stat.size > maxBytes) throw tooLarge();

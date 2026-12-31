@@ -50,6 +50,8 @@ interface RawGap {
 export interface UnfollowedLink {
   path: string;
   reason: string;
+  /** GitLab#4079: its chain is too long to follow, so where it leads was not asked. */
+  costly?: true;
   /** The path of every link on that name where it lies on disk, this one last: the paths Git may track. */
   links: readonly string[];
 }
@@ -1378,11 +1380,12 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     // GitLab#4079: not followed, so what it names is not known and no walk below reads through it. It may lead into a
     // folder a config names as output, whose files would then be taken for compiler output, so it is unheld too.
     for (const name of listing.costly) {
+      // GitLab#4079: first, whatever the name: TypeScript's own listing follows every link a config's include reaches.
+      reads.holdsCostlyLink = true;
       // The names the entry loop below leaves out.
       if (Object.hasOwn(alwaysExcluded, name)
         || exclusions[childName(home, name)]?.kind === "dependency"
         || (pnpm && [".pnpm-store", ".pnpm"].includes(name))) continue;
-      reads.holdsCostlyLink = true;
       appendTo(unheld, folder, name);
       // An entry, as a link that leaves the tree is, so every name the folder has answers for it.
       folder.entries.set(name, { name, link: false, outside: "folder", costly: true });
@@ -1994,7 +1997,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       const entry = part.up.folder?.entries.get(name);
       if (part === step || entry?.link) links.unshift(childName(part.up.folder!.path, name));
     }
-    return { path: step.name, reason: aliasReason(alias, step.name).join(""), links };
+    return { path: step.name, reason: aliasReason(alias, step.name).join(""), links, ...(alias === "costly" ? { costly: true as const } : {}) };
   };
   const links: UnfollowedLinks = {
     at: (path) => {

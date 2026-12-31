@@ -1341,6 +1341,7 @@ async function columnsFromPrismaSchema(schemaPath) {
 // readFileInside's (src/fs-walk.ts); GitLab #2921 unifies the copies of the inside-the-target predicate.
 const refusedLinks = new Set();
 const refusedSpecial = new Set();
+const refusedCostly = new Set();
 
 function containmentRoot(own) {
   const given = flagPath("--root");
@@ -1356,15 +1357,17 @@ function realPathInside(root, path) {
   }
 }
 
-// kind: "outside" (the real path leaves the tree) or "not-regular" (a FIFO, socket or device inside it).
+// kind: "outside" (the real path leaves the tree), "not-regular" (a FIFO, socket or device inside it) or "too-long" (a link
+// whose chain is too long to follow is on the path, so where it leads was not asked).
 function refuse(root, path, folder = false, kind = "outside") {
   const rel = relative(resolve(root), resolve(path));
   const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
   const shown = (outside ? basename(path) : rel.split(sep).join("/")) + (folder ? "/" : "");
-  (kind === "outside" ? refusedLinks : refusedSpecial).add(shown);
+  ({ outside: refusedLinks, "not-regular": refusedSpecial, "too-long": refusedCostly })[kind].add(shown);
 }
 
-const refusalKind = (error) => (/regular file/.test(error.message) ? "not-regular" : "outside");
+// The reader's own kind, never its message text.
+const refusalKind = (error) => (error.kind === "costly" ? "too-long" : error.kind === "not-regular" ? "not-regular" : "outside");
 
 function readSchemaSql(target) {
   const st = statSafe(target);
@@ -1451,14 +1454,15 @@ async function classifyFromSchema() {
   const columns = results.flatMap((r) => r.columns);
   const unknownType = results.flatMap((r) => r.unknownType);
   const all = [...columns, ...unknownType];
-  if (refusedLinks.size || refusedSpecial.size) {
-    const refused = [...[...refusedLinks].map((name) => [name, "outside"]), ...[...refusedSpecial].map((name) => [name, "not-regular"])].sort(([a], [b]) => (printedPath(a) < printedPath(b) ? -1 : printedPath(a) > printedPath(b) ? 1 : 0));
+  if (refusedLinks.size || refusedSpecial.size || refusedCostly.size) {
+    const refused = [...[...refusedLinks].map((name) => [name, "outside"]), ...[...refusedSpecial].map((name) => [name, "not-regular"]), ...[...refusedCostly].map((name) => [name, "too-long"])].sort(([a], [b]) => (printedPath(a) < printedPath(b) ? -1 : printedPath(a) > printedPath(b) ? 1 : 0));
     // GitLab #2800: names are masked as they are printed; two that mask alike are numbered, so both stay counted.
     const shown = distinctPrinted(refused.map(([name]) => name), printedPath);
     const named = refused.map(([, kind], index) => [shown[index], kind]);
     const of = (kind) => named.filter(([, k]) => k === kind).map(([name]) => name);
     if (of("outside").length) console.log(`Not assessed: ${of("outside").length} schema path(s) not read, because their real path leaves the audited tree: ${of("outside").join("; ")}.`);
     if (of("not-regular").length) console.log(`Not assessed: ${of("not-regular").length} schema path(s) not opened, because they are not regular files (a FIFO, a socket or a device): ${of("not-regular").join("; ")}.`);
+    if (of("too-long").length) console.log(`Not assessed: ${of("too-long").length} schema path(s) not read, because a link on the way has a chain too long to follow: ${of("too-long").join("; ")}.`);
     // One whole line each; the kind is a second token, absent for "outside" (the first form of the line).
     for (const [name, kind] of named) console.error(`${SCHEMA_REFUSED_PREFIX}${name}${kind === "outside" ? "" : ` ${kind}`}`);
   }
