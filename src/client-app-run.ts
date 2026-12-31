@@ -5,13 +5,15 @@
 // which is the only checkout they may write. Their network is the app's own port and the ports of the disposable stack
 // it talks to, and, for a build and the Prisma CLI, the registry network (LocalPorts). Where the host has no sandbox each
 // step runs as before, in the folder it is given, with the bounded environment of src/client-child-env.ts only.
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { closeSync, existsSync, openSync, rmSync } from "node:fs";
 import { readEntriesLstatSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { clientChildEnv } from "./client-child-env.js";
 import { copyBuildRoot, type InstallBound, InstallCopyError, type InstallCopyReach, isWorkspacePackage, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
+import { leftoverNote } from "./client-run-group.js";
+import { ownedRunSync, runFailure, type SuiteRun } from "./client-run-sync.js";
 import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, realOrSelf, realPathOf, sandboxedClientRun } from "./client-sandbox.js";
 import { checkoutMarkerFiles, encodedNames, findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, readChildFile, runFolderIntact, suiteReadAccess } from "./mutation-sandbox.js";
 import { watchOwnedGroup } from "./owned-group-watch.js";
@@ -57,7 +59,7 @@ export function describeStepNetwork(ports: LocalPorts): string {
  * app's own.
  */
 export function sandboxStepNote(step: string, reads: StepReads, ports: LocalPorts): string {
-  return `${step} ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: it read only that copy, ${READS[reads]} and named toolchain folders, and wrote only the copy and a folder made for the run. ${describeStepNetwork(ports)} A process a build or command-line step leaves running is not ended when that step ends, and keeps that access. A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox, in the checkout itself.`;
+  return `${step} ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: it read only that copy, ${READS[reads]} and named toolchain folders, and wrote only the copy and a folder made for the run. ${describeStepNetwork(ports)} Harvey ends what a build or command-line step leaves running in its process group when that step ends; a process that moved to a process group of its own is not found or ended, and keeps that access. A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox, in the checkout itself.`;
 }
 
 /**
@@ -138,8 +140,12 @@ function stepRequest(sandbox: ClientSandbox, access: AppStepAccess, bin: string,
  * `bin args` (a build, the Prisma CLI) run to completion in `cwd`, inside the copy under the sandbox where the host has one.
  * The child's environment is the operator's cut to the client allowlist plus `grants`. Its stdout on success, else its
  * stderr (or stdout); `notRun` when it never started (the program is missing, or the sandbox refused), its reason in `output`.
+ *
+ * GitLab #4049: no step here is meant to leave a process running (the app's server is startClientApp's), so what one leaves
+ * in its process group is ended before this returns, and `leftover` says so, client-facing. When Harvey could not end all of
+ * it the step is not ok, whatever its exit status: the app is served and probed where such a process still reads and writes.
  */
-export function runClientStep(sandbox: ClientSandbox, access: AppStepAccess, bin: string, args: readonly string[], cwd: string, grants: Record<string, string>): { ok: boolean; output: string; notRun?: true } {
+export function runClientStep(sandbox: ClientSandbox, access: AppStepAccess, bin: string, args: readonly string[], cwd: string, grants: Record<string, string>): { ok: boolean; output: string; notRun?: true; leftover?: string } {
   const step = stepRequest(sandbox, access, bin, cwd);
   if ("refused" in step) return { ok: false, output: step.refused, notRun: true };
   let launch: ReturnType<typeof sandboxedClientRun>;
@@ -149,14 +155,19 @@ export function runClientStep(sandbox: ClientSandbox, access: AppStepAccess, bin
     if (error instanceof ClientSandboxRefusal) return { ok: false, output: error.message, notRun: true };
     throw error;
   }
+  let run: SuiteRun;
   try {
-    return { ok: true, output: execFileSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 * 1024 * 1024 }) };
-  } catch (err) {
-    const e = err as { stderr?: string; stdout?: string; message?: string };
-    return { ok: false, output: (e.stderr || e.stdout || e.message || "").toString() };
+    run = ownedRunSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }), suite: { streamBytes: 32 * 1024 * 1024 } });
   } finally {
     launch.cleanup();
   }
+  const leftover = leftoverNote(`the ${bin} step`, [run.end]);
+  if (leftover !== undefined) console.error(`GitLab #4049: ${leftover}`);
+  const left = leftover === undefined ? {} : { leftover };
+  const failure = runFailure(run);
+  if (failure !== undefined) return { ok: false, output: run.stderr || run.stdout || `${bin} ${failure}`, ...left };
+  if (run.end.state === "not-stopped") return { ok: false, output: `${bin} itself ended, but Harvey could not end every process it left running, so nothing else was run after it`, ...left };
+  return { ok: true, output: run.stdout, ...left };
 }
 
 /**
