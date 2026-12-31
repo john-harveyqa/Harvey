@@ -17,6 +17,7 @@ import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { statSafe } from "./fs-walk.js";
+import { treeNameMarker } from "./scan/evidence-label.js";
 import { effectivenessLedger } from "./effectiveness-report.js";
 import { auditContextDigest } from "./audit-context.js";
 import { redactTerminalLine } from "./terminal-controls.js";
@@ -96,7 +97,24 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
   errors: string[];
 } {
   const paths = { treeRoots: options.treeRoots, ...(options.folders ? { folders: options.folders } : {}) };
-  const { document: inputs, withheld } = withholdRunMachinePaths(captured, paths);
+  const { document: cleaned, withheld } = withholdRunMachinePaths(captured, paths);
+  // GitLab #4095: this run can list the tree, so it marks the names the report's name step could not find in a sentence. A built
+  // bundle's candidates are held to their producer's words, so they are left as captured.
+  const mark = treeNameMarker(options.treeRoots);
+  const candidates = new Set(cleaned.builtBundle?.delivery.populations.candidateOccurrences.map((candidate) => candidate.candidateId));
+  const done = new Map<Finding, Finding>();
+  // One row object stays one row object, as the ledgers that count by module expect.
+  const markRow = (row: Finding): Finding => {
+    const known = done.get(row) ?? (candidates.has(row.id) ? row : mark([row])[0]!);
+    done.set(row, known);
+    return known;
+  };
+  const marked = (rows: readonly Finding[]): Finding[] => rows.map(markRow);
+  const inputs: CapturedAudit = {
+    ...cleaned,
+    findings: marked(cleaned.findings),
+    findingsByModule: Object.fromEntries(Object.entries(cleaned.findingsByModule).map(([module, rows]) => [module, marked(rows)])),
+  };
   let doc: FindingsDocument = {
     ...assembleEngagementDocument(inputs.recorded, inputs.env, inputs.findings, inputs.meta, inputs.hotspots, inputs.dataMap, inputs.testQuality, inputs.auditContext, inputs.readiness, inputs.builtBundle, inputs.journeyCoverage),
     ...(inputs.auditEvidence === undefined ? {} : { auditEvidence: inputs.auditEvidence }),
@@ -115,7 +133,8 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
       : held;
     const stored = withholdRunMachinePaths(identified, paths).document;
     // A prior finding whose text changed takes the identity of the text it now holds.
-    const prior = stored.findings === held.findings ? stored : { ...stored, findings: prepareFindings(stored.findings) };
+    const prepared = stored.findings === held.findings ? stored : { ...stored, findings: prepareFindings(stored.findings) };
+    const prior = { ...prepared, findings: marked(prepared.findings) };
     const before = doc.findings;
     const label = [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;
     doc = { ...doc, ...applyBaseline(doc, prior, label, { root: options.baselineRoot, withheldPrior: options.baseline.withheld }) };

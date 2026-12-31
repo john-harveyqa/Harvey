@@ -8,6 +8,7 @@
 // length is bounded by the access chain it names, and a truncated label could merge two different
 // chains into one string.
 import ts from "typescript";
+import { entryNamesUnder } from "../fs-walk.js";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
 import { encodedTargetPath } from "./target-path-identity.js";
@@ -113,6 +114,9 @@ export function redactedSourceLine(sf: ts.SourceFile, line: number, max: number)
   return redactedTokens(sf, sf, max, starts[line]!, line + 1 < starts.length ? starts[line + 1]! : sf.end, new Set());
 }
 
+// The held values a path is read for: not one shaped like an ordinary word (redactedPath).
+const pathValues = (): string[] => heldCredentials().filter((value) => !isOrdinaryHeld(value));
+
 // The shared step for a target file's path named in a coverage row: a folder or file name shaped
 // like a credential is masked, and so is one that holds a value the engagement holds (GitLab #4084). A held
 // value shaped like an ordinary word stays (GitLab #2416: `postgres` would blank the client's own file names).
@@ -120,7 +124,7 @@ export function redactedSourceLine(sf: ts.SourceFile, line: number, max: number)
 export function redactedPath(path: string): string {
   // A name a producer already printed stays as it is, its number included: a second pass would take the number for the value.
   const unnumbered = path.includes("[REDACTED]") ? path.replace(/~\d+(?=\/|$)/g, "") : path;
-  const masked = redactSecrets(unnumbered, heldCredentials().filter((value) => !isOrdinaryHeld(value)));
+  const masked = redactSecrets(unnumbered, pathValues());
   return masked === unnumbered ? path : masked;
 }
 
@@ -199,7 +203,7 @@ export function printedLocation(location: string): string {
   return `${printedList(location.slice(0, location.length - more.length))}${more}`;
 }
 
-interface NamedRow { location?: unknown; absorbed?: readonly { location?: unknown }[]; reachability?: { files?: readonly unknown[] }; intake?: { producer?: unknown } }
+interface NamedRow { location?: unknown; absorbed?: readonly { location?: unknown; reason?: string }[]; reachability?: { files?: readonly unknown[] }; intake?: { producer?: unknown } }
 
 // The rows one findings document's name step reads: its findings and its baseline's. The page, its checks and its tickets all
 // build the step from this set, or a sentence prints one way in one of them and another way in the next.
@@ -217,6 +221,52 @@ const MIN_ID_FORM = 8;
 const RUN_IN_TEXT = /[^\s"'`()<>,;]+/g;
 const FILE_AT_END = /\.(?:[cm]?[jt]sx?|json|ya?ml|sql|toml|prisma|py|vue|svelte|s?css|md|env)(?::\d+(?:-\d+)?){0,2}$/;
 const END_PUNCTUATION = /(?<![.:])[.:]+$/;
+
+// GitLab #4095: a sentence does not say where a name in it starts or ends, when the name holds a space or has neither a slash nor
+// a listed extension. The run that can list the client's tree marks each credential-shaped or held name it holds where a finding's
+// sentences give it. The name stays as written inside the marks; printedNames reads the marks, masks the name and drops them.
+const MARKED = String.raw`⟨([^⟨⟩]*)⟩`;
+const MARKS = /[⟨⟩]/g;
+const MARKED_FIELDS = ["title", "evidence", "impact", "fix", "note"] as const;
+
+type SentenceRow = Partial<Record<(typeof MARKED_FIELDS)[number], string>> & { absorbed?: readonly { reason: string }[] };
+
+const alternatives = (names: Iterable<string>): string =>
+  [...names].sort((a, b) => b.length - a.length).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+
+// The step that marks those names in finding rows. A tree that holds none, which is the usual one, gets its rows back as they were.
+export function treeNameMarker(roots: readonly string[], warn: (message: string) => void = console.error, limit?: number): <T extends object>(rows: readonly T[]) => T[] {
+  const held = new Set<string>();
+  const judged = new Set<string>();
+  // Read once: asking for them again for every name in a large tree takes ten times as long as the rest of the listing.
+  const values = pathValues();
+  const judge = (name: string): void => {
+    if (!name || judged.has(name)) return;
+    judged.add(name);
+    if (redactSecrets(name, values) !== name) held.add(name);
+  };
+  for (const root of roots) {
+    const { names, stopped } = entryNamesUnder(root, limit);
+    if (stopped) warn("⚠ NAME MASKING incomplete: the tree holds more entries than the name listing reads, so a credential-shaped name among the rest can print where only a finding's sentence gives it. Check the report's sentences by hand.");
+    for (const name of names) {
+      judge(name);
+      judge(name.replace(EXTENSION, ""));
+    }
+  }
+  if (held.size === 0) return <T extends object>(rows: readonly T[]): T[] => rows as T[];
+  const unmarked = new RegExp(`${MARKED}|${alternatives(held)}`, "g");
+  const mark = (text: string): string => text.replace(unmarked, (found) => (found.startsWith("⟨") ? found : `⟨${found}⟩`));
+  return <T extends object>(rows: readonly T[]): T[] => rows.map((row) => {
+    const sentences = row as SentenceRow;
+    const marked: SentenceRow = {};
+    for (const field of MARKED_FIELDS) {
+      const value = sentences[field];
+      if (typeof value === "string" && mark(value) !== value) marked[field] = mark(value);
+    }
+    if (sentences.absorbed?.some((part) => mark(part.reason) !== part.reason)) marked.absorbed = sentences.absorbed.map((part) => ({ ...part, reason: mark(part.reason) }));
+    return Object.keys(marked).length === 0 ? row : { ...row, ...marked };
+  });
+}
 
 // GitLab #4065: the paths a report's rows sit at also reach their titles, sentences and ids. This finds each path, folder and
 // file name among those rows, and among the paths their own sentences name, that prints masked, and returns the step that prints a text, or a value holding texts, with each
@@ -250,7 +300,9 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
     }
     return shown.get(name) ?? name;
   };
+  const marked = new RegExp(MARKED, "g");
   for (const row of rows) {
+    for (const part of row.absorbed ?? []) for (const [, name] of (part.reason ?? "").matchAll(marked)) addNames(name!);
     // A budget measurement's absorbed rows name routes, which its producer redacted: read as paths, the word after a route such
     // as /resetPassword would be hidden everywhere (GitLab #2192). A dependency row also lists the files that import the package.
     const absorbed = mayDeclareWithinBudget(row) ? [] : (row.absorbed ?? []);
@@ -266,7 +318,8 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
     // A sentence can name a file no row sits at (an importer, a second manifest, a list of unread files).
     for (const [key, value] of Object.entries(row)) {
       if (key === "id" || key === "location" || key === "absorbed" || typeof value !== "string") continue;
-      for (const [run] of value.matchAll(RUN_IN_TEXT)) {
+      for (const [, name] of value.matchAll(marked)) addNames(name!);
+      for (const [run] of value.replace(MARKS, "").matchAll(RUN_IN_TEXT)) {
         const path = run.replace(END_PUNCTUATION, "");
         if (!path.includes("://") && (path.includes("/") || FILE_AT_END.test(path))) addNames(pathOf(path));
       }
@@ -275,9 +328,17 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
   shown.delete("");
   if (shown.size === 0) return <T>(value: T): T => value;
   // One pass over each text, longest name first, so a masked name is never read again.
-  const names = new RegExp([...shown.keys()].sort((a, b) => b.length - a.length).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  const names = new RegExp(alternatives(shown.keys()), "g");
+  const masked = (text: string): string => text.replace(names, (name) => shown.get(name)!);
+  const marksOrNames = new RegExp(`${MARKED}|${names.source}`, "g");
+  // The marks leave with the masked name. A pair around text that names nothing is the client's own and stays.
+  const printText = (text: string): string => text.replace(marksOrNames, (found, name: string | undefined) => {
+    if (name === undefined) return shown.get(found)!;
+    const printed = masked(name);
+    return printed === name ? found : printed;
+  });
   const print = (value: unknown): unknown => {
-    if (typeof value === "string") return value.replace(names, (name) => shown.get(name)!);
+    if (typeof value === "string") return printText(value);
     if (value === null || typeof value !== "object") return value;
     const entries = Object.entries(value);
     const printed = entries.map(([key, entry]) => [key, print(entry)] as const);
