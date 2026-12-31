@@ -210,9 +210,9 @@ export function isCurrentArtifact(
 }
 
 /** GitLab #4020: the console line for a run whose readiness inputs could not be set up. `specialEntry` is source-relative and the client's own name. */
-export function readinessNotAssessedLine(specialEntry: string | undefined, held: readonly string[]): string {
+export function readinessNotAssessedLine(specialEntry: string | null | undefined, held: readonly string[]): string {
   const cause = specialEntry === undefined
     ? "its execution configuration or source binding was invalid"
-    : `${printedTreeName(specialEntry, held)} is not a regular file (a FIFO, socket or device), so the source could not be bound; replace or remove it and rerun`;
+    : `${specialEntry === null ? "an entry outside the source, which its Git metadata leads to," : printedTreeName(specialEntry, held)} is not a regular file (a FIFO, socket or device), so the source could not be bound; replace or remove it and rerun`;
   return `\nREADINESS NOT ASSESSED — ${cause}; audit module collection completed independently.`;
 }

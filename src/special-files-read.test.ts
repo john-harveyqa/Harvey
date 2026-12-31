@@ -1,5 +1,6 @@
 // GitLab #4029, #4030, #4036, #4020, #4041: the reads run-audit makes by name, over a tree where the name is a FIFO, a socket
-// or a link to a device. Each step runs in a child with a kill deadline, so a read that waits fails on the child's status, and
+// or a link to a device. Each step runs in a process group of its own with a kill deadline, so a read that waits fails on the
+// child's status and the git children it started go with it, and
 // a preload that logs every open of an entry that is not a regular file, blocking or not.
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -49,11 +50,31 @@ function tree(files: Record<string, string>, pipes: readonly string[] = [], devi
 
 function step(args: string[]): { status: number | null; stdout: string; stderr: string; opens: string } {
   const log = join(mkdtempSync(join(work, "log-")), "opens");
-  const run = spawnSync(process.execPath, ["--require", join(work, "log.cjs"), "--import", "tsx", ...args], {
-    cwd: REPO, encoding: "utf8", timeout: CHILD_DEADLINE_MS, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, SPECIAL_OPEN_LOG: log },
-  });
+  // spawnSync honours `detached`; its type does not list it, so the options are not written in the call.
+  const options = {
+    cwd: REPO, encoding: "utf8" as const, timeout: CHILD_DEADLINE_MS, killSignal: "SIGKILL" as const, maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, SPECIAL_OPEN_LOG: log }, detached: true,
+  };
+  const run = spawnSync(process.execPath, ["--require", join(work, "log.cjs"), "--import", "tsx", ...args], options);
+  // The deadline kills the child alone: a git it started is still waiting on the pipe. ESRCH when nothing is left.
+  if (run.pid) {
+    try { process.kill(-run.pid, "SIGKILL"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  }
   return { status: run.status, stdout: run.stdout, stderr: run.stderr, opens: existsSync(log) ? readFileSync(log, "utf8") : "" };
+}
+
+/** A repository of one commit at `root`. */
+function repository(root: string): string {
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { timeout: 10_000 });
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "one");
+  return root;
+}
+
+/** A pipe in place of `name` in the Git directory `gitDir`. */
+function plantPipe(gitDir: string, name: string): void {
+  rmSync(join(gitDir, name), { force: true });
+  tree({}, [name], [], gitDir);
 }
 
 /** `body` as a module run from the repository root; it sends its result with `send(value)`. */
@@ -106,16 +127,79 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     expect(opens).toBe("");
   });
 
-  it.each(["config", "index", "packed-refs", "commondir", "info/exclude"])("Harvey starts no git command where .git/%s is a pipe", (name) => {
-    const root = mkdtempSync(join(work, "repo-"));
-    execFileSync("git", ["init", "-q", root], { timeout: 10_000 });
-    rmSync(join(root, ".git", name), { force: true });
-    tree({}, [`.git/${name}`], [], root);
+  // Each entry with a command that waits on it and, where there is one, a command that does not and so still runs.
+  it.each<[string, string[], string[] | undefined]>([
+    ["config", ["ls-files"], undefined],
+    ["commondir", ["rev-parse", "--show-toplevel"], undefined],
+    ["objects/info/alternates", ["ls-files"], undefined],
+    ["index", ["ls-files"], ["log", "-n1", "--format=%H"]],
+    ["packed-refs", ["rev-parse", "HEAD"], ["rev-parse", "--show-toplevel"]],
+    ["shallow", ["rev-parse", "--is-shallow-repository"], ["rev-parse", "HEAD"]],
+    ["info/exclude", ["ls-files", "--others", "--exclude-standard"], ["ls-files"]],
+    ["info/attributes", ["status", "--porcelain"], ["log", "-n1", "--format=%H"]],
+    ["info/grafts", ["log", "-n1", "--format=%H"], ["ls-files"]],
+  ])("where .git/%s is a pipe, Harvey does not run the command that would wait and runs the one that would not", (name, waits, returns) => {
+    const root = repository(mkdtempSync(join(work, "repo-")));
+    plantPipe(join(root, ".git"), name);
+    const { result } = evaluate<string[]>(`
+      import { runClientGit } from "./src/client-git.ts";
+      send(${JSON.stringify([waits, ...(returns ? [returns] : [])])}.map((args) => { try { runClientGit(${JSON.stringify(root)}, args); return "ran"; } catch (error) { return error.message; } }));
+    `);
+    expect(result).toEqual([`client-git: .git/${name} is not a regular file (a FIFO, socket or device), so Harvey does not run \`git ${waits[0]}\` in this checkout`, ...(returns ? ["ran"] : [])]);
+  });
+
+  it("does not clone a repository whose packed-refs is a pipe", () => {
+    const root = repository(mkdtempSync(join(work, "repo-")));
+    plantPipe(join(root, ".git"), "packed-refs");
+    const { result } = evaluate<string>(`
+      import { cloneClientRepository } from "./src/client-git.ts";
+      try { cloneClientRepository(${JSON.stringify(root)}, ${JSON.stringify(join(work, "clone-4029"))}); send("cloned"); } catch (error) { send(error.message); }
+    `);
+    expect(result).toContain(".git/packed-refs is not a regular file");
+  });
+
+  // What git finds where the first `.git` on the way up is not the one it uses.
+  it.each<[string, (outer: string) => [string, string]]>([
+    ["a bare repository at the target", (outer) => {
+      execFileSync("git", ["init", "-q", "--bare", outer], { timeout: 10_000 });
+      plantPipe(outer, "config");
+      return [outer, "config"];
+    }],
+    ["a repository above an empty .git folder", (outer) => {
+      plantPipe(join(repository(outer), ".git"), "config");
+      mkdirSync(join(outer, "inner/.git"), { recursive: true });
+      return [join(outer, "inner"), ".git/config"];
+    }],
+    ["a .git file naming a folder whose name ends in a space", (outer) => {
+      mkdirSync(join(outer, "meta "));
+      plantPipe(join(outer, "meta "), "HEAD");
+      tree({ "work/.git": `gitdir: ${join(outer, "meta ")}\n` }, [], [], outer);
+      return [join(outer, "work"), "HEAD in the Git directory that .git names"];
+    }],
+  ])("finds the pipe in %s", (_title, plant) => {
+    const [root, named] = plant(mkdtempSync(join(work, "find-")));
     const { result } = evaluate<string>(`
       import { runClientGit } from "./src/client-git.ts";
-      try { runClientGit(${JSON.stringify(root)}, ["ls-files"]); send("ran"); } catch (error) { send(error.message); }
+      try { runClientGit(${JSON.stringify(root)}, ["rev-parse", "--show-toplevel"]); send("ran"); } catch (error) { send(error.message); }
     `);
-    expect(result).toBe(`client-git: .git/${name} is not a regular file (a FIFO, socket or device), so Harvey runs no git command in this checkout`);
+    expect(result).toContain(`client-git: ${named} is not a regular file`);
+  });
+
+  it("the M3 row of a run whose history Harvey does not read names the entry", () => {
+    const root = repository(mkdtempSync(join(work, "repo-")));
+    plantPipe(join(root, ".git"), "packed-refs");
+    const { result } = evaluate<{ kind: string; reason: string }>(`
+      import { AUDIT_RUNNERS } from "./src/audit-runners.ts";
+      import { probeExec } from "./src/probe-exec.ts";
+      const row = await AUDIT_RUNNERS.find((runner) => runner.module === "M3").run({
+        targetDir: ${JSON.stringify(root)}, env: {}, readFindings: () => [], readArtifact: () => undefined,
+        exec: () => probeExec(process.execPath, ["--import", "tsx", "src/cli/hotspot-scan.ts", ${JSON.stringify(root)}]),
+      });
+      send(row);
+    `);
+    expect(result.kind).toBe("not-assessed");
+    expect(result.reason).toContain(".git/packed-refs is not a regular file");
+    expect(result.reason).not.toContain("run against a git checkout");
   });
 
   it("the Lighthouse target identity finishes on pipes at .git/HEAD and .git/config, and says the commit is unknown", () => {
@@ -203,6 +287,21 @@ describe("the readiness line names the entry that stopped the source binding (Gi
     const cli = readFileSync(join(REPO, "src/cli/run-audit.ts"), "utf8");
     expect(cli).toContain("readinessSpecialEntry = refusedSpecialEntry(error);");
     expect(cli).toContain("console.error(readinessNotAssessedLine(readinessSpecialEntry, heldCredentials()))");
+  });
+});
+
+describe("the readiness line for an entry outside the source (GitLab #4020)", () => {
+  it("names no folder outside the source", () => {
+    const outer = mkdtempSync(join(work, "outer-"));
+    tree({ "source/a.ts": "export const a = 1;\n", "source/.git": `gitdir: ${join(outer, "private-client-folder")}\n`, "private-client-folder/objects/.keep": "" }, ["private-client-folder/HEAD"], [], outer);
+    const { result } = evaluate<string>(`
+      import { captureSourceSentinel, refusedSpecialEntry } from "./src/disposable-target.ts";
+      import { readinessNotAssessedLine } from "./src/audit-readiness-cli-boundary.ts";
+      try { await captureSourceSentinel(${JSON.stringify(join(outer, "source"))}); send("bound"); } catch (error) { send(readinessNotAssessedLine(refusedSpecialEntry(error), [])); }
+    `);
+    expect(result).toContain("READINESS NOT ASSESSED — an entry outside the source, which its Git metadata leads to, is not a regular file");
+    expect(result).not.toContain("private-client-folder");
+    expect(result).not.toContain("..");
   });
 });
 

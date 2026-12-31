@@ -94,13 +94,14 @@ const sourceObservations = new WeakMap<SourceSentinelV1, SourceObservation>();
 
 class BoundaryError extends Error {
   /** GitLab #4020: the source-relative entry refused for not being a regular file. Not in the message: it is the client's name, for a caller to redact. */
-  specialEntry?: string;
+  specialEntry?: string | null;
   constructor(readonly code: string, message: string) { super(message); }
 }
+// A `.git` pointer, `commondir` or `include.path` can lead these reads out of the source, where a name is not the target's to print: null.
 const namingSpecial = (error: BoundaryError, sourceRoot: string, path: string): BoundaryError =>
-  Object.assign(error, { specialEntry: relative(sourceRoot, path).split(sep).join("/") });
-/** The source-relative entry `error` refused because it is not a regular file, or undefined. */
-export const refusedSpecialEntry = (error: unknown): string | undefined => (error instanceof BoundaryError ? error.specialEntry : undefined);
+  Object.assign(error, { specialEntry: within(sourceRoot, path) ? relative(sourceRoot, path).split(sep).join("/") : null });
+/** The source-relative entry `error` refused because it is not a regular file, null for one outside the source, or undefined. */
+export const refusedSpecialEntry = (error: unknown): string | null | undefined => (error instanceof BoundaryError ? error.specialEntry : undefined);
 const wideDirectory = (code: string) => (): BoundaryError =>
   new BoundaryError(code, "A directory holds more entries than the per-directory enumeration bound; reading stopped at the bound instead of listing the rest.");
 // Revalidation reads no further than the admitted child count: one name more is already a change.

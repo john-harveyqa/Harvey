@@ -398,7 +398,7 @@ if (args.includes("--artifacts-dir") && !(artifactsDir && isDirectorySafe(resolv
 // enumerates one app and the tiers behave exactly as before (no per-instance rows).
 let readinessSource: SourceSentinelV1 | undefined;
 let readinessSetupFailed = Boolean(readinessAuthorizations && !readinessExecuteOut);
-let readinessSpecialEntry: string | undefined;
+let readinessSpecialEntry: string | null | undefined;
 if (readinessPlanOut || readinessExecuteOut) {
   try { readinessSource = await captureSourceSentinel(targetDir); }
   catch (error) {
