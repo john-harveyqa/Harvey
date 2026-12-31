@@ -1000,7 +1000,7 @@ describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_
     const held = readFileSync(join(out, "findings.json"), "utf8");
     expect(held).toContain(`svc/${name}/package-lock.json`);
     expect(held).not.toMatch(/[⟨⟩]/);
-  }, 120_000);
+  });
 
   it("is masked where the sentence gives the bare name, with no slash and no extension", () => {
     const root = tree({ [`svc/${name}/keep`]: "" });
