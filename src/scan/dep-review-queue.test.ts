@@ -750,6 +750,14 @@ describe("#2870: declared-directly versus lockfile-only packages in the review q
   const withManifest = (manifest: unknown) => target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": JSON.stringify(manifest) });
   const verdictOf = (groups: AdvisoryGroup[], id: string) => group(groups, id).scopes.production;
 
+  it("reads a root importer brought in by a merge key as declaring the package directly (GitLab#3986)", async () => {
+    const lock = "lockfileVersion: '9.0'\nimporters:\n  .:\n    <<: {dependencies: {ws: {specifier: 7.4.5, version: 7.4.5}}}\nsnapshots:\n  ws@7.4.5: {}\n";
+    const root = target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": JSON.stringify({ name: "fixture", dependencies: { ws: "7.4.5" } }), "pnpm-lock.yaml": lock });
+    const verdict = verdictOf(queue(root, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000", "pnpm-lock.yaml"]])), "GHSA-ws00-0000-0000");
+    expect(verdict.reason).toContain("ws is declared directly in the project's own manifest");
+    expect(verdict.reason).not.toContain("present transitively");
+  });
+
   it("says a manifest-declared, unimported package is declared directly, and keeps the transitive wording for a lockfile-only one", async () => {
     const root = withManifest({ name: "fixture", dependencies: { ws: "7.4.5" } });
     const groups = queue(root, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"], ["fast-uri", "3.1.3", "GHSA-fu00-0000-0000"]]));

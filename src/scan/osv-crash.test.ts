@@ -297,6 +297,54 @@ describe("OSV input inventory and effective examination (#2033)", () => {
     expect(readFileSync(join(target, "pnpm-lock.yaml"), "utf8")).toBe(original);
   });
 
+  it("hands the pinned provider a lockfile with its merge keys resolved, so the v6 pass reaches a merged entry (GitLab#3986)", () => {
+    const target = root();
+    write(target, "pnpm-lock.yaml", [
+      "lockfileVersion: '6.0'",
+      "packages:",
+      "  <<:",
+      "    /plain@2.0.0(@types/react@18.3.3):",
+      "      resolution: {integrity: sha512-plain}",
+      "",
+    ].join("\n"));
+    osvBehavior = (args) => {
+      const providerPath = args.at(-1)!;
+      expect(readFileSync(providerPath, "utf8")).toContain('  /plain@2.0.0(@types/react@18.3.3):\n    name: "plain"\n    version: "2.0.0"');
+      return JSON.stringify({ results: [{ source: { path: providerPath }, packages: [{ package: { name: "plain", version: "2.0.0", ecosystem: "npm" } }] }] });
+    };
+    const run = runOsvScanner(target);
+    expect(run.failure).toBeUndefined();
+    expect(run.assessment).toMatchObject({ status: "assessed", invocations: [{ status: "assessed", examinedPackages: ["npm:plain@2.0.0"] }] });
+  });
+
+  const peerEntry = (pad: string, name: string, version: string): string[] => [
+    `${pad}/plain@2.0.0(@types/react@18.3.3):`, `${pad}  resolution: {integrity: sha512-plain}`, `${pad}  name: ${name}`, `${pad}  version: ${version}`,
+  ];
+  const V6 = "lockfileVersion: '6.0'";
+  const MERGED_SETTINGS = ["settings:", "  <<: {autoInstallPeers: true}"];
+
+  it.each<[string, string[]]>([
+    ["a merge key under settings, double-quoted", [V6, ...MERGED_SETTINGS, "packages:", ...peerEntry("  ", '"plain"', '"2.0.0"')]],
+    ["a merge key that brings in the entry, double-quoted", [V6, "packages:", "  <<:", ...peerEntry("    ", '"plain"', '"2.0.0"')]],
+    ["no merge key, unquoted", [V6, "packages:", ...peerEntry("  ", "plain", "2.0.0")]],
+    ["no merge key, single-quoted", [V6, "packages:", ...peerEntry("  ", "'plain'", "'2.0.0'")]],
+  ])("takes a peer-context entry that states its own key's name and version: %s (GitLab#4127)", (_name, lines) => {
+    const target = root();
+    write(target, "pnpm-lock.yaml", `${lines.join("\n")}\n`);
+    expect(inventoryOsvInputs(target).inputs.find((input) => input.path === "pnpm-lock.yaml")).toMatchObject({ disposition: "selected", resolvedPackages: ["npm:plain@2.0.0"] });
+  });
+
+  it.each<[string, string, string, string[]]>([
+    ["another name", '"other"', '"2.0.0"', []],
+    ["another version, unquoted", "plain", "2.0.1", []],
+    ["another version behind a merge key", '"plain"', '"2.0.1"', MERGED_SETTINGS],
+    ["a value that is not YAML", '"plain', '"2.0.0"', []],
+  ])("still refuses a peer-context entry that states %s", (_name, name, version, settings) => {
+    const target = root();
+    write(target, "pnpm-lock.yaml", `${[V6, ...settings, "packages:", ...peerEntry("  ", name, version)].join("\n")}\n`);
+    expect(() => inventoryOsvInputs(target)).toThrow("pnpm v6 peer-context entry plain@2.0.0 carries conflicting explicit provider metadata");
+  });
+
   it("normalizes pnpm v6 scoped-peer keys for the pinned provider without changing identities, dev/optional flags, or the client lock", () => {
     const target = root();
     const original = [
