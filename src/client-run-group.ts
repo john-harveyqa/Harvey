@@ -38,17 +38,31 @@ export function ownRunGroup(child: ChildProcess): { end: () => Promise<RunGroupE
   };
 }
 
+/** What one run left behind: `run` names the run, as a noun phrase, in Harvey's own words. */
+export interface Leftover {
+  run: string;
+  end: Exclude<RunGroupEnd, { state: "none" }>;
+}
+
 /**
  * The client-facing sentence, with no full stop, on the processes `what` (a noun phrase: "the stub check's test runs")
  * left running, from the end of each of its runs. Undefined when nothing was left.
  */
 export function leftoverNote(what: string, ends: readonly RunGroupEnd[]): string | undefined {
-  const ended = ends.reduce((sum, end) => sum + (end.state === "ended" ? end.processes : 0), 0);
-  const reasons = [...new Set(ends.flatMap((end) => (end.state === "not-stopped" ? [end.reason] : [])))];
-  if (ended === 0 && reasons.length === 0) return undefined;
-  const parts = [
-    ...(ended === 0 ? [] : [`Harvey ended ${ended} process${ended === 1 ? "" : "es"} ${what} left running`]),
-    ...(reasons.length === 0 ? [] : [`processes ${what} left may still be running (${reasons.join("; ")})`]),
-  ];
+  return leftoversNote(ends.flatMap((end) => (end.state === "none" ? [] : [{ run: what, end }])));
+}
+
+/** The same sentence over several runs, each named. */
+export function leftoversNote(left: readonly Leftover[]): string | undefined {
+  if (left.length === 0) return undefined;
+  const parts = [...new Set(left.map(({ run }) => run))].flatMap((run) => {
+    const ends = left.filter((one) => one.run === run).map(({ end }) => end);
+    const ended = ends.reduce((sum, end) => sum + (end.state === "ended" ? end.processes : 0), 0);
+    const reasons = [...new Set(ends.flatMap((end) => (end.state === "not-stopped" ? [end.reason] : [])))];
+    return [
+      ...(ended === 0 ? [] : [`Harvey ended ${ended} process${ended === 1 ? "" : "es"} ${run} left running`]),
+      ...(reasons.length === 0 ? [] : [`processes ${run} left may still be running (${reasons.join("; ")})`]),
+    ];
+  });
   return `${parts.join("; ")}. A process that moved to a process group of its own is not found or ended`;
 }

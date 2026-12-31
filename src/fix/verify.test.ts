@@ -1281,7 +1281,7 @@ describe("runCommand — the timeout bound", () => {
     expect(run.exitCode).toBe(0);
     expect(at, "the command left a process running").toBeDefined();
     expect(left, "it is gone when the command is reported").toBeUndefined();
-    expect(run.leftover).toBe("Harvey ended 1 process this command left running. A process that moved to a process group of its own is not found or ended");
+    expect(run.leftovers).toEqual([{ run: "this command", end: { state: "ended", processes: 1 } }]);
   }, 20_000);
 
   // The stated limit, held so that the sentence above stays true: nothing ties such a process to the run any more.
@@ -1290,7 +1290,7 @@ describe("runCommand — the timeout bound", () => {
     expect(run.exitCode).toBe(0);
     expect(at, "the command left a process running").toBeDefined();
     expect(left).toEqual(at);
-    expect(run.leftover).toBeUndefined();
+    expect(run.leftovers).toBeUndefined();
   }, 20_000);
 
   // GitLab #2510: the command leads a group of its own, so an interrupt of Harvey's group reaches Harvey alone and the

@@ -2,6 +2,7 @@
 // body is generated deterministically from the result. See
 // docs/design/fix-implementation.md §5 (FixResult) and §7 (PR conventions).
 
+import { leftoversNote } from "../client-run-group.js";
 import type { Finding } from "../findings.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { heldRedactor, redactTerminalLine, redactTerminalText } from "../terminal-controls.js";
@@ -44,7 +45,8 @@ export function redactClientText(text: string): string {
 
 function clientCheckRow(c: CommandRun): string {
   const command = redactClientText(c.command);
-  const left = c.leftover === undefined ? "" : `. ${redactTerminalLine(c.leftover)}`;
+  const note = leftoversNote(c.leftovers ?? []);
+  const left = note === undefined ? "" : `. ${redactTerminalLine(note)}`;
   if (c.skipped) return `| \`${command}\` | skipped — ${c.skipped}${left} |`;
   const status = c.exitCode === 0 ? "exit 0" : `exit ${c.exitCode}`;
   return `| \`${command}\` | ${status}, ${Math.round(c.durationMs / 1000)}s${left} |`;
