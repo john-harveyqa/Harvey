@@ -883,6 +883,7 @@ const LOCAL_IMPORTS = [
 const CALLED_AT_ONCE = new RegExp(String.raw`\brequire\s{0,20}\(\s{0,20}${LOCAL}\s{0,20}\)\s{0,20}[(.]`, "g");
 const ANY_LOCAL_LOAD = new RegExp(String.raw`(?:\bfrom|\brequire\s{0,20}\(|\bimport\s{0,20}\(?)\s{0,20}${LOCAL}`, "g");
 const ASSERTION_LIBRARY = /(?:\bfrom|\brequire\s{0,20}\()\s{0,20}["'](?:node:)?(?:assert(?:\/strict)?|chai|expect)["']/;
+const FORWARD = new RegExp(String.raw`^(?:module\.exports\s{0,20}=\s{0,20}require\s{0,20}\(\s{0,20}${LOCAL}\s{0,20}\)|export\s{1,20}(?:\*|\{[^{}]{0,300}\})\s{1,20}from\s{1,20}${LOCAL})\s{0,20};?$`);
 const SOURCE_EXTENSIONS = ["js", "ts", "cjs", "mjs", "jsx", "tsx", "cts", "mts"];
 
 // The local files a text loads and then uses, by specifier. A name is used when it is written more often than in the
@@ -905,6 +906,15 @@ function usedLocalImports(text: string): string[] {
   return [...new Set(used)];
 }
 
+const forwardTarget = (match: RegExpExecArray | null): string | undefined => match?.[1] ?? match?.[2];
+
+// The one local file a short file passes on whole, when that is all it does.
+function forwardedBy(text: string): string | undefined {
+  if (text.length > SCRIPT_READ_LIMIT) return undefined;
+  const statements = text.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !/^(?:\/\/|\/\*|\*|["']use strict["'])/.test(line));
+  return statements.length === 1 ? forwardTarget(FORWARD.exec(statements[0]!)) : undefined;
+}
+
 // The file a local specifier names, as node and TypeScript resolve it; `text` is absent for one Harvey does not read.
 function localFile(from: string, specifier: string, read: (path: string) => string | undefined): { path: string; text?: string } {
   const path = posix.join(posix.dirname(from), specifier);
@@ -920,28 +930,43 @@ function localFile(from: string, specifier: string, read: (path: string) => stri
 
 /**
  * GitLab #3985: why a lone test file that reads as a placeholder may still check something, through a local file it
- * loads. That file is not named: its path comes from the test's own text.
+ * loads. Further loads are followed only from a file named or placed as a test, or one that only passes another on. That file is not named: its path comes from the test's own text.
  * `undefined` when every local file it uses was read and none holds a check. A `throw` counts only in a file
  * named or placed as a test: production code under test throws too.
  */
 export function helperCheckGapReason(testFiles: readonly { path: string; text: string }[], read: (path: string) => string | undefined, subject: "project" | "package" = "project"): string | undefined {
   const only = testFiles.length === 1 ? testFiles[0]! : undefined;
   if (!only || !isPlaceholderSpec(only.text).placeholder || isPlainAssertionScript(only)) return undefined;
-  const pending = usedLocalImports(only.text).map((specifier) => ({ from: only.path, specifier }));
-  const seen = new Set([only.path]);
+  const pending = usedLocalImports(only.text).map((specifier) => ({ from: only.path, specifier, forwards: 0 }));
+  // The files followed as helpers. A file of the code under test is read for a check of its own and no further, so its
+  // imports, however many, decide nothing.
+  const helpers = new Set<string>();
   let resolved = 0;
   const gap = (why: string): string => `the only test file (${projectPath(only.path)}) holds no check of its own and ${why}, so whether this ${subject} has an automated test suite is not assessed, not absent`;
+  const tooMany = gap(`loads more helper files than the ${HELPER_LIMIT} Harvey follows`);
   for (let next = 0; next < pending.length; next++) {
-    const { from, specifier } = pending[next]!;
+    const { from, specifier, forwards } = pending[next]!;
     if (/\.(?:json|css|s[ac]ss|less|svg|png|jpe?g|ya?ml|txt|html)$/i.test(specifier)) continue;
+    const byHelper = helpers.has(from);
+    if (byHelper && ++resolved > 4 * HELPER_LIMIT) return tooMany;
     const { path, text } = localFile(from, specifier, read);
-    const tooMany = ++resolved > 4 * HELPER_LIMIT || (!seen.has(path) && seen.size > HELPER_LIMIT);
-    if (tooMany) return gap(`loads more local files than the ${HELPER_LIMIT} Harvey follows`);
-    if (seen.has(path)) continue;
-    seen.add(path);
-    if (text === undefined) return gap(`uses a local file that Harvey did not read`);
-    if (hasLiveAssertion(text) || ASSERTION_LIBRARY.test(text) || (inTestLocation(path) && /\bthrow\b/.test(text))) return gap(`uses a local file that may hold its checks`);
-    for (const loaded of new Set([...text.matchAll(ANY_LOCAL_LOAD)].map((m) => m[1]!))) pending.push({ from: path, specifier: loaded });
+    if (path === only.path || helpers.has(path)) continue;
+    if (text === undefined) {
+      // A load with no text, from the test or a helper, leaves the answer open; one from the code under test is passed over.
+      if (byHelper || from === only.path) return gap("uses a local file that Harvey did not read");
+      continue;
+    }
+    const helper = inTestLocation(path);
+    if (hasLiveAssertion(text) || ASSERTION_LIBRARY.test(text) || (helper && /\bthrow\b/.test(text))) return gap("uses a local file that may hold its checks");
+    if (helper) {
+      helpers.add(path);
+      if (helpers.size > HELPER_LIMIT) return tooMany;
+      for (const loaded of new Set([...text.matchAll(ANY_LOCAL_LOAD)].map((m) => m[1]!))) pending.push({ from: path, specifier: loaded, forwards: 0 });
+    } else {
+      // A file that only passes another on (`module.exports = require('./deeper')`) stands for that one.
+      const onward = forwards < HELPER_LIMIT ? forwardedBy(text) : undefined;
+      if (onward !== undefined) pending.push({ from: path, specifier: onward, forwards: forwards + 1 });
+    }
   }
   return undefined;
 }

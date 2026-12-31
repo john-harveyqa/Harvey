@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2361,6 +2361,7 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["a throwing helper named as a test", CALLS, { "test/check.js": "exports.check = (a, b) => { if (a !== b) throw new Error('no'); };\n" }],
     ["a default import in TypeScript", "import check from './check.js';\nit('adds', () => check(1));\n", { "test/check.ts": "export default (a) => expect(a).toBe(1);\n" }],
     ["a call on the require itself", "require('../support').check(1);\n", { "support/index.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
+    ["a helper passed on from outside the test places", "const { check } = require('../support');\ncheck(1);\n", { "support/index.js": "// shim\nexport * from './deeper';\n", "support/deeper.js": "const assert = require('assert');\n" }],
     ["a helper behind a re-export", CALLS, { "test/check.js": "module.exports = require('./deeper');\n", "test/deeper.js": "const assert = require('assert');\n" }],
     ["a helper Harvey does not read", CALLS, {}],
     ["a helper outside the scanned folder", "const { check } = require('../../shared/check');\ncheck(1);\n", {}],
@@ -2372,6 +2373,12 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["no import", "it('x', () => { add(1, 2); });\n", {}],
     ["a call to the source under test, which throws", "const { add } = require('../src/pay');\nit('x', () => { add(1, 2); });\n", { "src/pay.js": "exports.add = (a, b) => { if (!a) throw new Error('a'); return a + b; };\n" }],
     ["a helper with no check", CALLS, { "test/check.js": "exports.check = () => {};\n" }],
+    ["an app of many modules behind its entry", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": Array.from({ length: 20 }, (_, i) => `const m${i} = require('./m${i}');`).join("\n"), ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "module.exports = 1;\n"])) }],
+    ["more than 16 modules of the app loaded by the test", `${Array.from({ length: 20 }, (_, i) => `const m${i} = require('../src/m${i}');`).join("\n")}\nit('x', () => { ${Array.from({ length: 20 }, (_, i) => `m${i}();`).join("")} });\n`, Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "module.exports = () => 1;\n"]))],
+    ["a deeper module of the app that imports assert", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "const db = require('./db');\nexports.start = () => db;\n", "src/db.js": "const assert = require('assert');\nmodule.exports = assert;\n" }],
+    ["a module of the app that loads a file Harvey does not list", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "const client = require('../generated/client');\nexports.start = () => client;\n" }],
+    ["a passed-on module of the app that is not listed", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "module.exports = require('../generated/client');\n" }],
+    ["two files of the app that pass each other on", "const { start } = require('../src/a');\nit('starts', () => { start(); });\n", { "src/a.js": "module.exports = require('./b');\n", "src/b.js": "module.exports = require('./a');\n" }],
     ["an import that is never used", "const { check } = require('./check');\nit('x', () => {});\n", { "test/check.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
   ] as const)("is still a placeholder with %s", (_name, test, files) => {
     expect(reason(test, files)).toBeUndefined();
@@ -2380,13 +2387,18 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
   it("follows a bounded number of local files", () => {
     let reads = 0;
     const chain = (path: string): string => (reads++, `require('./n${Number(/n(\d+)/.exec(path)?.[1] ?? 0) + 1}');\n`);
-    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('./n0').go();\n" }], chain)).toContain("loads more local files");
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('./n0').go();\n" }], chain)).toContain("loads more helper files");
     expect(reads).toBeLessThanOrEqual(17);
     // Many spellings of one file are bounded too.
     reads = 0;
     const many = Array.from({ length: 500 }, (_, i) => `require('${"./x/../".repeat(i % 30)}./n${"/.".repeat(i)}');`).join("\n");
-    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('./m').go();\n" }], (path) => (reads++, path === "test/m" ? undefined : path === "test/m.js" ? many : "1;\n"))).toContain("loads more local files");
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('./m').go();\n" }], (path) => (reads++, path === "test/m" ? undefined : path === "test/m.js" ? many : "1;\n"))).toContain("loads more helper files");
     expect(reads).toBeLessThanOrEqual(70);
+    // Files of the app that pass one another on in a long line are followed a bounded way, with no answer from it.
+    reads = 0;
+    const passed = (path: string): string => (reads++, `module.exports = require('./n${Number(/n(\d+)/.exec(path)?.[1] ?? 0) + 1}');\n`);
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('../src/n0').go();\n" }], passed)).toBeUndefined();
+    expect(reads).toBeLessThanOrEqual(17);
   });
 });
 
@@ -2454,6 +2466,36 @@ describe("the not-assessed record of the command (#3612)", () => {
       const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: unknown; moduleRecord: { note: string } };
       expect(artifact.finding).toBeUndefined();
       expect(artifact.moduleRecord.note).toMatch(/^Not assessed, not absent: the only test file \(test\/pay\.test\.js\).*uses a local file that may hold its checks/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // 538-S1-1: a root-scoped run has started the client's command, so the row for the helper carries what that run did.
+  it("records a failed root-scoped run beside the helper gap", () => {
+    const root = project({
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["apps/*"], scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "apps/web/package.json": JSON.stringify({ name: "web", scripts: { test: "mocha" }, devDependencies: { mocha: "^11.0.0" } }),
+      "apps/web/src/index.js": "exports.add = (a, b) => a + b;\n",
+      "apps/web/test/pay.test.js": "const check = require('./check');\nit('adds', () => { check(1, 1); });\n",
+      "apps/web/test/check.js": "const { strictEqual } = require('assert');\nmodule.exports = (a, b) => strictEqual(a, b);\n",
+      "node_modules/.bin/stryker": "#!/usr/bin/env node\nprocess.stderr.write('stub stryker ran'); process.exit(1);\n",
+      "node_modules/@stryker-mutator/core/package.json": "{}",
+      "node_modules/@stryker-mutator/vitest-runner/package.json": "{}",
+    });
+    try {
+      mkdirSync(join(root, ".git"));
+      chmodSync(join(root, "node_modules/.bin/stryker"), 0o755);
+      const out = join(root, "m8.json");
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", join(root, "apps/web"), "--out", out], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      expect(run.stderr).toContain("stub stryker ran");
+      const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: unknown; clientSandbox?: unknown; executionReceipt?: unknown; moduleRecord: { note: string } };
+      expect(artifact.finding).toBeUndefined();
+      expect(artifact.clientSandbox).toBeDefined();
+      expect(artifact.executionReceipt).toBeDefined();
+      expect(artifact.moduleRecord.note).toMatch(/^Not assessed, not absent: the only test file .*Attempted a root-scoped run \(#655\) but could not complete it/s);
+      expect(artifact.moduleRecord.note).toContain("Client-code sandbox");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
