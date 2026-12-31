@@ -197,7 +197,7 @@ accepted.
 An M6 verdict recorded without `--packet-omissions` still counts, but M6 then reads `partial`
 and the report says that what the reviewed packet left out is not known. M6 also reads `partial`
 when the file names something the packet left out, or when the packet covered only part of the
-source files; the report then names what was not put before the reviewers.
+source files; the report then names what was not put before the reviewers. M6 also reads `partial` when a source file the packet held has different text now (any change counts), or when the record was made before file contents were recorded. Rebuild the packet, have it reviewed and record the verdict again.
 
 The packet step 3c builds is scoped with `--hotspots`, so it covers only the hotspot files and M6
 reads `partial` unless the hotspots match every file the packet takes. For a wider M6, build a

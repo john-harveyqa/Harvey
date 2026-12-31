@@ -6372,5 +6372,37 @@
     "approvedAt": "2026-12-31",
     "appliedAt": "2026-12-31",
     "appliedHash": "5010544bc14234ee79bd52137a2068df1842fc90b8bad37bc31ae0a0d8192cdd"
+  },
+  {
+    "id": "DD-0402",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- Exit 1 without `FAIL` lines is a crash, for example a `--repo` that does not exist (GitLab #2699): fix the command and run it again.",
+    "recommended": "- Exit 2 with `could not answer` means the check did not run, for example a `--repo` that does not exist (GitLab #2699, #4078): fix the command and run it again. Exit 1 without `FAIL` lines is a crash while the program loads, for example a broken install.",
+    "claim": "A --repo that does not exist is described as exit 1; since PR 518 it is exit 2 with 'could not answer'",
+    "provenance": "Wording approved by the operator (Jenny) 2026-12-31 in her cloud session; behaviour MEASURED by the reviews of GitHub PRs 518 and 523",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-31",
+    "status": "applied",
+    "approvedWording": "- Exit 2 with `could not answer` means the check did not run, for example a `--repo` that does not exist (GitLab #2699, #4078): fix the command and run it again. Exit 1 without `FAIL` lines is a crash while the program loads, for example a broken install.",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-31",
+    "appliedAt": "2026-12-31",
+    "appliedHash": "68c5fb4201eafa556fbaed257f509f152d4148ed9c4857557618d5fbaa739492"
+  },
+  {
+    "id": "DD-0403",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "source files; the report then names what was not put before the reviewers.",
+    "recommended": "source files; the report then names what was not put before the reviewers. M6 also reads `partial` when a source file the packet held has different text now (any change counts), or when the record was made before file contents were recorded. Rebuild the packet, have it reviewed and record the verdict again.",
+    "claim": "The M6 paragraph omits the content rule PR 523 added (GitLab #4006)",
+    "provenance": "Wording approved by the operator (Jenny) 2026-12-31 in her cloud session; behaviour MEASURED by the reviews of GitHub PRs 518 and 523",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-31",
+    "status": "applied",
+    "approvedWording": "source files; the report then names what was not put before the reviewers. M6 also reads `partial` when a source file the packet held has different text now (any change counts), or when the record was made before file contents were recorded. Rebuild the packet, have it reviewed and record the verdict again.",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-31",
+    "appliedAt": "2026-12-31",
+    "appliedHash": "ce963701be73966b24af8728ef9986f1fd937647985062e24f389fa79bfda025"
   }
 ]
