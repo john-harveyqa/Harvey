@@ -609,17 +609,34 @@ function isGitMarker(marker: string): boolean {
   }
 }
 
-/** git drops only the line ends from a path it reads in a `.git` or `commondir` file, so one that ends in a space keeps it. */
-const namedPath = (text: string): string => text.replace(/[\r\n]+$/, "");
+/**
+ * The path git opens from a `.git` or `commondir` file: it drops only the line ends, so one that ends in a space keeps it,
+ * and it reads no further than the first NUL.
+ */
+const namedPath = (text: string): string => text.replace(/[\r\n]+$/, "").split("\0")[0]!;
 
-/** The first FIFO, socket or device in `folder`'s Git metadata that `command` may not be started beside, named from the audited folder. */
+/**
+ * What is wrong with the first entry of `folder`'s Git metadata that `command` may not be started beside: a FIFO, socket or
+ * device, or a check that failed. The entry is named from the audited folder, and no filesystem error's message is repeated,
+ * since it quotes a path the client wrote.
+ */
 function specialGitMetadata(folder: string, command: readonly string[]): string | undefined {
   const root = real(folder);
-  const firstIn = (dir: string): string | undefined => Object.entries(RETURNS).find(([entry, shapes]) => !shapes.some((shape) => matches(shape, command)) && isSpecialFile(join(dir, entry)))?.[0];
+  const firstIn = (dir: string): { entry: string; found: string } | undefined => {
+    for (const [entry, shapes] of Object.entries(RETURNS)) {
+      if (shapes.some((shape) => matches(shape, command))) continue;
+      try {
+        if (isSpecialFile(join(dir, entry))) return { entry, found: "is not a regular file (a FIFO, socket or device)" };
+      } catch {
+        return { entry, found: "could not be checked" };
+      }
+    }
+    return undefined;
+  };
   // With no `.git` git would use, a folder holding these is a repository to it (a bare one).
   if (!isGitMarker(join(root, ".git"))) {
     const bare = firstIn(root);
-    if (bare !== undefined && (bare === "HEAD" || existsSync(join(root, "objects")))) return bare;
+    if (bare !== undefined && (bare.entry === "HEAD" || existsSync(join(root, "objects")))) return `${bare.entry} ${bare.found}`;
   }
   const checkout = checkoutOf(root, isGitMarker);
   if (checkout === undefined) return undefined;
@@ -637,8 +654,8 @@ function specialGitMetadata(folder: string, command: readonly string[]): string 
     // git's own read of it gives the answer.
   }
   for (const dir of new Set([gitDir, common ?? gitDir])) {
-    const name = firstIn(dir);
-    if (name !== undefined) return dir === marker ? `.git/${name}` : `${name} in the Git directory that .git names`;
+    const first = firstIn(dir);
+    if (first !== undefined) return `${dir === marker ? `.git/${first.entry}` : `${first.entry} in the Git directory that .git names`} ${first.found}`;
   }
   return undefined;
 }
@@ -648,7 +665,7 @@ export function gitMetadataRefusal(repo: string, command: readonly string[]): st
   const special = specialGitMetadata(resolve(repo), command);
   if (special === undefined) return undefined;
   const refused = command[0] === undefined ? "runs no git command in this checkout" : `does not run \`git ${command[0]}\` in this checkout`;
-  return `client-git: ${special} is not a regular file (a FIFO, socket or device), so Harvey ${refused}`;
+  return `client-git: ${special}, so Harvey ${refused}`;
 }
 
 function refuseSpecialGitMetadata(root: string, command: readonly string[]): void {

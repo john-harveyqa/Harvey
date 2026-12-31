@@ -4,11 +4,11 @@
 // a preload that logs every open of an entry that is not a regular file, blocking or not.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const CHILD_DEADLINE_MS = 25_000;
@@ -357,6 +357,44 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     for (const [site, named] of Object.entries(CALL_SITES)) {
       if (/^(refused beside any pipe: |not git: |Harvey's own )/.test(named)) continue;
       for (const shape of named.split(" ")) expect(Object.keys(SHAPES), site).toContain(shape);
+    }
+  });
+
+  // git reads a path in `.git` or `commondir` only as far as its first NUL, and Node's refusal of such a path quotes it.
+  const AFTER_NUL = "\0plainword-marker /made/up/folder\n";
+  it.each<[string, (root: string) => void]>([
+    [".git/commondir", (root) => writeFileSync(join(root, ".git/commondir"), `.${AFTER_NUL}`)],
+    ["the .git pointer file", (root) => { renameSync(join(root, ".git"), join(root, "meta")); writeFileSync(join(root, ".git"), `gitdir: meta${AFTER_NUL}`); }],
+  ])("reads the history where %s holds a NUL, as git does, and prints nothing after it", (_file, plant) => {
+    const root = history(mkdtempSync(join(work, "nul-")));
+    plant(root);
+    const { result } = evaluate<{ refusal?: string; history: { state: string }; availability: string }>(`
+      import { readAiAuthorshipHistory } from "./src/ai-authorship-history.ts";
+      import { gitHistoryInput, gitRefusalOf } from "./src/scan/git-probe.ts";
+      import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./src/vitals-history.ts";
+      const root = ${JSON.stringify(root)};
+      const run = prepareVitalsRun({ targetDir: root, toolVersion: "0.2.0", cacheRoot: ${JSON.stringify(mkdtempSync(join(work, "cache-")))} });
+      const availability = vitalsAvailability({ files_analyzed: 0 }, run.binding, false, undefined, readAiAuthorshipHistory(root));
+      send({ refusal: gitRefusalOf(root), history: gitHistoryInput(root), availability: vitalsAvailabilityFinding(availability).evidence });
+      run.cleanup();
+    `);
+    const said = JSON.stringify(result);
+    expect(said).not.toContain("plainword-marker");
+    expect(said).not.toContain("made/up");
+    expect(result.refusal).toBeUndefined();
+    expect(result.history.state).toBe("root");
+  });
+
+  it("refuses in fixed words where the check of an entry throws, and repeats nothing of the error", async () => {
+    const root = tree({ ".git/HEAD": "ref: refs/heads/main\n" });
+    vi.resetModules();
+    vi.doMock("./fs-walk.js", async (original) => ({ ...(await original<Record<string, unknown>>()), isSpecialFile: () => { throw new Error("plainword-marker /made/up/folder"); } }));
+    try {
+      const { gitMetadataRefusal } = await import("./client-git.js");
+      expect(gitMetadataRefusal(root, [])).toBe("client-git: .git/HEAD could not be checked, so Harvey runs no git command in this checkout");
+    } finally {
+      vi.doUnmock("./fs-walk.js");
+      vi.resetModules();
     }
   });
 
