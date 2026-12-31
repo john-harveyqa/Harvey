@@ -236,7 +236,7 @@ export const linkJudge = (): LinkJudge => ({ links: new Map(), steps: new Map() 
  * The first step of `rel` below `root` that is a link too long to follow, or undefined. It stops at the first step the
  * system answers nothing for, since nothing can be followed past it, so a long name that is not there costs one look.
  */
-export function costlyStepOf(root: string, rel: string, judge: LinkJudge): string | undefined {
+function costlyStepOf(root: string, rel: string, judge: LinkJudge): string | undefined {
   const base = root.endsWith(sep) ? root : `${root}${sep}`;
   for (let from = 0; ;) {
     const slash = rel.indexOf(sep, from);
