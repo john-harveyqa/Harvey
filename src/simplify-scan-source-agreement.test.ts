@@ -1,13 +1,16 @@
 import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderReport } from "../report-template/render.mjs";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
+import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
-import { readPacketOmissions } from "./simplify-scan.js";
+import { PACKET_FILE_RULE, type PacketOmissions, readPacketOmissions } from "./simplify-scan.js";
 
 // GitLab #3876: the review packet holds every source file the free M6 indicator layer examines. Both CLIs are the real ones.
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,30 +77,187 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
   const PACKAGE = `${JSON.stringify({ name: "fixture", version: "1.0.0" })}\n`;
   const EXAMINED = ["build/z.ts", "coverage/v.ts", "dist/w.mjs", "src/a.ts", "src/b.ts", "src/c.cjs", "src/d.mts", "src/e.cts", "src/user.spec.helpers.ts"];
 
-  it("a recorded verdict at run-audit covers every product file the indicator layer counted", async () => {
-    const repo = tree({ "package.json": PACKAGE, ...Object.fromEntries(EXAMINED.map((path, i) => [path, source(`v${i}`)])), "src/a.test.cts": source("t") });
-    const { files, sidecar } = await packetOf(repo);
-
+  // Records the sidecar's verdict and runs the real M6 row over `repo` as it stands now, with both CLIs real.
+  async function recordedVerdictRow(repo: string, omissions: PacketOmissions, preload: string[] = []) {
     const artifactsDir = temporary();
-    writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: repo, pass: "verdict", generatedAt: new Date().toISOString(), findings: [], packetOmissions: readPacketOmissions(sidecar, repo) }));
+    writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: repo, pass: "verdict", generatedAt: new Date().toISOString(), findings: [], packetOmissions: omissions }));
     let indicatorOutput = "";
-    const context: RunContext = {
+    const context = (): RunContext => ({
       targetDir: repo, env: { connected: false, dynamic: false, llm: true }, captureDir: temporary(), artifactsDir,
       exists: existsSync, readFindings: () => [],
       readArtifact: (path) => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
       exec: async (_command, argv) => {
-        expect(argv[0]).toBe("detect-static");
-        const run = await tsx(["src/cli/static-detect.ts", ...argv.slice(1)]);
-        indicatorOutput = run.stdout;
-        return { ok: run.status === 0, output: run.stdout };
+        expect(["detect-static", "simplify-scan"]).toContain(argv[0]);
+        const cli = argv[0] === "detect-static" ? "src/cli/static-detect.ts" : "src/cli/simplify-scan.ts";
+        const run = await tsx([...preload, cli, ...argv.slice(1)]);
+        if (argv[0] === "detect-static") indicatorOutput = run.stdout;
+        return { ok: run.status === 0, output: run.stdout + run.stderr };
       },
-    };
+    });
     const only = AUDIT_RUNNERS.map((runner) => runner.module === "M6" ? runner : { module: runner.module, producers: [], run: () => ({ status: "ran" as const, detail: "stand-in" }) });
-    const row = (await runAudit(only, context)).recorded.find((entry) => entry.module === "M6");
-    expect(indicatorOutput).toContain(`(${EXAMINED.length} product source,`);
-    expect(readPacketOmissions(sidecar, repo).scope).toEqual({ packaged: EXAMINED.length, total: EXAMINED.length });
+    const audit = await runAudit(only, context());
+    const row = audit.recorded.find((entry) => entry.module === "M6");
+    // The same run without a capture folder, as a coverage-only run-audit has none.
+    const uncaptured = (await runAudit(only, { ...context(), captureDir: undefined })).recorded.find((entry) => entry.module === "M6");
+    expect(uncaptured).toMatchObject({ status: row!.status, ...(row!.reason ? { reason: row!.reason } : {}) });
+    return { row, indicatorOutput, audit, env: context().env };
+  }
+
+  // The M6 row of the client's rendered report.
+  async function renderedM6({ audit, env }: Awaited<ReturnType<typeof recordedVerdictRow>>): Promise<string> {
+    const document = assembleEngagementDocument(audit.recorded, env, audit.findings, {
+      client: "C", subtitle: "s", date: "2026-12-31", commit: "abc", auditor: "a", confidential: true,
+      overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
+    });
+    const htmlPath = join(temporary(), "report.html");
+    await renderReport(document, { htmlPath });
+    return /<tr><td class="b">M6<\/td>[\s\S]*?<\/tr>/.exec(readFileSync(htmlPath, "utf8"))?.[0] ?? "";
+  }
+
+  it("a recorded verdict at run-audit covers every product file the indicator layer counted", async () => {
+    const repo = tree({ "package.json": PACKAGE, ...Object.fromEntries(EXAMINED.map((path, i) => [path, source(`v${i}`)])), "src/a.test.cts": source("t") });
+    // A second name for a folder is read under both names by both walks.
+    symlinkSync("src", join(repo, "alias"));
+    const aliased = EXAMINED.filter((path) => path.startsWith("src/")).map((path) => path.replace("src/", "alias/"));
+    const { files, sidecar } = await packetOf(repo);
+
+    const { row, indicatorOutput } = await recordedVerdictRow(repo, readPacketOmissions(sidecar, repo));
+    const total = EXAMINED.length + aliased.length;
+    expect(indicatorOutput).toContain(`(${total} product source,`);
+    expect(readPacketOmissions(sidecar, repo).scope).toEqual({ packaged: total, total });
+    expect(row?.reason).toBeUndefined();
     expect(row?.status).toBe("ran");
-    expect(files).toEqual(EXAMINED);
+    expect(files).toEqual([...aliased, ...EXAMINED]);
+  });
+
+  // GitLab #3998: the two cases that read `ran` before the recorded packet was compared.
+  it("M6 is partial for a source file added after the packet was built, though the counts still agree", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "tools/seed.test.ts": source("seed") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    renameSync(join(repo, "src/a.ts"), join(repo, "src/added.ts"));
+
+    const { row, indicatorOutput } = await recordedVerdictRow(repo, recorded);
+    expect(indicatorOutput).toContain("(1 product source,");
+    expect(recorded.scope).toEqual({ packaged: 1, total: 1 });
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain("the M6 indicator layer examined 1 source file (src/added.ts) that the review packet behind a recorded M6 verdict neither held nor listed as left out");
+    // The pass artifact holds digests, so it names no file the packet held.
+    expect(JSON.stringify(recorded)).not.toContain("src/a.ts");
+  });
+
+  it("M6 is partial for a verdict whose record does not say which file rule built its packet", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a") });
+    const { sidecar } = await packetOf(repo);
+    const { population, ...older } = readPacketOmissions(sidecar, repo);
+    expect(population?.rule).toBe(PACKET_FILE_RULE);
+
+    const { row } = await recordedVerdictRow(repo, older);
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain("was built under an older file rule, or its record does not say which rule built it");
+    expect(row?.reason).toContain("Rebuild the packet with simplify-scan --out");
+  });
+
+  it("M6 is partial, in the rendered report, for a source file rewritten after the packet was built (GitLab #4006)", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const unchanged = await recordedVerdictRow(repo, recorded);
+    expect(unchanged.row?.reason).toBeUndefined();
+    expect(unchanged.row?.status).toBe("ran");
+
+    writeFileSync(join(repo, "src/a.ts"), source("rewritten"));
+    const changed = await recordedVerdictRow(repo, recorded);
+    expect(changed.row?.status).toBe("partial");
+    const said = "1 source file (src/a.ts) that the review packet behind a recorded M6 verdict held has different content now";
+    expect(changed.row?.reason).toContain(said);
+    expect(await renderedM6(changed)).toContain(said);
+  });
+
+  // 523-S1-1: a record that does not hold one digest for each packed file has compared nothing for the others.
+  const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+  const entries = (contents: Record<string, string>) => Object.entries(contents);
+  const damaged: [string, (contents: Record<string, string>) => Record<string, string>][] = [
+    ["an empty object", () => ({})],
+    ["junk keys", (contents) => Object.fromEntries(entries(contents).map((_, i) => [`junk${i}`, "junk"]))],
+    ["keys of files the packet did not find", (contents) => Object.fromEntries(entries(contents).map(([, text], i) => [sha(`other${i}`), text]))],
+    ["one missing entry", (contents) => Object.fromEntries(entries(contents).filter(([path]) => path !== sha("src/a.ts")))],
+    ["a value that is not a digest", (contents) => ({ ...contents, [sha("src/a.ts")]: "not a digest" })],
+  ];
+  it.each(damaged)("M6 is partial for a rewritten file when the record's content digests are %s (523-S1-1)", async (_label, damage) => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const population = recorded.population!;
+    writeFileSync(join(repo, "src/a.ts"), source("rewritten"));
+
+    const { row } = await recordedVerdictRow(repo, { ...recorded, population: { ...population, contents: damage(population.contents!) } });
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain("does not record the content of the files its review packet held");
+  });
+
+  it("compares the files of a hotspot-scoped packet, whose record holds fewer digests than the files found", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const hotspots = join(temporary(), "hotspots.txt");
+    writeFileSync(hotspots, "src/a.ts\n");
+    const { sidecar } = await packetOf(repo, ["--hotspots", hotspots]);
+    const recorded = readPacketOmissions(sidecar, repo);
+    writeFileSync(join(repo, "src/a.ts"), source("rewritten"));
+
+    const { row } = await recordedVerdictRow(repo, recorded);
+    expect(row?.reason).toContain("1 source file (src/a.ts) that the review packet behind a recorded M6 verdict held has different content now");
+    expect(row?.reason).not.toContain("does not record the content");
+  });
+
+  // A macOS disk takes one file under either letter case and either Unicode form, and lists the one it stored. This
+  // preload gives a child that lookup below `repo`; on a disk that already does it, it changes nothing.
+  function insensitiveDisk(repo: string): string[] {
+    const shim = join(temporary(), "insensitive.mjs");
+    writeFileSync(shim, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+const root = ${JSON.stringify(repo)};
+const fold = (name) => name.normalize("NFC").toLowerCase();
+const list = fs.readdirSync, lstat = fs.lstatSync, native = fs.realpathSync.native;
+const stored = (path) => {
+  if (typeof path !== "string" || !path.startsWith(root + "/")) return path;
+  let at = root;
+  for (const name of path.slice(root.length + 1).split("/")) {
+    try { lstat(join(at, name)); at = join(at, name); continue; } catch {}
+    let names;
+    try { names = list(at); } catch { return path; }
+    at = join(at, names.find((entry) => fold(entry) === fold(name)) ?? name);
+  }
+  return at;
+};
+for (const call of ["lstatSync", "statSync", "copyFileSync", "existsSync", "openSync", "readFileSync", "accessSync", "readdirSync", "opendirSync", "realpathSync"]) {
+  const real = fs[call];
+  fs[call] = (path, ...rest) => real(stored(path), ...rest);
+}
+fs.realpathSync.native = (path, ...rest) => native(stored(path), ...rest);
+syncBuiltinESMExports();
+`);
+    return ["--import", shim];
+  }
+
+  it("matches a file git spells in another letter case or Unicode form than the disk (GitLab #3998)", async () => {
+    const composed = "src/caf\u00e9.ts";
+    const decomposed = "src/cafe\u0301.ts";
+    const indexed = ["dist/card.ts", "src/button.ts", composed];
+    const onDisk = ["dist/Card.ts", "src/Button.ts", decomposed];
+    const repo = tree({ "package.json": PACKAGE, ...Object.fromEntries(indexed.map((path, i) => [path, source(`v${i}`)])) });
+    git(repo, ["init", "-q"], ["-c", "core.precomposeunicode=false", "add", "."]);
+    indexed.forEach((path, i) => renameSync(join(repo, path), join(repo, onDisk[i]!)));
+    const preload = insensitiveDisk(repo);
+
+    const out = join(temporary(), "packet.md");
+    const run = await tsx([...preload, "src/cli/simplify-scan.ts", repo, "--out", out]);
+    expect(run.status, run.stderr).toBe(0);
+    expect(headings(readFileSync(out, "utf8"))).toEqual(onDisk);
+    const { row, indicatorOutput } = await recordedVerdictRow(repo, readPacketOmissions(`${out}.omissions.json`, repo), preload);
+    expect(indicatorOutput).toContain("(3 product source,");
+    expect(row?.reason).toBeUndefined();
+    expect(row?.status).toBe("ran");
   });
 
   it("leaves out of a build folder what the indicator layer does not read: configured output and generated files", async () => {

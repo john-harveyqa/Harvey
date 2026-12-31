@@ -250,7 +250,7 @@ export async function deliverAuditReplay(options: {
   }
   if (options.htmlOut) {
     const html = readFileSync(options.htmlOut, "utf8");
-    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html, { treeRoots: targetPaths }),
+    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html, { treeRoots: targetPaths, baseline: doc.baseline }),
       reconcileReadinessHtml(replay.readiness, html), reconcileReadinessDiffHtml(withholdReportMachinePaths(doc, { treeRoots: targetPaths }).document.readinessDiff, replay.readiness, html)];
     const errors = checks.flatMap((check) => check.errors);
     if (checks.some((check) => !check.ok)) throw new Error(`Written replay HTML failed reconciliation: ${quoted(errors)}`);

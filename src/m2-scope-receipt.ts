@@ -267,14 +267,17 @@ interface M2ScopeVerdict {
 // was and was not exercised"): each of its rows names the probe row that holds the detail.
 const WHERE = "the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding";
 /** The one rule: complete only when every project stood up in full and every family was probed and reported an assessed outcome. */
-export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVerdict {
+// GitLab #4085: a folder name and a route are the client's, so `shown` prints each one, decoded from the form the receipt stores.
+// The caller passes the report's shared path printer, which this module does not import.
+export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined, shown: (path: string) => string): M2ScopeVerdict {
+  const decoded = (encoded: string): string => shown(encoded.split("/").map(safeDecode).join("/"));
   if (!receipt) {
     return { complete: false, gaps: ["the recorded pass carries no valid scope receipt, so it does not say which surfaces were exercised"] };
   }
   const gaps: string[] = [];
   const several = receipt.projects.length > 1;
   for (const project of receipt.projects) {
-    const where = several ? `Project ${project.label}: ` : "";
+    const where = several ? `Project ${decoded(project.label)}: ` : "";
     if (project.coverage !== "full") {
       gaps.push(`${where}the stack was stood up at ${project.coverage === "none" ? "no" : "database-only"} coverage, so the application's own routes were not exercised`);
     }
@@ -287,7 +290,7 @@ export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVe
       for (const row of rows) {
         const state = m2State(row.outcome, row.status, row.units);
         const why = row.unread ? `; requests without a verdict because ${row.unread.map((c) => UNREAD_PHRASES[c]).join(", ")}` : "";
-        const silent = row.unanswered ? `; no answer in time from ${row.unanswered.join(", ")}` : "";
+        const silent = row.unanswered ? `; no answer in time from ${row.unanswered.map(decoded).join(", ")}` : "";
         if (state !== "assessed" && row.outcome !== "not-applicable") gaps.push(`${where}${family.label}: ${m2StatePhrase(family.id, state, row.units)}${why}${silent}; ${WHERE}`);
       }
     }

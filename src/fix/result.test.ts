@@ -71,6 +71,15 @@ function result(overrides: Partial<FixResult> = {}): FixResult {
   };
 }
 
+// GitLab #2510: what became of the processes a check left running is said in the row of that check, skipped or not.
+it("says beside a client check what became of the processes it left running", () => {
+  const clientChecks = evidence.clientChecks.map((check, at) => (at === 2 ? check : { ...check, leftovers: [{ run: `LEFT-${at}`, end: { state: "ended" as const, processes: 1 } }] }));
+  const body = renderPrBody(result({ evidence: { ...evidence, clientChecks } }), finding, "op");
+  expect(body).toContain("| `pnpm run verify` | exit 0, 42s. Harvey ended 1 process LEFT-0 left running. A process that moved to a process group of its own is not found or ended |");
+  expect(body).toContain("| `pnpm run e2e` | skipped — needs-ci. Harvey ended 1 process LEFT-1 left running. A process that moved to a process group of its own is not found or ended |");
+  expect(body).toContain("| `pnpm run flaky` | skipped — pre-existing-failure-on-baseline |");
+});
+
 describe("branch and title conventions", () => {
   it("names branches harvey/fix/<id> and titles PRs [<id>] <summary>", () => {
     expect(fixBranch("F-pay-01")).toBe("harvey/fix/F-pay-01");
@@ -133,6 +142,17 @@ describe("finding text sent to the repository host", () => {
       withheld(line);
       expect(line).not.toMatch(/[\r\n\u2028]/);
     }
+  });
+
+  // GitLab #2510: the sentence on what a check left running is the only text of these rows that holds the made-up values.
+  it("redacts what is said about the processes a check left running, and keeps it on its row", () => {
+    vi.stubEnv("MADE_UP_SERVICE_TOKEN", HELD);
+    const left = { ...evidence.clientChecks[0]!, leftovers: [{ run: "the run", end: { state: "not-stopped" as const, reason: quoting("LEFT") } }] };
+    const body = renderPrBody(result({ evidence: { ...evidence, clientChecks: [left, { ...left, skipped: "needs-ci" }] } }), finding, "jane");
+    withheld(body);
+    const rows = body.split("\n").filter((line) => line.includes("LEFT"));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toMatch(/^\| `pnpm run verify` \| (?:exit 0, 42s|skipped — needs-ci)\. processes the run left may still be running \(LEFT.*\[REDACTED\].* \|$/);
   });
 
   it("redacts every client field of the draft PR body", () => {

@@ -49,7 +49,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
-import { redactedPath } from "../scan/evidence-label.js";
+import { printedPath, redactedPath } from "../scan/evidence-label.js";
 import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { specialFileRow } from "../special-file-row.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
@@ -87,6 +87,7 @@ import {
   touchesSecurityPath,
   touchesTenantSupabasePath,
   unlistedImportNeedsResolvedConfig,
+  gapsInTarget,
   type JscpdGlobMatch,
   type JscpdReport,
   type KnipReport,
@@ -1110,7 +1111,7 @@ function sourceFilePaths(dir: string, inventory: ProductSourceInventory, rel = "
 // outside dependency stores and git metadata, generated or not, so M5-00's method note is said only of a tree with none.
 let javaScriptFilesInTree = 0;
 function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
-  const configured = sourceInventory.excludedDirectories
+  const configured = sourceInventory.exclusionsByName()
     .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
     .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason, path: entry.path, match: entry.match }));
   // Configured directories are the primary allocation. A generated filename inside a package store
@@ -1281,9 +1282,8 @@ for (const run of knipRuns) {
     : productSourceInventoryForTarget(run.dir);
   // !367 367-S2-1: a run from a graph root above the target reads that repository's inventory; a gap elsewhere in it is
   // counted, not named, because its path and reason belong to folders outside the audit target.
-  const elsewhere = run.stripPrefix ? runInventory.unresolvedConfigurations.filter((gap) => !`${gap.path}/`.startsWith(run.stripPrefix!)) : [];
-  for (const gap of runInventory.unresolvedConfigurations) {
-    if (elsewhere.includes(gap)) continue;
+  const { named, elsewhere } = gapsInTarget(runInventory, run.stripPrefix);
+  for (const gap of named) {
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}` });
   }
   if (elsewhere.length > 0) {
@@ -1457,7 +1457,7 @@ for (const path of observedProductSources) {
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
   // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
-  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${printedPath(path)}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];

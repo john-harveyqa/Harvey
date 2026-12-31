@@ -45,3 +45,10 @@ const COMPLETION_CLAIM =
 export function headlineClaimsCompletion(headline: string): boolean {
   return COMPLETION_CLAIM.test(headline);
 }
+
+/** The intake producers whose measurements are compared with an engagement-stated budget. */
+export const WITHIN_BUDGET_PRODUCERS: readonly string[] = ["capacity-evidence"];
+
+/** Whether `finding` may declare an absorbed result `within-budget`: its intake receipt names a budget-measuring producer. */
+export const mayDeclareWithinBudget = (finding: { intake?: { producer?: unknown } }): boolean =>
+  typeof finding.intake?.producer === "string" && WITHIN_BUDGET_PRODUCERS.includes(finding.intake.producer);
