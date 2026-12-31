@@ -974,20 +974,22 @@ function unreadQuery(text: string, quoted: QuotedText, a: number, b: number): [n
 }
 
 // What the shared redactor hides of each quoted text, as far as it hides it there. Shell operators and quote marks at the
-// end of a span that ends a shell word are the command's, not the value's.
+// end of a span that ends a shell word are the command's, not the value's. A statement read alone can be read otherwise
+// than in its script (a key call left open reaches the later quoted texts), so only what both readings hide is kept.
 function quotedFloor(text: string, segments: readonly ScriptSegment[], quoted: readonly QuotedText[]): [number, number][] {
   const out: [number, number][] = [];
+  const whole = certainSpans(text);
   for (const [from, to] of statementWindows(segments)) {
-    for (const [lo, hi] of certainSpans(text.slice(from, to))) {
-      const b = from + hi;
+    const both = certainSpans(text.slice(from, to)).flatMap(([a, b]) => whole.map(([c, d]): [number, number] => [Math.max(from + a, c), Math.min(from + b, d)]).filter(([lo, hi]) => lo < hi));
+    for (const [lo, b] of both) {
       for (const inside of quoted) {
-        const a = Math.max(from + lo, inside.from);
+        const a = Math.max(lo, inside.from);
         if (a >= Math.min(b, inside.to)) continue;
         const end = Math.min(b, inside.to);
         const endsWord = a > inside.from && (end === inside.to || isScriptSpace(text[end]!));
         const trailing = endsWord ? /[;|&()<>"'\\]*$/.exec(text.slice(Math.max(a, end - SCRIPT_PIECE_MAX), end))![0].length : 0;
         if (PURE_REFERENCE.test(text.slice(a, end - trailing))) continue;
-        const span = a > from + lo ? [a, end - trailing] as [number, number] : unreadQuery(text, inside, a, end - trailing);
+        const span = a > lo ? [a, end - trailing] as [number, number] : unreadQuery(text, inside, a, end - trailing);
         if (span !== undefined && span[1] > span[0]) out.push(span);
       }
     }

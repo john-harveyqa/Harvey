@@ -126,6 +126,13 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     }
   });
 
+  // A key call left open is read on into later quoted texts, so a statement read alone can be hidden further than the same
+  // statement in its script. The expected rows are the ones printed without the added hiding.
+  it.each(["crypt(a", "update_secret(a,a", "hmac(a,"])("keeps the programs of a script argument after the unclosed key call %j", (call) => {
+    const script = (value: string, lead: (call: string) => string): string => `${lead(call)} './a.sh password: ${value}; b.sh'; echo "done"`;
+    for (const lead of [(c: string) => `env "X=${c}" sh -c`, (c: string) => `runall "${c}"`]) expect.soft(printed(script(A, lead))).toBe(script(H, lead));
+  });
+
   it("prints ordinary quoted commands and references as before", () => {
     for (const script of [
       'mkdir -p "src/App2Test/x" && cp -p "a/b" c', 'tsc -p "packages/App2Test1"', "tool -p \"f('./a.json').version\"", 'docker run -p "8080:80" -v "$PWD/a:/b" x',
