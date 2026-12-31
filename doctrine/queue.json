@@ -6264,5 +6264,21 @@
     "approvedAt": "2026-12-31",
     "appliedAt": "2026-12-31",
     "appliedHash": "04134b7984cdb1073b28d8515b519da9ef862465761250d282bf24b055eeb529"
+  },
+  {
+    "id": "DD-0395",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "; `src/fix/verify.test.ts` (one elapsed-time ceiling of 1 s on scrubbing 2,000 distinct Bearer lines); and `src/url-token-mask.test.ts` (one elapsed-time ceiling of 10 s on a deep nest of URLs). A new growth row",
+    "recommended": "; and `src/fix/verify.test.ts` (one elapsed-time ceiling of 1 s on scrubbing 2,000 distinct Bearer lines). A new growth row",
+    "claim": "After GitHub PR 529 the deep-nest test of src/url-token-mask.test.ts counts work and reads no clock, so it leaves the list of clock rows that remain.",
+    "provenance": "MEASURED 2026-12-31: merged PR 529 (6a90882c94bb); defect and security reviews of PR 529 both read the test; main run 52986239267",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-31",
+    "status": "applied",
+    "approvedWording": "; and `src/fix/verify.test.ts` (one elapsed-time ceiling of 1 s on scrubbing 2,000 distinct Bearer lines). A new growth row",
+    "approvedBy": "John (2026-12-31, 'Approve as shown')",
+    "approvedAt": "2026-12-31",
+    "appliedAt": "2026-12-31",
+    "appliedHash": "fa1c233703d7e474e5b8dac16c004a778e0dd0be4d903f64d8be0fa2ea476697"
   }
 ]
