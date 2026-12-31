@@ -16,6 +16,7 @@ import { tarGz } from "./testing/tar-gz.js";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "validate-acceptance.ts");
 const HEAD = "c".repeat(40);
+const FORK = "f".repeat(40);
 const CANARY = "CANARY-private-criterion";
 
 interface World {
@@ -35,7 +36,7 @@ interface World {
   /** GitLab answers 429 to this path `times` times, with this Retry-After, before it answers. */
   limit?: { path: string; times: number; retryAfter: string };
   /** src/review-replay-cases.json on the default branch and at the head; absent, neither holds it. */
-  cases?: { main: string; head: string };
+  cases?: { main: string; head: string; fork?: string };
 }
 let world: World = { body: "", issues: {} };
 /** The head tree the stub serves: what `met` evidence is checked against, not this checkout. */
@@ -111,12 +112,15 @@ beforeAll(async () => {
       res.end(tarGz(HEAD_FILES));
       return;
     }
+    // Absent a `fork`, the head forked from the default branch as it is now.
+    if (world.cases && url.pathname === `/gh/repos/acme/widgets/compare/main...${HEAD}`) return send(200, { merge_base_commit: { sha: FORK } });
     if (world.cases && url.pathname === "/gh/repos/acme/widgets/contents/src/review-replay-cases.json") {
-      const which = url.searchParams.get("ref") === "main" ? "main" : "head";
+      const ref = url.searchParams.get("ref");
+      const which = ref === "main" ? "main" : ref === FORK ? "fork" : "head";
       // Over 1 MB the contents route answers a blob id and no content.
-      return send(200, { sha: createHash("sha1").update(world.cases[which]).digest("hex"), encoding: "none", content: "" });
+      return send(200, { sha: createHash("sha1").update(world.cases[which] ?? world.cases.main).digest("hex"), encoding: "none", content: "" });
     }
-    const blob = world.cases && Object.values(world.cases).find((t) => url.pathname === `/gh/repos/acme/widgets/git/blobs/${createHash("sha1").update(t).digest("hex")}`);
+    const blob = world.cases && Object.values<string>(world.cases).find((t) => url.pathname === `/gh/repos/acme/widgets/git/blobs/${createHash("sha1").update(t).digest("hex")}`);
     if (blob !== undefined) return send(200, { encoding: "base64", content: Buffer.from(blob).toString("base64") });
     if (url.pathname === "/gl/projects/42/issues" && url.searchParams.has("iids[]")) {
       return send(200, url.searchParams.getAll("iids[]").flatMap((iid) => {
@@ -565,6 +569,17 @@ describe("validate-acceptance --github-pr and replay-case text (GitLab#4064)", (
     const r = await run(ARGS);
     expect(r.code, r.out).toBe(0);
     expect(calls.filter((c) => c.startsWith("/gl/projects/42/issues ") || c.includes("/git/blobs/"))).toEqual([]);
+  });
+
+  it("passes a head that holds an entry main has since edited, reading no issue", async () => {
+    const fork = planted;
+    for (const head of [planted, JSON.stringify({ cases: [...(JSON.parse(planted) as { cases: unknown[] }).cases, { id: "added", kind: "negative", issue: 990101, intent: "Renames a helper." }], escapeExclusions: [] })]) {
+      calls.length = 0;
+      world = { body, issues, cases: { main, head, fork } };
+      const r = await run(ARGS);
+      expect(r.code, r.out).toBe(0);
+      expect(calls.filter((c) => c.startsWith("/gl/projects/42/issues "))).toEqual([]);
+    }
   });
 
   it("fails on an issue GitLab does not return, and cannot pass a head file that is not a case set", async () => {

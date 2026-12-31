@@ -342,6 +342,30 @@ describe("review-replay: the withheld check in-process (GitLab#3526)", () => {
     expect(r.code).toBe(1);
   });
 
+  // GitLab#4064: a checkout behind main holds entries main has since edited, and they are public already.
+  it("does not fail the number form for an entry only the checkout's fork point still holds", async () => {
+    const held = readFileSync(join(REPO_ROOT, "src", "review-replay-cases.json"), "utf8");
+    const moved = JSON.parse(held) as { cases: { issue: number; intent: string }[] };
+    moved.cases.find((c) => c.issue === 1938)!.intent += " Edited on main since.";
+    const file = join(scratch, "behind-main.json");
+    writeFileSync(file, held);
+    const fork = "f".repeat(40);
+    const r = await run(["--withheld", "12", "--cases", file, "--published-ref", "moved-main"], {
+      setup: () => {
+        glabAnswering({ 1938: { labels: ["security"] } })();
+        vi.doMock("node:child_process", async (importOriginal) => {
+          const actual = await importOriginal<typeof import("node:child_process")>();
+          const answers: Record<string, string> = { "merge-base": fork, "ls-tree": "100644 blob x", [`show ${fork}:src/review-replay-cases.json`]: held, "show moved-main:src/review-replay-cases.json": JSON.stringify(moved) };
+          const spawnSync = ((command: string, args: string[]) => ({ status: 0, stdout: answers[`${args[0]} ${args[1]}`] ?? answers[args[0]!] ?? "", stderr: "", command })) as unknown as typeof actual.spawnSync;
+          const execFileSync = ((_c: string, args: string[]) => JSON.stringify([...args[1]!.matchAll(/iids\[\]=(\d+)/g)].map((m) => ({ iid: Number(m[1]), state: "opened", confidential: false, labels: m[1] === "1938" ? ["security"] : [], description: "" })))) as typeof actual.execFileSync;
+          return { ...actual, spawnSync, execFileSync };
+        });
+      },
+    });
+    expect(r.err).toContain("new or edited case text: 0 refused");
+    expect(r.code).toBe(0);
+  });
+
   it.each([
     ["a --withheld value that is no issue", ["--withheld", "abc"], "--withheld: `all`, or GitLab issue numbers"],
     ["a --published-ref that is an option", ["--withheld", "all", "--published-ref", "-x"], "--published-ref: not a git ref: -x"],

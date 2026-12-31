@@ -295,6 +295,13 @@ export function gitHubPulls(get: HttpGet, api: string, repo: string, token: stri
       }
       throw new GitHubReadError("more than 50 pages of closed pull requests; refusing a partial read");
     },
+    /** The commit `head` forked from `base` at; throws where GitHub names none. */
+    mergeBase: async (base: string, head: string): Promise<string> => {
+      const compared = await json(`/compare/${base}...${head}?per_page=1`);
+      const sha = isRecord(compared) && isRecord(compared.merge_base_commit) ? compared.merge_base_commit.sha : undefined;
+      if (typeof sha !== "string" || !/^[a-f0-9]{40}$/.test(sha)) throw new GitHubReadError(`no merge base of ${base} and ${head}; refusing to judge what the head adds without one`);
+      return sha;
+    },
     /**
      * One file at a commit or branch, read as data, or undefined where it holds no such path. The blob id comes
      * first and `text` reads the bytes only when asked, so two refs that hold the same file cost no download.

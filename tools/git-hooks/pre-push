@@ -32,7 +32,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 cases=src/review-replay-cases.json
 main=
 git rev-parse --verify --quiet origin/main >/dev/null && main=origin/main
-written=$(git log --format= --raw -m --full-history $pushed --not $main --remotes=origin -- "$cases") || written=unknown
+written=$(git log --format= --raw --diff-merges=separate --full-history $pushed --not $main --remotes=origin -- "$cases") || written=unknown
 if [ -n "$written" ]; then
   if [ ! -d node_modules ]; then
     echo "pre-push: the push writes $cases and this checkout has no dependencies to check it with. Set it up (frozen lockfile), then push again." >&2

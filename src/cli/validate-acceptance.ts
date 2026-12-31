@@ -635,27 +635,30 @@ if (hostProblems.length > 0) {
   report.ok = false;
 }
 /**
- * GitLab #4064: the replay-case text the pull request's head adds to the default branch's, read from GitHub as data
- * and held to the rule of `review-replay.ts --withheld` (GitLab #3526). True when an entry is refused or unread. A
+ * GitLab #4064: the replay-case text the pull request's head holds that neither the default branch nor the head's
+ * fork point from it does, read from GitHub as data and held to the rule of `review-replay.ts --withheld` (GitLab #3526). True when an entry is refused or unread. A
  * public Actions log gets counts only: which issue is withheld is not for it.
  */
 async function withheldCaseText(head: string): Promise<boolean> {
   if (!remote) return false;
   const path = "src/review-replay-cases.json";
   try {
-    const [proposed, published] = await Promise.all([remote.pulls.fileAt(head, path), remote.pulls.fileAt("main", path)]);
-    if (!proposed || proposed.sha === published?.sha) return false;
+    const [proposed, onMain] = await Promise.all([remote.pulls.fileAt(head, path), remote.pulls.fileAt("main", path)]);
+    if (!proposed || proposed.sha === onMain?.sha) return false;
+    // Main may have edited the file since the head forked from it; what the head forked from is public all the same.
+    const forked = await remote.pulls.fileAt(await remote.pulls.mergeBase("main", head), path);
+    if (proposed.sha === forked?.sha) return false;
     const parse = (text: string) => JSON.parse(text) as Parameters<typeof checkNewText>[0][number];
     const set = parse(await proposed.text());
-    const onMain = published ? parse(await published.text()) : null;
+    const published = await Promise.all([onMain, forked].flatMap((file) => (file ? [file.text().then(parse)] : [])));
     const api = (p: string): unknown => {
       const r = remote.api(p.replace(":id", String(remote.projectId)));
       if (r.status !== 0) throw new GitLabReadError(`GET ${p} on GitLab failed: ${r.stderr}`);
       return JSON.parse(r.stdout);
     };
-    const found = await remote.settle(() => checkNewText([set], onMain, api));
+    const found = await remote.settle(() => checkNewText([set], published, api));
     const bad = found.refused.length + found.unread.length > 0;
-    console.log(`\n${bad ? "✗" : "✓"} replay-case text (GitLab#4064): ${found.refused.length} refused, ${found.unread.length} issue(s) not read, among the entries of ${path} that main does not hold.`);
+    console.log(`\n${bad ? "✗" : "✓"} replay-case text (GitLab#4064): ${found.refused.length} refused, ${found.unread.length} issue(s) not read, among the entries of ${path} that neither main nor the fork point holds.`);
     if (!bad) return false;
     if (process.env.GITHUB_ACTIONS === "true") console.log("  Run `tools/harvey-tsx src/cli/review-replay.ts --withheld all` locally for the entries. This text is already public: take it out of the branch before merging.");
     else for (const line of [...found.refused, ...found.unread.map((n) => `#${n}: GitLab did not return it`)]) console.log(`  ${line}`);

@@ -113,6 +113,42 @@ describe("review-replay --withheld-pushed (GitLab#4064)", () => {
     expect(asked().trim().split("\n")).toHaveLength(1);
   });
 
+  it("passes a branch that still holds an entry main has since edited, reading no issue", () => {
+    const { git, commit, check, asked, down } = scratch();
+    down();
+    const fork = commit(caseFile(CLEAN, PLANTED));
+    git("update-ref", "refs/remotes/origin/main", fork);
+    git("checkout", "-q", "-b", "side");
+    const added = commit(caseFile(CLEAN, PLANTED, "Renames a helper."));
+    git("checkout", "-q", "main");
+    git("update-ref", "refs/remotes/origin/main", commit(caseFile(CLEAN, "Tidies two helpers.")));
+    const run = check(added);
+    expect(run.status, run.err).toBe(0);
+    // Merging main moves the branch's fork point; the earlier commit is still unpushed and still read.
+    git("checkout", "-q", "side");
+    git("merge", "-q", "-X", "theirs", "-m", "m", "main");
+    const merged = check(git("rev-parse", "HEAD").trim());
+    expect(merged.status, merged.err).toBe(0);
+    expect(asked()).toBe("");
+  });
+
+  it("refuses, saying why, when git can name no fork point", () => {
+    const { git, commit, check, asked } = scratch();
+    git("checkout", "-q", "--orphan", "apart");
+    const run = check(commit(caseFile(CLEAN, "Unrelated history.")));
+    expect(run.status, run.err).toBe(1);
+    expect(run.err).toContain("the fork point of the pushed commits from origin/main cannot be determined");
+    expect(asked()).toBe("");
+  });
+
+  it("refuses a case whose issue is not a number, without asking GitLab anything", () => {
+    const { commit, check, asked } = scratch();
+    const run = check(commit(JSON.stringify({ cases: [{ id: "planted", kind: "positive", issue: "1&with_labels_details=true", intent: CLEAN }], escapeExclusions: [] })));
+    expect(run.status, run.err).toBe(1);
+    expect(run.err).toContain("is not a positive integer, so nothing was asked of GitLab");
+    expect(asked()).toBe("");
+  });
+
   it("refuses more versions of the cases file than it reads", () => {
     const { commit, check, asked } = scratch();
     let head = "";

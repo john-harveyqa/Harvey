@@ -232,6 +232,15 @@ describe("checkNewText (GitLab#4064)", () => {
     expect(asked).toEqual([]);
   });
 
+  it("counts an entry any published version holds, and refuses a non-number before any request", () => {
+    const old = file({ about: "rules", notReplayable: [{ source: "s", reason: "GitLab #990002", falsifier: "f" }] });
+    const asked: string[] = [];
+    expect(checkNewText([old], [file({ about: "rules" }), old], api(asked)).issuesRead).toBe(0);
+    const injected = { cases: [{ id: "c", kind: "positive", issue: "1&x=y" as unknown as number }], escapeExclusions: [] };
+    expect(() => checkNewText([injected], null, api(asked))).toThrow("is not a positive integer");
+    expect(asked).toEqual([]);
+  });
+
   it("reads a new notReplayable entry, and only the numbers an edited about adds", () => {
     const main = file({ about: "rules, GitLab #990001", notReplayable: [] });
     const set = file({ about: "rules, GitLab #990001 and #990003", notReplayable: [{ source: "s", reason: "GitLab #990002", falsifier: "f" }] });
