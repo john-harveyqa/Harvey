@@ -19,7 +19,7 @@ import "./sync-stdio.js";
 // --withheld-pushed (GitLab#4064, run by tools/git-hooks/pre-push and `pnpm prepush`) reads the cases file as written by each
 // commit that neither main nor a branch of origin holds, so text a later commit removes is still refused; GitLab is read only
 // for an entry that neither main nor the commit's fork point from it holds, and a read that fails, or a fork point git
-// cannot name, refuses. The other --withheld forms count the fork point of HEAD the same way.
+// does not name, refuses. The other --withheld forms count the fork point of HEAD the same way.
 //
 // --execute runs one headless `claude -p` reviewer per case, in a detached git worktree of the case's
 // head under a temporary directory, with the profile from --profiles as the session's agent. It costs
@@ -314,7 +314,7 @@ const CASES_FILE = "src/review-replay-cases.json";
 
 /**
  * The cases files where `commits` forked from --published-ref (GitLab#4064): main may have edited an entry since, and the
- * version a branch started from is public all the same. Throws where git cannot name a fork point or read its file.
+ * version a branch started from is public all the same. Throws where git names no fork point or fails to read its file.
  */
 function forkedCaseSets(commits: readonly string[], repo: string): NonNullable<ReturnType<typeof publishedCaseSet>>[] {
   const forks = new Set(commits.flatMap((commit) => git(["merge-base", "--all", publishedRef, commit], repo).split("\n")));
