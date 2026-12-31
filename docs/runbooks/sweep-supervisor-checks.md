@@ -15,11 +15,27 @@ Read every schedule's last run on both hosts, and main's latest checks on GitHub
 - The weekly (Wednesday 04:17 UTC) `HARVEY_SCHEDULE_KIND=macos-sandbox` schedule runs `macos:sandbox-tests` on this Mac's `harvey-macos-arm64` shell runner (GitLab #2456): the Seatbelt tests hosted Linux skips, every test file that imports a sandbox module or calls a sandbox gate, found by `ci/gitlab/run-macos-sandbox-tests.sh`, and the sandboxed describes of `src/cli/quality-scan.test.ts`. Read its last run like the others. `failed` is a `seatbeltProfile` regression: file it. `pending` for more than a day means the Mac's runner is not online (`glab api 'projects/:id/runners?tag_list=harvey-macos-arm64'` shows its `status`): ask the operator to start it through its launchd service under the dedicated runner account, never from an interactive shell or the supervisor's own session (`ci/gitlab/README.txt`, runner setup step 2), then re-run with `HARVEY_RUN_JOB=macos-sandbox`. A failure line beginning `detectKnipSandbox() is` means this Mac did not start the sandbox, not that the tests passed. Read the runner's `access_level` too (`glab api runners/<id> | jq '{access_level,run_untagged,locked}'`): anything but `ref_protected`, `false`, `true` is a finding.
 - `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, light, heavy, connected and macos-sandbox. Any other `HARVEY_SCHEDULE_KIND` value runs nothing.
 
+### Dependabot pull requests
+
+List the open ones: `gh pr list -R john-harveyqa/Harvey --author app/dependabot --state open --json number,title,createdAt,autoMergeRequest,statusCheckRollup` (in a cloud session: `gh api "repos/john-harveyqa/Harvey/pulls?state=open&per_page=100" --jq '.[] | select(.user.login == "dependabot[bot]") | "\(.number) \(.created_at) auto-merge=\(.auto_merge != null) \(.title)"'`). A semver minor or patch update outside the ajv group normally gets auto-merge from `.github/workflows/dependabot-automerge.yml` and merges itself once main's required checks pass (operator ruling 2026-12-12, GitLab #2876); when that workflow leaves one for review, its run prints why. Decide every other one in the same sweep:
+
+- A major, the ajv group, or an epic-builder-web update while main does not require the `epic-builder-web` check: review it like any pull request, then merge it through the gate (`review-scope.ts gate`) or close it with a comment naming why.
+- Red checks: read the failed job. A failure the update caused gets a comment and stays open for Dependabot's next version or a fix by hand; one main shows too is red main.
+- A merge conflict, or a base the gate refuses because review-scope's rule code changed on main: comment `@dependabot rebase` on the pull request. Never push to a Dependabot branch: Dependabot stops updating a branch someone else pushed to.
+- Auto-merge on but not merged a day later: read why (a required check pending, missing or red) and fix the cause.
+
+Read `gh run list -R john-harveyqa/Harvey --workflow main-ci-watch --limit 3` too: an automerged merge starts no push run, so that workflow starts main's ci run, and its failure names a red main.
+
 ### Defect escapes
 
 - `tools/harvey-tsx src/cli/escape-rate.ts --days 7` reports the hours `main` spent red, infrastructure-only failures separately, the merges in the window, and the bug issues traced to a merged change (GitLab #1922). It reads the GitHub `ci` workflow's push runs of `main` (needs `gh` logged in) and the GitLab push pipelines before the first GitHub run, and prints how many of each it read; `--ci gitlab` or `--ci github` reads one host (GitLab #2726). Read the figure at sweep start and report it in the sweep summary.
 - A bug issue traces through two lines on the issue: `Introduced-by: PR #N` for a change merged as a GitHub PR, or `Introduced-by: !N` only for a GitLab merge request, and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none`. Never write a GitHub PR number as `!N`: `src/escape-rate.ts` reads `!N` as the GitLab merge request of that number. `escape-rate.ts` reads a `PR #N` line too and counts it as a traced escape once GitHub reports that pull request merged; one GitHub does not report merged counts as not from a merged change. File them with every bug that a merged change introduced. A bug a review caught before the change merged and that was accepted as a follow-up carries `Found-before-merge: PR #N (review)` as well, naming the same change as its `Introduced-by` line; `escape-rate.ts` reports those apart from escapes (and prints a refused declaration), so do not write an `escapeExclusions` row for that case.
 - Every traced escape also becomes a review-replay case (GitLab #1923). Beside escape-rate, run `tools/harvey-tsx src/cli/review-replay.ts --escapes`. It exits 1 naming each traced escape with no case in `src/review-replay-cases.json` (or no recorded exclusion). Add that case before the sweep ends.
+
+### Issue priorities
+
+- `tools/harvey-tsx src/cli/priority-census.ts` prints the open issues with no P1/P2/P3 label (0 expected), the open issues with more than one, and the open P1s. Report the counts in the sweep summary (GitLab #2592).
+- Every open P1 is a candidate until you have re-read it against current main and for duplicates (`.claude/issue-priority-rubric.md`). A P1 that does not hold is relabelled P2 with a comment saying why.
 
 ### Claims and handoffs
 
@@ -71,6 +87,8 @@ The output names the tier, the reason for each changed path, the reviews the PR 
 - **Low** takes no review of its own: Markdown on the focused prose path outside the Sensitive paths, or a generated baseline that only loses rows.
 - **Medium** takes the acceptance verifier: any path no other rule names, a docs-only edit to a Sensitive path, a spawn-policy re-stamp that changes only fingerprints when no file the policy names changed, a test's spawn line that neither passes nor strips an environment, the doctrine approval baseline.
 - **High** takes the defect and security reviews side by side, then the acceptance verifier: credential, spawn and redaction changes as the security trigger reads them, any use of a launch or redaction guard's export, any change to a non-test file the spawn policy names as a call site or input, a change the diff shows as binary, `.gitlab-ci.yml`, `ci/gitlab/` and `.github/`, the other Sensitive paths in `CLAUDE.md`, and the `src/` code the report renderer's bindings reach, the finding schema among it.
+
+The hosted acceptance check holds each `follow-up: GitLab#N` line of a PR's description to an open issue that carries exactly one of P1, P2 and P3 (GitLab #2592). `tools/harvey-tsx src/cli/priority-census.ts --github-repo john-harveyqa/Harvey --github-pr <number>` runs that check by hand: it exits 1 for a follow-up that is closed, missing, or has no priority label or more than one, and when GitLab or GitHub gives no answer.
 
 ### Operator sign-off
 

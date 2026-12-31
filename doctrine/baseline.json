@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "b267377083000a55c67fc7db7a87568e3e538a5545999e18779c151527ceb8e4",
-    "entryId": "DD-0393",
-    "at": "2026-12-30"
+    "sha": "87f3f6c7f61557e8ebb3cb20090fcdf384c84c20c243df5d5f32f77d62e5ce66",
+    "entryId": "DD-0400",
+    "at": "2026-12-31"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "46eb7cf2adbdf1b0214c462e7cc9f0139faa8d79b776dfc5b5b62f62ba2380fd",
@@ -50,9 +50,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "1998e1c66fa8f962f949e3441961c13bfd27a811e462497eaf6f12e0775c5ded",
-    "entryId": "DD-0390",
-    "at": "2026-12-30"
+    "sha": "fa1c233703d7e474e5b8dac16c004a778e0dd0be4d903f64d8be0fa2ea476697",
+    "entryId": "DD-0395",
+    "at": "2026-12-31"
   },
   "docs/runbooks/full-engagement-run.md": {
     "sha": "c0c04900249763e328be4fd6d9eded5ad331e098c227deb6167b83d9f37e19be",
@@ -90,8 +90,8 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "04134b7984cdb1073b28d8515b519da9ef862465761250d282bf24b055eeb529",
-    "entryId": "DD-0394",
+    "sha": "5010544bc14234ee79bd52137a2068df1842fc90b8bad37bc31ae0a0d8192cdd",
+    "entryId": "DD-0401",
     "at": "2026-12-31"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
