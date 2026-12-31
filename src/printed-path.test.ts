@@ -14,6 +14,9 @@ import { emitMergeOrder } from "./fix/schedule.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
 import { discoverRoutes, routeDiscoveryNotRoutedFinding } from "./pentest/discovery.js";
 import { detectHookDepFindings } from "./detectors/hook-deps.js";
+import { findingMarker, findingToTicket } from "./trackers/findings-to-tickets.js";
+import { planWriteback } from "./trackers/verify-writeback.js";
+import type { GateReport } from "./fix/gate.js";
 import { detectExpressPoweredByFindings } from "./scan/express-powered-by.js";
 import { setDeclaredCredentials } from "./secret-redact.js";
 import type { ModuleCoverage } from "./audit-coverage.js";
@@ -685,6 +688,18 @@ describe.each(CLIENT_SHAPES)("a row that names a path holding %s", (_label, name
     // The same files named by a row that sits elsewhere. A sentence ends a path at a space, so a folder name that holds one is
     // found only through a location.
     if (!name.includes(" ")) absent(page([{ ...rows[0]!, location: "(repo-wide)" }]));
+  });
+
+  it("masks a filed ticket's title, body and write-back comment, under the same marker", () => {
+    const location = `src/${name}/a.ts:3`;
+    const finding = { id: "F-1", severity: "High", confidence: "Confirmed", category: "Security", title: `Unsafe read in src/${name}/a.ts`, location, evidence: `Read in ${location}.`, impact: "i", fix: "f", taxonomy: "t", status: "Open" } as unknown as Finding;
+    const ticket = findingToTicket(finding, { paid: true });
+    absent(`${ticket.title}\n${ticket.body}`);
+    expect(ticket.body).toContain("REDACTED");
+    expect(ticket.marker).toBe(findingMarker(finding));
+    const [planned] = planWriteback({ commit: "abc", results: [{ findingId: "F-1", taxonomy: "t", location, status: "resolved", detail: "d" }] } as unknown as GateReport);
+    expect(planned!.comment).toContain("REDACTED");
+    absent(planned!.comment!);
   });
 
   it("masks a private route folder before it is encoded (M2-ROUTE-DISCOVERY-01)", () => {

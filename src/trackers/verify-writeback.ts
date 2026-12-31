@@ -12,6 +12,7 @@
 
 import { createHash } from "node:crypto";
 import type { GateReport, GateResult } from "../fix/gate.js";
+import { printedLocation } from "../scan/evidence-label.js";
 import { legacyClass, mentionsClass } from "./findings-to-tickets.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
 import type { CreatedRef, TicketState, TicketWriteback, Tracker } from "./types.js";
@@ -48,7 +49,7 @@ function resolvedComment(r: GateResult, report: GateReport): string {
   return [
     `**Harvey fix-verification: resolved** (${r.findingId})`,
     "",
-    `The detector that produced this finding (\`${r.taxonomy}\`) no longer fires at \`${r.location}\` — verified against commit \`${report.commit}\`.`,
+    `The detector that produced this finding (\`${r.taxonomy}\`) no longer fires at \`${printedLocation(r.location)}\` — verified against commit \`${report.commit}\`.`,
     "",
     `Detector re-run: ${r.detail}`,
   ].join("\n");
@@ -58,7 +59,7 @@ function regressedComment(r: GateResult, report: GateReport): string {
   return [
     `**Harvey fix-verification: reintroduced** (${r.findingId})`,
     "",
-    `A prior run verified this finding resolved, but its detector (\`${r.taxonomy}\`) fires again at \`${r.location}\` as of commit \`${report.commit}\`. Reopening.`,
+    `A prior run verified this finding resolved, but its detector (\`${r.taxonomy}\`) fires again at \`${printedLocation(r.location)}\` as of commit \`${report.commit}\`. Reopening.`,
     "",
     `Detector re-run: ${r.detail}`,
   ].join("\n");

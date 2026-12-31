@@ -27,6 +27,7 @@ import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } f
 import { FIX_WITHHELD_NOTE, renderFixSection } from "./fix-diff.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
 import { affectedRangeSentence } from "../affected-range.js";
+import { printedLocations } from "../scan/evidence-label.js";
 import type { CreatedRef, ItemInput, Tracker } from "./types.js";
 
 export type Grouping = "flat" | "grouped";
@@ -89,6 +90,7 @@ export function filingEligibility(findings: Finding[], paid: boolean): { fileabl
 // end of `body`; it is surfaced separately so the orchestrator can look it up without re-parsing.
 interface PlannedTicket {
   finding: Finding;
+  shown: Finding; // the finding as a ticket prints it
   title: string;
   body: string; // markdown, marker appended
   labels: string[];
@@ -198,9 +200,11 @@ export function findingToTicket(f: Finding, opts: FileOptions = {}): PlannedTick
   const marker = findingMarker(f, engagement, opts);
   const legacyMarker = legacyFindingMarker(f, engagement, opts);
   // GitLab #3536: a ticket is read in the client's tracker. The markers above come from the finding as held.
-  const shown = withholdReportMachinePaths({ findings: [f] }).document.findings[0]!;
+  // GitLab #4065: and a credential-shaped or held name in one of its paths is masked, as the report masks it.
+  const shown = printedLocations(withholdReportMachinePaths({ findings: [f] }).document.findings)[0]!;
   return {
     finding: f,
+    shown,
     title: `[${shown.severity}] ${shown.title}`,
     body: ticketBody(shown, marker, opts.paid ?? false),
     labels: ticketLabels(f),
@@ -267,8 +271,8 @@ function legacyNote(t: PlannedTicket): string {
   return [
     "", "---",
     `**Re-audit note: ${cls}.** An earlier Harvey audit opened this ticket. The latest audit reports the same weakness class (${cls}) at the same location, so Harvey recorded it here instead of opening a duplicate. The marker below lets the next re-audit find this ticket directly.`,
-    "", `[${t.finding.severity}] ${t.finding.title}`, `**Location:** \`${t.finding.location}\``,
-    ...(t.finding.impact ? ["", `**Impact:** ${t.finding.impact}`] : []),
+    "", t.title, `**Location:** \`${t.shown.location}\``,
+    ...(t.shown.impact ? ["", `**Impact:** ${t.shown.impact}`] : []),
     "", t.marker,
   ].join("\n");
 }
