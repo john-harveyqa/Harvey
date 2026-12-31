@@ -743,8 +743,9 @@ const TEST_SCRIPT_KEY = /^test(:|$)/;
 // suite — it must draw #224's zero-coverage finding, not pass as covered. A single MEANINGFUL
 // spec (proposit's one real vitest spec, multi-tenant-starter's one real RLS test) still counts
 // as a suite: the ruling's threshold is "≤1 placeholder", not "≤1 file".
-const TEST_CASE_RE = /\b(?:it|test)(?:\.\w+)*\s*\(/g;
-const ASSERTION_HEAD_RE = /\b(?:expect|assert(?:\.\w+)*)\s*\(/g;
+// The dotted words after a head are bounded: unbounded, a long `assert.assert.…` run was read again from each of its words.
+const TEST_CASE_RE = /\b(?:it|test)(?:\.\w+){0,8}\s*\(/g;
+const ASSERTION_HEAD_RE = /\b(?:expect|assert(?:\.\w+){0,8})\s*\(/g;
 const CONSTANT_ASSERTION_ARG = /^(?:|true|false|null|undefined|-?\d+(?:\.\d+)?|'[^']*'|"[^"]*"|`[^`]*`)$/;
 
 // First (balanced-paren) argument of the call whose opening parenthesis ends at `from`.
@@ -835,7 +836,7 @@ export function isSuiteTestFile(relPath: string): boolean {
 const TEST_CASE_CALL = /(?<![.\w$])(?:it|test|fit|specify)(?:(?:\.\w+)*\s*\(|(?:\.\w+)*\.each\s*\x60)/;
 // A title and then more arguments: a regular expression's own test() takes one, so it is not read as a test case.
 const TITLE_ARGUMENT = String.raw`\s*\(\s*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\])*\x60)\s*,`;
-const DOTTED_TEST_CALL = new RegExp(String.raw`\.(?:it|test)(?:\.\w+)*${TITLE_ARGUMENT}`);
+const DOTTED_TEST_CALL = new RegExp(String.raw`\.(?:it|test)(?:\.\w+){0,8}${TITLE_ARGUMENT}`);
 const RUNNER_MODULE = String.raw`["'](?:${[...KNOWN_TEST_RUNNER_DEPS, "@jest/globals", "node:test"].join("|")})["']`;
 const RUNNER_IMPORT = new RegExp(String.raw`(?:\bfrom|\brequire\s*\(|\bimport\s*\(?)\s*${RUNNER_MODULE}`);
 const RUNNER_BINDINGS = [
@@ -883,7 +884,6 @@ const LOCAL_IMPORTS = [
 const CALLED_AT_ONCE = new RegExp(String.raw`\brequire\s{0,20}\(\s{0,20}${LOCAL}\s{0,20}\)\s{0,20}[(.]`, "g");
 const ANY_LOCAL_LOAD = new RegExp(String.raw`(?:\bfrom|\brequire\s{0,20}\(|\bimport\s{0,20}\(?)\s{0,20}${LOCAL}`, "g");
 const ASSERTION_LIBRARY = /(?:\bfrom|\brequire\s{0,20}\()\s{0,20}["'](?:node:)?(?:assert(?:\/strict)?|chai|expect)["']/;
-const FORWARD = new RegExp(String.raw`^(?:module\.exports\s{0,20}=\s{0,20}require\s{0,20}\(\s{0,20}${LOCAL}\s{0,20}\)|export\s{1,20}(?:\*|\{[^{}]{0,300}\})\s{1,20}from\s{1,20}${LOCAL})\s{0,20};?$`);
 const SOURCE_EXTENSIONS = ["js", "ts", "cjs", "mjs", "jsx", "tsx", "cts", "mts"];
 
 // The local files a text loads and then uses, by specifier. A name is used when it is written more often than in the
@@ -906,18 +906,62 @@ function usedLocalImports(text: string): string[] {
   return [...new Set(used)];
 }
 
-const forwardTarget = (match: RegExpExecArray | null): string | undefined => match?.[1] ?? match?.[2];
+// A file that passes others on is short; a longer one is code under test, and is not parsed.
+const PASS_ON_TEXT_LIMIT = 64 * 1024;
 
-// The one local file a short file passes on whole, when that is all it does.
-function forwardedBy(text: string): string | undefined {
-  if (text.length > SCRIPT_READ_LIMIT) return undefined;
-  const statements = text.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !/^(?:\/\/|\/\*|\*|["']use strict["'])/.test(line));
-  return statements.length === 1 ? forwardTarget(FORWARD.exec(statements[0]!)) : undefined;
+// The local files a file passes on, when passing on is all it does: every statement loads or exports what another file
+// holds, in any number and over any line breaks. More than HELPER_LIMIT local files is an application's index, not a
+// helper's. Read from the parse tree, so a comment or string that looks like a load is none.
+function passedOn(text: string): string[] {
+  if (text.length > PASS_ON_TEXT_LIMIT) return [];
+  const targets = new Set<string>();
+  const specifier = (node: ts.Node | undefined): boolean => {
+    if (!node || !ts.isStringLiteralLike(node)) return false;
+    if (node.text.startsWith(".")) targets.add(node.text);
+    return true;
+  };
+  const required = (node: ts.Expression): boolean => {
+    if (ts.isPropertyAccessExpression(node)) return required(node.expression);
+    return ts.isCallExpression(node) && node.expression.getText() === "require" && node.arguments.length === 1 && specifier(node.arguments[0]);
+  };
+  // What may be handed on: a require, a name, or an object of these.
+  const value = (node: ts.Expression): boolean => {
+    if (ts.isIdentifier(node) || required(node)) return true;
+    if (ts.isPropertyAccessExpression(node)) return value(node.expression);
+    return ts.isObjectLiteralExpression(node) && node.properties.every((property) =>
+      ts.isShorthandPropertyAssignment(property) ||
+      (ts.isSpreadAssignment(property) && value(property.expression)) ||
+      (ts.isPropertyAssignment(property) && value(property.initializer)));
+  };
+  const exported = (node: ts.Expression): boolean => /^(?:module\.)?exports(?:\.[\w$]+)*$/.test(node.getText());
+  const statement = (node: ts.Statement): boolean => {
+    if (ts.isImportDeclaration(node)) return specifier(node.moduleSpecifier);
+    if (ts.isExportDeclaration(node)) return !node.moduleSpecifier || specifier(node.moduleSpecifier);
+    if (ts.isImportEqualsDeclaration(node)) return ts.isExternalModuleReference(node.moduleReference) && specifier(node.moduleReference.expression);
+    if (ts.isExportAssignment(node)) return value(node.expression);
+    if (ts.isVariableStatement(node)) return node.declarationList.declarations.every((declared) => declared.initializer !== undefined && required(declared.initializer));
+    if (ts.isEmptyStatement(node)) return true;
+    if (!ts.isExpressionStatement(node)) return false;
+    const { expression } = node;
+    if (ts.isStringLiteral(expression) || required(expression)) return true;
+    if (ts.isBinaryExpression(expression)) return expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && exported(expression.left) && value(expression.right);
+    if (!ts.isCallExpression(expression) || expression.expression.getText() !== "Object.assign") return false;
+    const [onto, ...from] = expression.arguments;
+    return onto !== undefined && exported(onto) && from.every(value);
+  };
+  try {
+    const { statements } = ts.createSourceFile("passed-on.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    return statements.every(statement) && targets.size <= HELPER_LIMIT ? [...targets] : [];
+  } catch (error) {
+    // Nesting deep enough to overflow the parser is no list of exports.
+    if (error instanceof RangeError) return [];
+    throw error;
+  }
 }
 
 // The file a local specifier names, as node and TypeScript resolve it; `text` is absent for one Harvey does not read.
 function localFile(from: string, specifier: string, read: (path: string) => string | undefined): { path: string; text?: string } {
-  const path = posix.join(posix.dirname(from), specifier);
+  const path = posix.join(posix.dirname(from), specifier).replace(/(?<!\/)\/+$/, "");
   if (path === ".." || path.startsWith("../")) return { path: specifier };
   const stem = path.replace(/\.[cm]?jsx?$/, "");
   const tried = [path, ...[stem, posix.join(path, "index")].flatMap((base) => SOURCE_EXTENSIONS.map((extension) => `${base}.${extension}`))];
@@ -930,7 +974,8 @@ function localFile(from: string, specifier: string, read: (path: string) => stri
 
 /**
  * GitLab #3985: why a lone test file that reads as a placeholder may still check something, through a local file it
- * loads. Further loads are followed only from a file named or placed as a test, or one that only passes another on. That file is not named: its path comes from the test's own text.
+ * loads. Further loads are followed only from a file named or placed as a test, or one that only passes others on.
+ * That file is not named: its path comes from the test's own text.
  * `undefined` when every local file it uses was read and none holds a check. A `throw` counts only in a file
  * named or placed as a test: production code under test throws too.
  */
@@ -938,9 +983,16 @@ export function helperCheckGapReason(testFiles: readonly { path: string; text: s
   const only = testFiles.length === 1 ? testFiles[0]! : undefined;
   if (!only || !isPlaceholderSpec(only.text).placeholder || isPlainAssertionScript(only)) return undefined;
   const pending = usedLocalImports(only.text).map((specifier) => ({ from: only.path, specifier, forwards: 0 }));
-  // The files followed as helpers. A file of the code under test is read for a check of its own and no further, so its
-  // imports, however many, decide nothing.
+  // The files followed as helpers. A file of the code under test is read for a check of its own and no further, unless it
+  // only passes others on, so the imports of code that does something decide nothing.
   const helpers = new Set<string>();
+  // Each path is read once and each file looked into once, however many ways the loads spell it.
+  const texts = new Map<string, string | undefined>();
+  const readOnce = (path: string): string | undefined => {
+    if (!texts.has(path)) texts.set(path, read(path));
+    return texts.get(path);
+  };
+  const looked = new Set([only.path]);
   let resolved = 0;
   const gap = (why: string): string => `the only test file (${projectPath(only.path)}) holds no check of its own and ${why}, so whether this ${subject} has an automated test suite is not assessed, not absent`;
   const tooMany = gap(`loads more helper files than the ${HELPER_LIMIT} Harvey follows`);
@@ -949,23 +1001,22 @@ export function helperCheckGapReason(testFiles: readonly { path: string; text: s
     if (/\.(?:json|css|s[ac]ss|less|svg|png|jpe?g|ya?ml|txt|html)$/i.test(specifier)) continue;
     const byHelper = helpers.has(from);
     if (byHelper && ++resolved > 4 * HELPER_LIMIT) return tooMany;
-    const { path, text } = localFile(from, specifier, read);
-    if (path === only.path || helpers.has(path)) continue;
+    const { path, text } = localFile(from, specifier, readOnce);
+    if (looked.has(path)) continue;
     if (text === undefined) {
       // A load with no text, from the test or a helper, leaves the answer open; one from the code under test is passed over.
       if (byHelper || from === only.path) return gap("uses a local file that Harvey did not read");
       continue;
     }
+    looked.add(path);
     const helper = inTestLocation(path);
     if (hasLiveAssertion(text) || ASSERTION_LIBRARY.test(text) || (helper && /\bthrow\b/.test(text))) return gap("uses a local file that may hold its checks");
     if (helper) {
       helpers.add(path);
       if (helpers.size > HELPER_LIMIT) return tooMany;
       for (const loaded of new Set([...text.matchAll(ANY_LOCAL_LOAD)].map((m) => m[1]!))) pending.push({ from: path, specifier: loaded, forwards: 0 });
-    } else {
-      // A file that only passes another on (`module.exports = require('./deeper')`) stands for that one.
-      const onward = forwards < HELPER_LIMIT ? forwardedBy(text) : undefined;
-      if (onward !== undefined) pending.push({ from: path, specifier: onward, forwards: forwards + 1 });
+    } else if (forwards < HELPER_LIMIT) {
+      for (const onward of passedOn(text)) pending.push({ from: path, specifier: onward, forwards: forwards + 1 });
     }
   }
   return undefined;

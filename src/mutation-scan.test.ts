@@ -2362,6 +2362,17 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["a default import in TypeScript", "import check from './check.js';\nit('adds', () => check(1));\n", { "test/check.ts": "export default (a) => expect(a).toBe(1);\n" }],
     ["a call on the require itself", "require('../support').check(1);\n", { "support/index.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
     ["a helper passed on from outside the test places", "const { check } = require('../support');\ncheck(1);\n", { "support/index.js": "// shim\nexport * from './deeper';\n", "support/deeper.js": "const assert = require('assert');\n" }],
+    ...Object.entries({
+      "two exports on two lines": "export * from './assertions';\nexport * from './render';\n",
+      "two exports on one line": "export * from './render'; export * from './assertions'\n",
+      "an export list over several lines": "export {\n  check,\n  other as more,\n} from './assertions';\n",
+      "an import then an export": "/* shared */\nimport { check } from './assertions';\nexport { check };\n",
+      "an export of a whole file as a name": "export * as checks from './assertions';\n",
+      "a type export beside an export": "export type { Check } from './types';\nexport { check } from './assertions';\n",
+      "an object of requires": "'use strict';\nmodule.exports = {\n  ...require('./render'),\n  check: require('./assertions').check,\n};\n",
+      "names bound from requires": "const { check } = require('./assertions');\nmodule.exports = { check };\n",
+      "an export from a package too": "export * from '@testing-library/react';\nexport * from './assertions';\n",
+    }).map(([name, index]) => [`an index outside the test places: ${name}`, "import { check } from '../test-utils';\ncheck(1);\n", { "test-utils/index.ts": index, "test-utils/assertions.ts": "export const check = (a) => expect(a).toBe(1);\n", "test-utils/render.ts": "export const other = 1;\n", "test-utils/types.ts": "export type Check = number;\n" }] as const),
     ["a helper behind a re-export", CALLS, { "test/check.js": "module.exports = require('./deeper');\n", "test/deeper.js": "const assert = require('assert');\n" }],
     ["a helper Harvey does not read", CALLS, {}],
     ["a helper outside the scanned folder", "const { check } = require('../../shared/check');\ncheck(1);\n", {}],
@@ -2379,9 +2390,41 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["a module of the app that loads a file Harvey does not list", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "const client = require('../generated/client');\nexports.start = () => client;\n" }],
     ["a passed-on module of the app that is not listed", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "module.exports = require('../generated/client');\n" }],
     ["two files of the app that pass each other on", "const { start } = require('../src/a');\nit('starts', () => { start(); });\n", { "src/a.js": "module.exports = require('./b');\n", "src/b.js": "module.exports = require('./a');\n" }],
+    ["an index of the app over more than 16 files", "const { start } = require('../src');\nstart();\n", { "src/index.js": Array.from({ length: 20 }, (_, i) => `export * from './m${i}';`).join("\n"), ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "module.exports = require('assert');\n"])) }],
+    ["an app file that loads and then does something", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "const db = require('./db');\ndb.connect();\nmodule.exports = { start: () => db };\n", "src/db.js": "require('assert');\n" }],
+    ["an app file too long to be a list of exports", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": `${"// line\n".repeat(10_000)}module.exports = require('./db');\n`, "src/db.js": "require('assert');\n" }],
+    ["an app file nested past what the parser takes", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": `module.exports = ${"{a:".repeat(20_000)}`, "src/db.js": "require('assert');\n" }],
+    ["an app object made by a call", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "module.exports = { db: require('./db')(), start: () => 1 };\n", "src/db.js": "require('assert');\n" }],
     ["an import that is never used", "const { check } = require('./check');\nit('x', () => {});\n", { "test/check.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
   ] as const)("is still a placeholder with %s", (_name, test, files) => {
     expect(reason(test, files)).toBeUndefined();
+  });
+
+  // 538-R2-2: the work is bounded by the files, however the loads spell them.
+  it("reads and looks into each file once, under any spelling", () => {
+    const reads: string[] = [];
+    const specifiers = Array.from({ length: 600 }, (_, i) => `${i % 2 ? "../src" : `../x${i % 7}/../src`}/${"./".repeat(i % 40)}app${["", ".js", "/", "/."][i % 4]}`);
+    const test = `${specifiers.map((specifier) => `require('${specifier}').start();`).join("\n")}\n`;
+    const files: Record<string, string> = { "src/app.js": "exports.start = () => 1;\n" };
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: test }], (path) => (reads.push(path), files[path]))).toBeUndefined();
+    expect(reads.length).toBe(new Set(reads).size);
+    expect(reads.filter((path) => path in files)).toEqual(["src/app.js"]);
+    expect(reads.length).toBeLessThanOrEqual(20);
+  });
+
+  it("walks a ring of files that pass each other on once", () => {
+    let reads = 0;
+    const files: Record<string, string> = { "src/a.js": "module.exports = require('./b');\n", "src/b.js": "export * from './a.js';\nexport * from './b.js';\n" };
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('../src/a').go();\nrequire('../src/b.js').go();\n" }], (path) => (reads++, files[path]))).toBeUndefined();
+    expect(reads).toBeLessThanOrEqual(6);
+  });
+
+  // 538-S2-2: one coarse CPU ceiling, since backtracking happens inside one call. Read from each word of the run, this
+  // text took seconds.
+  it.each(["assert", "test"])("reads a long run of dotted `%s` words once", (word) => {
+    const text = `${`${word}.`.repeat(60_000)}x`;
+    expect(cpuMsPerPass(() => isPlaceholderSpec(text))).toBeLessThan(2_000);
+    expect(isCensusTestFile("test/a.js", text)).toBe(false);
   });
 
   it("follows a bounded number of local files", () => {
