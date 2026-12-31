@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isDirectorySafe } from "./fs-walk.js";
+import { isDirectorySafe, readRegularFileText } from "./fs-walk.js";
 
 /**
  * The checked-out revision, read from the git metadata on disk rather than by spawning git — the
@@ -20,18 +20,18 @@ export function readSourceRevision(root: string): string | undefined {
 function readRevisionText(root: string): string | undefined {
   const dotGit = join(root, ".git");
   if (!existsSync(dotGit)) return undefined;
-  const gitDir = isDirectorySafe(dotGit) ? dotGit : resolveGitDirFile(root, readFileSync(dotGit, "utf8"));
+  const gitDir = isDirectorySafe(dotGit) ? dotGit : resolveGitDirFile(root, readRegularFileText(dotGit));
   if (!existsSync(join(gitDir, "HEAD"))) return undefined;
-  const head = readFileSync(join(gitDir, "HEAD"), "utf8").trim();
+  const head = readRegularFileText(join(gitDir, "HEAD")).trim();
   if (!head.startsWith("ref:")) return head;
   const ref = head.slice("ref:".length).trim();
   const commonDirFile = join(gitDir, "commondir");
-  const commonDir = existsSync(commonDirFile) ? resolve(gitDir, readFileSync(commonDirFile, "utf8").trim()) : gitDir;
+  const commonDir = existsSync(commonDirFile) ? resolve(gitDir, readRegularFileText(commonDirFile).trim()) : gitDir;
   const loose = join(commonDir, ref);
-  if (existsSync(loose)) return readFileSync(loose, "utf8").trim();
+  if (existsSync(loose)) return readRegularFileText(loose).trim();
   const packed = join(commonDir, "packed-refs");
   if (!existsSync(packed)) return undefined;
-  const line = readFileSync(packed, "utf8").split("\n").find((l) => l.endsWith(` ${ref}`));
+  const line = readRegularFileText(packed).split("\n").find((l) => l.endsWith(` ${ref}`));
   return line?.split(" ")[0];
 }
 

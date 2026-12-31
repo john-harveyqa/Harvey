@@ -227,7 +227,7 @@ export interface FixResult {
 
 ## 7. PR conventions
 
-- **One finding per PR**, or one coherent same-pattern batch (§1.3). Branch `harvey/fix/<finding-id>`; title `[<finding-id>] <imperative fix summary>` (e.g. `[F-pay-01] Assert affected-row count on payout status transition`).
+- **One finding per PR**, or one coherent same-pattern batch (§1.3). Branch `harvey/fix/<finding-id>`, or `harvey/fix/<readable>+<hash>` for an id git does not take as written or one already ending like a hashed name (`fixBranch`, `src/fix/result.ts`); title `[<finding-id>] <imperative fix summary>` (e.g. `[F-pay-01] Assert affected-row count on payout status transition`).
 - Always opened as **draft**; operator flips to ready.
 - Body template (generated from `FixResult`):
 

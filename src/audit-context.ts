@@ -7,7 +7,7 @@ import type { ProbeReport } from "./audit-runner.js";
 import { auditTargetId } from "./audit-diff.js";
 import { pathSpellings, relativizeRunPaths } from "./terminal-text.js";
 import type { AuditContext } from "./findings.js";
-import { readEntriesLstatSafe } from "./fs-walk.js";
+import { isSpecialFile, readEntriesLstatSafe, readRegularFileText } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import { redactHeldKeepingNamesMarked } from "./audit-runners.js";
 import { environmentCredentialValues, heldCredentials, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
@@ -59,22 +59,36 @@ function snapshot(root: string, paths = ["."], product = false, skipStores = tru
   return { contentSha256: auditContextDigest(entries), complete: gaps.length === 0, gaps };
 }
 
-function gitRevision(root: string): string | undefined {
+/** `special` names the git metadata entry that stopped the read because it is not a regular file (GitLab #4029). */
+function gitRevision(root: string): { revision?: string; special?: string } {
+  const marker = join(root, ".git");
+  let asked = { path: marker, name: ".git" };
   try {
-    const marker = join(root, ".git");
-    const git = lstatSync(marker).isDirectory() ? marker : resolve(root, readFileSync(marker, "utf8").trim().replace(/^gitdir:\s*/, ""));
-    const common = existsSync(join(git, "commondir")) ? resolve(git, readFileSync(join(git, "commondir"), "utf8").trim()) : git;
-    const head = readFileSync(join(git, "HEAD"), "utf8").trim();
-    if (/^[a-f0-9]{40,64}$/.test(head)) return head;
+    const git = lstatSync(marker).isDirectory() ? marker : undefined;
+    const read = (path: string, name: string): string => {
+      asked = { path, name };
+      return readRegularFileText(path);
+    };
+    const gitDir = git ?? resolve(root, read(marker, ".git").trim().replace(/^gitdir:\s*/, ""));
+    const inGit = (name: string): string => (git ? `.git/${name}` : `${name} in the Git directory that .git names`);
+    const common = existsSync(join(gitDir, "commondir")) ? resolve(gitDir, read(join(gitDir, "commondir"), inGit("commondir")).trim()) : gitDir;
+    const head = read(join(gitDir, "HEAD"), inGit("HEAD")).trim();
+    if (/^[a-f0-9]{40,64}$/.test(head)) return { revision: head };
     const ref = head.replace(/^ref:\s*/, "");
-    if (!ref.startsWith("refs/") || ref.split("/").includes("..")) return undefined;
-    for (const dir of [git, common]) if (existsSync(join(dir, ref))) {
-      const value = readFileSync(join(dir, ref), "utf8").trim();
-      if (/^[a-f0-9]{40,64}$/.test(value)) return value;
+    if (!ref.startsWith("refs/") || ref.split("/").includes("..")) return {};
+    for (const dir of [gitDir, common]) if (existsSync(join(dir, ref))) {
+      const value = read(join(dir, ref), "the file of the checked-out Git ref").trim();
+      if (/^[a-f0-9]{40,64}$/.test(value)) return { revision: value };
     }
-    const value = readFileSync(join(common, "packed-refs"), "utf8").split(/\r?\n/).find((line) => line.endsWith(` ${ref}`))?.split(" ")[0];
-    return value && /^[a-f0-9]{40,64}$/.test(value) ? value : undefined;
-  } catch { return undefined; }
+    const value = read(join(common, "packed-refs"), inGit("packed-refs")).split(/\r?\n/).find((line) => line.endsWith(` ${ref}`))?.split(" ")[0];
+    return value && /^[a-f0-9]{40,64}$/.test(value) ? { revision: value } : {};
+  } catch {
+    try {
+      return isSpecialFile(asked.path) ? { special: asked.name } : {};
+    } catch {
+      return {};
+    }
+  }
 }
 
 type Input = { role: string; path: string; historical?: boolean };
@@ -167,7 +181,8 @@ export function beginFreshAuditContext(options: {
       if (!targetStable) limitations.push("Target inputs changed during execution; the final findings do not establish one stable source revision.");
       if (!engineStable) limitations.push("Harvey implementation inputs changed during execution; producer identity is unstable.");
       if (configurationSha256 !== auditContextDigest(options.configuration)) limitations.push("Effective audit configuration changed during execution.");
-      if (beforeRevision !== gitRevision(target)) limitations.push("The Git revision pointer changed during execution; only the separately observed source bytes are bound.");
+      if (beforeRevision.special) limitations.push(`The Git revision was not read: ${beforeRevision.special} is not a regular file (a FIFO, socket or device).`);
+      if (beforeRevision.revision !== gitRevision(target).revision) limitations.push("The Git revision pointer changed during execution; only the separately observed source bytes are bound.");
       const inputBindings = inputs.map((input) => {
         const afterInput = snapshot(dirname(resolve(input.path)), [resolve(input.path)], false, false);
         const complete = input.before.complete && afterInput.complete && input.before.contentSha256 === afterInput.contentSha256 && !input.historical;
@@ -195,7 +210,7 @@ export function beginFreshAuditContext(options: {
         producerAssignments[scopeKey(row)] = [...new Set(identities)].sort();
       }
       const producerIdentityComplete = assignmentsComplete && commandGaps.size === 0 && ![options.configuration.connected, options.configuration.dynamic, options.configuration.llm].some(Boolean);
-      const revision = beforeRevision;
+      const revision = beforeRevision.revision;
       const scopeComplete = limitations.length === 0 && producerIdentityComplete && before.complete && after.complete && targetStable && engineBefore.complete && engineAfter.complete && engineStable && inputBindings.every((input) => input.complete);
       return {
         engagementId, kind: "client-audit", target: { id: auditTargetId(target), revision: `content:${before.contentSha256}` }, producerVersions,

@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { dirname, join, relative, resolve } from "node:path";
 import { environmentCredentialValues, hideQuotedValues, redactAdjacentHexTokens, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
+import { printedTreeName } from "./client-path-text.js";
 
 interface CapturedReadinessAuthorization {
   value?: unknown;
@@ -206,4 +207,12 @@ export function isCurrentArtifact(
     const bytes = readFileSync(path);
     return bytes.length === receipt.bytes && createHash("sha256").update(bytes).digest("hex") === receipt.sha256;
   } catch { return false; }
+}
+
+/** GitLab #4020: the console line for a run whose readiness inputs could not be set up. `specialEntry` is source-relative and the client's own name. */
+export function readinessNotAssessedLine(specialEntry: string | null | undefined, held: readonly string[]): string {
+  const cause = specialEntry === undefined
+    ? "its execution configuration or source binding was invalid"
+    : `${specialEntry === null ? "an entry outside the source, which its Git metadata leads to," : printedTreeName(specialEntry, held)} is not a regular file (a FIFO, socket or device), so the source could not be bound; replace or remove it and rerun`;
+  return `\nREADINESS NOT ASSESSED — ${cause}; audit module collection completed independently.`;
 }
