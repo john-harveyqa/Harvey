@@ -34,8 +34,9 @@ const { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverage
 
 // GitLab#4095: the labels of src/ tables that a page prints as written, without the name step, and that a tree listing can
 // record as a name. The check over the finished page reads them as Harvey's own words. A table in this folder needs no entry
-// (the check reads the folder), and nor does a lowercase word such as a tier or a cell state (redactedPath keeps it).
-export const PAGE_LABELS = Object.freeze([...COVERAGE_PRESENTATIONS.map((presentation) => presentation.label), ...BUILT_BUNDLE_POPULATION_NAMES]);
+// (the check reads the folder), and nor does a lowercase word such as a tier or a cell state (redactedPath keeps it). A coverage
+// group is listed because a held value of two words is recorded, and its id form is the group.
+export const PAGE_LABELS = Object.freeze([...COVERAGE_PRESENTATIONS.flatMap((presentation) => [presentation.label, presentation.group]), ...BUILT_BUNDLE_POPULATION_NAMES]);
 
 // GitLab#4095: the document's recorded names, while a section that prints client text of its own is built. Each text takes
 // the name step before it is escaped.

@@ -1317,7 +1317,7 @@ describe.each(["Security", "Findings", "Confirmed", "Helvetica"])("a held value 
 
 // The labels the page prints as written come from modules other than the two that hold its markup. A held value shaped like a
 // lowercase word stays in paths (GitLab #2416), so the folder of such a label is not masked and no name is recorded.
-const RAW_LABELS = [...Object.values(DISPOSITION_LABELS), ...COVERAGE_PRESENTATIONS.flatMap((presentation) => [presentation.label, presentation.group])];
+const RAW_LABELS = [...Object.values(DISPOSITION_LABELS), ...COVERAGE_PRESENTATIONS.flatMap((presentation) => [presentation.label, presentation.group, presentation.group.replace(/-/g, " ")])];
 
 describe.each(RAW_LABELS)("a held value that is also the page's label %s, on a first audit", (label) => {
   it("renders, with the client's folder of that name masked unless it is a lowercase word, and the label as written", () => {

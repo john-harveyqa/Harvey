@@ -830,11 +830,19 @@
     ["src/corpus-aggregate.ts#aggregateCorpus <- validateFile: file.read: readFileSync(file, \"utf8\") [wider walk]", "unread"]
   ],
   "src/cli/validate-render-fidelity.ts": [
+    ["src/audit-diff.ts#diffAgainstBaseline <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
     ["src/audit-diff.ts#readinessComparisonUnits <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
     ["src/audit-diff.ts#readinessEvidence <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
     ["src/audit-diff.ts#readinessExecutionOutcome <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
     ["src/audit-diff.ts#readinessOutcome <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
-    ["src/audit-diff.ts#validateReadinessContinuity <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"]
+    ["src/audit-diff.ts#validateReadinessContinuity <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
+    ["src/audit-evidence-import.ts#importLegacyAuditEvidence <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
+    ["src/audit-runner.ts#runAudit <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
+    ["src/data-class-escalation.ts#dataClassJoinNotAssessed <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
+    ["src/sample-report.ts#keyReview <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
+    ["src/sample-report.ts#sampleCoverage <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
+    ["src/sample-report.ts#sampleFindings <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
+    ["src/sample-report.ts#webModel <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"]
   ],
   "src/client-app-run.ts": [
     ["src/audit-diff.ts#diffAgainstBaseline <- runClientStep: file.read: execFileSync(launch.file, launch.args, { cwd, env: clientChi [wider walk]", "unread"],
