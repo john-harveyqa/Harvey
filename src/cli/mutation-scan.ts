@@ -377,8 +377,8 @@ const install = process.argv.includes("--install");
 // GitLab #2449 (operator ruling 2026-12-03, option B): under the client-code sandbox the Stryker packages --install adds
 // go into the copy Harvey stages for Stryker (stageStrykerSource), never into the checkout; set when they are missing.
 // GitLab #2525: `root` is the checkout folder the copy is of, `workFolder` the run folder holding it, and `installed` is
-// set once the install there succeeded.
-let copyInstall: { bin: string; args: string[]; packages: string[]; copy?: string; root?: string; workFolder?: string; installed?: boolean; aboveTarget?: string; managerNote?: string } | undefined;
+// set once the install there succeeded. GitLab #4049: `leftover` says what became of the processes it left running.
+let copyInstall: { bin: string; args: string[]; packages: string[]; copy?: string; root?: string; workFolder?: string; installed?: boolean; aboveTarget?: string; managerNote?: string; leftover?: string } | undefined;
 // GitLab #2525: the steps besides Stryker that read their runner from that copy, for the record.
 const copyPackagesReadBy = new Set<string>();
 // GitLab #2522: the sandbox the children that ran the client's suite ran under, set when the first one starts, and
@@ -794,14 +794,15 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
  * network; the install may write the whole copy. Undefined when they installed; otherwise M8's not-assessed reason,
  * client-facing.
  */
-function installIntoStrykerCopy(appCopy: string, workFolder: string, request: { bin: string; args: string[]; packages: string[]; copy?: string; managerNote?: string }, of: string): string | undefined {
+function installIntoStrykerCopy(appCopy: string, workFolder: string, request: { bin: string; args: string[]; packages: string[]; copy?: string; managerNote?: string; leftover?: string }, of: string): string | undefined {
   checkRunFolder(workFolder);
   const command = `${request.bin} ${request.args.join(" ")}`;
   console.error(`GitLab #2449: installing ${request.packages.join(" + ")} into the copy of the ${of} Harvey made for Stryker, inside the client-code sandbox (${command})...`);
   try {
     const result = installInRunCopy(clientSandbox(), request.copy ?? appCopy, appCopy, request.bin, request.args, {}, namedFolderInCopy());
+    request.leftover = result.leftover;
     if (result.ok) return undefined;
-    return `Mutation testing was not assessed: ${request.packages.join(" + ")} could not be installed into the copy of the ${of} Harvey made for Stryker (\`${command}\` failed: ${result.output}).${request.managerNote ? ` ${request.managerNote}.` : ""} ${INSTALL_SANDBOX_NOTE}`;
+    return `Mutation testing was not assessed: ${request.packages.join(" + ")} could not be installed into the copy of the ${of} Harvey made for Stryker (\`${command}\` failed: ${result.output}${result.leftover ? `; ${result.leftover}` : ""}).${request.managerNote ? ` ${request.managerNote}.` : ""} ${INSTALL_SANDBOX_NOTE}`;
   } catch (error) {
     if (!(error instanceof ClientSandboxRefusal)) throw error;
     return `Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`;
@@ -1758,7 +1759,7 @@ if (stubCheck) {
 function installCopyRecord(): { installCopy?: { note?: string; packages?: string } } {
   const steps = ["Stryker", ...copyPackagesReadBy];
   const packages = copyInstall?.installed
-    ? `--install put the Stryker packages, with the client's dependencies, into a copy of the install root that Harvey made for Stryker, not into the checkout; ${steps.length > 1 ? `${steps.slice(0, -1).join(", ")} and ${steps.at(-1)}` : "Stryker"} read the client's test runner from that copy${steps.length > 1 ? ", the steps after Stryker without writing there" : ""} (GitLab #2525)`
+    ? `--install put the Stryker packages, with the client's dependencies, into a copy of the install root that Harvey made for Stryker, not into the checkout; ${steps.length > 1 ? `${steps.slice(0, -1).join(", ")} and ${steps.at(-1)}` : "Stryker"} read the client's test runner from that copy${steps.length > 1 ? ", the steps after Stryker without writing there" : ""} (GitLab #2525)${copyInstall.leftover ? `. ${copyInstall.leftover}` : ""}`
     : undefined;
   if (!installCopyNote && !packages) return {};
   return { installCopy: { ...(installCopyNote ? { note: installCopyNote } : {}), ...(packages ? { packages } : {}) } };

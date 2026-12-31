@@ -3581,6 +3581,16 @@ process.exit(0);
     expect(existsSync(join(target, "node_modules", "@stryker-mutator", "core", "package.json"))).toBe(true);
   });
 
+  it("ends what the install left running before Stryker runs in its copy, and says so in the record (GitLab #4049)", async () => {
+    const { base, target } = sandboxFixture();
+    const leave = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }).unref()";
+    const devDependencies = strykerTarballs(target, base, target, "src/add.ts", { postinstall: `node -e ${JSON.stringify(leave)}` });
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies }));
+    const { status, out } = await runCli(target, ["--install"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { installCopy?: { packages?: string } }).installCopy?.packages).toContain("(GitLab #2525). Harvey ended 1 process the install left running. A process that moved to a process group of its own is not found or ended");
+  });
+
   it("installs Stryker into the copy of the workspace root it runs from, inside the sandbox, never into the root (GitLab #2449)", async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-root-")));
     dirs.push(base);
