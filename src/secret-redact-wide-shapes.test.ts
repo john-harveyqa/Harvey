@@ -347,7 +347,7 @@ describe("this tree hides and refuses a superset of what main hides and refuses 
     const widened = BODIES.filter((body) => redactSecrets(body) !== mainRedact(body));
     const dotted = widened.filter((body) => /\.pwd\\*["'\]}]*[^\S\n]*[:=]/i.test(body));
     const overLines = widened.filter((body) => !dotted.includes(body));
-    expect(overLines.filter((body) => !/(?<![\w-])(?:-p[ \t]*|--[\w-]+[ \t=]+)(["'])(?:(?!\1)[^\n])*\n[^]*\1/.test(body))).toEqual([]);
+    expect(overLines.filter((body) => !/(?:mysql|sshpass)[^\n]* -p[ \t]*(["'])(?:(?!\1)[^\n])*\n[^]*\1|(?<![\w-])--(?:password|secret-key)[ \t=]+(["'])(?:(?!\2)[^\n])*\n[^]*\2/.test(body))).toEqual([]);
     expect(dotted.length).toBeGreaterThan(0);
     expect(overLines.length).toBeGreaterThan(0);
   });

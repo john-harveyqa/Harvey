@@ -114,7 +114,7 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
   });
 
   it("reads a script at most a fixed number of times, whatever it holds", () => {
-    for (const piece of ['sh -c "tool --token abcdefgh1;x" ', '"https://h.invalid/x?token=a;b" ', "'postgres://a:b;c@h.invalid/d' ", "mysql -p 'a\n b' ", 'tool --token abcdefgh1; ']) {
+    for (const piece of ['sh -c "tool --token abcdefgh1;x" ', '"https://h.invalid/x?token=a;b" ', "'postgres://a:b;c@h.invalid/d' ", "mysql -p 'a\n b' ", 'tool --token "abcdefgh1"; ']) {
       const cost = (length: number): { calls: number; characters: number } => {
         Object.assign(work, { calls: 0, characters: 0 });
         printed(piece.repeat(Math.floor(length / piece.length)));
@@ -319,10 +319,16 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
       ["a client's name that echo prints", "echo mysql -p 'a/;./x.sh;b' | sh"],
       ["the same behind a substitution", "echo $(date) mysql -p 'a/;./x.sh;b' | sh"],
       ["a client the script defines itself", 'mysql() { sh -c "$2"; }; mysql -p "a/;./x.sh"'],
+      ["a client the script defines as an alias", `alias ll='ls -l' mysql='sh -c'\nmysql -p "a/;./x.sh"`],
+      ["the value of an ordinary long option", 'kubectl create cm s --from-literal "k=Setup123x\n./x.sh"'],
+      ["a text that ends in a password flag, in a script in single quotes", `sh -c 'echo "(a) --secret-key "\n./x.sh\necho " b"'`],
       ["the same behind a capture of the container's name", 'V=$(docker exec mysql sh -p "./bin/x.sh")'],
       ["escaped marks that open no text", `eval 'mysql -p \\"a/;./x.sh;b\\" app'`],
+      ["the same behind a double-quoted text over two lines", `eval 'tool "x\ny"'; eval 'mysql -p \\"a\n./x.sh\nb\\" app'`],
       ["escaped marks in a substitution", 'V="$(mysql -p \\"a/;./x.sh;b\\" app)"'],
       ["a value whose first line is in a comment", '# note; mysql -p "a\n./x.sh\nb"'],
+      ["the same behind a value over two lines and an apostrophe", `tool 'x\ny'; # it's; mysql -p "a\n./x.sh\nb"`],
+      ["a value whose mark a comment holds the pair of", '# a "b\nc "; tool "--pwd=a\n./x.sh\nb"'],
       ["marks that close the text around the client", 'sh -c "mysql -p "a\n./x.sh\nb" app"'],
       ["a substitution in a password", 'mysql -p "a/$(./x.sh)" app'],
       ["ordinary paths", 'mkdir -p "src/a/b" && cp -p "a/b" c && command -p "bin/Setup123x" && tsc -p "packages/App2Test1"'],
@@ -332,7 +338,29 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
       expect(redactSecrets(script)).toBe(script);
     });
 
-    it.each(['eval tool --pwd "ab\n./x.sh"', 'echo --pwd "ab\n./x.sh" | sh', 'echo $(date) --pwd "ab\n./x.sh" | sh'])("prints the second line of a text that is run: %j", (script) => {
+    // A JavaScript runner runs the value of `-p`, so only a known client's is read past its first line.
+    it.each(["node", "ts-node", "bun", "tsx", "cd x && node", "node -r dotenv/config", "npx tool"])("prints the second line behind the bare short flag of %j", (command) => {
+      for (const quote of ['"', "'"]) {
+        const script = (first: string): string => `${command} -p ${quote}${first}\nrequire(./postinstall.js)${quote}`;
+        expect.soft(printed(script("const A1=2;"))).toBe(script(H));
+        expect.soft(redactSecrets(script("const A1=2;"))).toBe(script(H));
+      }
+    });
+
+    it("ends a bare value at a written line break, behind which a program can follow", () => {
+      for (const script of ['echo "mysqldump -p a/b\\n./x.sh" | sh', "printf 'docker login -p a/b\\n./x.sh' | sh"]) {
+        expect.soft(printed(script)).toBe(script.replace("a/b", H));
+        expect.soft(redactSecrets(script)).toBe(script.replace("a/b", H));
+      }
+    });
+
+    // The shell pairs the apostrophe in the comment with the next one, so what stands between the client's marks is no one word.
+    it("leaves a value read across the script's own quote marks as before", () => {
+      const script = "# it's; mysql -p 'a/;./x.sh' app";
+      expect(printed(script)).toBe(script);
+    });
+
+    it.each(['eval tool --pwd "ab\n./x.sh"', 'echo --pwd "ab\n./x.sh" | sh', 'echo $(date) --pwd "ab\n./x.sh" | sh', `tool "a\n b" c && echo "eval --pwd 'ab\n./x.sh'" | sh`, 'eval tool \\\n --pwd "ab\n./x.sh"'])("prints the second line of a text that is run: %j", (script) => {
       expect(printed(script)).toContain("./x.sh");
       expect(redactSecrets(script)).toContain("./x.sh");
     });
@@ -343,7 +371,7 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     });
 
     // Every character is searched a bounded number of times, whatever stands in the text: the work is counted, not timed.
-    it.each(['tool --pwd "', "mysql -p 'a/", "git -c git clone ", 'mysql -u a -p \\"b/c ', "a ( ", "mysql ", '--pwd "a\n', "docker exec mysql -h a "])("reads %j repeated in linear work", (piece) => {
+    it.each(['tool --pwd "', "mysql -p 'a/", "git -c git clone ", 'mysql -u a -p \\"b/c ', "a ( ", "mysql ", '--pwd "a\n', "docker exec mysql -h a ", '--pwd "$(', "alias a=b mysql ", '# a " --pwd "b\n'])("reads %j repeated in linear work", (piece) => {
       const cost = (length: number): number => {
         const text = piece.repeat(Math.floor(length / piece.length));
         let characters = 0;

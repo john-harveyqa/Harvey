@@ -2749,13 +2749,15 @@ function dottedPasswdRanges(text: string): [number, number][] {
 //   in quotes (`git clone "https://bob:ab/cd@host/r.git"`), when a slash makes it look like a path. The client must stand where
 //   a command does, so its argument is data: `docker exec mysql sh -p "./bin/x.sh"` and `git clone -u "..."` name programs.
 // - A quoted value of a password flag that runs over a line break. The rules above hide its first line; here it is hidden to its
-//   closing mark, unless the command hands its arguments on as text (`eval`, `echo ... | sh`).
+//   closing mark, unless the command hands its arguments on as text (`eval`, `echo ... | sh`). A bare `-p` is read so only for a
+//   known client: `node -p "..."` runs its value.
 // A value that holds a command substitution is left as the rules above read it, and so is one of a command the text defines
-// as a function. A value is at most ARGUMENT_MAX characters and its closing mark ends a shell word, so an open quote in a log
-// takes nothing. Each walk resumes past what it read and the searches are shared, so the pass is linear.
+// as a function or an alias. A value is at most ARGUMENT_MAX characters and its closing mark ends a shell word, so an open
+// quote in a log takes nothing. Each walk resumes past what it read and the searches are shared, so the pass is linear.
 const ARGUMENT_MAX = 4_096;
 const CLIENT_HEAD = /(?<![\w.$=-])(?:(mysql(?:dump|admin|import|show|check|slap|pump)?|mariadb(?:-dump|-admin|-import)?|sshpass)|(?:docker|podman|nerdctl|buildah|skopeo|oc|cf|az)[ \t]+login|(git)(?:[ \t]+(?:-[cC][ \t]+[^\s"'`;|&()<>]+|--[\w-]+(?:=[^\s"'`;|&()<>]*)?)){0,8}[ \t]+clone)(?=[ \t\\])/g;
 const FUNCTION_NAME = /(?<![\w.$-])(?:function[ \t]+([\w-]{1,64})|([\w-]{1,64})[ \t]*\([ \t]*\))/g;
+const ALIAS_NAME = /(?<![\w.$-])([\w-]{1,64})=/g;
 // Where a command starts: the text's or a statement's start, or a quote mark that opens a script, past assignments and prefixes.
 const COMMAND_START = /(?:(?:^|[\n\r;|&({`!]|(?<![\w-])(?:then|do|else)(?![\w-]))[ \t]*|["'])(?:(?:[A-Za-z_]\w*=(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;|&()]*)|sudo|exec|env|time|nohup|command)[ \t]+)*(?:[\w.~/-]*\/)?$/;
 const CONTAINER_EXEC = /(?:^|[\n\r;|&({`!"'])[ \t]*(?:sudo[ \t]+)?(?:docker|docker-compose|podman|nerdctl|kubectl|oc)[ \t](?:[^\n;|&()`"']*[ \t])?exec[ \t][^\n;|&()`]*$/;
@@ -2788,6 +2790,36 @@ export function readingScript<T>(script: string, read: () => T): T {
 // The same values line by line: a range covers no line break.
 const shellArgumentRanges = (text: string): [number, number][] => shellArguments(text).flatMap(([start, end]) =>
   [...text.slice(start, end).matchAll(/[^\s][^\n]*/g)].map((line): [number, number] => [start + line.index, start + line.index + line[0].length]));
+// The quote marks that close a text, those in a comment, which are none, and the escaped ones in double quotes. A mark inside a text in the other marks opens one
+// of its own (`sh -c 'tool "a"'`), and a substitution starts afresh; an apostrophe in a word (`it's`) is no mark.
+function readMarks(text: string): { closing: Set<number>; commented: Set<number>; escaped: Set<number> } {
+  const [closing, commented, escaped] = [new Set<number>(), new Set<number>(), new Set<number>()];
+  const open: string[] = [];
+  const next = forwardSearch(text);
+  let commentEnd = 0;
+  for (const { 0: found, index } of text.matchAll(/\\[^]|\$\(|(?<![^\s;|&(])#|[)"'`]/g)) {
+    if (index < commentEnd) {
+      if (/["']$/.test(found)) commented.add(index + found.length - 1);
+      continue;
+    }
+    if (open.length > 64) open.shift(); // each step looks through the open marks, so their number is bounded
+    const mark = found === "\\'" && open.at(-1) === "'" ? "'" : found;
+    if (mark === '\\"' && open.at(-1) === '"') escaped.add(index);
+    if (mark === "$(") open.push(mark);
+    else if (mark === ")") {
+      if (open.at(-1) === "$(") open.pop();
+    } else if (mark === "#") {
+      if (open.length === 0 || open.at(-1) === "$(") commentEnd = next("\n", index);
+    } else if (/^["'`]$/.test(mark) && !(mark === "'" && open.at(-1) !== "'" && /^\w'(?:s|t|re|ll|ve|d|m)\b/.test(text.slice(Math.max(0, index - 1), index + 4)))) {
+      const opener = open.lastIndexOf(mark);
+      if (opener > open.lastIndexOf("$(") && (mark === "`" || opener > open.lastIndexOf("`"))) {
+        open.length = opener;
+        closing.add(index + found.length - 1);
+      } else open.push(mark);
+    }
+  }
+  return { closing, commented, escaped };
+}
 export function shellArguments(text: string): [number, number][] {
   const values: [number, number][] = [];
   if (!/-p|--[A-Za-z]|clone/.test(text)) return values;
@@ -2796,26 +2828,29 @@ export function shellArguments(text: string): [number, number][] {
     pattern.lastIndex = at;
     return pattern.exec(text);
   };
-  const defined = new Set([...(argumentPass.script || text).matchAll(FUNCTION_NAME)].map((name) => name[1] ?? name[2]!));
+  const script = argumentPass.script || text;
+  const alias = script.search(/(?<![\w.$-])alias[ \t]/);
+  const defined = new Set([...script.matchAll(FUNCTION_NAME), ...(alias < 0 ? "" : script.slice(alias)).matchAll(ALIAS_NAME)].map((name) => name[1] ?? name[2]!));
   // The text before `at`, its closed quoted texts taken out.
   const before = (at: number): string => text.slice(Math.max(0, at - COMMAND_LOOK), at).replace(/\\[^\n]|"(?:[^"\n\\]|\\[^\n])*"|'[^'"\n]*'/g, "Q");
   // An escaped mark opens a value only in a text in double quotes; anywhere else the shell reads it as a character.
-  const inDoubleQuotes = (at: number): boolean => /"[^"'`(]*$/.test(before(at));
-  const closesText = (at: number, mark: string): boolean => new RegExp(`${mark}[^"'\`\n(]*$`).test(before(at));
-  const inComment = (at: number): boolean => /(?:^|[\s;|&(])#[^\n]*$/.test(before(at));
+  let marks: ReturnType<typeof readMarks> | undefined;
+  const inDoubleQuotes = (at: number): boolean => (marks ??= readMarks(text)).escaped.has(at) && /"[^"'`(]*$/.test(before(at));
+  const closesText = (at: number): boolean => (marks ??= readMarks(text)).closing.has(at);
+  const inComment = (at: number): boolean => (marks ??= readMarks(text)).commented.has(at) || /(?:^|[\s;|&(])#[^\n]*$/.test(before(at));
   // The value between the mark at `at` and its closing mark, `from` where it starts.
   const quotedAt = (at: number, from?: number): { start: number; end: number } | undefined => {
     const closer = /^(?:["']|\\")/.exec(text.slice(at, at + 2))?.[0];
-    if (closer === undefined || (closer === '\\"' ? !inDoubleQuotes(at) : closesText(at, closer))) return undefined;
+    if (closer === undefined || (closer === '\\"' ? !inDoubleQuotes(at) : closesText(at))) return undefined;
     const start = from ?? at + closer.length;
     let end = next(closer, start);
     while (closer === '"' && end < text.length && end - start <= ARGUMENT_MAX && text[end - 1] === "\\") end = next(closer, end + 1);
     if (end === text.length || end - start > ARGUMENT_MAX || !WORD_ENDS.test(text.slice(end + closer.length, end + closer.length + 1))) return undefined;
+    if (inComment(at + closer.length - 1) && text.slice(start, end).includes("\n")) return undefined; // the lines after a comment are commands
     return { start, end };
   };
   const hide = (start: number, end: number): void => {
     const value = text.slice(start, end);
-    if (value.includes("\n") && inComment(start)) return; // the lines after a comment are commands
     if (!/`|\$\(/.test(value) && /[^\s\\"'/]/.test(value.replace(EXPANSIONS, "")) && !holdsMarker(value)) values.push([start, end]);
   };
   // The password in a clone address, from the login on. A port behind a host's name is none (`https://git.host:8443/a@b`).
@@ -2848,8 +2883,10 @@ export function shellArguments(text: string): [number, number][] {
         const from = own > 0 ? at + own + 2 : at + 2 + matchAt(ARGUMENT_GAP, at + 2)![0].length;
         const value = quotedAt(own > 0 ? at : from, own > 0 ? from : undefined);
         const bare = value === undefined && own === 0 ? matchAt(ARGUMENT, from) : null;
-        const bareEnd = from + (bare?.[0].length ?? 0);
-        const taking = value ?? (bare?.[1] === undefined && BARE_ENDS.test(text.slice(bareEnd, bareEnd + 2)) ? { start: from, end: bareEnd } : undefined);
+        // `echo "mysql -p a/b\n./x.sh" | sh`: a written escape can end the line, and a program can follow it.
+        const escape = bare?.[0].search(/\\[A-Za-z0-9]/) ?? -1;
+        const bareEnd = from + (escape < 0 ? bare?.[0].length ?? 0 : escape);
+        const taking = value ?? (bare?.[1] === undefined && (escape >= 0 || BARE_ENDS.test(text.slice(bareEnd, bareEnd + 2))) ? { start: from, end: bareEnd } : undefined);
         if (taking !== undefined && text.slice(taking.start, taking.end).includes("/")) hide(taking.start, taking.end);
       } else if (clone && !valued && own > 0) {
         const address = quotedAt(at);
@@ -2877,11 +2914,12 @@ export function shellArguments(text: string): [number, number][] {
     const own = spaced === undefined && mark !== undefined;
     const value = own ? quotedAt(flag.index - mark, from) : spaced;
     if (value === undefined || next("\n", value.start) >= value.end) continue;
-    const first = text.slice(value.start, next("\n", value.start)).replace(/\\?\r?$/, "");
-    if (flag[1] === undefined && !taken.has(flag.index) && !passwordLike(first)) continue;
+    if (flag[1] === undefined && !taken.has(flag.index)) continue;
     const lead = before(flag.index - (own ? mark! : 0)).replace(/\$\([^()\n]*\)|`[^`\n]*`/g, "Q");
     const command = lead.slice(lead.search(/[^\n;|&()`"'{]*$/));
-    if (JOINS_ARGUMENTS.test(command) || (defined.size > 0 && command.split(/[^\w-]+/).some((word) => defined.has(word)))) continue;
+    // Quote marks paired wrongly above can take the command's name, and it can stand on the line before.
+    const raw = text.slice(Math.max(0, flag.index - COMMAND_LOOK), flag.index).replace(/\\\r?\n/g, " ");
+    if (JOINS_ARGUMENTS.test(command) || JOINS_ARGUMENTS.test(raw.slice(raw.search(/[^\n;|&()`"'{]*$/))) || (defined.size > 0 && command.split(/[^\w-]+/).some((word) => defined.has(word)))) continue;
     hide(value.start, value.end);
     PASSWORD_FLAG.lastIndex = Math.max(from, value.end);
   }
