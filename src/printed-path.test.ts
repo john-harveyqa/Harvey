@@ -1025,6 +1025,26 @@ describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_
     expect(html).not.toContain(secret);
   });
 
+  it("is masked in the coverage table of a document with no recorded field, where a row's location gives it", () => {
+    const text = `The folder ${name} was read.`;
+    const document: FindingsDocument = { meta: META, findings: [sentenceRow(name, { location: `svc/${name}/a.ts:1` })], coverage: [{ module: "M1", name: "Security", status: "partial", reason: text }] };
+    const html = buildHtml(document);
+    expect(html).toContain("was read.");
+    expect(html).not.toContain(secret);
+  });
+
+  it("records the names of the paths a residual inventory adds after assembly", () => {
+    const root = tree({ "src/a.ts": "" });
+    symlinkSync("gone", join(root, "src", name));
+    const out = tree({ "in.json": JSON.stringify(delivered(tree({ x: "" }), [])) });
+    const [command, ...args] = tsxArgs("residual-scope.ts", ["--target", root, "--revision", META.commit, "--findings", join(out, "in.json"), "--out", join(out, "out.json")]);
+    execFileSync(command!, args, { cwd: REPO, stdio: "pipe" });
+    const document = JSON.parse(readFileSync(join(out, "out.json"), "utf8")) as FindingsDocument;
+    expect(JSON.stringify(document.residualScope)).toContain(name);
+    expect(document.maskedNames?.map((entry) => entry.name)).toContain(name);
+    expect(buildHtml(document)).not.toContain(secret);
+  });
+
   // The baseline banner prints the prior run's label outside the name step: the pass over the finished page covers it.
   it("is masked in a section that prints a value without the name step", () => {
     const root = tree({ [`svc/${name}/keep`]: "" });
