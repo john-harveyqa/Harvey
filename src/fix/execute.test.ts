@@ -3,8 +3,12 @@ import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildFixCommit, cloneClientRepository, type FixCommitRecipe } from "../client-git.js";
+import type { Finding } from "../findings.js";
 import { executeFixDiff } from "./execute.js";
+import type { FixPlan } from "./plan.js";
+import { createClient, deliverFix, type CommandRunner } from "./transport.js";
 
 const created: string[] = [];
 
@@ -439,5 +443,52 @@ describe("executeFixDiff", () => {
     const result = await executeFixDiff("F-9", "no diff headers here\n", { targetDir: dir, baselineCommit: commit, allowlist });
     expect(result.outcome).toBe("aborted");
     expect(result.abortReason).toContain("no file changes");
+  });
+});
+
+// GitLab #3846: the push rebuilds the commit and compares its id, so the redacted message must come out the same twice.
+describe("the fix commit of a finding whose id holds a credential", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is rebuilt from the recipe the transport pushes with the id it was verified as", async () => {
+    vi.stubEnv("MADE_UP_SERVICE_TOKEN", "madeupheldvalue-zzqq-not-real");
+    // The fix commit is made as the operator, and a hosted runner has no git identity of its own.
+    for (const [name, value] of Object.entries({ GIT_AUTHOR_NAME: "Operator", GIT_AUTHOR_EMAIL: "operator@example.invalid", GIT_COMMITTER_NAME: "Operator", GIT_COMMITTER_EMAIL: "operator@example.invalid" })) vi.stubEnv(name, value);
+    const id = "F-madeupheldvalue-zzqq-not-real";
+    const { dir, commit } = clientRepo({ "src/a.ts": "export const a = 1;\n" });
+    const diff = "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n";
+    const detector = { detectorId: "made-up", fired: false, output: "" };
+    const run = await executeFixDiff(id, diff, { targetDir: dir, baselineCommit: commit, allowlist: ["src/**"], detectorAfter: () => detector });
+    const fix = run.fixCommit;
+    if (!fix || "notMade" in fix) throw new Error(`no fix commit: ${JSON.stringify(run)}`);
+
+    let recipe: FixCommitRecipe | undefined;
+    let sent: { title: string; body: string } | undefined;
+    const record: CommandRunner = (file, args, cwd, input) => {
+      if (args[0] === "push") recipe = JSON.parse(input!) as FixCommitRecipe;
+      if (file === "gh") {
+        sent = JSON.parse(input!) as { title: string; body: string };
+        return JSON.stringify({ url: "https://github.com/acme/app/pull/1", draft: true });
+      }
+      return args[0] === "rev-parse" ? (cwd === dir ? join(dir, ".git") : cwd) : "";
+    };
+    const finding = { id, title: "t", severity: "Low", confidence: "Confirmed", category: "c", evidence: id, impact: "i" } as Finding;
+    const plan = { blastRadius: { files: ["src/a.ts"], createdFiles: [] }, approach: "a" } as unknown as FixPlan;
+    deliverFix(createClient({ targetDir: dir, dryRun: false, run: record }), {
+      finding, plan, diff, operator: "jane", baseBranch: "main", summary: "s", tiersUsed: ["cheap"],
+      evidence: { findingId: id, worktreeCommit: fix.commit, baselineCommit: run.baselineCommit, fixCommitDate: fix.date, detectorBefore: detector, detectorAfter: detector, clientChecks: [], green: true, attempts: 1 },
+    });
+
+    const clone = join(mkdtempSync(join(tmpdir(), "harvey-fix-rebuild-")), "repo");
+    created.push(dirname(clone));
+    await cloneClientRepository(dir, clone, { shared: true, checkout: false });
+    expect(buildFixCommit(clone, recipe!)).toBe(fix.commit);
+    const message = git(clone, ["log", "-1", "--format=%B", fix.commit]);
+    expect(message).toContain("[REDACTED]");
+    expect(message).not.toContain("madeupheldvalue");
+    for (const text of [sent!.title, sent!.body]) {
+      expect(text).toContain("[REDACTED]");
+      expect(text).not.toContain("madeupheldvalue");
+    }
   });
 });

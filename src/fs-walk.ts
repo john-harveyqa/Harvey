@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -258,6 +258,12 @@ export const isSettingsFile = (path: string): boolean => SETTINGS_FILES.has(base
 
 const settingsBound = (path: string): number | undefined => (isSettingsFile(path) ? SETTINGS_FILE_BYTE_LIMIT : undefined);
 
+// Whether the real path `real` is outside the folder whose real path is `realRoot`.
+function leavesRoot(realRoot: string, real: string): boolean {
+  const rel = relative(realRoot, real);
+  return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+}
+
 /**
  * readFileInside's bytes, for a caller that hashes them. GitLab #3324: `native`, the system's own resolution, because on a
  * link pair such as `hop -> ../x/y`, `k -> hop/../k` in the client's tree Node's resolver never returns.
@@ -272,8 +278,7 @@ export function readBytesInside(root: string, path: string, maxBytes = settingsB
     if (realPathUnanswered(error, path)) throw outside();
     throw error;
   }
-  const rel = relative(realRoot, real);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw outside();
+  if (leavesRoot(realRoot, real)) throw outside();
   return readOpenedRegularFile(real, constants.O_NOFOLLOW, maxBytes);
 }
 
@@ -436,6 +441,107 @@ export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): 
 // of which contained a `statSync` and so none of which the first half of this guard would have seen.
 export function readNamesSafe(dir: string): string[] {
   return readEntriesSafe(dir).entries.map((e) => e.name);
+}
+
+// `path`, below `root`, as the folder listings spell it: git can spell a name in another letter case or Unicode form than the
+// listing does (macOS). Only the disk says the two are one file, so nothing is folded where it keeps them apart. A folder
+// is listed, and its entries stat-ed, once, known by its device and inode, so a link back into the tree adds no listing
+// however a path spells it. A folder whose real path leaves `root` is not listed, and the rest of the name stays as asked.
+// Each folder remembers what each name asked of it came to, so a step down a path is one lookup of that name.
+// GitLab #3998 (489-S4-1): no step asks the system for a real path, which costs about the square of the depth. A child that
+// is not a link has its parent's real path joined with its name; a link leads to a folder already known by device and
+// inode, or its target is followed one name at a time through the same memory.
+export function listingSpeller(root: string, list: (folder: string) => string[] = (folder) => readdirSync(folder)): (path: string) => string {
+  type Step = { name: string; held: boolean };
+  type Folder = { path: string; inside: boolean; steps: Map<string, Step>; below: Map<string, Folder | undefined>; names?: Set<string>; byObject?: Map<string, string[]> };
+  const realRoot = realOrSelfPath(resolve(root));
+  const folders = new Map<string, Folder>();
+  const objectOf = ({ dev, ino }: { dev: bigint; ino: bigint }): string => `${dev}:${ino}`;
+  const objectAt = (path: string): string | undefined => {
+    try {
+      return objectOf(lstatSync(path, { bigint: true }));
+    } catch {
+      return undefined;
+    }
+  };
+  // `path` must be a real path: it says whether the folder is inside the root.
+  const folderFor = (object: string, path: string): Folder => {
+    let folder = folders.get(object);
+    if (!folder) folders.set(object, (folder = { path, inside: !leavesRoot(realRoot, path), steps: new Map(), below: new Map() }));
+    return folder;
+  };
+  // The root and the folders above it, so that a link naming one of them in another spelling is known as it.
+  let rootFolder: Folder | undefined;
+  for (let path = realRoot; ; path = dirname(path)) {
+    const object = objectAt(path);
+    if (object !== undefined) {
+      const folder = folderFor(object, path);
+      if (path === realRoot) rootFolder = folder;
+    }
+    if (dirname(path) === path) break;
+  }
+  // The folder `name` in `folder` leads to; an error gives undefined. A link is followed one name at a time after the
+  // system's stat of it succeeded, so the system's own link limit bounds the recursion.
+  const under = (folder: Folder, name: string): Folder | undefined => {
+    if (folder.below.has(name)) return folder.below.get(name);
+    const path = join(folder.path, name);
+    let below: Folder | undefined;
+    try {
+      const entry = lstatSync(path, { bigint: true });
+      if (!entry.isSymbolicLink()) below = folderFor(objectOf(entry), path);
+      else {
+        below = folders.get(objectOf(statSync(path, { bigint: true })));
+        if (!below) {
+          const target = readlinkSync(path);
+          const top = resolve(sep);
+          below = isAbsolute(target) ? folderFor(objectOf(lstatSync(top, { bigint: true })), top) : folder;
+          for (const part of target.split(sep)) if (below && part !== "" && part !== ".") below = under(below, part);
+        }
+      }
+    } catch {
+      below = undefined;
+    }
+    folder.below.set(name, below);
+    return below;
+  };
+  const fold = (name: string): string => name.normalize("NFC").toLowerCase();
+  const namesIn = (folder: Folder): Set<string> => {
+    if (folder.names) return folder.names;
+    let names: string[] = [];
+    try {
+      names = list(folder.path);
+    } catch {
+      // Left unlisted, so each name here stays as asked.
+    }
+    return (folder.names = new Set(names));
+  };
+  const stepTo = (folder: Folder, asked: string): Step => {
+    const names = namesIn(folder);
+    if (names.has(asked)) return { name: asked, held: true };
+    const wanted = objectAt(join(folder.path, asked));
+    if (wanted === undefined) return { name: asked, held: false };
+    if (!folder.byObject) {
+      folder.byObject = new Map();
+      for (const name of names) {
+        const object = objectAt(join(folder.path, name));
+        if (object !== undefined) folder.byObject.set(object, [...(folder.byObject.get(object) ?? []), name]);
+      }
+    }
+    return { name: folder.byObject.get(wanted)?.find((name) => fold(name) === fold(asked)) ?? asked, held: true };
+  };
+  return (path) => {
+    const parts = path.split("/");
+    let folder = rootFolder;
+    for (const [i, asked] of parts.entries()) {
+      if (!folder?.inside) break;
+      let step = folder.steps.get(asked);
+      if (!step) folder.steps.set(asked, (step = stepTo(folder, asked)));
+      if (!step.held) break;
+      parts[i] = step.name;
+      if (i < parts.length - 1) folder = under(folder, step.name);
+    }
+    return parts.join("/");
+  };
 }
 
 // GitLab #2470: the lister above returns every entry it always did, because most callers only list a folder and must
