@@ -730,7 +730,7 @@ describe.each(CLIENT_SHAPES)("a row that names a path holding %s", (_label, name
   const reaudit = {
     meta: META, findings: [mentioning],
     baseline: { priorLabel: "prior", counts: { new: 0, persistent: 0, resolved: 0 }, resolved: [], unresolved: [{ ...sitting, baselineReason: "not compared" }] },
-    conservation: { ok: true, produced: 2, delivered: 1, deliveredFromProduced: 1, deduped: 1, suppressed: 0, capped: 0, notApplicable: 0, unaccounted: 0, synthesized: 0, rows: [{ id: "r@package.json", disposition: "deduped", reason: `Folded with the read in ${file}.` }] },
+    conservation: { ok: true, produced: 2, delivered: 1, deliveredFromProduced: 1, deduped: 1, suppressed: 0, capped: 0, notApplicable: 0, unaccounted: 0, synthesized: 0, rows: [{ id: "r@package.json", disposition: "deduped", reason: `Folded with the read in ${file}, the row AT-${file.replace(/[^a-zA-Z0-9]+/g, "-")}.` }] },
   } as unknown as FindingsDocument;
 
   it("passes the report checks on a re-audit where only a baseline row sits at the path a sentence names", () => {
