@@ -22,7 +22,7 @@
 // the issue body and/or re-PUTs labels via the same endpoints createStory/setLabels already use.
 
 import { appendTrackerBody, assertTrackerRef, PartialTrackerWriteError, trackerNextLink, trackerRecoveryPages } from "./recovery.js";
-import { trackerFetch, trackerFetchJson } from "./http.js";
+import { trackerBody, trackerFetch, trackerFetchJson } from "./http.js";
 import type { AttachedRef, CreatedRef, ItemInput, TicketState, TicketWriteback, Tracker, UpdateStoryPatch } from "./types.js";
 
 export interface GitHubConfig {
@@ -134,7 +134,7 @@ export class GitHubTracker implements Tracker, TicketWriteback {
       if (seen.has(url)) throw new Error("GitHub marker lookup repeats a page");
       seen.add(url);
       const response = await trackerFetch(this.#fetch, url, { method: "GET", headers: this.#headers() });
-      const res = await response.json() as GitHubSearchResponse;
+      const res = await trackerBody(response) as GitHubSearchResponse;
       if (!Array.isArray(res.items) || !Number.isSafeInteger(res.total_count) || res.total_count! < 0 || res.incomplete_results !== false) throw new Error("GitHub marker lookup incomplete; refusing ambiguous recovery");
       if (total !== undefined && total !== res.total_count) throw new Error("GitHub marker lookup population changed during recovery");
       total = res.total_count!;

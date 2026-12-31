@@ -64,6 +64,20 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
       expect(row.count).toBeUndefined();
     });
 
+    // GitLab #3520: the pass's rows about workflow files it did not read are stated on the row and never counted.
+    it("states a workflow it did not read on the row, and counts it as no finding", () => {
+      const unread = { ...pipelineFinding, id: "M11-WORKFLOW-UNREAD-00", title: "1 workflow path under .github/workflows found and NOT read", severity: "Info", confidence: "N/A", coverageClass: "core-not-run", location: ".github/workflows", impact: "Not assessed.", fix: "Rename it." } as Finding;
+      const row = m11({ pipeline: { workflowFiles: 4, semgrepGap: null, findings: [pipelineFinding, unread] } });
+      expect(row).toMatchObject({ count: 1, measure: "1 finding(s) across 4 GitHub Actions workflow file(s) read", notAssessedRows: 1 });
+      expect(row.evidence?.totalFindings).toBe(1);
+      expect(row.reason).toContain(unread.title);
+      expect(row.needs).toContain("Rename it.");
+      const none = m11({ pipeline: { workflowFiles: 0, semgrepGap: null, findings: [unread] } });
+      expect(none).toMatchObject({ status: "not-assessed", notAssessedRows: 1 });
+      expect(none.reason).toContain(PIPELINE_NO_WORKFLOWS);
+      expect(none.reason).toContain(unread.title);
+    });
+
     it("states a scan with no workflow receipt as not assessed", () => {
       expect(m11({})).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("no receipt of the workflow files") });
     });
@@ -479,7 +493,7 @@ describe("paths the audit did not follow, open or admit", () => {
     const assessed = s.dimensions.filter((row) => row.status !== "not-assessed");
     expect(assessed.length).toBeGreaterThan(0);
     for (const row of assessed) {
-      expect(row.scope, row.module).toContain("Not read by this row: 1 path(s) the audit did not follow or open, a link that leaves the scanned tree or loops, or a file that is not a regular file (src/linked.ts); M1-ALIAS-00 names each");
+      expect(row.scope, row.module).toContain("Not read by this row: 1 path(s) the audit did not follow or open, a link the scan did not follow, or a file that is not a regular file (src/linked.ts); M1-ALIAS-00 names each");
       // 361-R1-2: M4, M5, M7 and M9 do read such a file, so no row claims it skipped one; the note says what the inventory declined.
       expect(row.scope, row.module).toContain("The audit's file inventory declined 1 file(s) whose path is outside the target-relative identity contract (src/a%01.ts); M1-PATH-00 names each");
       expect(row.scope, row.module).not.toContain("Not assessed by this row");

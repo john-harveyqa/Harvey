@@ -67,8 +67,25 @@ const STRYKER_CONFIG_NAMES = [
 
 const alwaysExcluded = Object.fromEntries(FIXED_BOUNDARIES.map((entry) => [entry.path, entry.reason]));
 
+// GitLab #3911: what a configured exclusion is, recorded where it is added. A reason ends with a path the client
+// chose, so no decision reads it.
+type BoundaryKind = "dependency" | "declared-output";
+interface Boundary { reason: string; kind?: BoundaryKind }
+
+// Client-chosen paths key these: in an ordinary object a key named __proto__ is silently not stored (GitLab #3910).
+// No prototype, rather than a Map, keeps the key order that decides which of two covering exclusions names the reason.
+function pathTable<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
 function posix(path: string): string {
-  return normalize(path).split(sep).join("/").replace(/^\.\//, "").replace(/\/$/, "");
+  return normalize(path).replaceAll(sep, "/").replace(/^\.\//, "").replace(/\/$/, "");
+}
+
+// A repo-relative path, joined to its root as one argument: spread as one argument per folder, a path from a client's
+// settings overflowed the call stack (GitLab #3932). The "./" keeps a leading slash under the root.
+function under(root: string, path: string): string {
+  return resolve(root, `./${path}`);
 }
 
 // TypeScript keeps no arguments on a diagnostic, only the finished message, and a message names absolute paths
@@ -197,7 +214,9 @@ function targetReads(boundary: string): TargetReads {
     }
   };
   // TypeScript asks whether a file exists many times per module it resolves, so each component's answer is kept.
-  const leavesBoundary = new Map<string, boolean>();
+  // "absent": the system does not answer for this component, so nothing beneath it can lead out and the walk ends.
+  // Walking on kept a string for every folder of a client-configured path: 40,000 took 2 GB (GitLab #3941).
+  const leavesBoundary = new Map<string, boolean | "absent">();
   const escapingLink = (path: string): string | undefined => {
     const absolute = resolve(path);
     const base = pathIsInside(root, absolute) ? root : realRoot;
@@ -210,10 +229,11 @@ function targetReads(boundary: string): TargetReads {
         try {
           if (lstatSync(current).isSymbolicLink()) leaves = !pathIsInside(realRoot, realpathSync.native(current));
         } catch (error) {
-          leaves = realPathUnanswered(error, current);
+          leaves = realPathUnanswered(error, current) || "absent";
         }
         leavesBoundary.set(current, leaves);
       }
+      if (leaves === "absent") return undefined;
       if (leaves) return current;
     }
     return undefined;
@@ -255,6 +275,76 @@ function compilerText(buffer: Buffer): string {
   return buffer.toString("utf8");
 }
 
+// GitLab #3941: what a client's configuration can make TypeScript do with one of its paths. It builds a regular
+// expression from the file patterns (MEASURED, Node 24.19.0: an `include` 4,000 folders deep ended the process, which
+// no catch handles; 2,000 did not), and under `nodenext` it looks for a package.json in every folder above each file,
+// keeping each folder's path. 4,096 is Linux's PATH_MAX; 256 folders and 512 characters are far above a real tree.
+const PATTERN_MAX_CHARS = 4096;
+const PATTERN_MAX_FOLDERS = 256;
+const LONG_PROBE_CHARS = 512;
+const LONG_PROBE_BUDGET = 16 * 1024 * 1024;
+
+/** A configuration Harvey will not let TypeScript finish reading. The message is Harvey's own words only. */
+class RefusedConfigurationError extends Error {}
+
+/**
+ * What was kept from TypeScript: the file whose over-long setting was taken out, every pattern at once, or a
+ * configuration file that is there and was not read as written.
+ */
+type Unapplied = { holder: string | undefined } | { unread: string } | { unexamined: string } | "too-large";
+
+// Anything but "there is no such file" counts as there: a path the system refuses to answer about may well exist.
+function onDisk(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return !["ENOENT", "ENOTDIR", "ENAMETOOLONG"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+// Bounded by the length test: a longer pattern is judged without being split.
+function patternFits(pattern: string): boolean {
+  return pattern.length <= PATTERN_MAX_CHARS && pattern.split(/[/\\]/, PATTERN_MAX_FOLDERS + 2).length <= PATTERN_MAX_FOLDERS + 1;
+}
+
+/**
+ * A configuration's text with each over-long include, exclude and output folder taken out, or undefined where it holds
+ * none. TypeScript builds a regular expression from these while it parses, before it lists any file, so they are taken
+ * out of the text it is given: the file that holds one is named, and the rest of it, and every configuration that
+ * extends or references it, is still read.
+ */
+function withoutLongPatterns(text: string): string | undefined {
+  // Too little text to hold one, however it is escaped, or nested past what is parsed (the nesting screen and the
+  // overflow catch answer that).
+  if (text.length <= PATTERN_MAX_CHARS && (text.match(/[/\\]/g)?.length ?? 0) < PATTERN_MAX_FOLDERS) return undefined;
+  // A setting is spelled out or written with an escape; a data file with neither is not parsed a second time.
+  if (!/include|exclude|outDir|declarationDir|\\/.test(text) || jsonNestingReason(text)) return undefined;
+  const config = typescript().parseConfigFileTextToJson("tsconfig.json", text).config as Record<string, unknown> | undefined;
+  if (typeof config !== "object" || config === null) return undefined;
+  const top = config.compilerOptions as Record<string, unknown> | null | undefined;
+  const tooLong = (value: unknown): boolean => typeof value === "string" && !patternFits(value);
+  const inList = [config.include, config.exclude].some((list) => Array.isArray(list) && list.some(tooLong));
+  if (!inList && !tooLong(top?.outDir) && !tooLong(top?.declarationDir)) return undefined;
+  // Written by a replacer, which leaves the parsed configuration itself as it was read.
+  return JSON.stringify(config, function (this: unknown, key: string, value: unknown) {
+    if (this === config && (key === "include" || key === "exclude") && Array.isArray(value)) return value.filter((item) => !tooLong(item));
+    return this === top && (key === "outDir" || key === "declarationDir") && tooLong(value) ? undefined : value;
+  });
+}
+
+/** Counts the characters of the long paths one configuration makes the compiler look for, and stops it at the budget. */
+function longProbeMeter(): (path: string) => void {
+  let spent = 0;
+  return (path) => {
+    if (path.length <= LONG_PROBE_CHARS) return;
+    spent += path.length;
+    if (spent > LONG_PROBE_BUDGET) {
+      throw new RefusedConfigurationError(`this configuration, or a file it reaches, names paths so long that TypeScript's search of the folders above them was stopped before it exhausted memory (over ${LONG_PROBE_BUDGET} characters of paths longer than ${LONG_PROBE_CHARS})`);
+    }
+  };
+}
+
 /**
  * TypeScript's file reads for one configuration, held to the boundary (GitLab #2219): before, the compiler followed an
  * `extends` or a `references` entry through a link out of the target and applied that file's outDir. A file inside the
@@ -263,7 +353,7 @@ function compilerText(buffer: Buffer): string {
  * source file the audit may not read is absent too (GitLab #2218): before, the compiler listed it, failed to read it
  * and called the whole configuration incomplete, which left M4 ungraded over one file M1-UNREAD-00 already names.
  */
-function heldCompilerReads(reads: TargetReads, refusedLinks?: Set<string>, records: (path: string) => boolean = () => true): Pick<TS.System, "readFile" | "fileExists" | "readDirectory" | "realpath"> {
+function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, unapplied?: (what: Unapplied) => void, refusedLinks?: Set<string>, records: (path: string) => boolean = () => true): Pick<TS.System, "readFile" | "fileExists" | "directoryExists" | "readDirectory" | "realpath"> {
   const sys = typescript().sys;
   // A link a configuration reaches (`extends`, `references`) is recorded so its gap names it. A source file the program
   // imports through a link is not: it is no configuration, and the inventory's source-alias gap names a link in the
@@ -273,19 +363,72 @@ function heldCompilerReads(reads: TargetReads, refusedLinks?: Set<string>, recor
     if (kind === "link" && records(path)) refusedLinks?.add(reads.escapingLink(path)!);
     return kind === "link" || kind === "unreadable";
   };
+  // GitLab #3941: TypeScript takes a configuration it is not given as one that is not there. One that is there and was
+  // not delivered, whatever stopped it, is noted, so its compiled files are not taken to be none.
+  const undelivered = (path: string): undefined => {
+    if (/\.json$/i.test(path) && onDisk(path)) unapplied?.({ unread: path });
+    return undefined;
+  };
   return {
     readFile: (path) => {
-      if (absent(path)) return undefined;
+      if (absent(path)) return undelivered(path);
+      let text: string;
       try {
         // Above the boundary (an `extends` the client names, the compiler's own lib files) and beneath a linked package a
         // file is still opened without blocking: TypeScript's own read hung the inventory on a FIFO there.
-        return compilerText(reads.classify(path) === "inside" ? reads.insideBytes(path) : readRegularFileBytes(path));
+        text = compilerText(reads.classify(path) === "inside" ? reads.insideBytes(path) : readRegularFileBytes(path));
       } catch {
+        return undelivered(path);
+      }
+      if (!/\.json$/i.test(path)) return text;
+      try {
+        const shortened = withoutLongPatterns(text);
+        if (shortened !== undefined) {
+          unapplied?.({ holder: path });
+          return shortened;
+        }
+      } catch {
+        // The text as it is may hold what ends the process, so it is not handed on.
+        unapplied?.({ unexamined: path });
         return undefined;
       }
+      // The compiler reads past a syntax error and keeps what it can, so what it compiles is not what was written.
+      try {
+        if (unapplied && typescript().parseConfigFileTextToJson(path, text).error) unapplied({ unread: path });
+      } catch {
+        unapplied?.({ unread: path });
+      }
+      return text;
     },
-    fileExists: (path) => sys.fileExists(path) && !absent(path),
-    readDirectory: (...args) => sys.readDirectory(...args).filter((path) => !["link", "unreadable"].includes(reads.classify(path))),
+    fileExists: (path) => {
+      meter(path);
+      const found = sys.fileExists(path) && !absent(path);
+      // TypeScript asks before it reads an `extends` written without its ending, and reads nothing when told no.
+      if (!found) undelivered(path);
+      return found;
+    },
+    directoryExists: (path) => {
+      meter(path);
+      return sys.directoryExists(path);
+    },
+    // The default exclude TypeScript builds from an output folder is absolute, so it can pass the limit where the
+    // setting did not. It is left out and the rest are listed, which lists more. With no include left the answer is
+    // nothing: TypeScript reads an empty list as every file.
+    readDirectory: (directory, extensions, excludes, includes, depth) => {
+      const keptExcludes = excludes?.filter(patternFits);
+      const keptIncludes = includes?.filter(patternFits);
+      if ((keptIncludes?.length ?? 0) < (includes?.length ?? 0) || (keptExcludes?.length ?? 0) < (excludes?.length ?? 0)) unapplied?.({ holder: undefined });
+      if (keptIncludes?.length === 0 && includes!.length > 0) return [];
+      try {
+        return sys.readDirectory(directory, extensions, keptExcludes, keptIncludes, depth).filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
+      } catch (error) {
+        // Many patterns together can pass what a regular expression holds; the error quotes every one, under the
+        // operator's absolute path (GitLab #3941).
+        if (!(error instanceof SyntaxError) || !error.message.startsWith("Invalid regular expression")) throw error;
+        unapplied?.("too-large");
+        return [];
+      }
+    },
     realpath: (path) => {
       const real = sys.realpath ? sys.realpath(path) : path;
       return reads.classify(path) !== "dependency" && reads.inside(path) && !reads.inside(real) ? path : real;
@@ -476,11 +619,11 @@ function hasDependency(pkg: Record<string, unknown> | undefined, name: string): 
   });
 }
 
-function addRelativeDirectory(exclusions: Record<string, string>, value: unknown, reason: string): void {
+function addRelativeDirectory(exclusions: Record<string, Boundary>, value: unknown, reason: string, kind?: BoundaryKind): void {
   if (typeof value !== "string" || value.length === 0) return;
-  const normalized = normalize(value).split(sep).join("/").replace(/^\.\//, "").replace(/\/$/, "");
+  const normalized = normalize(value).replaceAll(sep, "/").replace(/^\.\//, "").replace(/\/$/, "");
   if (!normalized || normalized === "." || normalized.startsWith("../") || normalized.startsWith("/")) return;
-  exclusions[normalized] = reason;
+  exclusions[normalized] = { reason, kind };
 }
 
 function resolveTsOutput(configPath: string, read: (path: string) => string, seen = new Set<string>()): { output?: string; declaredAt?: string } {
@@ -509,6 +652,8 @@ interface TypeScriptOutputPlan {
   cause?: ClientText;
   /** Links out of the boundary the configuration itself reaches, each named in a source-alias gap (GitLab !348 348-R1-1). */
   refusedLinks?: readonly string[];
+  /** A limit kept part of this configuration from TypeScript, so the files it compiles are not all known. */
+  inputsUnknown?: boolean;
 }
 
 // Plans contain only filenames and diagnostics. They live for one synchronous inventory
@@ -557,6 +702,13 @@ function unresolvedPlan(configPath: string, cause: ClientText): TypeScriptOutput
   return { configPath, outputDirectories: [], inputFiles: [], emittedFiles: [], referencedConfigs: [], cause };
 }
 
+// Compiler inputs are what keep authored source in the scan when a configuration calls its folder build output, so
+// whatever hides inputs must not let any such folder be left out (configuredOutputDirectories reads the mark, and says
+// what it retained).
+function withUnknownInputs(plan: TypeScriptOutputPlan): TypeScriptOutputPlan {
+  return { ...plan, inputsUnknown: true };
+}
+
 // GitLab #2205: a tsconfig nested past what TypeScript's recursive configuration parser survives ended the whole
 // scan with RangeError before any depth screen ran. It is screened before the parse and, for an `extends` or
 // `references` chain the screen did not read, caught: either way the inventory records it as an unresolved
@@ -568,14 +720,21 @@ function typescriptOutputPlan(configPath: string, reads: TargetReads): TypeScrip
   } catch (error) {
     // A FIFO would block TypeScript's own read (GitLab #2174), and a link out of the target is not read (GitLab
     // #2219). Unreadable or absent: that read reports it below.
-    if (error instanceof RefusedTargetFileError) return unresolvedPlan(configPath, [error.message]);
+    if (error instanceof RefusedTargetFileError) {
+      const refused = unresolvedPlan(configPath, [error.message]);
+      return onDisk(configPath) ? withUnknownInputs(refused) : refused;
+    }
   }
   const deep = text === undefined ? undefined : jsonNestingReason(text);
-  if (deep) return unresolvedPlan(configPath, [`not read, because ${deep}`]);
+  if (deep) return withUnknownInputs(unresolvedPlan(configPath, [`not read, because ${deep}`]));
   try {
     return typescriptOutputPlanUnscreened(configPath, reads);
   } catch (error) {
-    if (isStackOverflow(error)) return unresolvedPlan(configPath, ["not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references"]);
+    if (isStackOverflow(error)) return withUnknownInputs(unresolvedPlan(configPath, ["not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references"]));
+    if (error instanceof RefusedConfigurationError) return withUnknownInputs(unresolvedPlan(configPath, [`not read, because ${error.message}`]));
+    if (error instanceof SyntaxError && error.message.startsWith("Invalid regular expression")) {
+      return withUnknownInputs(unresolvedPlan(configPath, ["not read, because the file patterns of this configuration, or one it extends or references, are together too large for TypeScript's file matching"]));
+    }
     throw error;
   }
 }
@@ -583,9 +742,11 @@ function typescriptOutputPlan(configPath: string, reads: TargetReads): TypeScrip
 function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads): TypeScriptOutputPlan {
   const diagnostics: TS.Diagnostic[] = [];
   const refusedLinks = new Set<string>();
+  const meter = longProbeMeter();
+  const unapplied = new Set<Unapplied>();
   const parsed = typescript().getParsedCommandLineOfConfigFile(configPath, {}, {
     ...typescript().sys,
-    ...heldCompilerReads(reads, refusedLinks),
+    ...heldCompilerReads(reads, meter, (what) => unapplied.add(what), refusedLinks),
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
   });
   // A file the configuration reaches through a link out is absent to the compiler, which then reports it missing. The
@@ -602,7 +763,7 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
   };
   const linksOf = (): { refusedLinks?: string[] } => refusedLinks.size ? { refusedLinks: [...refusedLinks].sort() } : {};
   if (!parsed) {
-    return { ...unresolvedPlan(configPath, causeOf(diagnostics) ?? ["TypeScript could not resolve the effective configuration"]), ...linksOf() };
+    return withUnapplied({ ...unresolvedPlan(configPath, causeOf(diagnostics) ?? ["TypeScript could not resolve the effective configuration"]), ...linksOf() }, unapplied);
   }
   // TS18002/TS18003 describe an empty project population, not an unreadable output boundary.
   // They are common in solution configs and must not turn an otherwise exact inventory partial.
@@ -611,23 +772,23 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
   const emittedFiles: string[] = [];
   // Config fileNames are entry points, not the compiler's complete input population. Resolve
   // imports, triple-slash references and project references before classifying any output path.
-  const host = Object.assign(typescript().createCompilerHost(parsed.options), heldCompilerReads(reads, refusedLinks, (file) => /\.json$/i.test(file)));
+  const host = Object.assign(typescript().createCompilerHost(parsed.options), heldCompilerReads(reads, meter, undefined, refusedLinks, (file) => /\.json$/i.test(file)));
   const program = typescript().createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host });
   const inputFiles = program.getSourceFiles()
     .filter((file) => !program.isSourceFileDefaultLibrary(file))
     .map((file) => resolve(file.fileName));
-  errors.push(...program.getOptionsDiagnostics());
+  for (const diagnostic of program.getOptionsDiagnostics()) errors.push(diagnostic);
   const plannedFiles = errors.length === 0 ? compilerEmittedFiles(program, parsed.options) : undefined;
   // Diagnostics-sensitive emission still runs the exact compiler, without writing to the tree.
   // This preserves semantic-error blocking and per-file declaration diagnostics.
   const emission = plannedFiles === undefined
     ? program.emit(undefined, (file) => emittedFiles.push(resolve(file)))
     : { emitSkipped: false, diagnostics: [] };
-  if (plannedFiles !== undefined) emittedFiles.push(...plannedFiles);
-  errors.push(...emission.diagnostics);
+  for (const file of plannedFiles ?? []) emittedFiles.push(file);
+  for (const diagnostic of emission.diagnostics) errors.push(diagnostic);
   const outputDirectories = [parsed.options.outDir, parsed.options.declarationDir]
     .filter((path): path is string => typeof path === "string").map((path) => resolve(path));
-  return {
+  const plan: TypeScriptOutputPlan = {
     configPath,
     outputDirectories: [...new Set(outputDirectories)],
     ...(declared.declaredAt ? { outputDeclaredAt: declared.declaredAt } : {}),
@@ -639,6 +800,32 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
     ...(causeOf(errors) ? { cause: causeOf(errors) } : {}),
     ...linksOf(),
   };
+  return withUnapplied(plan, unapplied);
+}
+
+/** The plan as it is, or marked and saying what was kept from TypeScript. */
+function withUnapplied(plan: TypeScriptOutputPlan, unapplied: ReadonlySet<Unapplied>): TypeScriptOutputPlan {
+  if (unapplied.size === 0) return plan;
+  const named = (pick: (what: Exclude<Unapplied, "too-large">) => string | undefined): string[] =>
+    [...new Set([...unapplied].flatMap((what) => what === "too-large" ? [] : pick(what) ?? []))].sort();
+  const holders = named((what) => "holder" in what ? what.holder : undefined);
+  const unread = named((what) => "unread" in what ? what.unread : undefined);
+  const unexamined = named((what) => "unexamined" in what ? what.unexamined : undefined);
+  const unnamed = [...unapplied].some((what) => what !== "too-large" && "holder" in what && what.holder === undefined);
+  const left: ClientText[] = [
+    ...unexamined.map((path): ClientText => ["a configuration file could not be examined for over-long values, so TypeScript was not given it: ", { absolutePath: path }]),
+    ...holders.map((holder): ClientText => [
+      `a file pattern or output folder longer than ${PATTERN_MAX_CHARS} characters or ${PATTERN_MAX_FOLDERS} folders was not applied, the limit set because TypeScript's file matching ends the process on a much longer one; it is set in `,
+      { absolutePath: holder },
+    ]),
+    ...(holders.length === 0 && unnamed ? [[`a file pattern or excluded folder of this configuration, or one it extends, is longer than ${PATTERN_MAX_CHARS} characters or ${PATTERN_MAX_FOLDERS} folders once resolved, and was not applied`]] : []),
+    ...(unapplied.has("too-large") ? [["the file patterns of this configuration, or one it extends, are together too large for TypeScript's file matching, so none was applied"]] : []),
+  ];
+  // A configuration that was not read already has TypeScript's own sentence or the link's; it is named here only when
+  // nothing else says the plan is incomplete.
+  if (left.length === 0 && !plan.cause) left.push(...unread.map((path): ClientText => ["a configuration file is there and was not read as written: ", { absolutePath: path }]));
+  const cause = [...(plan.cause ? [plan.cause] : []), ...left].flatMap((part, index) => [...(index ? ["; "] : []), ...part]);
+  return withUnknownInputs({ ...plan, ...(cause.length > 0 ? { cause } : {}) });
 }
 
 function npmrcStoreDir(path: string, read: (path: string) => string): string | undefined {
@@ -659,10 +846,12 @@ function npmrcStoreDir(path: string, read: (path: string) => string): string | u
 
 interface ConfiguredSourceBoundaries {
   sourceFiles: string[];
-  directories: Record<string, string>;
+  directories: Record<string, Boundary>;
   files: Record<string, string>;
   gaps: RawGap[];
   compilerInputs: readonly string[];
+  /** Configurations whose compiled files are not all known, here or in the inventory this one is scoped from. */
+  unread: readonly string[];
 }
 
 interface StaticCopyStep {
@@ -670,6 +859,8 @@ interface StaticCopyStep {
   destination: string;
   order: number;
 }
+
+const TSCONFIG_NAME = /^tsconfig(?:\.[\w.-]+)?\.json$/;
 
 // A value longer than any path a filesystem accepts (PATH_MAX is 4,096 bytes on Linux) names nothing, so it stays
 // unresolved. The bound also stops a client script that grows a variable by a segment per line, or repeats one
@@ -829,7 +1020,7 @@ function staticCopySteps(scriptPath: string, read: (path: string) => string): St
 
 function relativeInside(root: string, path: string): string | undefined {
   const rel = posix(relative(root, path));
-  return rel === ".." || rel.startsWith("../") || resolve(root, ...rel.split("/")) !== resolve(path) ? undefined : rel;
+  return rel === ".." || rel.startsWith("../") || under(root, rel) !== resolve(path) ? undefined : rel;
 }
 
 function filesBelow(sourceFiles: readonly string[], relativeDirectory: string): string[] {
@@ -855,22 +1046,31 @@ function canonicalPathIsInside(parent: string, child: string): boolean {
 function configuredInactiveOverlays(root: string, sourceFiles: readonly string[], read: (path: string) => string): Record<string, { evidence: string; script: string }> {
   const scripts = sourceFiles.filter((path) => path.endsWith(".sh")).map((path) => join(root, path));
 
-  const exclusions: Record<string, { evidence: string; script: string }> = {};
+  const exclusions = pathTable<{ evidence: string; script: string }>();
+  // GitLab #3907: each path is resolved once. Resolving every earlier line's source for each line made the work the
+  // square of the number of lines in a client script.
+  const identities = new Map<string, string | undefined>();
+  const identityOf = (path: string): string | undefined => {
+    if (!identities.has(path)) identities.set(path, canonicalExistingPath(path));
+    return identities.get(path);
+  };
   for (const scriptPath of scripts) {
     const steps = staticCopySteps(scriptPath, read);
     const overlayDestinations = new Map<string, Set<string>>();
-    for (const step of steps) {
+    const backedUp = new Set<string>();
+    let earlier = 0;
+    for (const [index, step] of steps.entries()) {
       const source = relativeInside(root, step.source);
       const destination = relativeInside(root, step.destination);
       if (!source || !destination || !existsSync(step.source) || !existsSync(step.destination)) continue;
-      const sourceIdentity = canonicalExistingPath(step.source);
-      const destinationIdentity = canonicalExistingPath(step.destination);
+      const sourceIdentity = identityOf(step.source);
+      const destinationIdentity = identityOf(step.destination);
       if (!sourceIdentity || !destinationIdentity || sourceIdentity === destinationIdentity) continue;
-      const backedUpFirst = steps.some((prior) => {
-        if (prior.order >= step.order) return false;
-        return canonicalExistingPath(prior.source) === destinationIdentity;
-      });
-      if (!backedUpFirst) continue;
+      for (; earlier < index; earlier++) {
+        const identity = identityOf(steps[earlier]!.source);
+        if (identity) backedUp.add(identity);
+      }
+      if (!backedUp.has(destinationIdentity)) continue;
       const destinations = overlayDestinations.get(source) ?? new Set<string>();
       destinations.add(destinationIdentity);
       overlayDestinations.set(source, destinations);
@@ -878,16 +1078,25 @@ function configuredInactiveOverlays(root: string, sourceFiles: readonly string[]
     if (overlayDestinations.size < 2) continue;
 
     const candidateDirectories = new Set<string>();
+    // Whether a folder is all staged files is the same answer from every file beneath it, so it is worked out once.
+    const staged = new Map<string, boolean>();
+    const allStaged = (candidate: string): boolean => {
+      let answer = staged.get(candidate);
+      if (answer === undefined) {
+        const population = filesBelow(sourceFiles, candidate);
+        const identity = population.length < 2 || population.some((file) => !overlayDestinations.has(file)) ? undefined : identityOf(join(root, candidate));
+        answer = identity !== undefined && !population.some((file) => {
+          return [...(overlayDestinations.get(file) ?? [])].some((destination) => canonicalPathIsInside(identity, destination));
+        });
+        staged.set(candidate, answer);
+      }
+      return answer;
+    };
     for (const source of overlayDestinations.keys()) {
       let candidate = posix(dirname(source));
       let accepted: string | undefined;
       while (candidate !== "." && candidate !== "") {
-        const population = filesBelow(sourceFiles, candidate);
-        if (population.length < 2 || population.some((file) => !overlayDestinations.has(file))) break;
-        const candidateIdentity = canonicalExistingPath(join(root, candidate));
-        if (!candidateIdentity || population.some((file) => {
-          return [...(overlayDestinations.get(file) ?? [])].some((destination) => canonicalPathIsInside(candidateIdentity, destination));
-        })) break;
+        if (!allStaged(candidate)) break;
         accepted = candidate;
         candidate = posix(dirname(candidate));
       }
@@ -905,31 +1114,93 @@ function configuredInactiveOverlays(root: string, sourceFiles: readonly string[]
   return exclusions;
 }
 
-function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, reads: TargetReads): ConfiguredSourceBoundaries {
-  const exclusions: Record<string, string> = {};
-  const exactFiles: Record<string, string> = {};
+// The first position in the sorted range [from, to) that does not come before `value`.
+function lowerBound<T extends string | number>(sorted: ArrayLike<T>, value: T, from = 0, to = sorted.length): number {
+  while (from < to) {
+    const middle = (from + to) >> 1;
+    if (sorted[middle]! < value) from = middle + 1;
+    else to = middle;
+  }
+  return from;
+}
+
+// GitLab #3909: how many compiler inputs a folder holds, by the path the compiler spells or by the real one, each input
+// counted once. Testing every input for every configured folder was the product of the two. Only the inputs are
+// indexed: a folder is client text of any depth, and is only compared with them.
+function compilerInputCounter(inputs: ReadonlyArray<{ path: string; canonical: string | undefined }>): (directory: string, canonical: string | undefined) => number {
+  // With a separator after each path, a folder and everything beneath it are one run of the sorted keys.
+  const key = (path: string): string => path.endsWith("/") ? path : `${path}/`;
+  const order = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
+  const spelled = inputs.map(({ path, canonical }) => ({ path: key(path), canonical: canonical === undefined ? undefined : key(canonical) }))
+    .sort((a, b) => order(a.path, b.path));
+  const paths = spelled.map((input) => input.path);
+  const realPaths = spelled.flatMap((input) => input.canonical === undefined ? [] : [input.canonical]).sort(order);
+  const run = (sorted: readonly string[], directory: string): [number, number] => {
+    const prefix = key(directory);
+    return [lowerBound(sorted, prefix), lowerBound(sorted, `${prefix.slice(0, -1)}0`)]; // "0" follows "/"
+  };
+  // Those counted under both names are taken off once: levels[k] holds, in blocks of 2^k inputs in spelled order, the
+  // sorted ranks of their real paths.
+  const levels = [Int32Array.from(spelled, (input) => input.canonical === undefined ? realPaths.length : lowerBound(realPaths, input.canonical))];
+  for (let size = 2; size / 2 < spelled.length; size *= 2) {
+    const level = levels.at(-1)!.slice();
+    for (let at = 0; at < level.length; at += size) level.subarray(at, at + size).sort();
+    levels.push(level);
+  }
+  return (directory, canonical) => {
+    const [start, to] = run(paths, directory);
+    if (canonical === undefined) return to - start;
+    const [low, high] = run(realPaths, canonical);
+    let count = to - start + high - low;
+    let from = start;
+    while (from < to) {
+      let k = 0;
+      while (k + 1 < levels.length && from % (2 << k) === 0 && from + (2 << k) <= to) k++;
+      const end = from + (1 << k);
+      count -= lowerBound(levels[k]!, high, from, end) - lowerBound(levels[k]!, low, from, end);
+      from = end;
+    }
+    return count;
+  };
+}
+
+// GitLab #3945: `runner[^\n]*\s--coverage` rescanned the rest of the line from every runner name, the square of the
+// script text. This reads it once: a runner name, then the flag before the next line break (the blank before the flag
+// may itself be that break).
+function declaresCoverage(scriptText: string): boolean {
+  let runner = false;
+  for (const [found] of scriptText.matchAll(/\b(?:vitest|jest|c8|nyc)\b|\s--coverage\b|\n/g)) {
+    if (!found.endsWith("--coverage")) runner = found !== "\n";
+    else if (runner) return true;
+  }
+  return false;
+}
+
+function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], inheritedUnread: readonly string[], plans: TypeScriptOutputPlans, reads: TargetReads, asDeclared: boolean): ConfiguredSourceBoundaries {
+  const exclusions = pathTable<Boundary>();
+  const exactFiles = pathTable<string>();
   const gaps: RawGap[] = [];
   // A path this function computed goes into a gap's cause as a path value, not as words: client text is searched for
   // the operator's folders and a path value is not, so a client folder that repeats those names still prints (GitLab
   // !359 359-R1-1).
-  const at = (rel: string): { absolutePath: string } => ({ absolutePath: resolve(root, ...rel.split("/")) });
+  const at = (rel: string): { absolutePath: string } => ({ absolutePath: under(root, rel) });
   // TypeScript output directories already disclosed as overlapping compiler inputs, so a configured output at the same
   // path is not disclosed twice.
   const disclosedOutputs = new Set<string>();
   const pnpm = existsSync(join(root, "pnpm-lock.yaml")) || existsSync(join(root, "pnpm-workspace.yaml"))
     || (typeof pkg?.packageManager === "string" && pkg.packageManager.startsWith("pnpm@"));
   if (pnpm) {
-    exclusions[".pnpm-store"] = "pnpm package store declared by workspace/package-manager metadata";
-    exclusions[".pnpm"] = "pnpm package store declared by workspace/package-manager metadata";
+    exclusions[".pnpm-store"] = { reason: "pnpm package store declared by workspace/package-manager metadata", kind: "dependency" };
+    exclusions[".pnpm"] = { reason: "pnpm package store declared by workspace/package-manager metadata", kind: "dependency" };
   }
 
-  if (existsSync(join(root, "composer.json"))) exclusions.vendor = "Composer dependency directory declared by composer.json";
-  if (existsSync(join(root, "go.mod"))) exclusions.vendor = "Go dependency vendor directory declared by go.mod";
+  if (existsSync(join(root, "composer.json"))) exclusions.vendor = { reason: "Composer dependency directory declared by composer.json", kind: "dependency" };
+  if (existsSync(join(root, "go.mod"))) exclusions.vendor = { reason: "Go dependency vendor directory declared by go.mod", kind: "dependency" };
 
   const scripts = pkg?.scripts;
   const scriptText = typeof scripts === "object" && scripts !== null ? Object.values(scripts).filter((v): v is string => typeof v === "string").join("\n") : "";
-  if (/\b(?:vitest|jest|c8|nyc)\b[^\n]*\s--coverage\b/.test(scriptText)) {
-    exclusions.coverage = "test coverage output declared by package scripts";
+  if (declaresCoverage(scriptText)) {
+    exclusions.coverage = { reason: "test coverage output declared by package scripts", kind: "declared-output" };
   }
 
   const viteConfig = VITE_CONFIG_NAMES
@@ -940,7 +1211,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (viteConfig) {
       output = readViteOutputDirectory(viteConfig, reads.text).output;
     }
-    addRelativeDirectory(exclusions, output, "Vite build output declared by Vite configuration");
+    addRelativeDirectory(exclusions, output, "Vite build output declared by Vite configuration", "declared-output");
   }
 
   const tsconfigs: string[] = [];
@@ -952,6 +1223,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const sourceAliases: Array<{ path: string; directory: boolean; reason: string; cause: ClientText }> = [];
   const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
   const unreadableDirectories: string[] = [];
+  const unheldConfigs: string[] = [];
   const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
   const collectConfigs = (dir: string, ancestors: ReadonlySet<string>): void => {
     // GitLab #2152: one directory the audit may not list (mode 000) ended the inventory, and every scan built on
@@ -964,11 +1236,12 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       unreadableDirectories.push(`${posix(relative(root, dir))}/`);
       return;
     }
+    // A link to nothing is not among the entries, so a tsconfig that is one would be taken for none.
+    for (const name of listing.dangling) if (TSCONFIG_NAME.test(name)) unheldConfigs.push(join(dir, name));
     for (const entry of listing.entries) {
       const rel = posix(relative(root, entry.path));
-      const dependencyBoundary = exclusions[rel];
       if (Object.hasOwn(alwaysExcluded, entry.name)
-        || /dependency (?:vendor )?directory|package store|pnpm store-dir declared/.test(dependencyBoundary ?? "")
+        || exclusions[rel]?.kind === "dependency"
         || (pnpm && [".pnpm-store", ".pnpm"].includes(entry.name))) continue;
       let identity: string | undefined;
       let unanswered = false;
@@ -984,6 +1257,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
           ? ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"]
           : ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
         sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
+        // A folder the system gave no answer for may hold a tsconfig of this tree.
+        if (entry.isDirectory ? unanswered : TSCONFIG_NAME.test(entry.name)) unheldConfigs.push(entry.path);
         continue;
       }
       if (identity && lstatSync(entry.path).isSymbolicLink()) internalAliases.push({
@@ -992,7 +1267,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       if (!entry.isDirectory) candidateFiles.push(entry.path);
       if (entry.isDirectory) {
         collectConfigs(entry.path, new Set([...ancestors, identity ?? entry.path]));
-      } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
+      } else if (TSCONFIG_NAME.test(entry.name)) {
         tsconfigs.push(entry.path);
       } else if (entry.name === "package.json" && entry.path !== join(root, "package.json")) {
         packages.push(entry.path);
@@ -1015,18 +1290,27 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const plan = plans.get(configPath) ?? typescriptOutputPlan(configPath, reads);
     plans.set(configPath, plan);
     tsPlans.push(plan);
-    tsconfigs.push(...plan.referencedConfigs);
+    // One at a time: spread, 125,000 `references` overflowed the call stack (GitLab #3941).
+    for (const referenced of plan.referencedConfigs) tsconfigs.push(referenced);
   }
   const compilerInputs = [...new Set([...inheritedInputs, ...tsPlans.flatMap((plan) => plan.inputFiles)])];
   const inputIdentities = compilerInputs.map((path) => ({ path, canonical: canonicalExistingPath(path) }));
   const compilerInputPaths = new Set(inputIdentities.flatMap(({ path, canonical }) => canonical ? [path, canonical] : [path]));
   const isCompilerInput = (path: string): boolean => compilerInputPaths.has(path)
     || compilerInputPaths.has(canonicalExistingPath(path) ?? path);
-  const inputsWithin = (directory: string): string[] => {
-    const canonicalDirectory = canonicalExistingPath(directory);
-    return inputIdentities.filter((input) => pathIsInside(directory, input.path)
-      || (canonicalDirectory !== undefined && input.canonical !== undefined && pathIsInside(canonicalDirectory, input.canonical)))
-      .map((input) => input.path);
+  const countInputs = compilerInputCounter(inputIdentities);
+  const inputsWithin = (directory: string): number => countInputs(directory, canonicalExistingPath(directory));
+  // GitLab #3941: while any configuration's inputs are not all known, "no compiler input lies inside it" shows nothing,
+  // for that configuration's package or any other. Nothing is then left out on that ground.
+  // So does a tsconfig that links out of the tree or to nothing, and a directory that could not be listed for one.
+  const unread = asDeclared ? [] : [...new Set([
+    ...inheritedUnread, ...tsPlans.filter((plan) => plan.inputsUnknown).map((plan) => plan.configPath),
+    ...unheldConfigs, ...unreadableDirectories.map((directory) => under(root, directory)),
+  ])].sort();
+  // Said at the end, once it is known that nothing else leaves the folder out.
+  const retained: Array<{ path: string; what: string; folder: string }> = [];
+  const keptAsSource = (path: string, what: string, folder: string): void => {
+    retained.push({ path, what, folder });
   };
   for (const plan of tsPlans) {
     const configLabel = posix(relative(root, plan.configPath));
@@ -1037,7 +1321,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     const declaredAt = plan.outputDeclaredAt ? posix(relative(root, plan.outputDeclaredAt)) : configLabel;
     const reason = `TypeScript compiler output declared by ${declaredAt}`;
-    for (const emitted of plan.emittedFiles) {
+    for (const emitted of unread.length > 0 ? [] : plan.emittedFiles) {
       if (!pathIsInside(root, emitted) || isCompilerInput(emitted)) continue;
       const emittedPath = posix(relative(root, emitted));
       if (emittedPath && emittedPath !== ".") exactFiles[emittedPath] = `${reason}; exact emitted artifact derived from the effective compiler inputs`;
@@ -1045,18 +1329,24 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     for (const outputDirectory of plan.outputDirectories) {
       if (!pathIsInside(root, outputDirectory)) continue;
       const outputPath = posix(relative(root, outputDirectory));
+      if (unread.length > 0) {
+        if (!outputPath || !existsSync(outputDirectory)) continue;
+        disclosedOutputs.add(outputPath);
+        keptAsSource(configLabel, "TypeScript output", outputPath);
+        continue;
+      }
       const overlappingInputs = inputsWithin(outputDirectory);
-      if (!plan.emissionDisabled && !plan.cause && overlappingInputs.length === 0) {
+      if (!plan.emissionDisabled && !plan.cause && overlappingInputs === 0) {
         addRelativeDirectory(exclusions, outputPath, reason);
         continue;
       }
       // Preserve inputs selected by another config and limit exclusions to observed emitted files.
       // Disabled emission leaves output-shaped filenames without generated-artifact provenance.
-      if (overlappingInputs.length > 0) disclosedOutputs.add(outputPath);
+      if (overlappingInputs > 0) disclosedOutputs.add(outputPath);
       gaps.push({
         path: configLabel,
-        cause: ["TypeScript output ", at(outputPath), overlappingInputs.length > 0
-          ? ` overlaps ${overlappingInputs.length} effective compiler input file(s); ${plan.emissionDisabled ? `${plan.emissionDisabled}, so no emitted artifacts are excluded` : "exact emitted artifacts that are not compiler inputs are excluded"} and other paths are retained as candidate source`
+        cause: ["TypeScript output ", at(outputPath), overlappingInputs > 0
+          ? ` overlaps ${overlappingInputs} effective compiler input file(s); ${plan.emissionDisabled ? `${plan.emissionDisabled}, so no emitted artifacts are excluded` : "exact emitted artifacts that are not compiler inputs are excluded"} and other paths are retained as candidate source`
           : ` cannot establish an exclusion because ${plan.emissionDisabled ?? "the effective configuration is incomplete"}; candidate source is retained`],
       });
     }
@@ -1064,15 +1354,15 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
 
   for (const configPath of composerConfigs) {
     const base = relative(root, dirname(configPath));
-    addRelativeDirectory(exclusions, join(base, "vendor"), `Composer dependency directory declared by ${relative(root, configPath).split(sep).join("/")}`);
+    addRelativeDirectory(exclusions, join(base, "vendor"), `Composer dependency directory declared by ${relative(root, configPath).split(sep).join("/")}`, "dependency");
   }
   for (const configPath of goModules) {
     const base = relative(root, dirname(configPath));
-    addRelativeDirectory(exclusions, join(base, "vendor"), `Go dependency vendor directory declared by ${relative(root, configPath).split(sep).join("/")}`);
+    addRelativeDirectory(exclusions, join(base, "vendor"), `Go dependency vendor directory declared by ${relative(root, configPath).split(sep).join("/")}`, "dependency");
   }
   for (const configPath of npmrcConfigs) {
     const configuredStore = npmrcStoreDir(configPath, reads.text);
-    if (configuredStore) addRelativeDirectory(exclusions, join(relative(root, dirname(configPath)), configuredStore), `pnpm store-dir declared by ${relative(root, configPath).split(sep).join("/")}`);
+    if (configuredStore) addRelativeDirectory(exclusions, join(relative(root, dirname(configPath)), configuredStore), `pnpm store-dir declared by ${relative(root, configPath).split(sep).join("/")}`, "dependency");
   }
 
   // Workspace packages can own their own Vite build directory or coverage command. Apply the
@@ -1087,20 +1377,20 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const workspacePnpm = pnpm || existsSync(join(packageDir, "pnpm-lock.yaml")) || existsSync(join(packageDir, "pnpm-workspace.yaml"))
       || (typeof workspacePkg.packageManager === "string" && workspacePkg.packageManager.startsWith("pnpm@"));
     if (workspacePnpm) {
-      addRelativeDirectory(exclusions, `${prefix}.pnpm-store`, `pnpm package store declared by ${base === "" ? "package.json" : `${base}/package.json`}`);
-      addRelativeDirectory(exclusions, `${prefix}.pnpm`, `pnpm package store declared by ${base === "" ? "package.json" : `${base}/package.json`}`);
+      addRelativeDirectory(exclusions, `${prefix}.pnpm-store`, `pnpm package store declared by ${base === "" ? "package.json" : `${base}/package.json`}`, "dependency");
+      addRelativeDirectory(exclusions, `${prefix}.pnpm`, `pnpm package store declared by ${base === "" ? "package.json" : `${base}/package.json`}`, "dependency");
     }
     const npmrc = join(packageDir, ".npmrc");
     const configuredStore = existsSync(npmrc) ? npmrcStoreDir(npmrc, reads.text) : undefined;
-    if (configuredStore) addRelativeDirectory(exclusions, join(base, configuredStore), `pnpm store-dir declared by ${base === "" ? ".npmrc" : `${base}/.npmrc`}`);
-    if (existsSync(join(packageDir, "composer.json"))) addRelativeDirectory(exclusions, `${prefix}vendor`, `Composer dependency directory declared by ${base === "" ? "composer.json" : `${base}/composer.json`}`);
-    if (existsSync(join(packageDir, "go.mod"))) addRelativeDirectory(exclusions, `${prefix}vendor`, `Go dependency vendor directory declared by ${base === "" ? "go.mod" : `${base}/go.mod`}`);
+    if (configuredStore) addRelativeDirectory(exclusions, join(base, configuredStore), `pnpm store-dir declared by ${base === "" ? ".npmrc" : `${base}/.npmrc`}`, "dependency");
+    if (existsSync(join(packageDir, "composer.json"))) addRelativeDirectory(exclusions, `${prefix}vendor`, `Composer dependency directory declared by ${base === "" ? "composer.json" : `${base}/composer.json`}`, "dependency");
+    if (existsSync(join(packageDir, "go.mod"))) addRelativeDirectory(exclusions, `${prefix}vendor`, `Go dependency vendor directory declared by ${base === "" ? "go.mod" : `${base}/go.mod`}`, "dependency");
     const workspaceScripts = workspacePkg.scripts;
     const workspaceScriptText = typeof workspaceScripts === "object" && workspaceScripts !== null
       ? Object.values(workspaceScripts).filter((v): v is string => typeof v === "string").join("\n")
       : "";
-    if (/\b(?:vitest|jest|c8|nyc)\b[^\n]*\s--coverage\b/.test(workspaceScriptText)) {
-      addRelativeDirectory(exclusions, `${prefix}coverage`, `test coverage output declared by ${base === "" ? "package.json" : `${base}/package.json`}`);
+    if (declaresCoverage(workspaceScriptText)) {
+      addRelativeDirectory(exclusions, `${prefix}coverage`, `test coverage output declared by ${base === "" ? "package.json" : `${base}/package.json`}`, "declared-output");
     }
     const workspaceViteConfig = VITE_CONFIG_NAMES
       .map((name) => join(packageDir, name))
@@ -1114,18 +1404,20 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         const source = workspaceViteConfig
           ? relative(root, workspaceViteConfig).split(sep).join("/")
           : base === "" ? "package.json" : `${base}/package.json`;
-        addRelativeDirectory(exclusions, join(base, output), `Vite build output declared by ${source}`);
+        addRelativeDirectory(exclusions, join(base, output), `Vite build output declared by ${source}`, "declared-output");
       }
     }
   }
 
+  // A Stryker temporary folder has no kind, so it stays excluded even when it holds compiler inputs, as before kinds
+  // were recorded (GitLab #3926).
   const stryker = readJson(join(root, "stryker.config.json"), reads.text);
   if (stryker) {
     addRelativeDirectory(exclusions, stryker.tempDirName, "Stryker temporary directory declared by stryker.config.json");
     const reporter = stryker.jsonReporter;
     if (typeof reporter === "object" && reporter !== null) {
       const fileName = (reporter as Record<string, unknown>).fileName;
-      if (typeof fileName === "string") addRelativeDirectory(exclusions, dirname(fileName), "Stryker JSON report directory declared by stryker.config.json");
+      if (typeof fileName === "string") addRelativeDirectory(exclusions, dirname(fileName), "Stryker JSON report directory declared by stryker.config.json", "declared-output");
     }
   }
   for (const packagePath of packages) {
@@ -1141,31 +1433,43 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     const reporter = config.jsonReporter;
     if (typeof reporter === "object" && reporter !== null && typeof (reporter as Record<string, unknown>).fileName === "string") {
-      addRelativeDirectory(exclusions, join(base, dirname((reporter as Record<string, unknown>).fileName as string)), `Stryker JSON report directory declared by ${label}`);
+      addRelativeDirectory(exclusions, join(base, dirname((reporter as Record<string, unknown>).fileName as string)), `Stryker JSON report directory declared by ${label}`, "declared-output");
     }
   }
   // Prefer observed compiler inputs over a configured output directory's inferred role.
   // Retaining mixed directories keeps those source files available to the scanner population.
-  for (const [path, reason] of Object.entries(exclusions)) {
-    if (!/(?:output|coverage|temporary|report directory) declared/i.test(reason)) continue;
-    if (reason.startsWith("TypeScript compiler output")) continue;
-    const absolute = resolve(root, ...path.split("/"));
+  // A TypeScript output folder has no kind: the loop above already held it to the compiler inputs. Nor has a Stryker
+  // temporary folder (GitLab #3926).
+  for (const [path, { kind }] of Object.entries(exclusions)) {
+    if (kind !== "declared-output") continue;
+    const absolute = under(root, path);
+    if (unread.length > 0) {
+      // A folder that is not there holds nothing to lose, and stays as it was.
+      if (!existsSync(absolute)) continue;
+      delete exclusions[path];
+      if (!disclosedOutputs.has(path)) keptAsSource(path, "Configured output", path);
+      continue;
+    }
     const overlappingInputs = inputsWithin(absolute);
-    if (overlappingInputs.length === 0) continue;
+    if (overlappingInputs === 0) continue;
     delete exclusions[path];
     if (!disclosedOutputs.has(path)) gaps.push({
       path,
-      cause: ["Configured output ", at(path), ` overlaps ${overlappingInputs.length} effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source`],
+      cause: ["Configured output ", at(path), ` overlaps ${overlappingInputs} effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source`],
     });
   }
   let aliasesByIdentity: Map<string, string[]> | undefined;
   const sourceFiles = candidateFiles.map((path) => posix(relative(root, path)));
   for (const [path, { evidence, script }] of Object.entries(configuredInactiveOverlays(root, sourceFiles, reads.text))) {
     const reason = `${evidence}${script}`;
+    if (unread.length > 0) {
+      keptAsSource(path, "Staged install overlay", path);
+      continue;
+    }
     const population = filesBelow(sourceFiles, path);
     const liveFiles = population.filter((file) => isCompilerInput(resolve(root, file)));
     if (liveFiles.length === 0) {
-      exclusions[path] = reason;
+      exclusions[path] = { reason };
       continue;
     }
     // Imported overlay files serve the current program as well as the installer. Keep their
@@ -1189,11 +1493,14 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       cause: ["Staged install overlay ", at(path), ` overlaps ${liveFiles.length} effective TypeScript compiler input file(s); those live inputs are retained and ${inactiveFiles.length} inactive staged file(s) are excluded individually. Installer evidence: ${evidence}`, at(script)],
     });
   }
+  // GitLab #3902: built once. Reading every exclusion for each link made the cost the square of the number of links
+  // leaving the root. An entry the loop adds is a link's own path, and the walk recorded nothing beneath a link.
+  const dependencyFoldersAt = exclusionLookup(sourceAliases.length === 0 ? [] : Object.entries(exclusions)
+    .filter(([, { kind }]) => kind === "dependency")
+    .map(([path, { reason }]): SourceExclusion => ({ path, reason, match: "anchored" })));
   for (const alias of sourceAliases) {
-    const dependency = Object.entries(exclusions).some(([path, reason]) => /dependency (?:vendor )?directory|package store|pnpm store-dir declared/.test(reason)
-      && matchesExclusion({ path, reason, match: "anchored" }, alias.path));
-    if (dependency) continue;
-    if (alias.directory) exclusions[alias.path] = alias.reason;
+    if (dependencyFoldersAt(alias.path).length > 0) continue;
+    if (alias.directory) exclusions[alias.path] = { reason: alias.reason };
     else exactFiles[alias.path] = alias.reason;
     gaps.push({ kind: "source-alias", path: alias.path, cause: alias.cause });
   }
@@ -1202,22 +1509,52 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   }
   const canonicalExclusions: SourceExclusion[] = [
     ...FIXED_BOUNDARIES,
-    ...Object.entries(exclusions).map(([path, reason]): SourceExclusion => ({ path, reason, match: "anchored" })),
+    ...Object.entries(exclusions).map(([path, { reason }]): SourceExclusion => ({ path, reason, match: "anchored" })),
     ...Object.entries(exactFiles).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ];
-  for (const alias of internalAliases) {
-    for (const exclusion of canonicalExclusions) {
-      if (matchesExclusion(exclusion, alias.target)) {
-        if (alias.directory) exclusions[alias.path] = exclusion.reason;
-        else exactFiles[alias.path] = exclusion.reason;
-      } else if (alias.directory && exclusion.path.startsWith(`${alias.target}/`)) {
-        const path = `${alias.path}/${exclusion.path.slice(alias.target.length + 1)}`;
-        if (exclusion.match === "exact") exactFiles[path] = exclusion.reason;
-        else exclusions[path] = exclusion.reason;
-      }
+  // Indexed for the same reason: each link to a folder or file inside the root would otherwise read every exclusion,
+  // those for the links leaving it included. A lookup walks the folders above what it is asked for, so only real
+  // paths are asked: a link's own and its target.
+  const exclusionsAt = exclusionLookup(internalAliases.length === 0 ? [] : canonicalExclusions);
+  // An exclusion's own path can be text from the client's settings, millions of folders deep. It is tested only at
+  // the lengths link targets have, never indexed by each folder above it.
+  const folderTargets = new Set(internalAliases.filter((alias) => alias.directory).map((alias) => alias.target));
+  const targetLengths = [...new Set([...folderTargets].map((target) => target.length))];
+  const exclusionsBeneath = new Map<string, SourceExclusion[]>();
+  for (const exclusion of canonicalExclusions) {
+    for (const length of targetLengths) {
+      if (exclusion.path[length] !== "/") continue;
+      const folder = exclusion.path.slice(0, length);
+      if (folderTargets.has(folder)) appendTo(exclusionsBeneath, folder, exclusion);
     }
   }
-  return { directories: exclusions, files: exactFiles, gaps, compilerInputs, sourceFiles };
+  for (const alias of internalAliases) {
+    // Of several exclusions covering the target, the last in order names the reason.
+    const covering = exclusionsAt(alias.target).at(-1);
+    if (covering) {
+      if (alias.directory) exclusions[alias.path] = { reason: covering.reason };
+      else exactFiles[alias.path] = covering.reason;
+    }
+    if (!alias.directory) continue;
+    for (const exclusion of exclusionsBeneath.get(alias.target) ?? []) {
+      const path = `${alias.path}/${exclusion.path.slice(alias.target.length + 1)}`;
+      if (exclusion.match === "exact") exactFiles[path] = exclusion.reason;
+      else exclusions[path] = { reason: exclusion.reason };
+    }
+  }
+  const leftOut = exclusionLookup(retained.length === 0 ? [] : [
+    ...FIXED_BOUNDARIES,
+    ...Object.entries(exclusions).map(([path, { reason }]): SourceExclusion => ({ path, reason, match: "anchored" })),
+    ...Object.entries(exactFiles).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
+  ]);
+  for (const { path, what, folder } of retained) {
+    if (leftOut(folder).length > 0) continue;
+    gaps.push({
+      path,
+      cause: [`${what} `, at(folder), " is retained as candidate source: ", at(posix(relative(root, unread[0]!))), ` was not read in full, so which files are compiled is not known. Checks that leave out folders by name or by ignore rules may still not read it`],
+    });
+  }
+  return { directories: exclusions, files: exactFiles, gaps, compilerInputs, sourceFiles, unread };
 }
 
 // One gap per configuration and cause. The key is the cause with its paths as values, the same text for the
@@ -1241,7 +1578,7 @@ function configurationGaps(root: string, sourceFiles: readonly string[], configu
         const parsed = staticConfigObject(entry.path, reads.text);
         if (!parsed.value) gaps.push({ path: rel, cause: ["configuration output paths are unresolved: ", ...(parsed.cause ?? [])] });
       }
-    } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
+    } else if (TSCONFIG_NAME.test(entry.name)) {
       const parsed = readJsonc(entry.path, reads.text);
       if (!parsed.value) gaps.push({ path: rel, cause: ["TypeScript configuration is not statically readable: ", ...(parsed.cause ?? [])] });
     } else if (entry.name === ".npmrc") {
@@ -1257,19 +1594,6 @@ function configurationGaps(root: string, sourceFiles: readonly string[], configu
     }
   }
   return uniqueGaps([...gaps, ...configuredGaps]);
-}
-
-function matchesExclusion(exclusion: SourceExclusion, path: string): boolean {
-  return matchesNormalizedExclusion(exclusion, posix(path));
-}
-
-function matchesNormalizedExclusion(exclusion: SourceExclusion, normalized: string): boolean {
-  if (exclusion.match === "anchored") {
-    if (exclusion.path === ".") return true;
-    return normalized === exclusion.path || normalized.startsWith(`${exclusion.path}/`);
-  }
-  if (exclusion.match === "exact") return normalized === exclusion.path;
-  return normalized.split("/").includes(exclusion.path);
 }
 
 /**
@@ -1290,43 +1614,54 @@ export function sourceExclusionGlob(exclusion: SourceExclusion): string {
   return exclusion.match === "any-depth" ? `**/${literalGlob(exclusion.path)}/**` : `${literalGlob(exclusion.path)}/**`;
 }
 
+/** What knip's `ignore` is given for an inventory. */
+export function productInventoryKnipIgnore(inventory: ProductSourceInventory): string[] {
+  return inventory.excludedDirectories
+    .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
+    .map(sourceExclusionGlob);
+}
+
+// GitLab #2470: knip's `ignore` only filters the files it has listed; its listing follows directory links, so a link the
+// inventory excluded as a cycle (or as leaving the target) is still walked, through every nested copy of the tree, past
+// the 120 s limit with two such links. MEASURED 2026-12-06 on knip 5.88.1: `ignoreWorkspaces` is the setting knip hands
+// to its glob as a negated pattern for every walk (project, entry and plugin entries), and `ignore`, `ignoreFiles` and
+// negated `project` patterns each left a plugin's entry walk running. A link is a gap of kind `source-alias`; a link to a
+// directory is also an anchored exclusion at the same path (a link to a file is an exact one). The `/**` is not
+// decoration: knip drops an ignoreWorkspaces value ending in `!`, and a link's name is the client's to choose.
+export function linkedDirectoryGlobs(inventory: ProductSourceInventory): string[] {
+  const linked = new Set(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map((gap) => gap.path));
+  return inventory.excludedDirectories.filter((entry) => entry.match === "anchored" && linked.has(entry.path)).map((entry) => `${literalGlob(entry.path)}/**`);
+}
+
 // What an inventory was built from, for a scoped inventory derived from it: its gaps before any path was written for
 // a directory, and how far the client's own tree reaches around it. A holder and a function, as the compiler is
 // above: the environment census does not model a module-level `new`.
-type InventoryOrigins = WeakMap<ProductSourceInventory, { gaps: readonly RawGap[]; boundary: string }>;
+type InventoryOrigin = { gaps: readonly RawGap[]; boundary: string; unread: readonly string[]; asDeclared?: () => ProductSourceInventory };
+type InventoryOrigins = WeakMap<ProductSourceInventory, InventoryOrigin>;
 const inventoryOriginHolder: { byInventory?: InventoryOrigins } = {};
 function inventoryOrigins(): InventoryOrigins {
   return inventoryOriginHolder.byInventory ??= new WeakMap();
 }
 
-function inventoryFrom(
-  entries: readonly SourceExclusion[],
-  gaps: readonly RawGap[],
-  compilerInputs: readonly string[],
-  frame: ReportFrame,
-  boundary: string,
-): ProductSourceInventory {
-  // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
-  // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
-  const written = gaps.map((gap): SourceInventoryGap => ({ ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame) }));
-  const unresolvedConfigurations = [...new Map(written.map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
-    .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
+function appendTo<T>(index: Map<string, T[]>, path: string, value: T): void {
+  const values = index.get(path);
+  if (values) values.push(value);
+  else index.set(path, [value]);
+}
+
+// Every entry that covers a path, in the order given. A lookup slices every folder above the path, so ask only real ones.
+function exclusionLookup(entries: readonly SourceExclusion[]): (path: string) => readonly SourceExclusion[] {
   type IndexedExclusion = { entry: SourceExclusion; order: number };
   const exact = new Map<string, IndexedExclusion[]>();
   const anchored = new Map<string, IndexedExclusion[]>();
   const anyDepth = new Map<string, IndexedExclusion[]>();
-  const append = (index: Map<string, IndexedExclusion[]>, path: string, value: IndexedExclusion): void => {
-    const values = index.get(path);
-    if (values) values.push(value);
-    else index.set(path, [value]);
-  };
   entries.forEach((entry, order) => {
     const indexed = { entry, order };
-    if (entry.match === "exact") append(exact, entry.path, indexed);
-    else if (entry.match === "anchored") append(anchored, entry.path, indexed);
-    else append(anyDepth, entry.path, indexed);
+    if (entry.match === "exact") appendTo(exact, entry.path, indexed);
+    else if (entry.match === "anchored") appendTo(anchored, entry.path, indexed);
+    else appendTo(anyDepth, entry.path, indexed);
   });
-  const exclusionsFor = (path: string): readonly SourceExclusion[] => {
+  return (path: string): readonly SourceExclusion[] => {
     const normalized = posix(path);
     const matches = [...(exact.get(normalized) ?? [])];
     for (let ancestor = normalized;;) {
@@ -1347,6 +1682,22 @@ function inventoryFrom(
     if (matches.length === 1) return [matches[0]!.entry];
     return matches.sort((left, right) => left.order - right.order).map(({ entry }) => entry);
   };
+}
+
+function inventoryFrom(
+  entries: readonly SourceExclusion[],
+  gaps: readonly RawGap[],
+  compilerInputs: readonly string[],
+  frame: ReportFrame,
+  boundary: string,
+  unread: readonly string[],
+): ProductSourceInventory {
+  // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
+  // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
+  const written = gaps.map((gap): SourceInventoryGap => ({ ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame) }));
+  const unresolvedConfigurations = [...new Map(written.map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
+    .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
+  const exclusionsFor = exclusionLookup(entries);
   const inventory: ProductSourceInventory = {
     excludedDirectories: entries,
     unresolvedConfigurations,
@@ -1355,32 +1706,49 @@ function inventoryFrom(
     excludedDirectoryFor: (path: string) => exclusionsFor(path)[0],
     jscpdIgnoreGlobs: entries.map(sourceExclusionGlob),
   };
-  inventoryOrigins().set(inventory, { gaps, boundary });
+  inventoryOrigins().set(inventory, { gaps, boundary, unread });
   return inventory;
 }
 
-/** Build the explicit product boundary from package and tool configuration. */
-export function productSourceInventory(root: string, inheritedInputs: readonly string[] = []): ProductSourceInventory {
-  return buildProductSourceInventory(root, inheritedInputs, new Map());
+/** The configurations this inventory did not read in full, as absolute paths. */
+export function unreadConfigurations(inventory: ProductSourceInventory): readonly string[] {
+  return inventoryOrigins().get(inventory)?.unread ?? [];
+}
+
+/**
+ * The boundary with every declaration taken at its word, where an unread configuration made `inventory` keep what one
+ * declares as output. Undefined when nothing was unread. For the size a client is quoted on, not for what is scanned.
+ */
+export function inventoryAsDeclared(inventory: ProductSourceInventory): ProductSourceInventory | undefined {
+  return inventoryOrigins().get(inventory)?.asDeclared?.();
+}
+
+/** Build the explicit product boundary from package and tool configuration. A scan copy passes what its original tree did not read in full, relative to that tree. */
+export function productSourceInventory(root: string, inheritedInputs: readonly string[] = [], unreadInOriginal: readonly string[] = []): ProductSourceInventory {
+  return buildProductSourceInventory(root, inheritedInputs, new Map(), root, unreadInOriginal.map((path) => under(root, path)));
 }
 
 // `boundary` is the outermost directory known to be the client's: this root, or the workspace root that declares it as
 // a member. A gap reason names a file above `root` by a `../` chain only inside it (GitLab #2223, 335-S3-3). Every
 // read of a file inside it is held to it (GitLab #2219).
-function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, boundary = root): ProductSourceInventory {
+function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, boundary = root, inheritedUnread: readonly string[] = [], asDeclared = false): ProductSourceInventory {
   const reads = targetReads(boundary);
   const pkg = readJson(join(root, "package.json"), reads.text);
-  const configured = configuredOutputDirectories(root, pkg, inheritedInputs, plans, reads);
+  const configured = configuredOutputDirectories(root, pkg, inheritedInputs, inheritedUnread, plans, reads, asDeclared);
   const entries: SourceExclusion[] = [
     ...FIXED_BOUNDARIES,
-    ...Object.entries(configured.directories).map(([path, reason]): SourceExclusion => ({
+    ...Object.entries(configured.directories).map(([path, { reason }]): SourceExclusion => ({
       path,
       reason,
       match: path === ".pnpm-store" || path === ".pnpm" ? "any-depth" : "anchored",
     })),
     ...Object.entries(configured.files).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
-  return inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps, reads), configured.compilerInputs, reportFrame(root, boundary), boundary);
+  const inventory = inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps, reads), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unread);
+  if (configured.unread.length > 0) {
+    inventoryOrigins().get(inventory)!.asDeclared = () => buildProductSourceInventory(root, inheritedInputs, plans, boundary, [], true);
+  }
+  return inventory;
 }
 
 /** Rebase the authoritative root inventory for a workspace-scoped scanner invocation. */
@@ -1398,6 +1766,7 @@ function inventoryForScope(
   scope: string,
   rootInventory: ProductSourceInventory,
   plans: TypeScriptOutputPlans,
+  asDeclared = false,
 ): ProductSourceInventory {
   const absoluteRoot = resolve(root);
   const absoluteScope = resolve(scope);
@@ -1411,7 +1780,7 @@ function inventoryForScope(
   // The root's gaps as causes, not as the text already written for the root's own directory.
   const origin = inventoryOrigins().get(rootInventory);
   if (!origin) throw new Error("Source inventory scope needs a root inventory built by this module");
-  const local = buildProductSourceInventory(absoluteScope, rootInventory.compilerInputs, plans, origin.boundary);
+  const local = buildProductSourceInventory(absoluteScope, rootInventory.compilerInputs, plans, origin.boundary, origin.unread, asDeclared);
   const inherited = rootInventory.excludedDirectories.flatMap((entry): SourceExclusion[] => {
     if (entry.match === "any-depth") return [entry];
     if (entry.path === ".") return entry.match === "anchored" ? [entry] : [];
@@ -1428,7 +1797,7 @@ function inventoryForScope(
   const entries = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
 
   const rootGaps = origin.gaps.flatMap((gap): RawGap[] => {
-    const absoluteGap = resolve(absoluteRoot, ...gap.path.split("/"));
+    const absoluteGap = under(absoluteRoot, gap.path);
     const gapRelativeToScope = relative(absoluteScope, absoluteGap);
     const scopeRelativeToConfigDir = relative(dirname(absoluteGap), absoluteScope);
     const gapIsInsideScope = gapRelativeToScope === "" || (!gapRelativeToScope.startsWith(`..${sep}`) && gapRelativeToScope !== ".." && !gapRelativeToScope.startsWith("/"));
@@ -1437,8 +1806,13 @@ function inventoryForScope(
     return [{ ...gap, path: posix(gapRelativeToScope) }];
   });
   // The member's own gaps and the root's are merged as causes, then written for the member (GitLab !335 335-R2-1, 335-R3-1).
-  return inventoryFrom(entries, uniqueGaps([...inventoryOrigins().get(local)!.gaps, ...rootGaps]), [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])],
-    reportFrame(absoluteScope, origin.boundary), origin.boundary);
+  const built = inventoryOrigins().get(local)!;
+  const inventory = inventoryFrom(entries, uniqueGaps([...built.gaps, ...rootGaps]), [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])],
+    reportFrame(absoluteScope, origin.boundary), origin.boundary, built.unread);
+  if (origin.asDeclared || built.asDeclared) {
+    inventoryOrigins().get(inventory)!.asDeclared = () => inventoryForScope(root, scope, origin.asDeclared?.() ?? rootInventory, plans, true);
+  }
+  return inventory;
 }
 
 /**
@@ -1446,13 +1820,13 @@ function inventoryForScope(
  * Without a `.git` in the scope this reads package.json in every ancestor up to the filesystem
  * root, so a mechanical scan copy uses productSourceInventory instead (GitLab #2115).
  */
-export function productSourceInventoryForTarget(scope: string): ProductSourceInventory {
-  return inventoryForTarget(scope, new Map());
+export function productSourceInventoryForTarget(scope: string, unreadInOriginal: readonly string[] = []): ProductSourceInventory {
+  return inventoryForTarget(scope, new Map(), unreadInOriginal.map((path) => under(resolve(scope), path)));
 }
 
-function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): ProductSourceInventory {
+function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans, inheritedUnread: readonly string[] = []): ProductSourceInventory {
   const absoluteScope = resolve(scope);
-  if (existsSync(join(absoluteScope, ".git"))) return buildProductSourceInventory(absoluteScope, [], plans);
+  if (existsSync(join(absoluteScope, ".git"))) return buildProductSourceInventory(absoluteScope, [], plans, absoluteScope, inheritedUnread);
   let candidate = dirname(absoluteScope);
   for (;;) {
     // The ancestor package.json probes (GitLab #2219): each sits above the scope, outside what the scope bounds, so each
@@ -1467,9 +1841,9 @@ function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): Produc
     if (hasWorkspaceDeclaration) {
       const inventory = discoverWorkspaceInventory(candidate);
       const ownsScope = inventory.packages.some((workspace) => workspace.dir !== "."
-        && resolve(candidate, ...workspace.dir.split("/")) === absoluteScope);
+        && under(candidate, workspace.dir) === absoluteScope);
       if (ownsScope) {
-        const rootInventory = inventoryForTarget(candidate, plans);
+        const rootInventory = inventoryForTarget(candidate, plans, inheritedUnread);
         return inventoryForScope(candidate, absoluteScope, rootInventory, plans);
       }
     }
@@ -1478,5 +1852,5 @@ function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): Produc
     if (parent === candidate) break;
     candidate = parent;
   }
-  return buildProductSourceInventory(absoluteScope, [], plans);
+  return buildProductSourceInventory(absoluteScope, [], plans, absoluteScope, inheritedUnread);
 }

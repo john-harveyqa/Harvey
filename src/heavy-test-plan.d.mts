@@ -19,6 +19,15 @@ export interface HeavyKilledJob {
   timings: string;
 }
 
+/** A failed job that is neither a job-limit kill nor the job of a recorded failed file run (GitLab#2649). */
+export interface HeavyOtherFailedJob {
+  jobId: number;
+  pipelineId: number;
+  ref: string;
+  failureReason: string;
+  timings: string;
+}
+
 export interface HeavyWorkload {
   id: string;
   testFile: string;
@@ -54,6 +63,7 @@ export interface HeavyRegistry {
         unsplitInventory: HeavyExcludedSample[];
       };
       killedJobs?: HeavyKilledJob[];
+      otherFailedJobs?: HeavyOtherFailedJob[];
       population?: { jobs: number; withTimings: number; killedAtJobLimit: number; failedFileRuns: number };
     };
     workloads: { id: string; observedSeconds: number; jobId: number }[];

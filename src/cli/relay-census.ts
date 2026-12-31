@@ -22,6 +22,7 @@
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
 import { collectRelayCensus, type RelayCensusNode } from "../relay-census.js";
+import { cliDeadlineSeconds, deadlineOptions, killedByDeadline, noAnswer } from "../host-deadline.js";
 
 const args = process.argv.slice(2);
 const flag = (name: string, fallback: string): string => {
@@ -55,13 +56,18 @@ const QUERY = `query($owner:String!,$name:String!,$states:[IssueState!],$after:S
 // TOUCHES: src/cli/relay-census.ts src/cli/superseded-acceptance-census.ts
 const [owner = "jharvieux", name = "Harvey"] = (flag("--repo", "jharvieux/Harvey")).split("/");
 
+const hostSeconds = cliDeadlineSeconds();
 const nodes: RelayCensusNode[] = [];
 let after: string | undefined;
 for (;;) {
   const gqlArgs = ["api", "graphql", "-f", `query=${QUERY}`, "-F", `owner=${owner}`, "-F", `name=${name}`];
   if (state !== "ALL") gqlArgs.push("-F", `states=${state}`);
   if (after !== undefined) gqlArgs.push("-F", `after=${after}`);
-  const r = spawnSync("gh", gqlArgs, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync("gh", gqlArgs, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(hostSeconds) });
+  if (killedByDeadline(r.error)) {
+    console.error(`✗ nothing is reported: ${noAnswer("gh api graphql (issues)", hostSeconds)}`);
+    process.exit(2);
+  }
   if (r.status !== 0) {
     // Exit 2, never 1: "the census could not run" and "the census found nothing" must not share a
     // code, or a broken token reads as a clean population.

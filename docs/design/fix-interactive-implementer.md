@@ -24,7 +24,7 @@ ease+safety ≥ 4, enabled category). Its `FixPlan` is produced here, so emit an
 pnpm fix-interactive <findings.json> <manifest.json> --target <client-checkout> --finding <id> --interactive [--out <dir>]
 ```
 
-Writes `<out>/<id>.fix-prompt.md` (default `fix-out/`). The prompt is **self-contained** — it assumes
+Writes `<out>/<name>.fix-prompt.md` (default `fix-out/`), `<name>` being the file-safe form of the finding id described in `fix-implementation.md`. The prompt is **self-contained** — it assumes
 no access to this repo — and carries:
 
 - the finding (id, title, severity/category/confidence, detector taxonomy, location, evidence, impact);

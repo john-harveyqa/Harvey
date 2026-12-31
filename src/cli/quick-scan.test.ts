@@ -71,13 +71,20 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — what the free 
     mkdirSync(join(target, "src"));
     // Assembled from parts so no credential-shaped literal is committed.
     writeFileSync(join(target, "src", "pay.js"), `const k = "${["sk", "live", "4eC39HqLyjWDarjtT1zdp7dc"].join("_")}";\n`);
+    // GitLab#4003: an access key ID with no secret beside it, which nothing lists; gitleaks and Semgrep both report it.
+    writeFileSync(join(target, "src", "ids.js"), `const id = "${["AK", "IA", "QYLPMN5HNJZQ7XWE"].join("")}";\n`);
     const json = join(target, "report.json");
     const raw = join(target, "raw.json");
     await run([CLI, "--dir", target, "--json", "--out", json, "--findings-out", raw]);
-    const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; dataSent: string[]; indicators: unknown[] };
+    const report = JSON.parse(readFileSync(json, "utf8")) as { reviewTierExcluded: number; reviewTierRepeats: number; reviewTierRepeatsOfCounted: number; dataSent: string[]; indicators: unknown[] };
     const rows = JSON.parse(readFileSync(raw, "utf8")) as Finding[];
     expect(rows.filter((row) => row.precisionTier === undefined).length).toBeGreaterThan(2);
-    expect(report.reviewTierExcluded).toBe(rows.filter((row) => row.precisionTier === "review").length - report.indicators.length);
+    // GitLab#3470 and GitLab#3921: gitleaks and Semgrep report the listed key too, and those two rows are the marked ones.
+    expect(rows.filter((row) => row.repeatsListedRow).map((row) => row.location).sort()).toEqual(["[source] src/pay.js:1", "src/pay.js:1"]);
+    expect(report.reviewTierRepeats).toBe(2);
+    expect(rows.filter((row) => row.repeatsCountedRow).map((row) => row.location)).toEqual(["src/ids.js:1"]);
+    expect(report.reviewTierRepeatsOfCounted).toBe(1);
+    expect(report.reviewTierExcluded).toBe(rows.filter((row) => row.precisionTier === "review" && !row.repeatsListedRow && !row.repeatsCountedRow).length - report.indicators.length);
     expect(report.dataSent[0]).toBe("Credential testing was off: no password, API key or token found in your code was sent anywhere to be tested.");
     expect(rows.find((row) => row.id === "SEC-EGRESS-00")?.evidence).toBe(report.dataSent.join(" "));
     expect(rows.find((row) => row.id === "SEC-SCOPE-00")?.evidence).toContain("ran with --no-verification");

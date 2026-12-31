@@ -7,6 +7,7 @@ import type { FindingsDocument } from "./findings.js";
 import { buildInvestorSummaryHtml, fullTierRefusal, sampleSummaryOutputs, summaryFigures, SAMPLE_SUMMARY_FILES } from "./investor-summary.js";
 import { withheldNotice, withholdReportMachinePaths } from "./machine-paths.js";
 import { readPdfText, SAMPLE_FILES } from "./sample-report.js";
+import { redactTerminalLine } from "./terminal-controls.js";
 import { admitStoredReport, printHtml } from "../report-template/render.mjs";
 import { footerLabel } from "../report-template/sections.mjs";
 
@@ -88,7 +89,8 @@ export async function runInvestorSummary(args: string[], io: { root: string; log
     return 0;
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
-    for (const line of error.lines) io.error(`✗ ${line}`);
+    // A validator's line can quote a finding's id, which can hold a client's object name (GitLab #3916).
+    for (const line of error.lines) io.error(`✗ ${redactTerminalLine(line)}`);
     io.error(error.message);
     return 1;
   }

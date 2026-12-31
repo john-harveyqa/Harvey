@@ -5,7 +5,6 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { storedObjectsGit } from "../client-git.js";
 import { manifestFreshness } from "../manifest-freshness.js";
-import { withJobLogFallback } from "../manifest-log.js";
 import { runningCodeRefusal, runReaderReport } from "../reader-report.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { fetchManifest } from "./test-deps.js";
@@ -36,24 +35,13 @@ import { fetchManifest } from "./test-deps.js";
 // GitLab #3877: whichever source the manifest came from, it is refused (exit 2) when main has published a newer one,
 // or when it has no row for a test file the head holds from outside the change, so the GitHub pair is required. While
 // main's newer push runs failed without publishing, it answers, says main is red, and requires the report to name
-// each test file those runs' commits added. Where the artifact download is refused (a cloud session), the copy main's run printed in its job log is
-// used, held to the artifact's recorded digest (src/manifest-log.ts).
+// each test file those runs' commits added. Where the artifact download is refused (a cloud session), fetchManifest
+// reads the copy main's run printed in its job log, held to the artifact's recorded digest (src/manifest-log.ts).
 
 const ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));
 const SHA = /^[0-9a-f]{40}$/;
 const FLAGS = ["--base", "--head", "--report", "--repo", "--main"];
-
-/** The fetch with the job-log copy behind a failed artifact download, for the manifest fetch alone. */
-async function viaJobLog<T>(work: () => Promise<T>): Promise<T> {
-  const fetched = globalThis.fetch;
-  globalThis.fetch = withJobLogFallback(fetched, console.error);
-  try {
-    return await work();
-  } finally {
-    globalThis.fetch = fetched;
-  }
-}
 
 /** fetchManifest reports its source on stdout; here stdout is the template's JSON, so that line goes to stderr. */
 async function quietly<T>(work: () => Promise<T>): Promise<T> {
@@ -99,7 +87,7 @@ async function main(argv: string[]): Promise<number> {
       { mode, base, head, main: arg("--main", argv) ?? "origin/main", report },
       {
         git,
-        manifest: () => quietly(() => viaJobLog(() => fetchManifest(join(scratch, "test-deps-manifest.json")))),
+        manifest: () => quietly(() => fetchManifest(join(scratch, "test-deps-manifest.json"), { judgeAge: false })),
         freshness: (commit) => manifestFreshness(process.env, commit),
         readReport: (path) => readFileSync(resolve(path), "utf8"),
       },

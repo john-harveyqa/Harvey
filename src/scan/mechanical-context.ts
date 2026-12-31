@@ -294,7 +294,7 @@ export class MechanicalScanContext {
   readonly #producerScopes: string[] = [];
   #disposed = false;
 
-  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[]; readonly targetSearchGaps?: SearchGaps } = {}) {
+  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[]; readonly targetSearchGaps?: SearchGaps; readonly unreadConfigurations?: readonly string[] } = {}) {
     const started = performance.now();
     this.#supabaseSigns = options.supabaseSigns;
     // GitLab #2152: on a directory the scan scope did not copy first, a file or directory the process may not read
@@ -414,7 +414,7 @@ export class MechanicalScanContext {
     // above it up to the filesystem root, which is not the target.
     // GitLab #2117: the framework and data-layer detection load the tree's sources themselves; they leave a declined
     // file unopened, as every producer does.
-    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root), disclosedUnreadable: new Set(this.unreadablePaths), declinedPaths: new Set(this.unadmittedPaths) });
+    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root, [], options.unreadConfigurations), disclosedUnreadable: new Set(this.unreadablePaths), declinedPaths: new Set(this.unadmittedPaths) });
     this.framework = detectTargetFramework(root, this.#sourceScope);
     this.pathAliases = immutable(collectPathAliases([...this.loadedSources]));
     const orderedMigrations = inventory

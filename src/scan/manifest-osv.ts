@@ -400,7 +400,9 @@ function snapshotManifestAdvisorySource(snapshot: ManifestOsvSnapshot, label: st
 /** Wrap a live source so every answer it gives is kept as a snapshot, keyed by query. A failed query
  *  aborts the capture: a snapshot with a hole would replay as a degraded artifact. */
 export function recordingManifestAdvisorySource(inner: ManifestAdvisorySource, capturedAt: string): { source: ManifestAdvisorySource; snapshot: () => ManifestOsvSnapshot } {
-  const osv: Record<string, OsvVulnerability[]> = {};
+  // Client-declared package names key this, as they key `dependencies` in lockfileLessManifests: in an ordinary object
+  // a key named __proto__ is silently not stored (GitLab#3927).
+  const osv = Object.create(null) as Record<string, OsvVulnerability[]>;
   const registry: Record<string, PackageDependencySpecs> = {};
   const abort = (error: unknown): never => { throw new ManifestAdvisoryAbort(`snapshot capture failed: ${error instanceof Error ? error.message : String(error)}`); };
   return {
@@ -473,7 +475,7 @@ export function lockfileLessManifests(scanDir: string, inventory: OsvInputInvent
     const only = whole(entry) ? undefined : leftOut.get(entry.path);
     const bytes = readFileSync(join(scanDir, entry.path));
     if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new Error(`${entry.path} changed after the OSV input inventory`);
-    const dependencies: Record<string, string> = {};
+    const dependencies = Object.create(null) as Record<string, string>;
     const notDevOnly = new Set<string>();
     const dev = new Set<string>();
     let unreadable: string | undefined;

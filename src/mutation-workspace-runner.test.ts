@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
@@ -67,5 +69,206 @@ describe("an untested workspace member whose package.json holds only a runner pr
     const findings = (artifact.findings as { id: string; location: string }[]).filter((f) => f.location.startsWith("packages/c"));
     expect(findings.map((f) => f.id.split("-").slice(0, 2).join("-"))).toContain("M8-00");
     expect(findings.map((f) => f.id.split("-").slice(0, 2).join("-"))).not.toContain("M8-04");
+  });
+});
+
+describe("a workspace member's own settings and test folders (#3642)", () => {
+  const ROOT = fileURLToPath(new URL("../", import.meta.url));
+  const TEST = "import { it, expect } from 'vitest';\nit('adds', () => { expect(add(1, 2)).toBe(3); });\n";
+  const HELPER = "export const user = () => ({ name: 'a' });\n";
+
+  const monorepo = (members: Record<string, { manifest: object; files?: Record<string, string> }>, root: object = { devDependencies: { vitest: "^3.0.0" } }): string => {
+    const target = folder();
+    const files: Record<string, string> = { "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["packages/*"], ...root }) };
+    for (const [name, member] of Object.entries(members)) {
+      files[`packages/${name}/package.json`] = JSON.stringify({ name, ...member.manifest });
+      files[`packages/${name}/src/pay.js`] = "export const add = (a, b) => a + b;\n";
+      for (const [path, text] of Object.entries(member.files ?? {})) files[`packages/${name}/${path}`] = text;
+    }
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text);
+    }
+    return target;
+  };
+  type Row = { id: string; state: string; reason: string; receipts: unknown[] };
+  const scan = (target: string, cliPath = join(target, "unused.mjs"), selection?: string[]) => {
+    const artifact = runMutationWorkspaces(planMutationWorkspaces(target, { selection }), { storage: folder(), cliPath });
+    const findings = artifact.findings as { id: string; location: string; evidence: string }[];
+    return {
+      absent: findings.filter((f) => /^M8-0[04]-/.test(f.id)).map((f) => f.id.slice(0, 5)),
+      row: (name: string) => (artifact.workspaces as Row[]).find((row) => row.id === `workspace:packages/${name}`)!,
+      noSuite: (name: string) => findings.some((f) => f.id.startsWith("M8-00") && f.location.startsWith(`packages/${name}/`)),
+      note: (artifact.moduleRecord as { note: string } | undefined)?.note,
+      score: (artifact.summary as { overall: { valid: number; mutationScore: number } } | undefined)?.overall,
+    };
+  };
+
+  const vitest = (test: string) => ({ scripts: { test }, devDependencies: { vitest: "^3.0.0" } });
+  const jest = (extra: object = {}) => ({ scripts: { test: "jest" }, devDependencies: { jest: "^30.0.0" }, ...extra });
+  const SELECTED = {
+    "script-config": { manifest: vitest("vitest run --config config/unit.mts"), files: { "config/unit.mts": "export default { test: { include: ['checks/**'] } };\n", "checks/pay.js": TEST } },
+    "script-dir": { manifest: vitest("vitest run --dir checks"), files: { "checks/pay.js": TEST } },
+    "script-match": { manifest: { ...jest(), scripts: { test: "jest --testMatch '**/checks/*.js'" } }, files: { "checks/pay.js": TEST } },
+    "settings": { manifest: jest({ jest: { testMatch: ["<rootDir>/checks/*.js"] } }), files: { "checks/pay.js": TEST } },
+    "jest-file": { manifest: jest(), files: { "jest.config.js": "module.exports = { testMatch: ['<rootDir>/checks/*.js'] };\n", "checks/pay.js": TEST } },
+    "jest-elsewhere": { manifest: jest(), files: { "jest.config.js": "module.exports = require('./config/unit');\n", "checks/pay.js": TEST } },
+    "mocha-file": { manifest: { scripts: { test: "mocha" }, devDependencies: { mocha: "^11.0.0" } }, files: { ".mocharc.json": '{ "spec": "checks/*.js" }\n', "checks/pay.js": TEST } },
+    "placeholder-beside-settings": { manifest: jest(), files: { "jest.config.js": "module.exports = { testMatch: ['<rootDir>/checks/*.js'] };\n", "src/smoke.test.js": "it('x', () => { expect(true).toBe(true); });\n", "checks/pay.js": TEST } },
+    "helper-runner": { manifest: vitest("vitest run"), files: { "test/setup.js": "import { vi } from 'vitest';\nvi.mock('./db', () => ({}));\n" } },
+  };
+
+  it("reads not assessed, with no nested command, where a member's settings may name tests it does not count", () => {
+    const result = scan(monorepo(SELECTED));
+    for (const name of Object.keys(SELECTED)) {
+      expect([name, result.row(name).state, result.noSuite(name), result.row(name).receipts]).toEqual([name, "tests-not-assessed", false, []]);
+      expect(result.row(name).reason).toMatch(/^Not assessed, not absent: .*this package.*\[MEASURED .*falsifier/);
+      expect(result.note).toContain(`workspace:packages/${name}: tests-not-assessed: Not assessed, not absent`);
+    }
+  });
+
+  const started = (test: string, runner: "jest" | "vitest", extra: Record<string, string> = {}) => ({ manifest: { scripts: { test, ...extra }, devDependencies: { [runner]: "*" } }, files: { "checks/payTest.js": TEST } });
+  const SPELLED = {
+    // GitLab #3995: a jest pattern that says test or spec and names files the census does not count.
+    "match-name": started("jest --testMatch '**/*Test.js'", "jest"),
+    "match-regex": started("jest --testRegex='Test\\.js$'", "jest"),
+    "match-second": started("jest --testMatch '**/*.test.js' '**/*Spec.js'", "jest"),
+    // GitLab #3996: the runner started through another command.
+    "npx-vitest": started("npx vitest run --config config/unit.mts", "vitest"),
+    "npx-jest": started("npx --no-install jest --config cfg/unit.js", "jest"),
+    "pnpm-exec": started("pnpm exec vitest run --config config/unit.mts", "vitest"),
+    "yarn-jest": started("yarn jest --testMatch '**/checks/*.js'", "jest"),
+    "node-path": started("node --experimental-vm-modules node_modules/jest/bin/jest.js --config cfg/unit.js", "jest"),
+    "npm-run": started("npm run unit", "jest", { unit: "jest --config cfg/unit.js" }),
+    "npm-run-args": started("npm run unit -- --config cfg/unit.js", "jest", { unit: "jest" }),
+    "after-and": started("tsc --noEmit && jest --config cfg/unit.js", "jest"),
+    "quoted-list": started('sh -c "cd . && mocha checks/*.js"', "jest"),
+  };
+
+  it("reads not assessed, with no nested command, for each spelling of a pattern or a runner start (#3995, #3996)", () => {
+    for (const order of [Object.entries(SPELLED), Object.entries(SPELLED).reverse()]) {
+      const result = scan(monorepo(Object.fromEntries(order)));
+      const names = Object.keys(SPELLED);
+      expect(names.map((name) => [name, result.row(name).state, result.noSuite(name), result.row(name).receipts.length])).toEqual(names.map((name) => [name, "tests-not-assessed", false, 0]));
+    }
+  });
+
+  it("keeps M8-00 for an untested member whose runner start or jest pattern chooses no other file", () => {
+    const untested = {
+      "npx-bare": { manifest: jest({ scripts: { test: "npx jest" } }) },
+      "npm-run-bare": { manifest: jest({ scripts: { test: "npm run unit", unit: "jest --coverage" } }) },
+      "default-match": { manifest: jest({ scripts: { test: "jest --testMatch '**/?(*.)+(spec|test).[jt]s?(x)'" } }) },
+      "usual-regex": { manifest: jest({ scripts: { test: "jest --testRegex '(/__tests__/.*|(\\.|/)(test|spec))\\.[jt]sx?$'" } }) },
+    };
+    const result = scan(monorepo(untested));
+    const names = Object.keys(untested);
+    expect(names.map((name) => [name, result.row(name).state, result.noSuite(name)])).toEqual(names.map((name) => [name, "no-tests", true]));
+  });
+
+  it("keeps M8-00 for an untested member with a preset only, or with only helpers in its test folders", () => {
+    const untested = {
+      "preset": { manifest: jest({ jest: { preset: "ts-jest" } }) },
+      "helpers": { manifest: vitest("vitest run"), files: { "test/factory.js": HELPER, "tests/users.json": "[]\n" } },
+      "bare": { manifest: vitest("vitest run --coverage") },
+      // Ordinary files that take settings from a local one, and choose no test.
+      "preset-tsconfig": { manifest: jest({ jest: { preset: "ts-jest" } }), files: { "tsconfig.json": '{ "extends": "../../tsconfig.base.json" }\n' } },
+      "preset-eslint": { manifest: jest({ jest: { preset: "ts-jest" } }), files: { "eslint.config.js": "module.exports = require('../../eslint.base');\n" } },
+    };
+    for (const order of [Object.entries(untested), Object.entries(untested).reverse()]) {
+      const result = scan(monorepo({ ...Object.fromEntries(order), "settings": SELECTED.settings }));
+      for (const name of Object.keys(untested)) expect([name, result.row(name).state, result.noSuite(name)]).toEqual([name, "no-tests", true]);
+      expect(result.noSuite("settings")).toBe(false);
+    }
+  });
+
+  it("counts a member's test files as the single project does", () => {
+    const plan = planMutationWorkspaces(monorepo({ a: { manifest: vitest("vitest run"), files: { "test/factory.js": HELPER, "test/pay.js": TEST } }, b: { manifest: vitest("vitest run") } }));
+    expect(plan.workspaces.find((w) => w.directory === "packages/a")!.candidateTests).toEqual(["packages/a/test/pay.js"]);
+    expect(plan.workspaces.find((w) => w.directory === "packages/a")!.productionSources).toEqual(["packages/a/src/pay.js"]);
+  });
+
+  it.each(["settings", "placeholder-beside-settings"] as const)("gives a falsifier that exits 1 while the plan leaves %s unsettled, and 0 once it does not", (name) => {
+    const target = monorepo({ [name]: SELECTED[name], bare: { manifest: vitest("vitest run") } });
+    const reason = scan(target).row(name).reason;
+    const falsifier = /with TARGET set to the scanned folder: (.*)\]$/s.exec(reason)![1]!;
+    const exit = () => spawnSync("sh", ["-c", falsifier], { cwd: ROOT, env: { ...process.env, TARGET: target } }).status;
+    expect(exit()).toBe(1);
+    writeFileSync(join(target, `packages/${name}/src/pay.test.js`), TEST);
+    expect(exit()).toBe(0);
+  });
+
+  // The real vitest and Stryker, linked where a scanned repository would have installed them.
+  const install = (target: string): string => {
+    mkdirSync(join(target, "node_modules/@stryker-mutator"), { recursive: true });
+    for (const name of ["vitest", "typescript", "@stryker-mutator/core", "@stryker-mutator/vitest-runner"]) symlinkSync(realpathSync(join(ROOT, "node_modules", name)), join(target, "node_modules", name), "dir");
+    return target;
+  };
+  const module_ = (test: string) => ({ manifest: { type: "module", ...vitest("vitest run") }, files: { "vitest.config.mjs": `export default { test: ${test} };\n` } });
+  const CASE = "import { it, expect } from 'vitest';\nimport { add } from '../src/pay.js';\nit('adds', () => { expect(add(1, 2)).toBe(3); });\n";
+
+  // One member per run of the nested command: each run blocks the test thread for several seconds.
+  it.each(["include", "lone-helper", "script-option"] as const)("still scores a Vitest member whose tests native discovery finds: %s", (name) => {
+    const member = (include: string, files: Record<string, string>) => {
+      const { manifest, files: settings } = module_(`{ include: ['${include}'] }`);
+      return { manifest, files: { ...settings, ...files } };
+    };
+    const helper = { "checks/pay.test.js": "import { it } from 'vitest';\nimport { add } from '../src/pay.js';\nimport { check } from './check.js';\nit('adds', () => { check(add(1, 2), 3); });\n", "checks/check.js": "import { expect } from 'vitest';\nexport const check = (a, b) => expect(a).toBe(b);\n" };
+    const members = {
+      // No settings file: a script option chooses the files, and discovery finds the conventionally named one.
+      "script-option": { manifest: { type: "module", ...vitest("vitest run --dir checks") }, files: helper },
+      "include": member("checks/**/*.js", { "checks/pay.js": CASE }),
+      "lone-helper": member("checks/**/*.test.js", helper),
+      // The nested command reads the whole tree for a suite, so the repository also holds an ordinary tested member (not selected, so not run).
+      "ordinary": member("test/**/*.test.js", { "test/pay.test.js": CASE }),
+    };
+    const target = install(monorepo({ [name]: members[name], ordinary: members.ordinary }));
+    const gaps = planMutationWorkspaces(target).workspaces.filter((w) => w.testGap).map((w) => w.directory);
+    expect(gaps).toContain(`packages/${name}`);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), [`packages/${name}/src/pay.js`, `packages/${name}/${name === "include" ? "checks/pay.js" : "checks/check.js"}`]);
+    logged.mockRestore();
+    expect([result.row(name).state, result.noSuite(name)]).toEqual(["complete", false]);
+    expect(result.score!.valid).toBeGreaterThan(0);
+    expect(result.score!.mutationScore).toBeGreaterThan(0);
+  });
+
+  it("asks native discovery first, then reads not assessed for a member with a gap and no suite for a plain one", () => {
+    const plain = module_("{ environment: 'node' }");
+    const members = { "nothing-found": module_("{ include: ['checks/**/*.js'] }"), "plain": { manifest: plain.manifest, files: { ...plain.files, "tsconfig.json": '{ "extends": "../../tsconfig.base.json" }\n' } } };
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(install(monorepo(members)));
+    logged.mockRestore();
+    expect([result.row("nothing-found").state, result.noSuite("nothing-found"), result.row("nothing-found").receipts.length]).toEqual(["tests-not-assessed", false, 1]);
+    expect(result.row("nothing-found").reason).toMatch(/^Not assessed, not absent: vitest\.config\.mjs .*falsifier/);
+    expect([result.row("plain").state, result.noSuite("plain")]).toEqual(["no-tests", true]);
+  });
+
+  const STRYKER = (testRunner: string, mutate = "src/pay.js") => ({ "stryker.config.json": JSON.stringify({ testRunner, mutate: [mutate] }) });
+  const HELPED = "const { add } = require('../src/pay.js');\nconst { check } = require('./check.js');\nit('adds', () => { check(add(1, 2), 3); });\n";
+  const configured = {
+    "jest-file": SELECTED["jest-file"],
+    "placeholder": SELECTED["placeholder-beside-settings"],
+    "helper": { manifest: jest(), files: { "jest.config.js": "module.exports = { testMatch: ['<rootDir>/checks/*.test.js'] };\n", "checks/pay.test.js": HELPED, "checks/check.js": "exports.check = (a, b) => expect(a).toBe(b);\n" } },
+    "mocha-placeholder": { manifest: SELECTED["mocha-file"].manifest, files: { ...SELECTED["mocha-file"].files, "test/smoke.test.js": "it('x', () => { require('assert').ok(true); });\n" } },
+  };
+  const PLACES = ["own folder", "own folder, runner at the root", "repository root"] as const;
+
+  // GitLab #3642: the nested command decides suite absence again from file names. One nested run per row.
+  it.each(Object.keys(configured).flatMap((shape) => PLACES.map((place) => [shape as keyof typeof configured, place] as const)))("reads not assessed, with no M8-00 or M8-04, for a tested member sent to the nested command: %s, Stryker configuration in its %s", (shape, place) => {
+    const runner = shape === "mocha-placeholder" ? "mocha" : "jest";
+    const atRoot = place === "repository root";
+    const member = { manifest: configured[shape].manifest, files: { ...configured[shape].files, ...(atRoot ? {} : STRYKER(runner)) } };
+    const target = monorepo({ a: member }, place === "own folder, runner at the root" ? { devDependencies: { [runner]: "*" } } : {});
+    if (atRoot) writeFileSync(join(target, "stryker.config.json"), STRYKER(runner, "packages/a/src/pay.js")["stryker.config.json"]);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]);
+    logged.mockRestore();
+    expect([result.row("a").state, result.absent, result.row("a").receipts.length]).toEqual(["tests-not-assessed", [], 1]);
+    expect(result.row("a").reason).toMatch(/^Not assessed, not absent: .*no mutation score was measured\. \[MEASURED .*falsifier/);
+  });
+
+  it("stops a jest member with a Stryker configuration and nothing to run", () => {
+    const result = scan(monorepo({ empty: { manifest: SELECTED.settings.manifest, files: STRYKER("jest") } }));
+    expect([result.row("empty").state, result.absent, result.row("empty").receipts]).toEqual(["tests-not-assessed", [], []]);
   });
 });

@@ -21,6 +21,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HOST_ANSWER_TIMEOUT_SECONDS, killedRead } from "./rate-limit-retry.js";
+import { deadlineOptions, killedWrite } from "./host-deadline.js";
 import type { GhApi } from "./review-threads-github.js";
 
 export type Rest = (method: "GET" | "POST", endpoint: string, body?: Record<string, unknown>) => unknown;
@@ -35,18 +37,24 @@ const THREAD_ID = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#([1-9]\d*):([1-9]\d*)$/;
 // `--hostname github.com` is fixed so a GH_HOST in the environment does not send the call elsewhere. An
 // endpoint is built only from a validated owner/name and integers; a body travels in a JSON `--input`
 // file, never in argv.
-export function ghRest(bin = "gh"): Rest {
-  const run = (args: string[]): unknown => {
-    const out = execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+// A write killed at the deadline may have landed, so it is reported as unknown and not as a failed read.
+export function ghRest(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): Rest {
+  const run = (args: string[], method: "GET" | "POST", endpoint: string): unknown => {
+    let out: string;
+    try {
+      out = execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(timeoutSeconds) });
+    } catch (e) {
+      throw method === "GET" ? killedRead(e, `gh api ${endpoint}`, timeoutSeconds) : killedWrite(e, `gh api --method ${method} ${endpoint}`, timeoutSeconds, "Run the same command again: it reads the pull request's threads first and does not send a thread or reply that is already there.");
+    }
     return out.trim() === "" ? undefined : JSON.parse(out);
   };
   return (method, endpoint, body) => {
-    if (body === undefined) return run(["--method", method, endpoint]);
+    if (body === undefined) return run(["--method", method, endpoint], method, endpoint);
     const dir = mkdtempSync(join(tmpdir(), "review-threads-rest-"));
     try {
       const file = join(dir, "body.json");
       writeFileSync(file, JSON.stringify(body));
-      return run(["--method", method, endpoint, "--input", file]);
+      return run(["--method", method, endpoint, "--input", file], method, endpoint);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };
 }

@@ -95,16 +95,16 @@ describe("attachSourceExcerpts (GitLab #1866)", () => {
 // TruffleHog prints its Filesystem path as the tool gave it. The rows here come from the real parsers.
 describe("the credential mask reads the secret scanners' own location shapes", () => {
   const ROOT = "/scan/root";
-  const SLACK = "https://hooks.slack.com/services/T0ABCDEFG/B0HIJKLMN/abcdefghijklmnopqrstuvwx";
-  const notify = ["import x from 'y';", "// config", `const hook = "${SLACK}";`, "export const url = 'https://api.example.com/v1';", "export default hook;", ""].join("\n");
+  const WEBHOOK = "https://chat.example.com/hooks/T0ABCDEFG/B0HIJKLMN/abcdefghijklmnopqrstuvwx";
+  const notify = ["import x from 'y';", "// config", `const hook = "${WEBHOOK}";`, "export const url = 'https://api.example.com/v1';", "export default hook;", ""].join("\n");
   const readNotify = (path: string): string | undefined => (path === "lib/notify.js" ? notify : undefined);
   const neighbour = row("M5-x", "lib/notify.js:4", { category: "Maintainability", taxonomy: "Hardcoded endpoint" });
-  const gitleaks = (file: string, line?: number, commit?: string) => parseGitleaksFindings([{ RuleID: "slack-webhook-url", Description: "Slack Webhook", File: file, ...(line ? { StartLine: line } : {}), ...(commit ? { Commit: commit } : {}), Match: SLACK, Secret: SLACK }], commit ? "git-history" : "source")[0]!;
+  const gitleaks = (file: string, line?: number, commit?: string) => parseGitleaksFindings([{ RuleID: "slack-webhook-url", Description: "Slack Webhook", File: file, ...(line ? { StartLine: line } : {}), ...(commit ? { Commit: commit } : {}), Match: WEBHOOK, Secret: WEBHOOK }], commit ? "git-history" : "source")[0]!;
   const truffle = (file: string, line?: number) => parseTruffleHogFindings([{ Verified: true, DetectorName: "SlackWebhook", SourceMetadata: { Data: { Filesystem: { file, ...(line ? { line } : {}) } } } }], "source")[0]!;
-  const leaks = (credential: Finding, root?: string): boolean => JSON.stringify(attachSourceExcerpts([credential, neighbour], readNotify, root)).includes(SLACK);
+  const leaks = (credential: Finding, root?: string): boolean => JSON.stringify(attachSourceExcerpts([credential, neighbour], readNotify, root)).includes(WEBHOOK);
 
   it("the planted webhook is one the secret redaction leaves in place, so only the mask can hide it", () => {
-    expect(redactSecrets(notify)).toContain(SLACK);
+    expect(redactSecrets(notify)).toContain(WEBHOOK);
   });
 
   it("masks the line of a gitleaks source row in a neighbouring finding's excerpt, and in the row's own", () => {
@@ -113,7 +113,7 @@ describe("the credential mask reads the secret scanners' own location shapes", (
     const [own, next] = attachSourceExcerpts([credential, neighbour], readNotify);
     expect(next!.sourceSnippet!.lines[1]).toBe(WITHHELD_LINE);
     expect(own!.sourceSnippet!.lines[2]).toBe(WITHHELD_LINE);
-    expect(JSON.stringify([own, next])).not.toContain(SLACK);
+    expect(JSON.stringify([own, next])).not.toContain(WEBHOOK);
   });
 
   it("masks a TruffleHog Filesystem row whether its path is relative, absolute under the scan root or under the scan-scope scratch directory", () => {
@@ -130,7 +130,7 @@ describe("the credential mask reads the secret scanners' own location shapes", (
     const [own, next] = attachSourceExcerpts([truffle("/elsewhere/checkout/lib/notify.js", 3), neighbour], readNotify);
     expect(own!.sourceSnippet).toBeUndefined();
     expect(next!.sourceSnippet).toBeUndefined();
-    expect(JSON.stringify([own, next])).not.toContain(SLACK);
+    expect(JSON.stringify([own, next])).not.toContain(WEBHOOK);
   });
 
   it("fails closed: a credential row with no line, or a path the root does not place, withholds the whole file", () => {
@@ -147,12 +147,12 @@ describe("the credential mask reads the secret scanners' own location shapes", (
     const attached = row("SEM-9", "lib/notify.js:4", {
       category: "Code injection",
       sourceSnippet: { startLine: 1, highlight: 4, lines: notify.split("\n").slice(0, 5) },
-      taintTrace: { source: { line: 3, text: `const hook = "${SLACK}";` }, intermediates: [{ line: 2, text: "// config" }], sink: { line: 4, text: "export const url = 'https://api.example.com/v1';" } },
+      taintTrace: { source: { line: 3, text: `const hook = "${WEBHOOK}";` }, intermediates: [{ line: 2, text: "// config" }], sink: { line: 4, text: "export const url = 'https://api.example.com/v1';" } },
     });
     const [, next] = attachSourceExcerpts([truffle("lib/notify.js"), attached], readNotify);
     expect("sourceSnippet" in next!).toBe(false);
     expect(next!.taintTrace).toEqual({ source: { line: 3, text: WITHHELD_LINE }, intermediates: [{ line: 2, text: WITHHELD_LINE }], sink: { line: 4, text: WITHHELD_LINE } });
-    expect(JSON.stringify(next)).not.toContain(SLACK);
+    expect(JSON.stringify(next)).not.toContain(WEBHOOK);
     // The same row in a file nothing withheld keeps the excerpt it came with.
     const [kept] = attachSourceExcerpts([attached], readNotify);
     expect(kept!.sourceSnippet).toEqual(attached.sourceSnippet);
@@ -176,8 +176,8 @@ describe("the credential mask reads the secret scanners' own location shapes", (
     expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
     const html = buildHtml(document);
     expect(html).toContain("excerpt read at scan time");
-    expect(html).not.toContain("hooks.slack.com/services/T0ABCDEFG");
-    expect(JSON.stringify(toSarif(document.findings, { coverage: [] }, {}))).not.toContain("hooks.slack.com/services/T0ABCDEFG");
+    expect(html).not.toContain("chat.example.com/hooks/T0ABCDEFG");
+    expect(JSON.stringify(toSarif(document.findings, { coverage: [] }, {}))).not.toContain("chat.example.com/hooks/T0ABCDEFG");
   });
 });
 

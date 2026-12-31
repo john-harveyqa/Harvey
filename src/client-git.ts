@@ -45,7 +45,7 @@ import { clientChildEnv } from "./client-child-env.js";
 import { readByteEntriesSafe, statSafe } from "./fs-walk.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
 import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
-import { REMOVED_BY_LINE, redactTerminalText } from "./terminal-controls.js";
+import { REMOVED_BY_LINE, redactTerminalLine, redactTerminalText } from "./terminal-controls.js";
 
 const GIT = "git";
 // 398-S2-1: a clone's upload-pack runs in the client's repository, and git strips GIT_CONFIG_COUNT from its environment,
@@ -1355,6 +1355,17 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
 }
 
 /**
+ * Whether git accepts `branch` as a branch name (git-check-ref-format). No accepted name holds a colon, so none names a
+ * second ref where it is written into a refspec, which git splits at its last colon.
+ */
+export function isGitBranchName(branch: string): boolean {
+  if (branch.startsWith("-") || branch.endsWith(".") || branch.includes("..") || branch.includes("@{")) return false;
+  // What git refuses: space, controls, DEL and these seven. `!-}` is printable ASCII but for `~`.
+  if (/[^!-}\u0080-\uffff]|[~^:?*[\\]/.test(branch)) return false;
+  return branch.split("/").every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+/**
  * Push the fix commit `fixCommit` to `refs/heads/<branch>` of the one push URL the client checkout's remote "origin"
  * names. The push runs in a clone Harvey makes, with the operator's credential and ssh setup, over https or ssh only; the
  * clone is removed afterwards. GitLab #2442: the clone the fix was verified in is gone, so the commit is rebuilt there from
@@ -1362,7 +1373,8 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
  * execFileSync does, or with the reason it refuses.
  */
 export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCommitRecipe, branch: string): void {
-  if (recipe.baseline.startsWith("-") || branch.startsWith("-")) throw new Error("client-git: a push source or branch starting with '-' is refused");
+  if (recipe.baseline.startsWith("-")) throw new Error("client-git: a push source starting with '-' is refused");
+  if (!isGitBranchName(branch)) throw new Error(`client-git: refusing to push a branch name git would not accept or that names a second ref: ${redactTerminalLine(branch)}`);
   const operator = operatorGit();
   if (operator.refusal) throw new Error(operator.refusal);
   const { url } = originPushTarget(repo, operator);

@@ -42,6 +42,7 @@ import {
   noTestSuiteFinding,
   noTestSuiteModuleRecord,
   noTestRunnerReason,
+  packageTestGapReason,
   perTestCoverageGap,
   planTsconfigRewrites,
   reRootReportToApp,
@@ -78,6 +79,7 @@ import {
   type StrykerReport,
   projectPath,
 } from "./mutation-scan.js";
+import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 
 // GitLab #2522, #2525: the record says whether the client's tests ran sandboxed and where --install put their runner, and
 // the report's scope statement says both.
@@ -527,6 +529,21 @@ describe("summarizeLineCoverage (#819)", () => {
       "/repo/src/findings.ts": { lines: { total: 8, covered: 4, skipped: 0, pct: 50 } },
     };
     expect(summarizeLineCoverage(coverage, "/repo")).toEqual({ src: 50 });
+  });
+
+  it("keeps the row of a folder named __proto__, beside the other modules (GitLab#3927)", () => {
+    const coverage: IstanbulCoverageSummary = {
+      "/repo/__proto__/a.ts": { lines: { total: 8, covered: 2, skipped: 0, pct: 25 } },
+      "/repo/src/b.ts": { lines: { total: 4, covered: 4, skipped: 0, pct: 100 } },
+    };
+    const byModule = summarizeLineCoverage(coverage, "/repo");
+    expect(Object.entries(byModule)).toEqual([["__proto__", 25], ["src", 100]]);
+    expect(JSON.stringify(byModule)).toBe('{"__proto__":25,"src":100}');
+    const summary = summarizeMutationReport({ files: { "__proto__/a.ts": { mutants: [mutant({ status: "Killed" })] }, "constructor/c.ts": { mutants: [mutant({ status: "Killed" })] } } });
+    const rows = toReportRows(summary, byModule);
+    expect(rows.find((r) => r.module === "__proto__")?.lineCoverage).toBe(25);
+    // No coverage was measured for this folder, so its row carries none (an ordinary object answers with a function here).
+    expect("lineCoverage" in rows.find((r) => r.module === "constructor")!).toBe(false);
   });
 });
 
@@ -2083,6 +2100,8 @@ describe("the one definition of a test file (#3612)", () => {
     ["test/tap.js", "const tap = require('tap');\ntap.test('adds', (t) => { t.equal(a, 1); });\n", true],
     ["test/tape.js", "const tape = require('tape');\ntape('adds', (t) => { t.equal(a, 1); });\n", true],
     ["test/named.mjs", "import { test as check } from 'node:test';\ncheck('adds', () => { t.ok(a); });\n", true],
+    ["test/top.js", "const t = require('tap');\nt.equal(add(1, 2), 3);\n", true],
+    ["test/helper.js", "export const check = (t, x) => { t.equal(x, 1); };\n", false],
     ["test/regex.js", "export const no = (re) => re.test('abc');\n", false],
     ["test/setup.js", "import { vi } from 'vitest';\nvi.mock('./db', () => ({}));\n", false],
     ["test/table.js", "it.each\x60\n a\n $\x7b1\x7d\n\x60('adds', () => {});\n", true],
@@ -2091,7 +2110,7 @@ describe("the one definition of a test file (#3612)", () => {
   });
 
   it("reports a gap when test folder files load a runner and none is read as a test", () => {
-    const unread = [{ path: "test/math.js", text: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" }];
+    const unread = [{ path: "test/math.js", text: "const t = require('tap');\ncheckSums(t, add);\n" }];
     const none = { namedBy: [], choosesFiles: false };
     expect(testSelectionGapReason(none, [], unread)).toContain("load");
     expect(testSelectionGapReason(none, [], [{ path: "test/factory.js", text: "export const b = 2;\n" }])).toBeUndefined();
@@ -2107,6 +2126,22 @@ describe("the one definition of a test file (#3612)", () => {
   });
 });
 
+describe("settings taken from another local file (#3642)", () => {
+  const manifest = { scripts: { test: "jest" }, devDependencies: { jest: "^30.0.0" } };
+  const reason = (text: string) => packageTestGapReason(manifest, [{ path: "jest.config.js", text }], [], []);
+
+  it.each(["import './base';", "const base = await import(\n  './base'\n);", "module.exports = require ( '../base' );"])("leaves the suite unassessed for %j", (text) => {
+    expect(reason(text)).toContain("not assessed, not absent");
+  });
+
+  // One coarse CPU ceiling, since backtracking happens inside one call. The quadratic pattern took seconds on this
+  // text, and one that reads each blank once takes about a millisecond.
+  it("reads a long run of blanks after `import` once", () => {
+    const text = `import${" ".repeat(100_000)}`;
+    expect(cpuMsPerPass(() => reason(text))).toBeLessThan(1_000);
+  });
+});
+
 describe("test settings that choose files (#3612)", () => {
   const vitest = (test: string) => ({ scripts: { test }, devDependencies: { vitest: "1.0.0" } });
   const gap = (pkg: Parameters<typeof testSelection>[0], files: { path: string; text?: string }[] = [], counted: { path: string; text: string }[] = []) => testSelectionGapReason(testSelection(pkg, files), counted);
@@ -2118,6 +2153,44 @@ describe("test settings that choose files (#3612)", () => {
     ["a script naming files", vitest("mocha 'checks/*.js'"), []],
     ["a script naming a configuration", vitest("jest --config ./e2e.json"), []],
     ["node's runner given files", vitest("node --import tsx --test checks/*.ts"), []],
+    ["a jest pattern over uncounted names (#3995)", vitest("jest --testMatch '**/*Test.js'"), []],
+    ["a jest regex over uncounted names", vitest("jest --testRegex '.*Spec\\.js$'"), []],
+    ["a jest pattern over a .e2e-spec ending", vitest("jest --testRegex '.*\\.e2e-spec\\.ts$'"), []],
+    ["a jest alternation with one uncounted branch", vitest("jest --testRegex 'checks/.*\\.js$|\\.test\\.js$'"), []],
+    ["a jest folder group with one uncounted folder", vitest("jest --testMatch '**/(checks|test)/*.js'"), []],
+    ["a second jest pattern over other names", vitest("jest --testMatch '**/*.test.js' --testMatch '**/*Test.js'"), []],
+    ["an inline jest regex with an end anchor", vitest("jest --testRegex=Test\\.js$"), []],
+    ["a configuration after a usual pattern", vitest("jest --testMatch '**/*.test.js' --config other.json"), []],
+    ["npx (#3996)", vitest("npx vitest run --config config/unit.mts"), []],
+    ["npx with a pinned version", vitest("cross-env CI=1 npx -y jest@29 --config cfg/unit.js"), []],
+    ["npx with a named package", vitest("npx -p jest jest --config cfg/unit.js"), []],
+    ["pnpm exec", vitest("pnpm exec vitest run --config config/unit.mts"), []],
+    ["pnpm with a bare program", vitest("pnpm vitest run --dir checks"), []],
+    ["yarn", vitest("yarn jest --testMatch '**/checks/*.js'"), []],
+    ["npm exec", vitest("npm exec -- jest --config cfg/unit.js"), []],
+    ["node on the runner's path", vitest("node node_modules/.bin/jest --config cfg/unit.js"), []],
+    ["npm run", { scripts: { test: "npm run unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["yarn on a script", { scripts: { test: "yarn unit", unit: "mocha 'checks/*.js'" } }, []],
+    ["pnpm run with appended arguments", { scripts: { test: "pnpm run unit --config cfg/unit.js", unit: "jest" } }, []],
+    ["a chain of scripts longer than Harvey follows", { scripts: { test: "npm run test" } }, []],
+    ["a runner after &&", vitest("tsc --noEmit && jest --config cfg/unit.js"), []],
+    ["npx after &&", vitest("npx tsc && npx jest --config cfg/unit.js"), []],
+    ["two script runs joined by &&", { scripts: { test: "npm run lint && npm run unit", lint: "eslint src/", unit: "jest --config cfg/unit.js" } }, []],
+    ["a runner after a redirect and &&", vitest("tsc 2>&1&&jest --config cfg/unit.js"), []],
+    ["more script runs than Harvey follows, joined by &&", { scripts: { test: Array(17).fill("npm run unit").join(" && "), unit: "jest" } }, []],
+    ["a bracketed alternative, the uncounted one first", vitest("jest --testRegex '(checks/.*|/__tests__/.*)\\.js$'"), []],
+    ["a bracketed alternative, the uncounted one last", vitest("jest --testRegex '(/__tests__/.*|/checks/.*)\\.js$'"), []],
+    ["an uncounted ending beside a usual one in a group", vitest("jest --testRegex '(/checks/.*\\.js|\\.test\\.js)$'"), []],
+    ["a nested bracketed alternative", vitest("jest --testRegex '((checks|/__tests__)/.*|\\.test)\\.js$'"), []],
+    ["jest's default regex with one more ending", vitest("jest --testRegex '(/__tests__/.*|(\\.|/)(test|spec|e2e))\\.[jt]sx?$'"), []],
+    ["a brace list, the uncounted one last", vitest("jest --testMatch '{**/__tests__/**/*.js,checks/*.js}'"), []],
+    ["a brace list, the uncounted one first", vitest("jest --testMatch '{checks/*.js,**/*.test.js}'"), []],
+    ["an optional usual ending", vitest("jest --testRegex 'checks/.*(\\.test|\\.spec)?\\.js$'"), []],
+    ["more spellings than Harvey expands", vitest(`jest --testMatch '**/*${"{a,b}".repeat(7)}.test.js'`), []],
+    ["a pattern with a bracket left open", vitest("jest --testRegex '(\\.test\\.js'"), []],
+    ["a quoted environment value with a space", vitest("NODE_OPTIONS=\"--experimental-vm-modules --no-warnings\" jest --config cfg/unit.js"), []],
+    ["a command list inside sh -c (#3995)", vitest('sh -c "cd . && mocha checks/*.js"'), []],
+    ["a command list inside a wrapper's quoted argument", vitest('concurrently "tsc -w | mocha checks/*.js"'), []],
   ] as const)("cannot say a suite is absent beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toContain("not assessed, not absent");
   });
@@ -2147,8 +2220,67 @@ describe("test settings that choose files (#3612)", () => {
     ["a --spec naming the usual folder", vitest("mocha --spec ./test"), []],
     ["a jest pattern over test files", vitest("jest --testMatch \"**/test/**/*.js\""), []],
     ["the project folder itself", vitest("mocha ./"), []],
+    ["jest's own default patterns", vitest("jest --testMatch '**/__tests__/**/*.[jt]s?(x)' '**/?(*.)+(spec|test).[jt]s?(x)'"), []],
+    ["an extglob over both endings", vitest("jest --testMatch '**/*.(test|spec).js'"), []],
+    ["jest's own default regex", vitest("jest --testRegex '(/__tests__/.*|(\\.|/)(test|spec))\\.[jt]sx?$'"), []],
+    ["a regex over a usual ending", vitest("jest --testRegex='\\.test\\.tsx?$'"), []],
+    ["a pattern over a usual folder, output redirected", vitest("jest --testMatch '<rootDir>/test/**/*.js' > out.txt"), []],
+    ["npx with a bare runner", vitest("npx jest"), []],
+    ["pnpm with a bare runner", vitest("pnpm exec vitest run"), []],
+    ["a script run that chooses nothing", { scripts: { test: "npm run unit && yarn lint", unit: "vitest run", lint: "eslint src/" } }, []],
+    ["a script run that does not exist", vitest("npm run missing"), []],
+    ["npm run without its -- before an option", { scripts: { test: "npm run unit --silent", unit: "jest" } }, []],
+    ["a launcher on a program Harvey does not know", vitest("npx tsc -p tsconfig.json"), []],
+    ["a run over other packages' test scripts", { scripts: { test: "pnpm -r test" } }, []],
+    ["an npm run over the workspaces", { scripts: { test: "npm run test --workspaces" } }, []],
+    ["a filtered run of the same script", { scripts: { test: "pnpm --filter web run test" } }, []],
+    ["usual endings in a brace list", vitest("jest --testMatch '**/*.{test,spec}.{js,jsx,ts,tsx}'"), []],
+    ["usual folders in a brace list", vitest("jest --testMatch '**/{test,__tests__}/**/*.{js,ts}'"), []],
+    ["usual endings in a bracketed list", vitest("jest --testRegex '(\\.test|\\.spec)\\.(js|ts)$'"), []],
+    ["a non-capturing list of usual endings", vitest("jest --testRegex '\\.(?:test|spec)\\.ts$'"), []],
+    ["an extglob list after ?(*.)", vitest("jest --testMatch '**/?(*.)@(spec|test).js'"), []],
+    ["commands joined by && that choose nothing", vitest("tsc --noEmit && eslint src/ && vitest run"), []],
+    ["a quoted environment value before a bare runner", vitest("NODE_OPTIONS=\"--a --b\" jest"), []],
   ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toBeUndefined();
+  });
+
+  it("reads a long or deeply bracketed jest pattern as choosing files", () => {
+    for (const pattern of ["(a|b)".repeat(800), "(".repeat(4000), "|".repeat(4000)]) expect(testSelection(vitest(`jest --testRegex '${pattern}'`), []).choosesFiles).toBe(true);
+  });
+
+  // GitLab #3995, #3996: reading more spellings may only move a project from M8-00 to not assessed. Every script here
+  // read not assessed before launchers, jest patterns and quotes were read; each one still has to.
+  const READ_BEFORE = [
+    "tsc --noEmit && jest --config cfg/unit.js",
+    "a && b && ava checks/a.js",
+    "standard && tape tests.js",
+    'sh -c "cd . && mocha checks/*.js"',
+    "bash -c 'tsc; jest --config cfg/unit.js'",
+    'concurrently "tsc -w | mocha checks/*.js"',
+    'start-server-and-test start http://localhost:3000 "cd e2e && mocha checks/*.js"',
+    "jest --testRegex '(\\.|/)(test|spec)\\.ts$'",
+  ];
+  const CHOOSING = ["mocha 'checks/*.js'", "jest --config cfg/unit.js", "node --test checks/*.ts", "jest --testMatch checks/*.js"];
+  const AROUND: ((command: string) => string)[] = [
+    (c) => c,
+    ...["&&", "||", ";", "|"].flatMap((s) => [(c: string) => `tsc ${s} ${c}`, (c: string) => `${c} ${s} eslint src/`, (c: string) => `tsc 2>&1${s}${c} 2>&1`]),
+    (c) => `CI=1 ${c}`,
+    (c) => `NODE_OPTIONS="--a --b" true && ${c}`,
+    (c) => `cross-env CI=1 ${c}`,
+    (c) => `sh -c "cd . && ${c.replaceAll("'", "")}"`,
+  ];
+
+  it("never takes back a not assessed reading", () => {
+    const scripts = [...READ_BEFORE, ...CHOOSING.flatMap((command) => AROUND.map((around) => around(command)))];
+    expect(scripts.filter((test) => !testSelection(vitest(test), []).choosesFiles)).toEqual([]);
+  });
+
+  it("follows a bounded number of script runs, each reading one script", () => {
+    let reads = 0;
+    const scripts = new Proxy({ test: "npm run a && npm run a", a: "npm run a && npm run a" } as Record<string, string>, { get: (target, key: string) => (reads++, target[key]) });
+    expect(gap({ scripts })).toContain("not assessed, not absent");
+    expect(reads).toBeLessThanOrEqual(20);
   });
 
   it("keeps the placeholder verdict unless the settings choose files", () => {
@@ -2209,7 +2341,7 @@ describe("the not-assessed record of the command (#3612)", () => {
   });
 
   it("reports a gap for test folder files that load tap and hold no test it reads", () => {
-    const body = "const t = require('tap');\nt.equal(add(1, 2), 3);\n";
+    const body = "const t = require('tap');\ncheckSums(t, add);\n";
     const dir = project({ "package.json": manifest({ test: "tap" }), "test/a.js": body, "test/b.js": body });
     try {
       const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only"], { cwd: ROOT, encoding: "utf8" });
@@ -2427,7 +2559,7 @@ describe("script names and paths quoted by the command", () => {
   });
 
   it("quotes a test file name through the shared helper in the scope record", () => {
-    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "tap" }, devDependencies: { tap: "1.0.0" } }), [`test/${SAMPLE}.js`]: "const t = require('tap');\nt.equal(add(1, 2), 3);\n" });
+    const dir = tree({ "package.json": JSON.stringify({ scripts: { test: "tap" }, devDependencies: { tap: "1.0.0" } }), [`test/${SAMPLE}.js`]: "const t = require('tap');\ncheckSums(t, add);\n" });
     try {
       const run = scan(dir, "--detect-only", true);
       expect(run.scope).toContain("the first: [path not printed]");
@@ -2445,6 +2577,63 @@ describe("script names and paths quoted by the command", () => {
       const run = scan(dir, "--plan");
       expect(run.titles).toContain("Mutation coverage: packages/a%E2%80%AEb — ");
       for (const text of [run.titles, run.evidence, run.note]) for (const piece of ["\u202e", SAMPLE]) expect(text).not.toContain(piece);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("a lone test file that checks through the test callback's parameter (#3667)", () => {
+  const ROOT = fileURLToPath(new URL("../", import.meta.url));
+  const AVA = "import test from 'ava';\nimport { add } from './pay.js';\ntest('adds', (t) => { t.is(add(1, 2), 3); });\n";
+
+  it.each([
+    ["ava", AVA],
+    ["ava without a title", "import test from 'ava';\ntest(async (t) => { t.deepEqual(await load(), [1]); });\n"],
+    ["ava taking the check out of the parameter", "import test from 'ava';\ntest('adds', ({ is }) => { is(add(1, 2), 3); });\n"],
+    ["tape under its own name", "const tape = require('tape');\ntape('adds', function (assert) { assert.equal(add(1, 2), 3); assert.end(); });\n"],
+    ["tap subtests", "import tap from 'tap';\ntap.test('adds', async (t) => { t.test('one', (inner) => { inner.equal(add(1, 0), 1); }); });\n"],
+    ["tap checks on its import, with no test case", "const t = require('tap');\nt.equal(add(1, 2), 3);\n"],
+    ["a typed parameter", "import test from 'ava';\ntest('adds', (t: ExecutionContext<Context>): void => { t.true(ok()); });\n"],
+    ["a lone fail() behind a check", "import test from 'ava';\ntest('adds', (t) => { if (add(1, 2) !== 3) t.fail(); });\n"],
+  ])("is not a placeholder: %s", (_name, text) => {
+    expect(isPlaceholderSpec(text)).toEqual({ placeholder: false });
+  });
+
+  it.each([
+    ["no assertion at all", "import test from 'ava';\ntest('adds', (t) => { add(1, 2); });\n", "contain zero assertions"],
+    ["only bookkeeping calls", "import test from 'ava';\ntest('adds', (t) => { t.plan(0); t.log('x'); t.end(); });\n", "contain zero assertions"],
+    ["only pass()", "import test from 'ava';\ntest('adds', (t) => { t.pass(); });\n", "tautological"],
+    ["a check over a constant", "const tape = require('tape');\ntape('adds', (t) => { t.ok(true); });\n", "tautological"],
+    ["a method on something that is not the callback's parameter", "it('adds', () => { db.is(user, admin); });\n", "contain zero assertions"],
+    ["no test case and no check", "import test from 'ava';\nexport const x = 1;\n", "declares no test cases"],
+  ])("is still a placeholder: %s", (_name, text, why) => {
+    expect(isPlaceholderSpec(text).why).toContain(why);
+  });
+
+  it("builds the same number of patterns however many parameter names a file declares", () => {
+    const file = (count: number): string => Array.from({ length: count }, (_, i) => `test('a${i}', (t${i}) => { t${i}.is(add(${i}), 1); });`).join("\n");
+    const built = (text: string): number[] => {
+      const scans = vi.spyOn(String.prototype, "matchAll");
+      expect(isPlaceholderSpec(text).placeholder).toBe(false);
+      const patterns = scans.mock.calls.map(([pattern]) => (pattern as RegExp).source.length);
+      scans.mockRestore();
+      return patterns;
+    };
+    expect(built(file(3000))).toEqual(built(file(2)));
+  });
+
+  it("counts a lone ava file as a suite through the command, with no M8-00", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-3667-cli-"));
+    try {
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "p", type: "module", scripts: { test: "ava" }, devDependencies: { ava: "^6.0.0" } }));
+      writeFileSync(join(dir, "src", "pay.js"), "export const add = (a, b) => a + b;\n");
+      writeFileSync(join(dir, "src", "pay.test.js"), AVA);
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", dir, "--detect-only"], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      expect(run.stdout).not.toContain("M8-00");
+      expect(run.stderr).toContain("test suite detected");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

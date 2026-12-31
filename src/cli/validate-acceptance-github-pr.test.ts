@@ -2,14 +2,16 @@
 // server that answers as GitHub's REST API and GitLab's, so the flag parse, both reads, the host rule, the event
 // binding, the public-log form and the exit codes are watched, not only the library (src/acceptance-github-pr.test.ts).
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./ci-context-test-support.js";
+import { tarGz } from "./testing/tar-gz.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "validate-acceptance.ts");
@@ -20,16 +22,38 @@ interface World {
   body: string; head?: string; issues: Record<number, { description: string; labels?: string[]; state?: string }>; githubStatus?: number; tree?: string[]; truncated?: boolean;
   /** Pull request 3 is merged: listed among the closed pull requests and answered with a merge time. */
   merged?: boolean;
-  /** The connection drops on GitLab's read of this issue, during scoring. */
-  dropIssue?: number;
+  /** The size the head tree states for src/head.test.ts. */
+  headSize?: number;
+  /** GitLab fails the first request of every distinct URL, by this status or by dropping the connection. */
+  once?: 502 | 503 | 504 | "drop";
+  /** GitLab answers this status, with this message and Retry-After, to every read of issue 5. */
+  refuse?: { status: number; message: string; retryAfter?: string };
+  /** GitHub fails the first request of every distinct URL, by this status, by closing the connection or by resetting it. */
+  githubOnce?: 502 | 503 | 504 | "drop" | "reset";
+  /** GitHub answers this to every read of pull request 3, with a canary body. */
+  githubRefuse?: { status: number; retryAfter: string };
   /** GitLab answers 429 to this path `times` times, with this Retry-After, before it answers. */
   limit?: { path: string; times: number; retryAfter: string };
 }
 let world: World = { body: "", issues: {} };
 /** The head tree the stub serves: what `met` evidence is checked against, not this checkout. */
 const HEAD_TREE = ["src", "src/cli", "src/cli/validate-acceptance-github-pr.test.ts", "src/only-at-head.ts", "src/head.test.ts", "package.json"];
-const HEAD_FILES: Record<string, string> = { "package.json": '{"scripts":{"verify":"x"}}', "src/head.test.ts": 'it("a title only the head carries", () => {});' };
+const HEAD_FILES: Record<string, string> = {
+  "package.json": '{"scripts":{"verify":"x"}}',
+  "src/head.test.ts": 'it("a title only the head carries", () => {});',
+  // This checkout's copy of this file differs: the head's is what `met` evidence is checked against (GitLab #3963).
+  "src/cli/validate-acceptance-github-pr.test.ts": 'it("the head copy of an unchanged file", () => {});',
+  // The head holds this checkout's own bytes of this file.
+  "src/fs-walk.test.ts": readFileSync(join(REPO_ROOT, "src", "fs-walk.test.ts"), "utf8"),
+};
+/** git's blob id of what the stub head serves at `path`. */
+const headBlob = (path: string): string => {
+  const s = HEAD_FILES[path] ?? path;
+  return createHash("sha1").update(`blob ${Buffer.byteLength(s)}\0${s}`).digest("hex");
+};
 const calls: string[] = [];
+/** The GitLab URLs `once` has already failed. */
+const failed = new Set<string>();
 let server: Server;
 let base = "";
 
@@ -48,19 +72,45 @@ beforeAll(async () => {
       return;
     }
     const three = { number: 3, body: world.body, head: { sha: world.head ?? HEAD }, merged_at: world.merged ? "2026-12-09T00:00:00Z" : null };
+    if (world.githubOnce !== undefined && url.pathname.startsWith("/gh/") && !failed.has(req.url!)) {
+      failed.add(req.url!);
+      if (world.githubOnce === "drop") { req.socket.destroy(); return; }
+      if (world.githubOnce === "reset") { req.socket.resetAndDestroy(); return; }
+      return send(world.githubOnce, "<html>bad gateway</html>");
+    }
+    if (world.githubRefuse && url.pathname === "/gh/repos/acme/widgets/pulls/3") {
+      res.writeHead(world.githubRefuse.status, { "retry-after": world.githubRefuse.retryAfter });
+      res.end(JSON.stringify({ message: CANARY }));
+      return;
+    }
     if (url.pathname === "/gh/repos/acme/widgets/pulls/3") {
       if (world.githubStatus) return send(world.githubStatus, "{}");
       return send(200, three);
     }
     if (url.pathname === "/gh/repos/acme/widgets/pulls") return send(200, world.merged && url.searchParams.get("page") === "1" ? [three] : []);
-    if (world.dropIssue !== undefined && url.pathname === `/gl/projects/42/issues/${world.dropIssue}`) {
-      req.socket.destroy();
+    if (world.once !== undefined && (url.pathname.startsWith("/gl/") || url.pathname === "/graphql") && !failed.has(req.url!)) {
+      failed.add(req.url!);
+      if (world.once === "drop") { req.socket.destroy(); return; }
+      return send(world.once, "<html>bad gateway</html>");
+    }
+    if (world.refuse && url.pathname === "/gl/projects/42/issues/5") {
+      if (world.refuse.retryAfter !== undefined) res.setHeader("retry-after", world.refuse.retryAfter);
+      return send(world.refuse.status, { message: world.refuse.message });
+    }
+    if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path, type: path.includes(".") ? "blob" : "tree", sha: headBlob(path), size: path === "src/head.test.ts" ? (world.headSize ?? 100) : 100 })) });
+    // As GitHub does, the tarball route redirects to another origin, which serves the bytes.
+    if (url.pathname === `/gh/repos/acme/widgets/tarball/${world.head ?? HEAD}`) {
+      res.writeHead(302, { location: `${base.replace("127.0.0.1", "localhost")}/codeload` });
+      res.end();
       return;
     }
-    if (url.pathname === `/gh/repos/acme/widgets/git/trees/${world.head ?? HEAD}`) return send(200, { truncated: world.truncated ?? false, tree: (world.tree ?? HEAD_TREE).map((path) => ({ path })) });
-    if (url.pathname === "/gh/repos/acme/widgets/pulls/3/files") return send(200, url.searchParams.get("page") === "1" ? [{ filename: "src/head.test.ts", status: "added" }] : []);
-    const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname);
-    const text = file ? HEAD_FILES[decodeURIComponent(file[1]!)] : undefined;
+    if (url.pathname === "/codeload") {
+      res.writeHead(200, { "content-type": "application/x-gzip" });
+      res.end(tarGz(HEAD_FILES));
+      return;
+    }
+    const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname)?.[1];
+    const text = HEAD_FILES[file ?? ""];
     if (text !== undefined) return send(200, { encoding: "base64", content: Buffer.from(text).toString("base64") });
     if (url.pathname === "/gl/projects/acme%2Fwidgets") return send(200, { id: 42, path_with_namespace: "acme/widgets" });
     if (url.pathname === "/graphql") {
@@ -85,6 +135,7 @@ afterAll(async () => {
 const dirs: string[] = [];
 afterEach(() => {
   calls.length = 0;
+  failed.clear();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -186,6 +237,13 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     const head = await run(ARGS);
     expect(head.code, head.out).toBe(0);
     expect(calls).toContain(`/gh/repos/acme/widgets/git/trees/${HEAD} Bearer gh-test-token`);
+    // A title this checkout's copy of an unchanged file holds and the head's copy does not (GitLab #3963).
+    world = at('"passes rated GitLab#N follow-ups, and fails an unrated one and a bare one" passes');
+    const stale = await run(ARGS);
+    expect(stale.code, stale.out).toBe(1);
+    world = at('"the head copy of an unchanged file" passes');
+    const current = await run(ARGS);
+    expect(current.code, current.out).toBe(0);
     world = at("`src/cli/validate-acceptance.ts` holds it");
     const local = await run(ARGS);
     expect(local.code, local.out).toBe(1);
@@ -196,11 +254,56 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     expect(partial.out).toContain("truncated");
   });
 
-  it("exits 2, could not run, when GitHub does not answer the pull request", async () => {
-    world = { body: "", issues: { 5: { description: CRITERIA } }, githubStatus: 502 };
+  // 493-R1-1: a test file is requested only for a title that nothing already known holds.
+  it.each([
+    ["no title is cited", "`src/only-at-head.ts` holds it", 0],
+    ["the title is in a file the head did not change", '"returns undefined for every way a committed link fails to resolve, and a Stats for one that does" passes', 0],
+    ["the title is in a file the pull request changes", '"a title only the head carries" passes', 1],
+  ])("requests no more than it needs when %s", async (_name, evidence, archives) => {
+    world = { body: `ACCEPTANCE GitLab#5.1 met: ${evidence}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, tree: [...HEAD_TREE, "src/fs-walk.test.ts"] };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(0);
+    // The redirect leaves GitHub's API origin, and the token does not follow it.
+    expect(calls.filter((c) => c.includes("/tarball/") || c.startsWith("/codeload"))).toEqual([`/gh/repos/acme/widgets/tarball/${HEAD} Bearer gh-test-token`, "/codeload -"].slice(0, archives * 2));
+  });
+
+  it("exits 2 without requesting a test file the head tree states is over 1 MB (493-S1-1)", async () => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, headSize: 1024 * 1024 + 1 };
     const r = await run(ARGS);
     expect(r.code, r.out).toBe(2);
-    expect(r.out).toContain("answered HTTP 502");
+    expect(r.out).toContain("src/head.test.ts at");
+    expect(calls.filter((c) => c.includes("/tarball/"))).toEqual([]);
+  });
+
+  it("exits 2, could not run, when GitHub does not answer the pull request", async () => {
+    world = { body: "", issues: { 5: { description: CRITERIA } }, githubStatus: 500 };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain("answered HTTP 500");
+    expect(calls.filter((c) => c.startsWith("/gh/repos/acme/widgets/pulls/3 "))).toHaveLength(1);
+  });
+
+  // GitLab #3884: every GitHub read of this command retries, so each one fails once here and the verdict still comes.
+  it.each([502, 503, 504, "drop", "reset"] as const)("passes when the first request of every GitHub read fails once (%s)", async (githubOnce) => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, githubOnce };
+    const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
+    expect(r.code, r.out).toBe(0);
+    // The merged list, the pull request (read before and after scoring), its tree and package.json: no line here needs a test file.
+    expect(failed.size).toBe(4);
+    expect(r.out.match(/GitHub answered .*; retrying in 1 s/g)).toHaveLength(4);
+  });
+
+  it.each([
+    ["an unretried status", { status: 403, retryAfter: `${CANARY}-header` }, "answered HTTP 403"],
+    ["a 502 asking for a longer wait than the gate gives", { status: 502, retryAfter: "121" }, "GitHub answered HTTP 502 with Retry-After 121 s"],
+  ])("exits 2 on %s from GitHub and prints neither its body nor its header text", async (_name, githubRefuse, message) => {
+    world = { body: "", issues: { 5: { description: CRITERIA } }, githubRefuse };
+    const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain(message);
+    expect(r.out).toContain("/pulls/3 on GitHub");
+    expect(r.out).not.toContain(CANARY);
+    expect(r.out).not.toMatch(/\n\s+at /);
   });
 
   it.each([
@@ -216,11 +319,11 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
   });
 
   it("exits 2, could not run, when a GitLab read fails during scoring, with or without the seeded drop (522-R1-1)", async () => {
-    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, dropIssue: 5 };
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, limit: { path: "/gl/projects/42/issues/5", times: 99, retryAfter: "121" } };
     for (const extra of [[], ["--seed-drop-disposition"]]) {
       const r = await run([...ARGS, ...extra]);
       expect(r.code, r.out).toBe(2);
-      expect(r.out).toContain("GET projects/42/issues/5 on GitLab failed");
+      expect(r.out).toContain("`glab api projects/42/issues/5` and everything after it was not fetched");
       expect(r.out).toContain("no acceptance verdict is available");
       expect(r.out, "no stack trace").not.toMatch(/\n\s+at /);
     }
@@ -235,6 +338,43 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     expect(r.code, r.out).toBe(0);
     expect(r.out).toContain("GitLab answered 429 (rate limit); retrying in 1 s");
     expect(calls.filter((c) => c.startsWith(`${path} `))).toHaveLength(2);
+  });
+
+  // GitLab #3745: every GitLab read of this command retries, so each one fails once here and the verdict still comes.
+  it.each([502, 503, 504, "drop"] as const)("passes when the first request of every GitLab read fails once (%s)", async (once) => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, once };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(0);
+    const reads = new Map<string, number>();
+    for (const c of calls.filter((x) => !x.startsWith("/gh/"))) reads.set(c.split(" ")[0]!, (reads.get(c.split(" ")[0]!) ?? 0) + 1);
+    // The project, the issue, its notes, its rendered page and its merge requests.
+    expect([...reads.values()]).toEqual([2, 2, 2, 2, 2]);
+    expect(r.out.match(/retrying in 1 s/g)).toHaveLength(5);
+  });
+
+  // GitLab #3733: the log of the hosted job is public.
+  it.each([401, 403, 404, 500])("prints the status and path of a failed GitLab read (HTTP %s) and none of GitLab's message", async (status) => {
+    world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, refuse: { status, message: CANARY } };
+    const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
+    expect(r.code, r.out).toBe(2);
+    expect(r.out).toContain(`\`glab api projects/42/issues/5\` failed (exit 1): glab: HTTP ${status}`);
+    expect(r.out).not.toContain(CANARY);
+  });
+
+  // GitLab #3899: the header is GitLab's text too.
+  it.each([401, 403, 404, 500])("prints a failed read's retry-after only when it is all digits (HTTP %s)", async (status) => {
+    const read = async (retryAfter: string) => {
+      world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, refuse: { status, message: "no", retryAfter } };
+      const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
+      expect(r.code, r.out).toBe(2);
+      return r.out;
+    };
+    for (const value of [`${CANARY}-header`, `7 ${CANARY}-header`]) {
+      const out = await read(value);
+      expect(out).not.toContain(CANARY);
+      expect(out).not.toContain("retry-after");
+    }
+    expect(await read("7")).toContain(`glab: HTTP ${status}\nretry-after: 7`);
   });
 
   it("exits 2 as unread, not as an acceptance failure or a pass, when GitLab asks for a longer wait than the gate gives (GitLab #3441)", async () => {

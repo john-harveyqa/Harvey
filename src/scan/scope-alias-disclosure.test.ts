@@ -73,7 +73,7 @@ describe("a link that leaves the scanned tree is named, not dropped (#1829)", ()
     });
     const row = await aliasRow(dir);
     expect(row, "M1-ALIAS-00").toBeDefined();
-    expect(row!.title).toBe("1 symbolic link that leaves the scanned tree or loops not assessed");
+    expect(row!.title).toBe("1 symbolic link the scan did not follow not assessed");
     expect(row!.evidence).toContain("sub/package.json (Source alias sub/package.json resolves outside the selected source tree; its external population is not assessed)");
   });
 
@@ -125,7 +125,7 @@ describe("a FIFO the scope copy leaves out is named in M1-ALIAS-00 (#2180)", () 
     const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
     const row = findings.find((finding) => finding.id === "M1-ALIAS-00");
     expect(row, "M1-ALIAS-00").toBeDefined();
-    expect(row!.title).toBe("2 entries that leave the scanned tree, loop or are not regular files not assessed");
+    expect(row!.title).toBe("2 entries the scan did not follow or open not assessed");
     expect(row!.evidence).toContain("pipe.json (not a regular file (a FIFO, socket or device))");
     expect(row!.evidence).toContain("pipe-link.json (symbolic link to something that is not a regular file)");
     const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
@@ -138,7 +138,7 @@ describe("checkUnassessedAliases (#1829)", () => {
     expect(checkUnassessedAliases([])).toEqual([]);
     const many = Array.from({ length: 13 }, (_, index) => ({ path: `links/l${String(index).padStart(2, "0")}`, reason: "resolves outside" }));
     const [row] = checkUnassessedAliases(many);
-    expect(row!.title).toBe("13 symbolic links that leave the scanned tree or loop not assessed");
+    expect(row!.title).toBe("13 symbolic links the scan did not follow not assessed");
     expect(row!.evidence).toContain("links/l09 (resolves outside)");
     expect(row!.evidence).not.toContain("links/l10");
     expect(row!.evidence).toContain("; and 3 more.");

@@ -22,11 +22,13 @@ import { dirname, join } from "node:path";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 import { detectorBefore, rerunDetector, type RegistryReplay } from "./detector-rerun.js";
 import { executeFixDiff, type FixExecution } from "./execute.js";
 import { fileOfLocation } from "./produce-plan.js";
 import type { FixPlan } from "./plan.js";
 import { DEFAULT_DIFF_CAP, parseDiffFacts, type DiffCap } from "./rails.js";
+import { fixArtifactStem } from "./result.js";
 import {
   baselineCacheKey,
   buildVerificationEvidence,
@@ -58,6 +60,19 @@ function sourceBlock(sources: SourceInput[], focusFile: string): string {
     .join("\n\n");
 }
 
+export { fixArtifactStem };
+
+// A finding id as the fix tier shows it, and as the word of a command the operator pastes into a shell: an id can hold a
+// client's object name, so anything a shell would read is quoted.
+export function shownFindingId(id: string): { shown: string; argument: string; note?: string } {
+  const shown = redactTerminalLine(id);
+  return {
+    shown,
+    argument: /^[\w@%+=:,./-]+$/.test(shown) ? shown : `'${shown.replaceAll("'", "'\\''")}'`,
+    ...(shown === id ? {} : { note: "This finding id is not shown exactly as the findings file writes it: give --finding the id from that file." }),
+  };
+}
+
 // A self-contained prompt/spec the operator pastes into an interactive Claude session. Everything the
 // session needs to author a correct diff — and nothing that assumes access to this repo — lives inline.
 export function emitFixPrompt(input: FixPromptInput): string {
@@ -65,15 +80,16 @@ export function emitFixPrompt(input: FixPromptInput): string {
   const focusFile = fileOfLocation(finding.location);
   const cap = input.diffCap ?? DEFAULT_DIFF_CAP;
   const capText = `${cap.maxLines} changed lines across ${cap.maxFiles} files`;
+  const id = shownFindingId(finding.id);
 
-  return `# Fix implementation task — finding ${finding.id}
+  return `# Fix implementation task — finding ${id.shown}
 
 You are implementing a single, surgical, behavior-preserving code fix. Return ONLY a unified diff
 (\`git apply\`-compatible, with \`a/\` and \`b/\` path prefixes) — no prose, no code fences around the diff.
 
 ## The finding
-- **id**: ${finding.id}
-- **title**: ${finding.title}
+- **id**: ${id.shown}
+- **title**: ${redactTerminalLine(finding.title)}
 - **severity / category / confidence**: ${finding.severity} / ${finding.category} / ${finding.confidence}
 - **detector (taxonomy)**: ${finding.taxonomy}
 - **location**: ${finding.location}
@@ -101,8 +117,8 @@ rejected. Aim the change at the evidence above.
 ## When done
 Save the diff to a file and hand it back to the pipeline:
 
-    tools/harvey-tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <client-checkout> --finding ${finding.id} --apply-diff <your-diff-file>
-`;
+    tools/harvey-tsx src/cli/fix-interactive.ts <findings.json> <manifest.json> --target <client-checkout> --finding ${id.argument} --apply-diff <your-diff-file>
+${id.note ? `\n${id.note}\n` : ""}`;
 }
 
 interface IngestInput {

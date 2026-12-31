@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildResidualScopeInventory } from "../residual-scope.js";
 import { admitStoredFindings, validateFindings } from "../findings.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 
 try {
   const args = process.argv.slice(2);
@@ -19,7 +20,7 @@ try {
   if (validation?.notice) console.error(validation.notice);
   const findingsInput = validation?.document as { meta?: { commit?: unknown }; findings?: unknown[] } | undefined;
   if (validation) {
-    if (!validation.ok) throw new Error(`Supplied findings document is invalid: ${validation.errors.join("; ")}`);
+    if (!validation.ok) throw new Error(`Supplied findings document is invalid: ${validation.errors.map((e) => redactTerminalLine(e)).join("; ")}`);
     if (findingsInput?.meta?.commit !== revision) throw new Error("Findings document revision does not match the requested residual target revision; retain separate evidence for different source states.");
   }
   const vitalsPath = value("--vitals");
@@ -28,7 +29,7 @@ try {
   const attached = findingsInput ? { ...findingsInput, residualScope: inventory } : inventory;
   if (findingsInput) {
     const validation = validateFindings(attached);
-    if (!validation.ok) throw new Error(`Residual findings document is invalid: ${validation.errors.join("; ")}`);
+    if (!validation.ok) throw new Error(`Residual findings document is invalid: ${validation.errors.map((e) => redactTerminalLine(e)).join("; ")}`);
   }
   writeFileSync(resolve(out), `${JSON.stringify(attached, null, 2)}\n`);
   console.log(`Residual scope: ${inventory.summary.rows} rows, ${inventory.summary.unresolved} unresolved population unit(s), ${inventory.summary.filesExamined} target file paths inventoried.`);

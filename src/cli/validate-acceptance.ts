@@ -67,7 +67,7 @@ import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { recordDeclaredNoOp, recordMeasured } from "../ci-liveness.js";
 import { assertNoSecretInArgv } from "../secret-argv.js";
@@ -95,7 +95,8 @@ import {
 } from "../acceptance-conservation.js";
 import { dispositionedIssues, gateRetryBudget, GitLabReadError, gitLabTracker, resolveProject, retryingGitLabRead, retryingGlabApi, UNMERGED_ORDER, type GitLabTracker, type GlabResult } from "../acceptance-gitlab.js";
 import { blockingSleep, glabReader } from "../rate-limit-retry.js";
-import { asyncGitLab, eventHead, formatPublicAcceptance, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, testTitles, withGitHubVenues } from "../acceptance-github-pr.js";
+import { cliDeadlineSeconds, deadlineOptions, killedByDeadline, noAnswer } from "../host-deadline.js";
+import { asyncGitLab, eventHead, formatPublicAcceptance, gitBlobId, GitHubReadError, gitHubPulls, gitLabHttp, gitLabReferencesOnGitHub, httpGet, testTitles, withGitHubVenues } from "../acceptance-github-pr.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLOSE_LABEL = "acceptance-unaccounted";
@@ -148,13 +149,16 @@ if (args.includes("--selftest") || args.includes("--selftest-close")) {
  * `checkAcceptance` called without an `EvidenceWorld` — and the design doc says so rather than
  * describing a CLI branch that cannot be reached.
  */
-function evidenceWorld(): EvidenceWorld & { titlesByFile: Map<string, string[]> } {
-  const titlesByFile = new Map<string, string[]>();
+function evidenceWorld(): EvidenceWorld & { titlesByBlob: Map<string, string[]> } {
+  const titlesByBlob = new Map<string, string[]>();
   const walk = (dir: string): void => {
     for (const e of readEntriesSafe(dir).entries) {
       const p = join(dir, e.name);
       if (e.isDirectory) walk(p);
-      else if (e.name.endsWith(".test.ts")) titlesByFile.set(relative(REPO_ROOT, p).split(sep).join("/"), testTitles(readFileSync(p, "utf8")));
+      else if (e.name.endsWith(".test.ts")) {
+        const bytes = readFileSync(p);
+        titlesByBlob.set(gitBlobId(bytes), testTitles(bytes.toString("utf8")));
+      }
     }
   };
   walk(join(REPO_ROOT, "src"));
@@ -163,16 +167,27 @@ function evidenceWorld(): EvidenceWorld & { titlesByFile: Map<string, string[]> 
     topLevelEntries: new Set(readNamesSafe(REPO_ROOT).filter((n) => !n.startsWith("."))),
     pathExists: (p) => existsSync(resolve(REPO_ROOT, p)),
     scripts: new Set(Object.keys(pkg.scripts ?? {})),
-    testNames: new Set([...titlesByFile.values()].flat()),
-    titlesByFile,
+    testNames: new Set([...titlesByBlob.values()].flat()),
+    titlesByBlob,
   };
 }
 
+const hostSeconds = cliDeadlineSeconds();
+/** A gh killed at its deadline ends the run with no verdict; a write killed there may have landed. */
+function silentGh(request: string, write: boolean): never {
+  die(`${write ? "outcome UNKNOWN, the write may have landed and nothing was retried: " : "there is no acceptance verdict: "}${noAnswer(request, hostSeconds)}`);
+}
+
+const isWrite = (ghArgs: string[]): boolean => /^(label create|issue (edit|comment|reopen)) /.test(ghArgs.join(" "));
+
 const gh = (ghArgs: string[], input?: string): { status: number; stdout: string; stderr: string } => {
   assertNoSecretInArgv("validate-acceptance gh", ghArgs, [input]);
-  const r = spawnSync("gh", ghArgs, { encoding: "utf8", input });
+  const r = spawnSync("gh", ghArgs, { encoding: "utf8", input, ...deadlineOptions(hostSeconds) });
+  if (killedByDeadline(r.error)) silentGh(`gh ${ghArgs.slice(0, 3).join(" ")}`, isWrite(ghArgs));
   if (r.error) die(`\`gh ${ghArgs.slice(0, 2).join(" ")}\` could not be run (${(r.error as NodeJS.ErrnoException).code ?? "spawn error"}). This gate needs an authenticated gh; reporting a pass here would be the silent omission it exists to prevent.`);
-  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  if (r.status !== null) return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  const ended = `gh was ended by ${r.signal ?? "a signal"} with no answer, so ${isWrite(ghArgs) ? "a write may have landed" : "the read did not complete"}`;
+  return { status: 1, stdout: r.stdout ?? "", stderr: [(r.stderr ?? "").trim(), ended].filter(Boolean).join("; ") };
 };
 
 const repoFlag = flag("--repo");
@@ -187,7 +202,8 @@ const repoArgs = repoFlag ? ["--repo", repoFlag] : [];
  */
 function currentRepo(): string | undefined {
   if (repoFlag) return repoFlag;
-  const r = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { encoding: "utf8" });
+  const r = spawnSync("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], { encoding: "utf8", ...deadlineOptions(hostSeconds) });
+  if (killedByDeadline(r.error)) silentGh("gh repo view", false);
   return r.status === 0 ? (r.stdout ?? "").trim() || undefined : undefined;
 }
 
@@ -211,6 +227,10 @@ const glab = (path: string): GlabResult => {
 const rateLimit = {
   budget: gateRetryBudget(),
   onRetry: (seconds: number, answer: string) => console.error(`validate-acceptance: GitLab answered ${answer}; retrying in ${seconds} s`),
+};
+const githubRetry = {
+  budget: rateLimit.budget,
+  onRetry: (seconds: number, answer: string) => console.error(`validate-acceptance: GitHub answered ${answer}; retrying in ${seconds} s`),
 };
 const retriedGlab = retryingGlabApi(glab, { ...rateLimit, sleep: blockingSleep });
 
@@ -244,7 +264,7 @@ if (args.includes("--github-pr")) {
 /** The merged pull requests of the GitHub repository, every page; a read that fails stops the run (exit 2). */
 async function mergedOnGitHub(repo: string) {
   try {
-    return await gitHubPulls(httpGet, process.env.GITHUB_API_URL || "https://api.github.com", repo, process.env.GH_TOKEN || process.env.GITHUB_TOKEN || undefined).mergedPullRequests();
+    return await gitHubPulls(httpGet, process.env.GITHUB_API_URL || "https://api.github.com", repo, process.env.GH_TOKEN || process.env.GITHUB_TOKEN || undefined, githubRetry).mergedPullRequests();
   } catch (e) {
     if (e instanceof GitHubReadError) die(e.message);
     throw e;
@@ -259,7 +279,7 @@ async function openGitHubPullRequest(pr: number, repo: string, project: string) 
   try {
     // First, before any read: a pull request from another repository is refused here, not after a GitLab read.
     const event = eventHead(env, (p) => readFileSync(p, "utf8"), repo, pr);
-    const pulls = gitHubPulls(httpGet, env.GITHUB_API_URL || "https://api.github.com", repo, env.GH_TOKEN || env.GITHUB_TOKEN || undefined);
+    const pulls = gitHubPulls(httpGet, env.GITHUB_API_URL || "https://api.github.com", repo, env.GH_TOKEN || env.GITHUB_TOKEN || undefined, githubRetry);
     const base = gitLabTracker(gitlab.api, await gitlab.settle(() => resolveProject(gitlab.api, project)));
     const merged = await pulls.mergedPullRequests();
     return { repo, pr, pulls, settle: gitlab.settle, merged: merged.length, event, tracker: { ...base, lookup: withGitHubVenues(base.lookup, merged, repo, pr) } };
@@ -341,6 +361,7 @@ if (closedIssueFlag) {
   if (!/^\d+$/.test(closedIssueFlag)) die("--closed-issue needs an issue number");
   const issue = Number(closedIssueFlag);
   let authorIsBot = false;
+  let newest: { body?: unknown; viewerDidAuthor?: unknown; includesCreatedEdit?: unknown } | undefined;
   if (tracker) {
     // GitLab: the lookup reads the issue's venues (its non-system notes and the merged MRs that
     // disposition it). Its author is not read, so a bot-opened issue is assessed like any other, the
@@ -365,6 +386,7 @@ if (closedIssueFlag) {
       linkedPrs: linkedPrBodies(raw.closedByPullRequestsReferences ?? []),
     });
     authorIsBot = raw.author?.is_bot === true;
+    newest = raw.comments?.at(-1);
   }
 
   const closeReport = checkClosedIssue({ issue, authorIsBot }, readIssue, self, evidenceWorld());
@@ -378,21 +400,33 @@ if (closedIssueFlag) {
   // "standing record" reaching nobody. The way out of a re-open is one disposition line per
   // criterion, not a second click. The decision lives in closeActions() so the suite can fail it.
   if (args.includes("--act")) {
-    const labelled = gh(["issue", "view", String(issue), ...repoArgs, "--json", "labels", "--jq", "[.labels[].name] | join(\",\")"]).stdout.trim().split(",");
-    const act = closeActions(closeReport.ok, labelled.includes(CLOSE_LABEL));
+    const read = gh(["issue", "view", String(issue), ...repoArgs, "--json", "labels", "--jq", "[.labels[].name] | join(\",\")"]);
+    if (read.status !== 0) console.log(`\n✗ could not read the labels of #${issue}, treated as unlabelled: ${read.stderr.trim()}`);
+    const act = closeActions(closeReport.ok, read.status === 0 && read.stdout.trim().split(",").includes(CLOSE_LABEL));
+    // GitLab #3980: a write gh refused is named, and no ACTED line claims it.
+    const write = (ghArgs: string[], done: string, refused: string, input?: string): void => {
+      const r = gh(ghArgs, input);
+      console.log(r.status === 0 ? `ℹ ACTED: ${done}` : `✗ ${refused} (exit ${r.status}): ${r.stderr.trim()}`);
+    };
     if (act.addLabel) {
-      gh(["label", "create", CLOSE_LABEL, ...repoArgs, "--color", "B60205", "--description", "Closed with an acceptance criterion nothing accounted for (#1341)", "--force"]);
-      gh(["issue", "edit", String(issue), ...repoArgs, "--add-label", CLOSE_LABEL]);
+      write(["label", "create", CLOSE_LABEL, ...repoArgs, "--color", "B60205", "--description", "Closed with an acceptance criterion nothing accounted for (#1341)", "--force"], `ensured the label \`${CLOSE_LABEL}\` exists.`, `label \`${CLOSE_LABEL}\` NOT created or updated`);
+      write(["issue", "edit", String(issue), ...repoArgs, "--add-label", CLOSE_LABEL], `labelled #${issue} \`${CLOSE_LABEL}\`.`, `#${issue} NOT labelled \`${CLOSE_LABEL}\``);
     }
-    if (act.comment) gh(["issue", "comment", String(issue), ...repoArgs, "--body-file", "-"], closeFailureComment(closeReport));
-    if (act.reopen) {
-      const reopen = gh(["issue", "reopen", String(issue), ...repoArgs]);
-      console.log(reopen.status === 0 ? "\nℹ ACTED: commented, labelled and RE-OPENED — the one terminal state of a failed close (#1696). The gate holds the issue open until a disposition exists." : `\n✗ could not re-open #${issue}: ${reopen.stderr.trim()}`);
-    }
-    if (act.removeLabel) {
-      gh(["issue", "edit", String(issue), ...repoArgs, "--remove-label", CLOSE_LABEL]);
-      console.log(`\nℹ ACTED: removed \`${CLOSE_LABEL}\` — the dispositions are now on record, so the label would be a false statement about this issue.`);
-    }
+    // GitLab #3912: a comment killed at its deadline may have landed. It is not repeated only when the newest
+    // comment is provably that notice: ours, never edited, and word for word what this run would send with that
+    // comment not yet there (the notice counts the surfaces read, so this run's own report differs from it).
+    const standing = (): boolean => {
+      if (newest?.viewerDidAuthor !== true || newest.includesCreatedEdit !== false || typeof newest.body !== "string") return false;
+      const without: IssueLookup = (n, repo) => {
+        const record = readIssue(n, repo);
+        return record && record === readIssue(issue) ? { ...record, comments: record.comments.slice(0, -1) } : record;
+      };
+      return newest.body.replaceAll("\r\n", "\n").trimEnd() === closeFailureComment(checkClosedIssue({ issue, authorIsBot }, without, self, evidenceWorld()));
+    };
+    if (act.comment && standing()) console.log("ℹ notice already present, not repeated.");
+    else if (act.comment) write(["issue", "comment", String(issue), ...repoArgs, "--body-file", "-"], "commented.", "comment NOT posted", closeFailureComment(closeReport));
+    if (act.reopen) write(["issue", "reopen", String(issue), ...repoArgs], "RE-OPENED — the one terminal state of a failed close (#1696). The gate holds the issue open until a disposition exists.", `could not re-open #${issue}`);
+    if (act.removeLabel) write(["issue", "edit", String(issue), ...repoArgs, "--remove-label", CLOSE_LABEL], `removed \`${CLOSE_LABEL}\` — the dispositions are now on record, so the label would be a false statement about this issue.`, `\`${CLOSE_LABEL}\` NOT removed from #${issue}`);
   }
   // #1568: this job answers to no PR and raises no alarm — it runs on `issues: [closed]`, so a run
   // that died in setup posts no comment and looks exactly like a close nobody had to object to.
@@ -577,10 +611,11 @@ if (seeded.length > 0) console.log("  The gate MUST exit 1 below. Exit 0 means i
 // GitLab #2724: in --github-pr mode `met` evidence is checked against the pull request's head, read from GitHub
 // as data; in Actions this checkout is the base branch, which lacks whatever the pull request adds.
 const local = evidenceWorld();
-const world = remote && initialPr ? await remote.pulls.evidenceAt(Number(prFlag), initialPr.head, local.titlesByFile).catch((e: unknown) => {
+const atHead = remote && initialPr ? await remote.pulls.evidenceAt(initialPr.head, local.titlesByBlob).catch((e: unknown) => {
   if (e instanceof GitHubReadError) die(e.message);
   throw e;
-}) : local;
+}) : undefined;
+const world = atHead ?? local;
 const score = () => checkAcceptance(body, readIssue, self, world, {
   linkedCloses,
   selfPr: prFlag ? (remote ? `${remote.repo}#${prFlag}` : onGitLab ? `!${prFlag}` : `#${prFlag}`) : undefined,
@@ -589,7 +624,7 @@ const score = () => checkAcceptance(body, readIssue, self, world, {
 });
 // GitLab #2724: over HTTP the GitLab reads are asynchronous, so scoring is re-run until every read it needs is served.
 // A read that fails during scoring, or the read cap, means nothing was scored: exit 2, never a verdict (522-R1-1).
-const report = remote ? await remote.settle(score).catch((e: unknown) => {
+const report = remote && atHead ? await atHead.settle(() => remote.settle(score)).catch((e: unknown) => {
   if (e instanceof GitLabReadError || e instanceof GitHubReadError) die(`${e.message} (during scoring; no acceptance verdict is available)`);
   throw e;
 }) : score();

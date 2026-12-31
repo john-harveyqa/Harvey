@@ -1,8 +1,9 @@
 // Audit-readiness discovery is planning only. It reads retained target manifests/configuration,
 // emits tokenized package-manager wrappers, and deliberately has no process-execution dependency.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { isAbsolute, join, posix } from "node:path";
+import { readRegularFileText } from "./fs-walk.js";
 import {
   installAllCommand,
   type PackageManager,
@@ -200,7 +201,7 @@ function configEvidence(repoRoot: string, pkg: WorkspaceInventoryPackage, kind: 
     if (!existsSync(absolute)) continue;
     rows.push({ kind: "supported-config", path, detail: `${kind} configuration` });
     try {
-      texts.push(readFileSync(absolute, "utf8"));
+      texts.push(readRegularFileText(absolute));
     } catch {
       unreadable.push(path);
     }

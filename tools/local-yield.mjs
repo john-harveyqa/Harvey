@@ -194,7 +194,7 @@ export async function runnerBackedJobs(jobs, isWatched, listRunners, log, answer
 }
 
 /** One `glab api <path>`. Its output is never printed; an HTTP 429 and its Retry-After are all a failure is read for. */
-function glabOnce(path, expectArray = true) {
+export function glabOnce(path, expectArray = true, timeoutMs = GLAB_TIMEOUT_MS) {
   return new Promise((done) => {
     let stdout = "";
     let stderr = "";
@@ -205,7 +205,13 @@ function glabOnce(path, expectArray = true) {
       done({ error: `glab could not start (${error.code ?? "error"})` });
       return;
     }
-    const timer = setTimeout(() => child.kill("SIGTERM"), GLAB_TIMEOUT_MS);
+    // SIGKILL, since a stuck glab has outlived SIGTERM (GitLab #3906); the pipes are closed because a process it
+    // started may still hold them, and `close` waits for both.
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, timeoutMs);
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("error", (error) => {
@@ -214,7 +220,7 @@ function glabOnce(path, expectArray = true) {
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      if (signal) return done({ error: `glab api did not answer within ${GLAB_TIMEOUT_MS / 1000}s` });
+      if (signal) return done({ error: `glab api ${path} did not answer within ${timeoutMs / 1000}s` });
       const response = splitResponse(stdout);
       if (code !== 0) return done({ error: `glab api exited ${code}`, rateLimited: isRateLimited(stderr), retryAfter: response.retryAfter });
       try {
