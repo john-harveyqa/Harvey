@@ -9,7 +9,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
-import type { PacketOmissions } from "./simplify-scan.js";
+import { packetPopulation, type PacketOmissions, unheldByPacket } from "./simplify-scan.js";
 
 // GitLab #3018: a paid report whose M6 verdict is recorded also runs M6's indicator layer and lists its rows beside the verdict.
 // The M6 runner is the shipping one; the other nine modules are stand-ins and `pnpm detect-static` is a double.
@@ -41,10 +41,11 @@ const scratchDir = (): string => {
   return dir;
 };
 
-const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 12, total: 12 } };
+const EXAMINED = ["src/a.ts", "src/b.ts"];
+const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 12, total: 12 }, population: packetPopulation(EXAMINED) };
 
 // Each entry of `passes` is one recorded verdict pass: its packet's omission lists, or undefined for one recorded without them.
-async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited", passes: (PacketOmissions | undefined)[] = [NOTHING_LEFT_OUT]) {
+async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited", passes: (PacketOmissions | undefined)[] = [NOTHING_LEFT_OUT], examined: string[] | null = EXAMINED) {
   const artifactsDir = scratchDir();
   if (withVerdict) passes.forEach((packetOmissions, i) => writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: "/audited", pass: i === 0 ? "verdict" : `verdict-${i}`, generatedAt: new Date().toISOString(), findings: i === 0 ? [VERDICT] : [], packetOmissions })));
   const context: RunContext = {
@@ -52,7 +53,7 @@ async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput
     env: { connected: false, dynamic: false, llm: false },
     exec: async () => detectStaticOk ? ({ ok: true, output: detectOutput }) : ({ ok: false, output: "detect-static: crashed" }),
     exists: (path) => existsSync(path),
-    readArtifact: (path) => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
+    readArtifact: (path) => (path.endsWith("M6.examined.json") ? (examined ?? undefined) : existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
     readFindings: (path) => (path.endsWith("M6.json") ? INDICATORS : []),
     captureDir: "/cap",
     artifactsDir,
@@ -223,5 +224,87 @@ describe("a recorded M6 verdict on a packet scoped to part of the target (GitLab
     expect(reason).toContain("13 files (");
     expect(reason).toContain("src/pipe09.ts, and 3 more)");
     expect(reason).not.toContain("src/pipe10.ts");
+  });
+});
+
+describe("a recorded M6 verdict is compared with what the indicator layer examined (GitLab#3998)", () => {
+  const OLDER = "was built under an older file rule, or its record does not say which rule built it";
+  const ADDED = "that the review packet behind a recorded M6 verdict neither held nor listed as left out";
+  const RULELESS: PacketOmissions = { ...NOTHING_LEFT_OUT, population: undefined };
+  const examinedNow = (examined: string[] | null, passes: PacketOmissions[] = [NOTHING_LEFT_OUT]) => deliver(true, true, undefined, passes, examined);
+
+  it.each([
+    ["no rule named", RULELESS],
+    ["an older rule", { ...NOTHING_LEFT_OUT, population: { rule: 1, files: NOTHING_LEFT_OUT.population!.files } }],
+  ])("a packet with %s leaves the row partial, with the reason in the rendered report", async (_label, record) => {
+    const { document, m6 } = await examinedNow(EXAMINED, [record]);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+    expect(m6).toContain(OLDER);
+    expect(m6).not.toContain(ADDED);
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(validateFindings(document).errors).toEqual([]);
+  });
+
+  it("a file the packet neither held nor named leaves the row partial and named in the rendered report", async () => {
+    const { document, m6 } = await examinedNow([...EXAMINED, "src/later.ts"]);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+    expect(m6).toContain("examined 1 source file (src/later.ts)");
+    expect(m6).toContain(ADDED);
+    expect(m6).toContain("over a review packet of part of the target");
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+  });
+
+  it("a file the packet named as left out is not reported a second time as unseen", async () => {
+    const named = { ...NOTHING_LEFT_OUT, unreadable: ["locked/", "src/shut.ts"], notRegular: ["src/pipe.ts"], outsideTarget: ["linked/"], unresolved: ["src/gone.ts"] };
+    const { m6 } = await examinedNow([...EXAMINED, "locked/deep/x.ts", "src/shut.ts", "src/pipe.ts", "linked/y.ts", "src/gone.ts"], [named]);
+    expect(m6).not.toContain(ADDED);
+    expect(m6).toContain("M6-UNREAD-00");
+  });
+
+  it.each([
+    ["the pass that held it first", ["src/later.ts", "src/a.ts"], ["src/a.ts"]],
+    ["the pass that held it last", ["src/a.ts"], ["src/later.ts", "src/a.ts"]],
+  ])("judges each of several recorded packets by itself: %s", async (_label, first, second) => {
+    const pass = (files: string[]): PacketOmissions => ({ ...NOTHING_LEFT_OUT, population: packetPopulation(files) });
+    const { m6 } = await examinedNow(["src/a.ts", "src/later.ts"], [pass(first), pass(second)]);
+    expect(m6).toContain("examined 1 source file (src/later.ts)");
+  });
+
+  it("names at most ten unseen files and counts the rest", async () => {
+    const { document } = await examinedNow(Array.from({ length: 13 }, (_, i) => `src/new${String(i).padStart(2, "0")}.ts`));
+    const reason = document.coverage?.find((row) => row.module === "M6")?.reason ?? "";
+    expect(reason).toContain("examined 13 source files (");
+    expect(reason).toContain("src/new09.ts, and 3 more)");
+    expect(reason).not.toContain("src/new10.ts");
+  });
+
+  it("is partial when the indicator layer gives no list of what it examined", async () => {
+    const { document, m6 } = await examinedNow(null);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+    expect(m6).toContain("gave no readable list of the files it examined");
+  });
+
+  // Made-up values, joined here so that the file holds no credential-shaped literal.
+  it.each([
+    ["an assignment", ["pass", "word=", "Zq8vLm2RtK9xWp4n"]],
+    ["a provider access key", ["AKIA", "QWERTYUIOPASDFGH"]],
+  ])("prints a file name shaped like %s redacted, in the reason, the rows and the rendered report", async (_label, parts) => {
+    const value = parts.at(-1)!;
+    const name = `${parts.join("")}.ts`;
+    const left = { ...NOTHING_LEFT_OUT, notRegular: [`src/pipe/${name}`], outsideTarget: [`src/out/${name}`], unresolved: [`src/gone/${name}`] };
+    const { document, html } = await examinedNow([...EXAMINED, `src/later/${name}`], [left]);
+    const reason = document.coverage?.find((row) => row.module === "M6")?.reason ?? "";
+    for (const folder of ["src/later/", "src/pipe/", "src/out/", "src/gone/"]) expect(reason).toContain(folder);
+    for (const id of ["M6-UNREAD-01", "M6-ALIAS-00", "M6-ALIAS-01"]) expect(document.findings.find((f) => f.id === id)?.evidence).toMatch(/src\/(pipe|out|gone)\//);
+    for (const delivered of [reason, JSON.stringify(document), html]) expect(delivered).not.toContain(value);
+  });
+
+  it("reads each left-out name once, however many files were examined", () => {
+    let reads = 0;
+    const counted = (names: string[]) => new Proxy(names, { get: (target, key) => { if (typeof key === "string" && /^\d+$/.test(key)) reads++; return Reflect.get(target, key) as unknown; } });
+    const names = Array.from({ length: 200 }, (_, i) => `gone/${i}.ts`);
+    const left = { unreadable: counted(names), notRegular: [], outsideTarget: [], unresolved: [], population: packetPopulation([]) };
+    expect(unheldByPacket(Array.from({ length: 500 }, (_, i) => `src/deep/er/${i}.ts`), left)).toHaveLength(500);
+    expect(reads).toBe(names.length);
   });
 });

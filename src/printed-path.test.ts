@@ -108,9 +108,9 @@ describe.each(SHAPES)("a name holding %s is masked in", (_label, name, secret) =
   });
 
   it("the M6 link and special-file rows", () => {
-    clean(notRegularFileFinding([file]));
-    clean(outsideTargetLinkFinding([file]));
-    clean(unresolvedLinkFinding([file]));
+    clean(notRegularFileFinding([file], []));
+    clean(outsideTargetLinkFinding([file], []));
+    clean(unresolvedLinkFinding([file], []));
   });
 
   it("each scorecard scope line", () => {
