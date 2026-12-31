@@ -154,7 +154,7 @@ describe("the row beside the shared redactor (criteria 1 to 5)", () => {
     `psql "${address(`${A};${Z}`, "postgres")}"`, `git clone "${address(`${A};${Z}`)}"`, `curl "https://h.invalid/x?token=${A};${Z}"`, `curl -H "Authorization: Bearer ${A};${Z}" h`, `tool --password "${A};${Z}"`, `mysql -p"${A};${Z}"`, `PGPASSWORD="${A};${Z}" psql`,
   ];
   it("hides them in more pieces than are placed, behind the print limit and beside withheld lines (items 7 and 8)", () => {
-    for (const value of VALUES) hiddenEverywhere(`${"tool --token abcdefgh1; ".repeat(100)}${value}`);
+    for (const value of VALUES) hiddenEverywhere(`${"tool --token abcdefgh1; ".repeat(100)}${value}`, `${value}; ${"tool --token abcdefgh1; ".repeat(300)}`);
     hiddenEverywhere(`${VALUES[0]}; ${"echo aaaaaaa; ".repeat(1_300)}`, `${VALUES[0]}; echo ${"w ".repeat(2_100)}`);
     const block = ["-----BEGIN PRIVATE", " KEY-----\nabcd\n-----END PRIVATE", " KEY-----"].join("");
     for (const value of VALUES) hiddenEverywhere(`echo '${block}'; ${value} && echo '${block}'; ${value}`);
@@ -169,6 +169,21 @@ describe("the row beside the shared redactor (criteria 1 to 5)", () => {
   });
   it.each(['echo "a\\.b"; ', 'echo "a\\\\b"; ', "a=(1 2); ", "echo $#; ", "echo a #b\n", 'echo "a"#b; ', "echo case esac alias; ", "echo '`'; ", "echo $\\\n(date); ", "for x in a b; do echo $x; done; ", "f() { date; }; ", "[[ a < b ]] && ", "cat <<-E > f\n\tx\n\tE\n", 'V="$(cat <<E\nit\'s\nE\n)"; '])("hides them behind %j (item 13)", (lead) => {
     for (const value of VALUES) hiddenEverywhere(`${lead}${value}`);
+  });
+
+  // The numbered shapes of GitLab #3895. Its items 6, 7, 9 and 21 are printed on purpose, with their rows in
+  // src/install-script-quoted-values.test.ts.
+  it.each([
+    ["1, a literal dollar sign", `mysql -p '$${A}'`], ["2, an operator and a blank first", `tool pwd="; ${A}"`], ["3, an argument in a quoted command", `sh -c "tool '--password=${A} ${Z}'"`],
+    ["5, an address with a token alone", `git clone https://${SLASH}@h.invalid/r.git`], ["12, mysql's quoted argument in a quoted command", `sh -c "mysql '-p${A};${Z}' db"`],
+    ["13, a slash and two blanks", `git clone "https://bob:${A}/a b;c d;;${Z}@h.invalid/r"`], ["13, a slash and a doubled operator", `sh -c "git clone 'https://bob:${A}/&&${Z}@h.invalid/r'"`],
+    ...["port", "%NAME%", "{{name}}", "<name>", "XXXX"].map((name): [string, string] => [`14, a placeholder port ${name}`, `git clone "https://bob:${name}/${Z}@h.invalid/r"`]),
+    ["15, a substitution's opening in single quotes", `mysql -p '${A}$(x)${Z}'`], ["15, a file's opening in single quotes", `tool --pwd '${A}<(x)${Z}'`], ["16, between two backquoted commands", `echo \`date\`; ${VALUES[0]}; echo \`date\``], ["16, a backquote in single quotes", `mysql -p '${A}\`${Z}'`],
+    ["18, an escaped quoted part beside an address", `sh -c "curl https://h && tool password=${A}\\"c d\\"${Z}"`], ["19, a substitution whose output is run", `sh -c "x=$(${VALUES[0]})"`], ["20, beside a comment in a substitution", `x=$(${VALUES[0]} # c\n)`],
+    ["20, behind a backquote with no pair", `echo \`; ${VALUES[0]}`], ["23, a query value with a blank", `tool "https://h.invalid/x?token=${A} ${Z}"`], ["24, behind an npx command", `npx a "b" && psql "${address(`${A} ${Z}`, "postgres")}" && git clone "${address(`${A}/;${Z}`)}"`],
+    ["a written line break in a quoted value of a capture (GitLab #4004)", `V=$(mysql -p"${A}\\\n  ${Z}" db)`], ["the same in quotes (GitLab #4004)", `V="$(mysql -p"${A}\\\n  ${Z}" db)"`],
+  ])("hides item %s", (_name, script) => {
+    hiddenEverywhere(script);
   });
 
   // Scripts of several commands, in every order of their constructs. Where the redactor hides a part and the row prints it, the shell
