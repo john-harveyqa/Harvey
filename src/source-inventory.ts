@@ -423,7 +423,7 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
       if (keptIncludes?.length === 0 && includes!.length > 0) return [];
       try {
         const listed = reads.holdsCostlyLink
-          ? listedByPattern(directory, extensions, keptExcludes, keptIncludes, depth)
+          ? listedByPattern(reads, directory, extensions, keptExcludes, keptIncludes, depth)
           : sys.readDirectory(directory, extensions, keptExcludes, keptIncludes, depth);
         return listed.filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
       } catch (error) {
@@ -444,13 +444,15 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
 // GitLab#4079: TypeScript's own `readDirectory` follows every link its patterns reach, whatever following it costs. This is
 // the same matcher (`matchFiles`, which `sys.readDirectory` calls; not in the public types) over listings that leave a
 // costly link out.
-function listedByPattern(directory: string, extensions: readonly string[] | undefined, excludes: readonly string[] | undefined, includes: readonly string[] | undefined, depth: number | undefined): string[] {
+function listedByPattern(reads: TargetReads, directory: string, extensions: readonly string[] | undefined, excludes: readonly string[] | undefined, includes: readonly string[] | undefined, depth: number | undefined): string[] {
   const compiler = typescript() as typeof TS & {
     matchFiles: (path: string, extensions: readonly string[] | undefined, excludes: readonly string[] | undefined, includes: readonly string[] | undefined, useCaseSensitiveFileNames: boolean, currentDirectory: string, depth: number | undefined, entries: (path: string) => { files: string[]; directories: string[] }, realpath: (path: string) => string) => string[];
   };
   const entries = (path: string): { files: string[]; directories: string[] } => {
     const found = { files: [] as string[], directories: [] as string[] };
     try {
+      // Nothing listed through a refused link is kept, and each step through it walks its whole chain (GitLab#4094).
+      if (reads.classify(path || ".") === "link") return found;
       for (const entry of readEntriesSafe(path || ".").entries) {
         if (entry.isDirectory) found.directories.push(entry.name);
         else if (!isSpecialFile(entry.path)) found.files.push(entry.name);
@@ -1275,6 +1277,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       const rel = posix(relative(root, join(dir, name)));
       const [lead, rest] = ["Source alias ", ` was not followed: ${COSTLY_LINK_REASON}`];
       sourceAliases.push({ path: rel, directory: true, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
+      // It may lead into a folder a config names as output, whose files would then be taken for compiler output.
+      unheldConfigs.push(join(dir, name));
     }
     for (const entry of listing.entries) {
       const rel = posix(relative(root, entry.path));

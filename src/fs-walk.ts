@@ -139,10 +139,6 @@ export function readByteEntriesSafe(dir: Buffer): { name: Buffer; isDirectory: b
 // that would turn a permissions problem into a silently unscanned file, which is the inversion the
 // disclosure-row family exists to prevent.
 export function statSafe(path: string | Buffer): Stats | undefined {
-  return isCostlyLink(path) ? undefined : statFollowing(path);
-}
-
-function statFollowing(path: string | Buffer): Stats | undefined {
   try {
     return statSync(path, { throwIfNoEntry: false });
   } catch (err) {
@@ -367,8 +363,12 @@ export function readRegularFileBytes(path: string): Buffer {
 
 const NOT_REGULAR = "not read: it is not a regular file (a FIFO, socket or device)";
 
-/** A FIFO, socket or device, or a link to one (GitLab #4000): an open by name can wait on it for ever, so a walk sets it aside. */
+/**
+ * A FIFO, socket or device, or a link to one (GitLab #4000): an open by name can wait on it for ever, so a walk sets it aside.
+ * A link too long to follow (GitLab#4079) is answered the same way: what it leads to was not asked, so it is not to be opened.
+ */
 export function isSpecialFile(path: string): boolean {
+  if (isCostlyLink(path)) return true;
   let info: Stats | undefined;
   try {
     info = statSafe(path);
@@ -412,7 +412,8 @@ function isRegularFile(path: string): boolean {
  * because Node answers with real paths. Outside it, `above` with the path from the package folder on: the folders over
  * the target are this machine's and are not named.
  */
-export function manifestUnder(root: string, manifest: string): { path: string; above: boolean } {
+export function manifestUnder(root: string, manifest: string): { path: string; above: boolean; longLink?: true } {
+  const longLink = isCostlyLink(manifest) ? { longLink: true as const } : {};
   const under = (from: string, to: string): string | undefined => {
     const named = relative(from, to).split(sep).join("/");
     return named === ".." || named.startsWith("../") || isAbsolute(named) ? undefined : named;
@@ -425,10 +426,10 @@ export function manifestUnder(root: string, manifest: string): { path: string; a
     }
   };
   const inside = under(root, manifest) ?? under(real(root), manifest) ?? under(real(root), join(real(dirname(manifest)), basename(manifest)));
-  if (inside !== undefined) return { path: inside, above: false };
+  if (inside !== undefined) return { path: inside, above: false, ...longLink };
   const parts = manifest.split(sep);
   const from = parts.lastIndexOf("node_modules");
-  return { path: from < 0 ? basename(manifest) : parts.slice(from).join("/"), above: true };
+  return { path: from < 0 ? basename(manifest) : parts.slice(from).join("/"), above: true, ...longLink };
 }
 
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
@@ -498,7 +499,7 @@ export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): 
     }
     let st: Stats | undefined;
     try {
-      st = statFollowing(path);
+      st = statSafe(path);
     } catch (error) {
       if (!isUnreadablePathError(error)) throw error;
     }

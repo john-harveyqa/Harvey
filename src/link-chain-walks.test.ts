@@ -42,6 +42,7 @@ const { resolveScanScope } = await import("./scan/scan-scope.js");
 const { checkUnassessedAliases } = await import("./scan/path-identity-coverage.js");
 const { productSourceInventoryForTarget } = await import("./source-inventory.js");
 const { outwardKnipLinks, costlyLinkRefusal } = await import("./scan/knip-sandbox.js");
+const { lonePackageTree } = await import("./sbom.js");
 
 const made: string[] = [];
 const temporary = (): string => {
@@ -177,11 +178,37 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
     }
   });
 
+  it("keeps an output folder such a link leads into as source, for a folder link and for a file link", () => {
+    for (const [from, to, file] of [["src/gen", "../out/gen", "out/gen/handler.ts"], ["src/gen.ts", "../out/gen.ts", "out/gen.ts"]] as const) {
+      const tree = temporary();
+      mkdirSync(join(tree, "src"), { recursive: true });
+      mkdirSync(join(tree, "out/gen"), { recursive: true });
+      writeFileSync(join(tree, "package.json"), '{"name":"x"}\n');
+      writeFileSync(join(tree, "src/a.ts"), "export const a = 1;\n");
+      writeFileSync(join(tree, file), "export const handler = 1;\n");
+      writeFileSync(join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "out" }, include: ["src/**/*"] }));
+      // Without the link the file is taken for compiler output.
+      expect(productSourceInventoryForTarget(tree).excludedDirectoryFor(file)).toBeDefined();
+      symlinkSync(padded(300, to), join(tree, from));
+      expect(productSourceInventoryForTarget(tree).excludedDirectoryFor(file), from).toBeUndefined();
+    }
+  });
+
   it("does not let a tsconfig's include patterns walk into them", () => {
     const tree = hostileTarget(3);
     writeFileSync(join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "out" }, include: ["**/*"] }));
     const { follow } = counted(() => productSourceInventoryForTarget(tree));
     expect(follow).toEqual([]);
+  });
+
+  it("does not let them list through a link that leads outside, once a costly link is in the tree (GitLab#4094)", () => {
+    const tree = hostileTarget(1);
+    const outside = temporary();
+    writeFileSync(join(outside, "b.ts"), "export const b = 1;\n");
+    symlinkSync(outside, join(tree, "links/away"));
+    writeFileSync(join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "out" }, include: ["**/*"] }));
+    const { follow } = counted(() => productSourceInventoryForTarget(tree));
+    expect(follow.filter((call) => /^(readdir|opendir)Sync /.test(call))).toEqual([]);
   });
 
   it("does not follow one to spell a path, or to read a file", () => {
@@ -192,6 +219,16 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
       expect(() => readBytesInside(root, join(root, "links/k0"))).toThrow(/link chain is longer than/);
     });
     expect(read.follow).toEqual([]);
+  });
+
+  it("does not ask what one leads to when proving a lone package, and counts one among installed packages as a folder", () => {
+    const tree = hostileTarget(3);
+    const lone = counted(() => lonePackageTree(tree));
+    expect(lone).toMatchObject({ result: true, follow: [] });
+    mkdirSync(join(tree, "node_modules"));
+    symlinkSync("../links/k0", join(tree, "node_modules/p"));
+    symlinkSync(padded(300, "../src/real/a.ts"), join(tree, "node_modules/q"));
+    expect(lonePackageTree(tree)).toBe(false);
   });
 
   it("counts them as links knip must not be run over", () => {
