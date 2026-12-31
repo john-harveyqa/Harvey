@@ -132,7 +132,7 @@ describe("the prepush CLI", () => {
     for (const path of listed) put(join(root, path), "");
     const ran = (...flags: string[]): string[] => {
       rmSync(calls, { force: true });
-      spawnSync(join(REPO, "tools/harvey-tsx"), [join(REPO, "src/cli/prepush.ts"), ...flags], { cwd: root, env: { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root }, encoding: "utf8" });
+      spawnSync(join(REPO, "tools/harvey-tsx"), [join(REPO, "src/cli/prepush.ts"), ...flags], { cwd: root, env: { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" }, encoding: "utf8" });
       return readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith("exec vitest"));
     };
     expect(ran()).toHaveLength(FAST_GATE_FILES.length);
