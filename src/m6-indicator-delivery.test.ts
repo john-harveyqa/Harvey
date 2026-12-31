@@ -9,7 +9,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
-import { packetPopulation, type PacketOmissions, unheldByPacket } from "./simplify-scan.js";
+import { heldContentChanges, packetDigest, packetPopulation, type PacketContents, type PacketOmissions, unheldByPacket } from "./simplify-scan.js";
 
 // GitLab #3018: a paid report whose M6 verdict is recorded also runs M6's indicator layer and lists its rows beside the verdict.
 // The M6 runner is the shipping one; the other nine modules are stand-ins and `pnpm detect-static` is a double.
@@ -42,18 +42,24 @@ const scratchDir = (): string => {
 };
 
 const EXAMINED = ["src/a.ts", "src/b.ts"];
-const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 12, total: 12 }, population: packetPopulation(EXAMINED) };
+// Each file's text is its own path, so a test says what changed by giving another digest.
+const population = (files: string[]) => packetPopulation(files, files.map((path) => ({ path, source: path })));
+const unchanged = (files: string[]): PacketContents => ({ files: files.map((path) => [path, packetDigest(path)]), unlisted: [] });
+const NOTHING_LEFT_OUT: PacketOmissions = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 12, total: 12 }, population: population(EXAMINED) };
 
 // Each entry of `passes` is one recorded verdict pass: its packet's omission lists, or undefined for one recorded without them.
-async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited", passes: (PacketOmissions | undefined)[] = [NOTHING_LEFT_OUT], examined: string[] | null = EXAMINED) {
+async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited", passes: (PacketOmissions | undefined)[] = [NOTHING_LEFT_OUT], examined: string[] | null = EXAMINED, contents: PacketContents | "failed" = unchanged(EXAMINED)) {
   const artifactsDir = scratchDir();
   if (withVerdict) passes.forEach((packetOmissions, i) => writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: "/audited", pass: i === 0 ? "verdict" : `verdict-${i}`, generatedAt: new Date().toISOString(), findings: i === 0 ? [VERDICT] : [], packetOmissions })));
   const context: RunContext = {
     targetDir: "/audited",
     env: { connected: false, dynamic: false, llm: false },
-    exec: async () => detectStaticOk ? ({ ok: true, output: detectOutput }) : ({ ok: false, output: "detect-static: crashed" }),
+    exec: async (_command, argv) => {
+      if (argv[0] === "simplify-scan") return { ok: contents !== "failed", output: contents === "failed" ? "simplify-scan: crashed" : "" };
+      return detectStaticOk ? { ok: true, output: detectOutput } : { ok: false, output: "detect-static: crashed" };
+    },
     exists: (path) => existsSync(path),
-    readArtifact: (path) => (path.endsWith("M6.examined.json") ? (examined ?? undefined) : existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
+    readArtifact: (path) => (path.endsWith("M6.contents.json") ? contents : path.endsWith("M6.examined.json") ? (examined ?? undefined) : existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
     readFindings: (path) => (path.endsWith("M6.json") ? INDICATORS : []),
     captureDir: "/cap",
     artifactsDir,
@@ -306,5 +312,76 @@ describe("a recorded M6 verdict is compared with what the indicator layer examin
     const left = { unreadable: counted(names), notRegular: [], outsideTarget: [], unresolved: [], population: packetPopulation([]) };
     expect(unheldByPacket(Array.from({ length: 500 }, (_, i) => `src/deep/er/${i}.ts`), left)).toHaveLength(500);
     expect(reads).toBe(names.length);
+  });
+});
+
+describe("a recorded M6 verdict is compared with the text of the files its packet held (GitLab#4006)", () => {
+  const CHANGED = "held has different content now";
+  const UNRECORDED = "does not record the content of the files its review packet held";
+  const now = (contents: PacketContents | "failed", passes: PacketOmissions[] = [NOTHING_LEFT_OUT], detectStaticOk = true) => deliver(true, detectStaticOk, undefined, passes, EXAMINED, contents);
+  const rewritten = (...paths: string[]): PacketContents => ({ files: EXAMINED.map((path) => [path, packetDigest(paths.includes(path) ? `${path} rewritten` : path)]), unlisted: [] });
+  const status = (document: Awaited<ReturnType<typeof deliver>>["document"]) => document.coverage?.find((row) => row.module === "M6")?.status;
+
+  it("a held file with different text leaves the row partial and named in the rendered report", async () => {
+    const { document, m6 } = await now(rewritten("src/b.ts"));
+    expect(status(document)).toBe("partial");
+    expect(m6).toContain("1 source file (src/b.ts)");
+    expect(m6).toContain(CHANGED);
+    expect(m6).toContain("over a review packet of part of the target");
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(validateFindings(document).errors).toEqual([]);
+  });
+
+  it("says so when the indicator layer cannot scan", async () => {
+    const { m6 } = await now(rewritten("src/b.ts"), undefined, false);
+    expect(m6).toContain(CHANGED);
+  });
+
+  it("a file the packet did not hold, or one that is gone, has no different content", async () => {
+    const { document } = await now({ files: [["src/a.ts", packetDigest("src/a.ts")], ["src/other.test.ts", packetDigest("new")]], unlisted: [] });
+    expect(status(document)).toBe("ran");
+  });
+
+  it("is partial for a record that holds no content digests", async () => {
+    const { document, m6 } = await now(unchanged(EXAMINED), [{ ...NOTHING_LEFT_OUT, population: packetPopulation(EXAMINED) }]);
+    expect(status(document)).toBe("partial");
+    expect(m6).toContain(UNRECORDED);
+    expect(m6).not.toContain(CHANGED);
+  });
+
+  it.each([
+    ["the changed file's packet first", ["src/a.ts"], ["src/b.ts"]],
+    ["the changed file's packet last", ["src/b.ts"], ["src/a.ts"]],
+  ])("judges each of several recorded packets by what it held: %s", async (_label, first, second) => {
+    const pass = (files: string[]): PacketOmissions => ({ ...NOTHING_LEFT_OUT, population: population(files) });
+    const { document } = await now(rewritten("src/a.ts"), [pass(first), pass(second)]);
+    const reason = document.coverage?.find((row) => row.module === "M6")?.reason ?? "";
+    expect(reason).toContain("1 source file (src/a.ts)");
+    expect(reason).toContain(CHANGED);
+  });
+
+  it("is partial for a held file that cannot be read now, or a folder that cannot be listed", async () => {
+    const { document, m6 } = await now({ files: [["src/a.ts", null], ["src/b.ts", packetDigest("src/b.ts")]], unlisted: ["src/shut/"] });
+    expect(status(document)).toBe("partial");
+    expect(m6).toContain("1 file (src/a.ts) that the review packet behind a recorded M6 verdict held could not be read now");
+    expect(m6).toContain("did not list or follow 1 folder (src/shut/) now");
+  });
+
+  it("does not report again a folder the record already names as left out", async () => {
+    const { document } = await now({ ...unchanged(EXAMINED), unlisted: ["locked/"] }, [{ ...NOTHING_LEFT_OUT, unreadable: ["locked/"] }]);
+    expect(document.coverage?.find((row) => row.module === "M6")?.reason).not.toContain("did not list or follow");
+  });
+
+  it("is partial when the current files cannot be read", async () => {
+    const { document, m6 } = await now("failed");
+    expect(status(document)).toBe("partial");
+    expect(m6).toContain("files could not be read (pnpm simplify-scan");
+  });
+
+  it("looks each current file up once, whatever the record holds", () => {
+    let reads = 0;
+    const files = new Proxy(unchanged(Array.from({ length: 500 }, (_, i) => `src/${i}.ts`)).files, { get: (target, key) => { if (typeof key === "string" && /^\d+$/.test(key)) reads++; return Reflect.get(target, key) as unknown; } });
+    expect(heldContentChanges({ files, unlisted: [] }, population(["src/1.ts"]).contents!)).toEqual({ changed: [], unread: [] });
+    expect(reads).toBe(500);
   });
 });
