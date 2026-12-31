@@ -2,43 +2,62 @@
 // chain of targets thousands of path steps long. The rows count the calls that follow a link, not the time they take.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-// Every call naming a path under the target's `links/` folder or one of its two over-long chain links: the ones that
-// follow a link, and the two
-// that only read the link itself. `chain/l2` is 151 steps, so it is followed like any link.
-const calls = vi.hoisted(() => ({ follow: [] as string[], read: 0 }));
+// Every node:fs call is seen, by any spelling of the path: whether it goes through one of the over-long links a row made is
+// judged by walking the path's own steps and knowing each such link by its inode. lstat, readlink and removal act on the
+// last name itself, so for those only the steps before it count.
+const calls = vi.hoisted(() => ({ on: false, follow: [] as string[], lstats: [] as string[], read: 0, costly: new Set<string>() }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  const hostile = (path: unknown): boolean => /[\\/](links[\\/]|chain[\\/]l[01]$|config[\\/]secrets\.ts$)/.test(String(path));
-  const following = <F extends (...args: never[]) => unknown>(name: string, real: F): F =>
-    ((...args: Parameters<F>) => {
-      if (hostile(args[0])) calls.follow.push(`${name} ${String(args[0])}`);
-      return real(...args);
-    }) as F;
-  const reading = <F extends (...args: never[]) => unknown>(real: F): F =>
-    ((...args: Parameters<F>) => {
-      if (hostile(args[0])) calls.read++;
-      return real(...args);
-    }) as F;
-  const mocked = {
-    ...actual,
-    statSync: following("statSync", actual.statSync),
-    openSync: following("openSync", actual.openSync),
-    readdirSync: following("readdirSync", actual.readdirSync),
-    opendirSync: following("opendirSync", actual.opendirSync),
-    realpathSync: Object.assign(following("realpathSync", actual.realpathSync), { native: following("realpathSync.native", actual.realpathSync.native) }),
-    lstatSync: reading(actual.lstatSync),
-    readlinkSync: reading(actual.readlinkSync),
+  const identity = (path: string): { id: string; link: boolean } | undefined => {
+    try {
+      const own = actual.lstatSync(path, { bigint: true });
+      return { id: `${own.dev}:${own.ino}`, link: own.isSymbolicLink() };
+    } catch {
+      return undefined;
+    }
   };
+  const throughCostly = (path: string, last: boolean): boolean => {
+    for (let slash = path.indexOf("/", 1); ; slash = path.indexOf("/", slash + 1)) {
+      if (slash === -1 && !last) return false;
+      const own = identity(slash === -1 ? path : path.slice(0, slash));
+      // Nothing is followed past a step that is not there.
+      if (!own) return false;
+      if (own.link && calls.costly.has(own.id)) return true;
+      if (slash === -1) return false;
+    }
+  };
+  const acting = new Set(["lstatSync", "readlinkSync", "unlinkSync", "rmSync", "renameSync"]);
+  const seen = <F extends (...args: never[]) => unknown>(name: string, real: F): F =>
+    ((...args: Parameters<F>) => {
+      const [first] = args as unknown as [unknown];
+      if (calls.on && (typeof first === "string" || Buffer.isBuffer(first))) {
+        const path = String(first);
+        if (name === "lstatSync" || name === "readlinkSync") calls.read++;
+        // Copied: a slice would keep the whole of a long path.
+        if (name === "lstatSync") calls.lstats.push(Buffer.from(path.slice(0, 400)).toString());
+        if (calls.costly.size > 0 && throughCostly(path, !acting.has(name))) calls.follow.push(`${name} ${path.slice(0, 400)}`);
+      }
+      return real(...args);
+    }) as F;
+  const mocked: Record<string, unknown> = { ...actual };
+  for (const [name, value] of Object.entries(actual)) {
+    // symlinkSync's first argument is the target it writes, not a path it follows.
+    if (name.endsWith("Sync") && name !== "symlinkSync" && typeof value === "function") mocked[name] = seen(name, value as (...args: never[]) => unknown);
+  }
+  mocked.realpathSync = Object.assign(seen("realpathSync", actual.realpathSync), { native: seen("realpathSync.native", actual.realpathSync.native) });
   return { ...mocked, default: mocked };
 });
 
 const { isCostlyLink, LINK_STEP_LIMIT, listingSpeller, readBytesInside, readEntriesSafe, readRecursiveSafe, statSafe } = await import("./fs-walk.js");
-const { resolveScanScope } = await import("./scan/scan-scope.js");
+const { resolveScanScope, unheldByCopy } = await import("./scan/scan-scope.js");
+const { checkUnreadWorkflows } = await import("./scan/gha-permissions.js");
+const { discoverWorkspaceInventory } = await import("./workspaces.js");
+const { gapsInTarget } = await import("./quality-scan.js");
 const { checkUnassessedAliases } = await import("./scan/path-identity-coverage.js");
 const { productSourceInventoryForTarget } = await import("./source-inventory.js");
 const { outwardKnipLinks, costlyLinkRefusal } = await import("./scan/knip-sandbox.js");
@@ -61,6 +80,15 @@ afterAll(() => {
 
 // `./` costs a step and reaches nowhere, so a target is as long as a row needs and still resolves.
 const padded = (steps: number, to: string): string => "./".repeat(steps) + to;
+/** Marks a link a row made as one no call may follow. */
+const costly = (path: string): void => {
+  const own = lstatSync(path, { bigint: true });
+  calls.costly.add(`${own.dev}:${own.ino}`);
+};
+const longLink = (target: string, path: string): void => {
+  symlinkSync(target, path);
+  costly(path);
+};
 
 /** `count` folder links into a chain of three links of 150 steps each, so no one target is over the limit. */
 function hostileTarget(count: number): string {
@@ -68,18 +96,25 @@ function hostileTarget(count: number): string {
   for (const folder of ["src/real", "chain", "links"]) mkdirSync(join(root, folder), { recursive: true });
   writeFileSync(join(root, "package.json"), '{"name":"x"}\n');
   writeFileSync(join(root, "src/real/a.ts"), "export const a = 1;\n");
-  symlinkSync(padded(150, "l1"), join(root, "chain/l0"));
-  symlinkSync(padded(150, "l2"), join(root, "chain/l1"));
+  longLink(padded(150, "l1"), join(root, "chain/l0"));
+  longLink(padded(150, "l2"), join(root, "chain/l1"));
+  // 151 steps of its own, so it is followed like any link.
   symlinkSync(padded(150, "../src/real"), join(root, "chain/l2"));
-  for (let i = 0; i < count; i++) symlinkSync("../chain/l0", join(root, `links/k${i}`));
+  for (let i = 0; i < count; i++) longLink("../chain/l0", join(root, `links/k${i}`));
   return root;
 }
 
-const counted = <T>(run: () => T): { result: T; follow: string[]; read: number } => {
+const counted = <T>(run: () => T): { result: T; follow: string[]; read: number; lstats: string[] } => {
   calls.follow.length = 0;
+  calls.lstats.length = 0;
   calls.read = 0;
-  const result = run();
-  return { result, follow: [...calls.follow], read: calls.read };
+  calls.on = true;
+  try {
+    const result = run();
+    return { result, follow: [...calls.follow], read: calls.read, lstats: [...calls.lstats] };
+  } finally {
+    calls.on = false;
+  }
 };
 
 describe("a link is judged by the steps its whole chain takes (GitLab#4079)", () => {
@@ -194,7 +229,7 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
       writeFileSync(join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "out" }, include: ["src/**/*"] }));
       // Without the link the file is taken for compiler output.
       expect(productSourceInventoryForTarget(tree).excludedDirectoryFor(file)).toBeDefined();
-      symlinkSync(padded(300, to), join(tree, from));
+      longLink(padded(300, to), join(tree, from));
       expect(productSourceInventoryForTarget(tree).excludedDirectoryFor(file), from).toBeUndefined();
     }
   });
@@ -222,6 +257,8 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
     expect(spelled.follow).toEqual([]);
     const read = counted(() => {
       expect(() => readBytesInside(root, join(root, "links/k0"))).toThrow(/link chain is longer than/);
+      // And where the link is a folder on the way to the file.
+      expect(() => readBytesInside(root, join(root, "links/k0/a.ts"))).toThrow(/link chain is longer than/);
     });
     expect(read.follow).toEqual([]);
   });
@@ -232,7 +269,7 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
     expect(lone).toMatchObject({ result: true, follow: [] });
     mkdirSync(join(tree, "node_modules"));
     symlinkSync("../links/k0", join(tree, "node_modules/p"));
-    symlinkSync(padded(300, "../src/real/a.ts"), join(tree, "node_modules/q"));
+    longLink(padded(300, "../src/real/a.ts"), join(tree, "node_modules/q"));
     expect(lonePackageTree(tree)).toBe(false);
   });
 
@@ -240,9 +277,9 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
     const tree = hostileTarget(3);
     const held = ["postgresqlprobe"];
     writeFileSync(join(tree, "src/real/postgresqlprobe.ts"), "export const postgresqlprobeClient = 1;\n");
-    symlinkSync(padded(300, "../src/real/a.ts"), join(tree, "links/postgresqlprobe.ts"));
+    longLink(padded(300, "../src/real/a.ts"), join(tree, "links/postgresqlprobe.ts"));
     const cited = Array.from({ length: 40 }, (_, i) => {
-      symlinkSync(padded(300, "../src/real/a.ts"), join(tree, `links/f${i}.ts`));
+      longLink(padded(300, "../src/real/a.ts"), join(tree, `links/f${i}.ts`));
       return `Source alias links/f${i}.ts was not followed, nor links/k0/a.ts`;
     }).join("\n");
     // An ordinary cited file still vouches for the identifier it holds, and keeps its own name.
@@ -272,8 +309,7 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
       }
       const { result, follow } = counted(() => prepareVitalsRun({ targetDir: target, cacheRoot: temporary(), toolVersion: "0.2.0" }));
       try {
-        // The scratch clone's own links are removed, so a later stat of where one stood finds nothing to follow.
-        expect(follow.filter((call) => !(call.startsWith("statSync ") && call.includes("harvey-vitals-")))).toEqual([]);
+        expect(follow).toEqual([]);
         expect(JSON.stringify(result), `tracked ${tracked}`).toContain(`longer than ${LINK_STEP_LIMIT} path steps`);
       } finally {
         result.cleanup();
@@ -288,7 +324,7 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
     writeFileSync(join(tree, "lib/a.ts"), `// one\nexport const lead = 1;\n${keys}\n`);
     writeFileSync(join(tree, "lib/b.ts"), `// two\n${keys}\n`);
     writeFileSync(join(tree, "links/target.ts"), "export const one = 1;\n");
-    symlinkSync(padded(300, "../links/target.ts"), join(tree, "config/secrets.ts"));
+    longLink(padded(300, "../links/target.ts"), join(tree, "config/secrets.ts"));
     const { result, follow } = counted(() => runJscpd(tree, { timeoutMs: 60_000, sourceFileCount: () => 3 }));
     expect(result.credentialFilesInTarget).toEqual(["config/secrets.ts"]);
     expect(follow.filter((call) => call.includes("config/secrets.ts"))).toEqual([]);
@@ -299,5 +335,130 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
     expect(result.filter((path) => path.startsWith(`links${sep}`))).toHaveLength(12);
     expect(follow).toEqual([]);
     expect(costlyLinkRefusal(result)).toContain(`longer than ${LINK_STEP_LIMIT} path steps`);
+  });
+});
+
+describe("one long link costs one judgement, whatever names it (GitLab#4079)", () => {
+  const HELD = "postgresqlprobe";
+
+  // A seeded generator, so a failing tree is the same tree every run.
+  const random = (seed: number) => (below: number): number => {
+    seed = (seed * 48_271) % 2_147_483_647;
+    return seed % below;
+  };
+
+  it("never follows one, and looks at no more than the entries and the text call for, in one redaction and one discovery", () => {
+    for (const seed of [7, 1009]) {
+      const pick = random(seed);
+      const tree = hostileTarget(20 + pick(10));
+      let entries = 30 + 2 * (20 + 10);
+      // A deep real folder.
+      const deep = `src/${"d/".repeat(120 + pick(40))}`;
+      mkdirSync(join(tree, deep), { recursive: true });
+      writeFileSync(join(tree, deep, `${HELD}.ts`), `export const ${HELD}Client = 1;\n`);
+      entries += deep.split("/").length;
+      // A link just under the limit, met under as many names as there are short links to its folder.
+      mkdirSync(join(tree, "hub/d"), { recursive: true });
+      mkdirSync(join(tree, "alias"));
+      symlinkSync(`${"d/../".repeat(LINK_STEP_LIMIT / 2 - 4)}../src/real/a.ts`, join(tree, "hub/near.ts"));
+      const aliases = 180 + pick(40);
+      for (let i = 0; i < aliases; i++) symlinkSync("../hub", join(tree, `alias/a${i}`));
+      entries += aliases;
+      writeFileSync(join(tree, "package.json"), JSON.stringify({ name: "x", workspaces: ["links/*", "links/k0", "links/k1/inner", "alias/a0", `links/${"x/".repeat(200)}y`] }));
+
+      const text = [
+        ...Array.from({ length: 5 }, (_, i) => `src/gone${i}-${pick(1000)}/${"x/".repeat(10_000)}${HELD}.ts`),
+        ...Array.from({ length: 200 }, () => `${deep}${HELD}.ts`),
+        ...Array.from({ length: aliases }, (_, i) => `alias/a${i}/near.ts`),
+        ...Array.from({ length: 20 }, () => `links/k${pick(20)}/a.ts`),
+        ...Array.from({ length: 20 }, () => `links/k${pick(20)}`),
+        `chain/l0/${HELD}.ts`,
+      ].join("\n");
+      const redaction = counted(() => redactHeldKeepingNames(text, tree, [HELD]));
+      const discovery = counted(() => discoverWorkspaceInventory(tree));
+      expect(redaction.follow).toEqual([]);
+      expect(discovery.follow).toEqual([]);
+      // A look per step past one that is absent, or a link judged again under each name, would pass this many times over.
+      expect(redaction.read + discovery.read).toBeLessThanOrEqual(text.length / 50 + 20 * entries);
+    }
+  });
+
+  it("looks at a long absent path as far as its first step that is not there", () => {
+    const tree = hostileTarget(1);
+    const { lstats } = counted(() => redactHeldKeepingNames(`src/gone/${"x/".repeat(10_000)}a.ts`, tree, [HELD]));
+    expect(lstats.filter((path) => path.startsWith(join(tree, "src/gone"))).length).toBeLessThanOrEqual(3);
+  });
+
+  it("answers for one by every name its folder has, so a workflow behind a short link is still named", () => {
+    const tree = temporary();
+    mkdirSync(join(tree, "ci/workflows"), { recursive: true });
+    writeFileSync(join(tree, "package.json"), '{"name":"x"}\n');
+    writeFileSync(join(tree, "ci/real.yml"), "on: push\n");
+    longLink(padded(300, "../real.yml"), join(tree, "ci/workflows/bad.yml"));
+    symlinkSync("ci", join(tree, ".github"));
+    const { result: scope, follow } = counted(() => resolveScanScope(tree));
+    try {
+      expect(follow).toEqual([]);
+      const rows = checkUnreadWorkflows({ paths: [], readAdmittedText: () => undefined, admittedFileSize: () => undefined, unadmittedPaths: [], ...scope });
+      expect(rows.map((row) => row.id)).toEqual(["M11-WORKFLOW-UNREAD-00"]);
+      expect(rows[0]!.evidence).toContain(".github/workflows/bad.yml");
+      expect(scope.unfollowedLinks.at(".github/workflows/bad.yml")?.reason).toContain(`longer than ${LINK_STEP_LIMIT} path steps`);
+      // Listing every name of what is left out looks at the alias too, and does not follow it.
+      const listing = counted(() => productSourceInventoryForTarget(tree).exclusionsByName());
+      expect(listing.follow).toEqual([]);
+      expect(listing.result.map((exclusion) => exclusion.path)).toContain(".github/workflows/bad.yml");
+    } finally {
+      scope.cleanup();
+    }
+  });
+
+  it("does so from a workspace member too", () => {
+    const tree = temporary();
+    for (const folder of ["shared", "apps/a"]) mkdirSync(join(tree, folder), { recursive: true });
+    writeFileSync(join(tree, "package.json"), '{"name":"x","workspaces":["apps/*"]}\n');
+    writeFileSync(join(tree, "apps/a/package.json"), '{"name":"a"}\n');
+    writeFileSync(join(tree, "shared/real.ts"), "export const a = 1;\n");
+    for (const name of ["x.ts", "y", "tsconfig.json"]) longLink(padded(300, "real.ts"), join(tree, "shared", name));
+    symlinkSync("../../shared", join(tree, "apps/a/vendor"));
+    const { result: scope, follow } = counted(() => resolveScanScope(tree));
+    try {
+      expect(follow).toEqual([]);
+      expect(unheldByCopy(scope).has("apps/a/vendor/x.ts")).toBe(true);
+      const named = gapsInTarget(productSourceInventoryForTarget(tree), "apps/a/").named.map((gap) => gap.path);
+      expect(named).toEqual(expect.arrayContaining(["apps/a/vendor/x.ts", "apps/a/vendor/y", "apps/a/vendor/tsconfig.json"]));
+    } finally {
+      scope.cleanup();
+    }
+  });
+
+  it("names an over-long file link in the Vitals copy of a target that is not a git checkout", () => {
+    const tree = temporary();
+    const stand = temporary();
+    mkdirSync(join(tree, "src"));
+    writeFileSync(join(tree, "src/real.ts"), "export const a = 1;\n");
+    writeFileSync(join(stand, "git_analysis.py"), "def is_source_file(path):\n    return path.endswith('.ts')\n");
+    longLink(padded(300, "real.ts"), join(tree, "src/far.ts"));
+    const { result, follow } = counted(() => prepareVitalsRun({ targetDir: tree, cacheRoot: temporary(), toolVersion: "0.2.0", vitalsScriptPath: join(stand, "vitals_cli.py") }));
+    try {
+      expect(follow).toEqual([]);
+      expect(result.declinedLinks.map((link) => link.path)).toEqual(["src/far.ts"]);
+    } finally {
+      result.cleanup();
+    }
+  });
+
+  it("asks no real path of a workspace folder a declaration names through one", () => {
+    const tree = hostileTarget(300);
+    writeFileSync(join(tree, "package.json"), JSON.stringify({ name: "x", workspaces: Array.from({ length: 300 }, (_, i) => `links/k${i}`) }));
+    const { result, follow } = counted(() => discoverWorkspaceInventory(tree));
+    expect(follow).toEqual([]);
+    expect(result.packages.map((found) => found.dir)).toEqual(["."]);
+  });
+
+  it("writes the reason into an alias sentence in one place", () => {
+    const source = readRecursiveSafe(join(process.cwd(), "src")).filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts"));
+    const spelled = source.flatMap((path) => readFileSync(join(process.cwd(), "src", path), "utf8").split("\n")
+      .filter((line) => line.includes("COSTLY_LINK_REASON") && /Source (directory )?alias /.test(line)).map(() => path));
+    expect(spelled).toEqual(["source-links.ts"]);
   });
 });

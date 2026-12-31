@@ -17,7 +17,7 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
-import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { findEntriesNamed, linkJudge, namedThroughCostlyLink, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, type LinkJudge } from "./fs-walk.js";
 
 interface WorkspaceManifest {
   /** Path relative to the target root — "package.json" for the root manifest. */
@@ -497,8 +497,9 @@ function searchPackageTree(repoRoot: string): { dirs: string[]; gaps: SearchGaps
   const everywhere = search(NEVER_SEARCHED_DIRS);
   const walks = everywhere.stopped ? [everywhere, search(NEVER_SEARCHED_DIRS.concat(leftOutFolderNames()))] : [everywhere];
   const dirs = new Set(walks.flatMap((walk) => walk.found).map((path) => posix.dirname(path)));
+  const judge = linkJudge();
   for (const link of walks.flatMap((walk) => walk.links)) {
-    const dir = canonicalWorkspaceDir(repoRoot, join(repoRoot, link));
+    const dir = canonicalWorkspaceDir(repoRoot, join(repoRoot, link), judge);
     if (dir?.split("/").includes("node_modules")) dirs.add(link);
   }
   const skipped = new Set(walks.flatMap((walk) => walk.skipped));
@@ -558,8 +559,11 @@ export function findUndeclaredPackages(repoRoot: string): UndeclaredPackages {
   };
 }
 
-function physicalPathWithin(root: string, candidate: string): string | undefined {
+// GitLab#4079: a declaration can name an over-long link, or a path through one, and it is then not there.
+function physicalPathWithin(root: string, candidate: string, judge: LinkJudge, logicalRoot = root): string | undefined {
   try {
+    const under = candidate.startsWith(logicalRoot + sep) ? logicalRoot : root;
+    if (candidate !== logicalRoot && namedThroughCostlyLink(under, candidate, judge)) return undefined;
     const physical = realpathSync.native(candidate);
     const rel = relative(root, physical);
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) ? physical : undefined;
@@ -578,7 +582,7 @@ function globSegments(glob: string): string[] | undefined {
   return segments.includes("..") ? undefined : segments;
 }
 
-function childDirs(dir: string, physicalRoot: string, listedEntries?: (count: number) => void): string[] {
+function childDirs(dir: string, physicalRoot: string, logicalRoot: string, judge: LinkJudge, listedEntries?: (count: number) => void): string[] {
   try {
     const { entries } = readEntriesSafe(dir);
     listedEntries?.(entries.length);
@@ -586,7 +590,7 @@ function childDirs(dir: string, physicalRoot: string, listedEntries?: (count: nu
       .filter((e) => e.isDirectory && !GLOB_SKIP_DIRS.has(e.name))
       // readEntriesSafe deliberately follows resolvable directory symlinks. A workspace walk has
       // the stronger constraint that their physical targets remain inside this repository.
-      .filter((e) => physicalPathWithin(physicalRoot, e.path) !== undefined)
+      .filter((e) => physicalPathWithin(physicalRoot, e.path, judge, logicalRoot) !== undefined)
       // Declared glob order is semantic; the filesystem's encounter order within one glob is not.
       .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
       .map((e) => join(dir, e.name));
@@ -695,6 +699,7 @@ function compileGlob(segments: readonly string[], glob: string): GlobSegment[] |
 interface Expansion {
   work: number;
   children: Map<string, string[]>;
+  judge: LinkJudge;
   /** Set when the work left is one budget shared by several inventories, which also pays for what each reads. */
   shared?: boolean;
   expired?: () => boolean;
@@ -738,7 +743,7 @@ function expandGlob(repoRoot: string, segments: readonly GlobSegment[], expansio
   const walk = (dir: string, at: number): void => {
     if (outOfWork(expansion)) return;
     expansion.work -= FOLDER_VISIT_WORK;
-    const physical = physicalPathWithin(physicalRoot, dir);
+    const physical = physicalPathWithin(physicalRoot, dir, expansion.judge, logicalRoot);
     if (!physical) return;
     const segment = segments[at];
     // Every path that reaches a match is kept, two links to one folder included; only the descent is made once.
@@ -756,7 +761,7 @@ function expandGlob(repoRoot: string, segments: readonly GlobSegment[], expansio
     let children = expansion.children.get(dir);
     if (!children) {
       const charge = expansion.shared ? (count: number): void => { expansion.work -= count * ENTRY_WORK; } : undefined;
-      expansion.children.set(dir, (children = childDirs(dir, physicalRoot, charge)));
+      expansion.children.set(dir, (children = childDirs(dir, physicalRoot, logicalRoot, expansion.judge, charge)));
     }
     if (segment.text === "**") {
       walk(dir, at + 1); // ** matches zero segments here
@@ -797,14 +802,14 @@ function workspaceSourceDetails(
   return { sourcePath: source === "pnpm-workspace.yaml" ? source : "package.json", sourceField };
 }
 
-function canonicalWorkspaceDir(logicalRoot: string, candidate: string): string | undefined {
+function canonicalWorkspaceDir(logicalRoot: string, candidate: string, judge: LinkJudge): string | undefined {
   let physicalRoot: string;
   try {
     physicalRoot = realpathSync.native(logicalRoot);
   } catch {
     return undefined;
   }
-  const physical = physicalPathWithin(physicalRoot, candidate);
+  const physical = physicalPathWithin(physicalRoot, candidate, judge, logicalRoot);
   if (!physical) return undefined;
   const rel = relative(physicalRoot, physical).split(sep).join("/");
   return rel || ".";
@@ -839,7 +844,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
   unread?: UnreadDeclaration[];
 } {
   const logicalRoot = resolve(repoRoot);
-  const expansion: Expansion = { work: budget?.work ?? EXPANSION_WORK_LIMIT, children: new Map(), shared: budget !== undefined, expired: budget?.expired };
+  const expansion: Expansion = { work: budget?.work ?? EXPANSION_WORK_LIMIT, children: new Map(), judge: linkJudge(), shared: budget !== undefined, expired: budget?.expired };
   const charge = (units: number): void => {
     if (budget) expansion.work -= units;
   };
@@ -890,7 +895,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
       charge(CANDIDATE_WORK + observations.length);
       if (spent()) break;
       if (!existsSync(join(candidate, "package.json"))) continue;
-      const dir = canonicalWorkspaceDir(logicalRoot, candidate);
+      const dir = canonicalWorkspaceDir(logicalRoot, candidate, expansion.judge);
       if (!dir) continue;
       excluded.add(dir);
       const path = dir === "." ? "package.json" : `${dir}/package.json`;
@@ -908,7 +913,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
   const linked: { path: string; dir: string }[] = [];
 
   const read = (candidate: string, discoveredBy: WorkspaceDiscoveryEvidence, application: boolean): boolean => {
-    const dir = canonicalWorkspaceDir(logicalRoot, candidate);
+    const dir = canonicalWorkspaceDir(logicalRoot, candidate, expansion.judge);
     if (!dir) return false;
     const id = workspaceIdForDir(dir);
     const manifestPath = dir === "." ? "package.json" : `${dir}/package.json`;
@@ -989,7 +994,7 @@ function discoverWorkspaceRecords(repoRoot: string, budget?: WorkBudget, nested?
       charge(CANDIDATE_WORK + observations.length);
       if (spent()) break;
       if (!existsSync(join(candidate, "package.json"))) continue;
-      const dir = canonicalWorkspaceDir(logicalRoot, candidate);
+      const dir = canonicalWorkspaceDir(logicalRoot, candidate, expansion.judge);
       if (!dir) continue;
       matched += 1;
       if (implicitlyExcludedWorkspace(dir, glob)) {

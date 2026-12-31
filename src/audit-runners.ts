@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, isCostlyLink, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, linkJudge, namedThroughCostlyLink, readFileInside, readNamesBounded, statSafe, type LinkJudge } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
@@ -439,10 +439,10 @@ const CLIENT_FILE_LIMIT = 2 * 1024 * 1024;
 const citedPath = (location: string): string => location.replace(/:\d+(?::\d+)?$/, "");
 // The text of the target's file at `location` (target-relative), or undefined for a path outside the target, a file
 // over CLIENT_FILE_LIMIT, or one whose read fails: a file that is not read holds nothing the row may keep.
-function clientFileText(targetDir: string, location: string): string | undefined {
+function clientFileText(targetDir: string, location: string, judge: LinkJudge = linkJudge()): string | undefined {
   const path = join(targetDir, location);
   const rel = relative(targetDir, path);
-  if (location === "" || rel === "" || rel.startsWith("..") || isAbsolute(rel) || runsThroughCostlyLink(path, targetDir)) return undefined;
+  if (location === "" || rel === "" || rel.startsWith("..") || isAbsolute(rel) || runsThroughCostlyLink(path, targetDir, judge)) return undefined;
   try {
     return (statSafe(path)?.size ?? Infinity) <= CLIENT_FILE_LIMIT ? readFileInside(targetDir, path) : undefined;
   } catch {
@@ -452,15 +452,10 @@ function clientFileText(targetDir: string, location: string): string | undefined
 // GitLab#4079: a text names the client's links, and Node's real-path call on an over-long chain costs about the square of it.
 // So each step of `name` below the root is judged before anything follows it. A name that runs through such a link is not
 // looked up: it is read for nothing, vouches for nothing and is not kept as the project's own path.
-function runsThroughCostlyLink(name: string, targetDir: string, realRoot?: string): boolean {
+function runsThroughCostlyLink(name: string, targetDir: string, judge: LinkJudge, realRoot?: string): boolean {
   const path = isAbsolute(name) ? name : join(targetDir, name);
-  let at = [targetDir, realRoot].find((root) => root !== undefined && path.startsWith(root + sep));
-  if (at === undefined) return isCostlyLink(path);
-  for (const step of relative(at, path).split(sep)) {
-    at = join(at, step);
-    if (isCostlyLink(at)) return true;
-  }
-  return false;
+  const root = [targetDir, realRoot].find((candidate) => candidate !== undefined && path.startsWith(candidate + sep));
+  return namedThroughCostlyLink(root ?? targetDir, path, judge);
 }
 // The part of an absolute path below the target root, as written or as its real path, or undefined for a path outside
 // the target or one whose root part holds a held value: the folders above the target are not the project's own name.
@@ -474,7 +469,7 @@ function belowTargetRoot(name: string, targetDir: string, realRoot: string | und
 // and answered from memory after, and each top-level field of the artifact has its own search budget, so the mutated code
 // Stryker reports in `summary` (which the client does not see) does not spend what the findings need (405-R1-1). A search
 // that would pass the budget, or a file past the read limit, answers "not held": the name is hidden.
-function ownNameVouching(held: readonly string[], targetDir: string): { holds: (cited: string | readonly string[] | undefined) => (name: string) => boolean; resetSearch: () => void } {
+function ownNameVouching(held: readonly string[], targetDir: string, judge: LinkJudge = linkJudge()): { holds: (cited: string | readonly string[] | undefined) => (name: string) => boolean; resetSearch: () => void } {
   const texts = new Map<string, string | undefined>();
   const answers = new Map<string, boolean>();
   let read = 0;
@@ -496,7 +491,7 @@ function ownNameVouching(held: readonly string[], targetDir: string): { holds: (
   };
   const projectPath = (name: string): boolean => {
     const rest = below(name);
-    if (realRoot === undefined || rest === undefined || runsThroughCostlyLink(rest, targetDir)) return false;
+    if (realRoot === undefined || rest === undefined || runsThroughCostlyLink(rest, targetDir, judge)) return false;
     try {
       const real = relative(realRoot, realpathSync.native(join(targetDir, rest)));
       return real !== "" && !real.startsWith("..") && !isAbsolute(real);
@@ -509,7 +504,7 @@ function ownNameVouching(held: readonly string[], targetDir: string): { holds: (
     const known = answers.get(key);
     if (known !== undefined) return known;
     if (!texts.has(cited)) {
-      const loaded = read < OWN_NAME_SEARCH_LIMIT ? clientFileText(targetDir, cited) : undefined;
+      const loaded = read < OWN_NAME_SEARCH_LIMIT ? clientFileText(targetDir, cited, judge) : undefined;
       texts.set(cited, loaded);
       read += loaded?.length ?? 0;
     }
@@ -614,11 +609,11 @@ function realInDependency(real: string, realRoot: string): boolean {
   }
   return false;
 }
-function inDependency(name: string, targetDir: string, realRoot: string | undefined): boolean {
+function inDependency(name: string, targetDir: string, realRoot: string | undefined, judge: LinkJudge): boolean {
   if (writtenInDependency(name, targetDir, realRoot)) return true;
   if (realRoot === undefined) return false;
   // Where an over-long link leads is not asked, so the name counts as a dependency's and is hidden.
-  if (runsThroughCostlyLink(name, targetDir, realRoot)) return true;
+  if (runsThroughCostlyLink(name, targetDir, judge, realRoot)) return true;
   const real = realPathOf(name, targetDir);
   return real !== undefined && realInDependency(real, realRoot);
 }
@@ -629,7 +624,7 @@ function inDependency(name: string, targetDir: string, realRoot: string | undefi
 // filesystem `src/lib/Own.ts` and `src/lib/own.ts` are one file too (GitLab #2502). GitLab #2501: a citation by absolute
 // path (a stack frame's) is read as the part below the target root, under the rule that keeps an absolute name
 // (belowTargetRoot); one outside the target, or whose root part holds a held value, vouches for nothing.
-function vouchingFiles(text: string, targetDir: string, realRoot: string | undefined, held: readonly string[]): string[] {
+function vouchingFiles(text: string, targetDir: string, realRoot: string | undefined, held: readonly string[], judge: LinkJudge): string[] {
   const files: string[] = [];
   const seen = new Set<string>();
   const seenReal = new Set<string>();
@@ -645,7 +640,7 @@ function vouchingFiles(text: string, targetDir: string, realRoot: string | undef
     rootNames ??= rootEntryNames(targetDir);
     if (!rootNames.has(path.split("/")[0]!)) continue;
     const rel = relative(targetDir, join(targetDir, path));
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel) || runsThroughCostlyLink(path, targetDir)) continue;
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel) || runsThroughCostlyLink(path, targetDir, judge)) continue;
     let size: number | undefined;
     try {
       const info = statSafe(join(targetDir, path));
@@ -659,7 +654,7 @@ function vouchingFiles(text: string, targetDir: string, realRoot: string | undef
     const onDisk = nativeRealPath(real);
     if (seenReal.has(onDisk)) continue;
     seenReal.add(onDisk);
-    if (realInDependency(real, realRoot) || clientFileText(targetDir, path) === undefined) continue;
+    if (realInDependency(real, realRoot) || clientFileText(targetDir, path, judge) === undefined) continue;
     files.push(path);
     if (files.length >= CITED_FILE_LIMIT) break;
   }
@@ -680,7 +675,8 @@ export function redactHeldKeepingNames(text: string, targetDir: string, held: re
   } catch {
     realRoot = undefined;
   }
-  const vouches = ownNameVouching(held, targetDir).holds(vouchingFiles(text, targetDir, realRoot, held));
+  const judge = linkJudge();
+  const vouches = ownNameVouching(held, targetDir, judge).holds(vouchingFiles(text, targetDir, realRoot, held, judge));
   // One answer per name for this call (432-R1-2): the name walk asks for every occurrence, and each answer costs file
   // lookups. Within a call a hidden answer stays hidden (the search budget only shrinks) and a kept one is remembered by
   // the vouching itself, so the first answer is the one every later occurrence would get. The map lives only for this call, so no name vouched here is
@@ -689,7 +685,7 @@ export function redactHeldKeepingNames(text: string, targetDir: string, held: re
   return redactSecretsKeepingNames(text, held, (name) => {
     let kept = answers.get(name);
     if (kept === undefined) {
-      kept = !writtenInDependency(name, targetDir, realRoot) && vouches(name) && !inDependency(name, targetDir, realRoot);
+      kept = !writtenInDependency(name, targetDir, realRoot) && vouches(name) && !inDependency(name, targetDir, realRoot, judge);
       answers.set(name, kept);
     }
     return kept;

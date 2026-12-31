@@ -160,8 +160,9 @@ export const COSTLY_LINK_REASON = `its link chain is longer than ${LINK_STEP_LIM
  * target on the way, links inside a target included. Answered with lstat and readlink alone, at most that many of each, and
  * a first target longer than the limit answers after one read. A chain that fails part-way is as short as it got. Only the
  * last name of `path` is judged: a walk never goes below a link it did not follow. Names are held as bytes (latin1).
+ * For a path that client text names, step by step, use costlyStepOf.
  */
-export function isCostlyLink(path: string | Buffer): boolean {
+export function isCostlyLink(path: string | Buffer, judge?: LinkJudge): boolean {
   const call = (name: string): Buffer => Buffer.from(name, "latin1");
   const at = Buffer.from(path).toString("latin1");
   let link = at;
@@ -169,13 +170,29 @@ export function isCostlyLink(path: string | Buffer): boolean {
   let folderIsReal = false;
   let steps = 0;
   const pending: string[] = [];
+  // A link with one name is one link in one folder, so its verdict holds for as long as the judge does.
+  let key: string | undefined;
+  const answer = (costly: boolean): boolean => {
+    if (key !== undefined) judge!.links.set(key, costly);
+    return costly;
+  };
   try {
-    if (!lstatSync(call(at)).isSymbolicLink()) return false;
+    if (judge === undefined) {
+      if (!lstatSync(call(at)).isSymbolicLink()) return false;
+    } else {
+      const own = lstatSync(call(at), { bigint: true });
+      if (!own.isSymbolicLink()) return false;
+      if (own.nlink === 1n) {
+        key = `${own.dev}:${own.ino}`;
+        const known = judge.links.get(key);
+        if (known !== undefined) return known;
+      }
+    }
     for (let hops = 1; hops <= LINK_HOP_LIMIT; hops++) {
       const target = readlinkSync(call(link), { encoding: "buffer" }).toString("latin1");
       const parts = target.split("/");
       steps += parts.length;
-      if (steps > LINK_STEP_LIMIT) return true;
+      if (steps > LINK_STEP_LIMIT) return answer(true);
       pending.push(...parts.reverse());
       if (isAbsolute(target)) {
         folder = sep;
@@ -184,7 +201,7 @@ export function isCostlyLink(path: string | Buffer): boolean {
       let next: string | undefined;
       while (next === undefined) {
         const part = pending.pop();
-        if (part === undefined) return false;
+        if (part === undefined) return answer(false);
         if (part === "" || part === ".") continue;
         if (part === "..") {
           // `..` leaves the real folder, not the spelling the caller reached it by.
@@ -195,17 +212,56 @@ export function isCostlyLink(path: string | Buffer): boolean {
         }
         const child = join(folder, part);
         // Past PATH_MAX lstat answers nothing, and the system would still follow what is there.
-        if (child.length >= 4096) return true;
+        if (child.length >= 4096) return answer(true);
         if (lstatSync(call(child)).isSymbolicLink()) next = child;
         else folder = child;
       }
       link = next;
     }
-    return false;
+    return answer(false);
   } catch {
     // The call that follows fails the same way, and reports it.
-    return false;
+    return answer(false);
   }
+}
+
+/** What one piece of work has already judged: links by identity, and path prefixes by spelling. Never kept beyond that work. */
+export interface LinkJudge {
+  readonly links: Map<string, boolean>;
+  readonly steps: Map<string, "plain" | "absent" | "costly">;
+}
+export const linkJudge = (): LinkJudge => ({ links: new Map(), steps: new Map() });
+
+/**
+ * The first step of `rel` below `root` that is a link too long to follow, or undefined. It stops at the first step the
+ * system answers nothing for, since nothing can be followed past it, so a long name that is not there costs one look.
+ */
+export function costlyStepOf(root: string, rel: string, judge: LinkJudge): string | undefined {
+  const base = root.endsWith(sep) ? root : `${root}${sep}`;
+  for (let from = 0; ;) {
+    const slash = rel.indexOf(sep, from);
+    const end = slash === -1 ? rel.length : slash;
+    const prefix = `${base}${rel.slice(0, end)}`;
+    let known = judge.steps.get(prefix);
+    if (known === undefined) {
+      try {
+        known = lstatSync(prefix).isSymbolicLink() && isCostlyLink(prefix, judge) ? "costly" : "plain";
+      } catch {
+        known = "absent";
+      }
+      judge.steps.set(prefix, known);
+    }
+    if (known === "costly") return prefix;
+    if (known === "absent" || slash === -1) return undefined;
+    from = slash + 1;
+  }
+}
+
+/** Whether `path`, as the system would be handed it, runs through or ends at a link too long to follow. */
+export function namedThroughCostlyLink(root: string, path: string, judge: LinkJudge = linkJudge()): boolean {
+  const base = root.endsWith(sep) ? root : `${root}${sep}`;
+  // Sliced, not `relative()`: that drops a link written before a `..`. Outside the root only the last name is judged.
+  return path.startsWith(base) ? costlyStepOf(root, path.slice(base.length), judge) !== undefined : isCostlyLink(path, judge);
 }
 
 /** EACCES or EPERM: the operating system refused the process access (GitLab #1800, #2152). */
@@ -332,7 +388,7 @@ function leavesRoot(realRoot: string, real: string): boolean {
 export function readBytesInside(root: string, path: string, maxBytes = settingsBound(path)): Buffer {
   const realRoot = realpathSync.native(root);
   const outside = (): RefusedTargetFileError => new RefusedTargetFileError("not read: it resolves outside the scanned target");
-  if (isCostlyLink(path)) throw new RefusedTargetFileError(`not read: ${COSTLY_LINK_REASON}`);
+  if (namedThroughCostlyLink(root, path)) throw new RefusedTargetFileError(`not read: ${COSTLY_LINK_REASON}`);
   let real: string;
   try {
     real = realpathSync.native(path);

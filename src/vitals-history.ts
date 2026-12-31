@@ -367,7 +367,7 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
         if (lstatSync(destination, { throwIfNoEntry: false })) rmSync(destination, { recursive: true, force: true });
         // GitLab#4079: an over-long link chain is neither followed nor copied, and is named.
         if (isCostlyLink(source)) {
-          declinedLinks.push({ path: rel.split(sep).join("/"), reason: COSTLY_LINK_REASON, directory: true });
+          declinedLinks.push({ path: rel.split(sep).join("/"), reason: COSTLY_LINK_REASON });
           return false;
         }
         let real: string;

@@ -1314,7 +1314,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const unlisted = new Set<TreeFolder>();
   const configured = new Set<TreeFolder>();
   const unheld = new Map<TreeFolder, string[]>();
-  const costlyNames = new Set<string>();
   const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
   // GitLab #3908: each real folder is listed once. Walking it again under every name links give it multiplied the work
   // and what was written by those names, without bound where folders link to one another.
@@ -1376,13 +1375,18 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     // GitLab#4079: not followed, so what it names is not known and no walk below reads through it. It may lead into a
     // folder a config names as output, whose files would then be taken for compiler output, so it is unheld too.
     for (const name of listing.costly) {
-      if (Object.hasOwn(alwaysExcluded, name)) continue;
+      // The names the entry loop below leaves out.
+      if (Object.hasOwn(alwaysExcluded, name)
+        || exclusions[childName(home, name)]?.kind === "dependency"
+        || (pnpm && [".pnpm-store", ".pnpm"].includes(name))) continue;
       reads.holdsCostlyLink = true;
-      costlyNames.add(childName(home, name));
       appendTo(unheld, folder, name);
+      // An entry, as a link that leaves the tree is, so every name the folder has answers for it.
+      folder.entries.set(name, { name, link: false, outside: "folder", costly: true });
     }
+    const unfollowedCostly = new Set(listing.costly);
     for (const held of listing.dangling) {
-      if (listing.costly.includes(held)) continue;
+      if (unfollowedCostly.has(held)) continue;
       if (TSCONFIG_NAME.test(held)) appendTo(unheld, folder, held);
       if (pathIsTooLong(join(root, childName(within, held)))) leaveOpen(folder, held, "link");
     }
@@ -1460,10 +1464,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const pathRoom = openedByLink.length > 0 && pathIsTooLong(`${resolve(root)}/${"./".repeat(700)}`) ? 1000 : 4000;
   // Only the system knows where a name ends: macOS counts what a link says it leads to with the rest of the name, and
   // what one link leads to can pass others. It is asked wherever a name could be refused.
-  const refused = (name: string, links: number): boolean => {
+  const refused = (name: string, links: number, look: (path: string) => unknown = statSafe): boolean => {
     if (links < 2 && Math.max(rootBytes, longestLink) + Buffer.byteLength(name) < pathRoom) return false;
     try {
-      return statSafe(join(root, name)) === undefined;
+      return look(join(root, name)) === undefined;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === "ENAMETOOLONG";
     }
@@ -1842,7 +1846,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       if (spellings(tree, path).some((spelled) => spelled !== path && spelled in table)) delete table[path];
     }
   }
-  for (const path of costlyNames) exclusions[path] ??= { reason: `Source alias ${path} was not followed: ${COSTLY_LINK_REASON}` };
   const declared: SourceExclusion[] = [
     ...FIXED_BOUNDARIES,
     ...Object.entries(exclusions).map(([path, { reason }]): SourceExclusion => ({ path, reason, match: "anchored" })),
@@ -1908,12 +1911,15 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     return false;
   };
+  // A name that ends at an over-long link is looked at, not followed.
+  const refusedAt = (entry: TreeEntry, name: string, links: number): boolean =>
+    refused(name, links, entry.costly ? (path) => lstatSync(path, { throwIfNoEntry: false }) : statSafe);
   for (const folder of allFolders) {
     // A folder only links reach can be recorded at a name too long for what it holds, where another name opens it.
-    const unseen = folder.home === folder.path ? [] : [...folder.entries.values()].filter((entry) => entry.outside && !entry.at && refused(childName(folder.home, entry.name), 2));
+    const unseen = folder.home === folder.path ? [] : [...folder.entries.values()].filter((entry) => entry.outside && !entry.at && refusedAt(entry, childName(folder.home, entry.name), 2));
     if (unseen.length > 0) namesLeft -= names.each(new Set([folder]), (_, name, entry) => {
       if (entry) return true;
-      for (const each of unseen) if (!each.at && !refused(childName(name, each.name), 2)) each.at = childName(name, each.name);
+      for (const each of unseen) if (!each.at && !refusedAt(each, childName(name, each.name), 2)) each.at = childName(name, each.name);
       return unseen.some((each) => !each.at);
     }, Math.max(0, namesLeft));
     for (const entry of folder.entries.values()) {
@@ -1923,7 +1929,6 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
   }
   for (const name of names.cycles()) record(lookup.at(name));
-  for (const path of costlyNames) gaps.push({ kind: "source-alias", path, cause: ["Source alias ", at(path), ` was not followed: ${COSTLY_LINK_REASON}`] });
   for (const path of unreadableDirectories) {
     gaps.push({ kind: "unreadable", path, cause: ["the audit could not list this directory, so no configuration or source file beneath it was read and the inventory used its defaults for whatever it holds"] });
   }
@@ -1956,7 +1961,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         const reached = lookup.next(step, entry.name);
         // Each link a followed name passes has added a route to it. A name the system opens nothing by is not listed: knip
         // stops with an error on a pattern that is too long for a path.
-        if (refused(reached.name, reached.routes.length - (entry.outside ? 0 : 1))) continue;
+        if (refusedAt(entry, reached.name, reached.routes.length - (entry.outside ? 0 : 1))) continue;
         if (entry.link || entry.outside || reached.alias) {
           if (reached.directory !== undefined) directories[reached.name] = reached.directory;
           if (reached.file !== undefined) files[reached.name] = reached.file;

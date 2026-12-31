@@ -32,7 +32,8 @@ import {
   assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError,
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
-import { COSTLY_LINK_REASON, findEntriesNamed, isCostlyLink, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
+import { findEntriesNamed, isCostlyLink, isUnreadablePathError, readEntriesSafe, type SafeDirEntry } from "../fs-walk.js";
+import { aliasReason } from "../source-links.js";
 import { linkedWorkspaceMembers, outOfWork, printedSearchGap, type WorkBudget } from "../workspaces.js";
 import { gitProbeRefusal } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
@@ -340,7 +341,7 @@ function stageManifest(
 ): void {
   try {
     if (isCostlyLink(join(root, manifest))) {
-      refused.push({ path: manifest, reason: `Source alias ${manifest} was not followed: ${COSTLY_LINK_REASON}` });
+      refused.push({ path: manifest, reason: aliasReason("costly", manifest).join("") });
       return;
     }
     const real = realpathSync.native(join(root, manifest));
