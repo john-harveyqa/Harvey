@@ -1254,8 +1254,8 @@ interface PackageCommands {
   shellFile: (path: string) => string | undefined;
 }
 
-// A shell file is read a line at a time. One Harvey cannot read, or one too long, counts as choosing files, and so does
-// one given arguments, which Harvey does not put where the file uses them.
+// Each line of a shell file is read as a command of its own. A missing or long file, or one handed arguments, answers
+// that it chooses files, which is the not-assessed side.
 function shellFileNamesTestFiles({ file, args }: { file: string; args: string[] }, own: PackageCommands, follow: { left: number }): boolean {
   const text = own.shellFile(file.replace(/^(?:\.\/)+/, ""));
   if (args.length || text === undefined || text.length > SCRIPT_READ_LIMIT) return true;
