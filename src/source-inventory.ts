@@ -1412,7 +1412,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       }
       candidateFiles.push(entry.path);
       if (held.link) held.file = target;
-      else (folder.files ??= []).push(name);
+      else (folder.files ??= new Set()).add(name);
       if (TSCONFIG_NAME.test(name)) {
         held.tsconfig = true;
         listedConfigs.set(rel, entry.path);

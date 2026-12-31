@@ -525,8 +525,8 @@ describe("more too-long names than can be listed (GitLab #4104)", () => {
 
   // A file's own path is already named by the scratch copy and by quality-scan's reader, and no link gave it its length.
   it("lists a file only by a name that passes a link", () => {
-    const leaf: TreeFolder = { path: "d", home: "d", base: ".", entries: new Map(), files: ["deep"] };
-    const root: TreeFolder = { path: ".", home: ".", base: ".", entries: new Map([["l", { name: "l", link: true, folder: leaf }]]), files: ["deep"] };
+    const leaf: TreeFolder = { path: "d", home: "d", base: ".", entries: new Map(), files: new Set(["deep"]) };
+    const root: TreeFolder = { path: ".", home: ".", base: ".", entries: new Map([["l", { name: "l", link: true, folder: leaf }]]), files: new Set(["deep"]) };
 
     expect(new FolderNames(root, [root, leaf], (name) => name.endsWith("deep")).overlong(0, 5, 100).names).toEqual(["l/deep"]);
   });
@@ -609,6 +609,36 @@ describe("more too-long names than can be listed (GitLab #4104)", () => {
     const size = measureCodebaseSize(root, productSourceInventory(root));
     expect(size.excludedFiles).toBe(1);
     expect(size.definition).toContain("leaves out what is under 1 folder name(s)");
+  });
+
+  // 536-R2-1: the search lists such a file again by the name that opens it, and each long name of the folder was then met twice.
+  it.each([
+    [600, 600, []],
+    [1_100, 1_000, ["(100 more names too long to open, not listed)"]],
+  ])("lists or counts each of %i files once, however often its entry was listed", (count, shown, rollup) => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const longest = pathIsTooLong(`${base}/root/${"./".repeat(700)}`) ? 1023 : 4095;
+    const given = join(base, "r".repeat(124));
+    // Folders that end 30 bytes under the limit of a path from `given`, so a name of 50 bytes in them is too long.
+    const padding = (letter: string): string => {
+      const parts: string[] = [];
+      for (let room = longest - 30 - Buffer.byteLength(given) - 1; room > 0; room -= parts.at(-1)!.length + 1) parts.push(letter.repeat(Math.max(1, Math.min(200, room - 1))));
+      return parts.join("/");
+    };
+    const deep = padding("d");
+    const long = padding("q");
+    const names = Array.from({ length: count }, (_, index) => `${String(index).padStart(4, "0")}${"f".repeat(46)}.ts`);
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", ...Object.fromEntries(names.map((name) => [`${deep}/${name}`, ""])) },
+      links: [["s", deep], [`${long}/l`, `${"../".repeat(long.split("/").length)}${deep}`]],
+    });
+    symlinkSync(root, given);
+
+    const rows = productSourceInventory(given).unresolvedConfigurations.filter((gap) => gap.kind === "unreadable").map((gap) => gap.path);
+    const listed = rows.filter((path) => path.startsWith(`${long}/l/`));
+    expect([listed.length, new Set(listed).size]).toEqual([shown, shown]);
+    expect(rows.filter((path) => path.startsWith("("))).toEqual(rollup);
   });
 
   // 536-R1-2: a file passed over has to be in the rows, by name or in the count, or the report leaves it out silently.

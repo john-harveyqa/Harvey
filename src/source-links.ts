@@ -29,7 +29,7 @@ export interface TreeFolder {
   /** Folders, links and TypeScript configurations, in listing order. */
   readonly entries: Map<string, TreeEntry>;
   /** The names of its files that are not links, for those too long to open under some name of the folder (GitLab #4104). */
-  files?: string[];
+  files?: Set<string>;
 }
 
 /** What configurations declared, by the name each was declared at. */
