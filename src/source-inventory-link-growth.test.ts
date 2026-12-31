@@ -180,9 +180,9 @@ describe("growth with links (GitLab #3908)", () => {
     expect(calls.tried).toBeLessThan(10_000);
   });
 
-  // 504-S3-1: the entries tried were not taken off the limit, so a search it stopped was taken for one that tried every
-  // name, and what was left was neither left out nor named. Both rows are built to the macOS limit on a path.
-  it.runIf(process.platform === "darwin")("counts each entry it tries, and leaves out a link beside many files", () => {
+  // 504-S3-1: the entries that did not open were not taken off the limit, so a search it stopped was taken for one that tried every
+  // name, and what was left was neither left out nor named. These rows are built to the macOS limit on a path.
+  it.runIf(process.platform === "darwin")("counts each entry that does not open, and leaves out a link beside many files", () => {
     const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
     dirs.push(base);
     const levels = 5;
@@ -207,36 +207,63 @@ describe("growth with links (GitLab #3908)", () => {
     expect(inventory.exclusionsFor(`y/l/${outward}/lib.ts`)).not.toEqual([]);
     expect(leftOut(inventory, `y/l/${outward}/lib.ts`)).toContain("resolves outside");
     expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(outward)).map((gap) => gap.kind)).toEqual(["source-alias"]);
-    // 401 entries are tried by each name, so 25 names use up the 10,000.
+    // 401 entries do not open by each name, so 25 names use up the 10,000.
     expect(calls.tried).toBeLessThan(30);
   });
 
   it.runIf(process.platform === "darwin")("leaves out a folder it found and did not get to open", () => {
     const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
     dirs.push(base);
-    // By a root 42 bytes longer the deep folder is listed and neither the files in it nor `inner` open. By the link they do,
-    // and its name comes first, so the files use up the 10,000 before `inner` is listed by it.
+    // By a root 42 bytes longer nothing in the deep folder opens at its own path. What `0/l` says it leads to is made longer,
+    // so by that name `inner` opens and the 10,050 files with longer names do not. They use up the limit in the visit that
+    // finds `inner`, before anything in it is listed.
     const inner = "s".repeat(40);
+    const padding = "./".repeat(Math.floor((Buffer.byteLength(join(base, "root")) - 13) / 2));
     const { root } = writeShape(base, {
       files: { "package.json": "{}", "../outside/lib.ts": "", "<deep>/z.ts": "" }, longerRoot: 42,
-      links: [["0/l", "../<deep>"]],
+      links: [["0/l", `../${padding}<deep>`], ["y/l", "../<deep>"]],
     });
-    const files = Array.from({ length: 10_050 }, (_, index) => `${"f".repeat(20)}${String(index).padStart(6, "0")}`);
-    mkdirSync(join(root, "0/l", inner));
-    symlinkSync(join(base, "outside"), join(root, "0/l", inner, "out"));
-    for (const name of files) writeFileSync(join(root, "0/l", name), "");
+    const files = Array.from({ length: 10_050 }, (_, index) => `${"f".repeat(84)}${String(index).padStart(6, "0")}`);
+    mkdirSync(join(root, "y/l", inner));
+    symlinkSync(join(base, "outside"), join(root, "y/l", inner, "out"));
+    for (const name of files) writeFileSync(join(root, "y/l", name), "");
     let inventory: ProductSourceInventory;
     let ignored: readonly string[];
     try {
       inventory = productSourceInventory(root);
       ignored = inventory.jscpdIgnoreGlobs;
     } finally {
+      for (const name of [inner, ...files]) rmSync(join(root, "y/l", name), { recursive: true });
+    }
+
+    expect(inventory.exclusionsFor(`y/l/${inner}/out/lib.ts`)).not.toEqual([]);
+    expect(ignored).toContain(`y/l/${inner}/**`);
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.endsWith(inner)).map((gap) => gap.kind)).toContain("source-alias");
+  });
+
+  // 504-R4-1: tries that opened their entry were taken off the limit too, so a large tree lost files it could read.
+  it.runIf(process.platform === "darwin")("leaves nothing out where more entries than the limit all open", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    // By a root 42 bytes longer none of these opens at the deep folder's own path. By the link they all do.
+    const inner = "s".repeat(40);
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "<deep>/z.ts": "" }, longerRoot: 42,
+      links: [["0/l", "../<deep>"]],
+    });
+    const files = Array.from({ length: 10_050 }, (_, index) => `${"f".repeat(20)}${String(index).padStart(6, "0")}.ts`);
+    mkdirSync(join(root, "0/l", inner));
+    writeFileSync(join(root, "0/l", inner, "a.ts"), "");
+    for (const name of files) writeFileSync(join(root, "0/l", name), "");
+    let inventory: ProductSourceInventory;
+    try {
+      inventory = productSourceInventory(root);
+    } finally {
       for (const name of [inner, ...files]) rmSync(join(root, "0/l", name), { recursive: true });
     }
 
-    expect(inventory.exclusionsFor(`0/l/${inner}/out/lib.ts`)).not.toEqual([]);
-    expect(ignored).toContain(`0/l/${inner}/**`);
-    expect(inventory.unresolvedConfigurations.filter((gap) => gap.path.includes(inner)).map((gap) => gap.kind)).toContain("source-alias");
+    expect([...files, `${inner}/a.ts`].filter((name) => inventory.exclusionsFor(`0/l/${name}`).length > 0)).toEqual([]);
+    expect(inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias")).toEqual([]);
   });
 
   it("does not double its work with each level of a doubling chain", () => {

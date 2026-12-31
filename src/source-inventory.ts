@@ -901,8 +901,9 @@ interface InventoryAnswers {
   links: UnfollowedLinks;
 }
 
-// The names tried for entries that are too long at their folder's own path before what is left is taken for a link out
-// of the tree. A chain of links can give a folder more names than can be tried.
+// How many folders the search for shorter names enters, and how many tries at an entry open nothing, before what is left
+// is taken for a link out of the tree: a chain of links can give a folder more names than can be tried. A try that opens
+// its entry is not counted, because there are no more of those than the tree has entries (504-R4-1).
 const UNTOLD_NAMES = 10_000;
 
 interface StaticCopyStep {
@@ -1476,7 +1477,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const wanted = new Set([...untold.keys(), ...closed]);
     let stopped = false;
     const allowed = namesLeft;
-    // Kept apart from `namesLeft`, which each entry tried takes from while this counts the folders (504-S3-1).
+    // Kept apart from `namesLeft`, which each failed try takes from while this counts the folders (504-S3-1).
     const entered = openedByLink.length === 0 ? 0 : names.each(wanted, (folder, at, entry) => {
       if (entry) return;
       if (closed.has(folder) && opens(at)) {
@@ -1485,11 +1486,14 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       }
       const open = untold.get(folder);
       for (const [name, kind] of open ?? []) {
-        namesLeft--;
         try {
-          if (!ask(folder, name, kind, at)) continue;
+          if (!ask(folder, name, kind, at)) {
+            namesLeft--;
+            continue;
+          }
         } catch (error) {
           if (!isUnreadablePathError(error)) throw error;
+          namesLeft--;
           continue;
         }
         any = true;
