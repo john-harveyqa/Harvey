@@ -590,6 +590,27 @@ describe("more too-long names than can be listed (GitLab #4104)", () => {
     expect(nonNextWorkspaces(root, { root, inventory, disclosedUnreadable })).toEqual([]);
   });
 
+  // The size walk counts excluded files by the store's own names, which the inventory does not walk and so never names.
+  // Linux opened `end` by that name in the tree above and refused the folder under it; this tree does so on both platforms.
+  it("goes on past a folder in an excluded store that is too long to open, and says the count leaves it out", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const longest = pathIsTooLong(`${base}/root/${"./".repeat(700)}`) ? 1023 : 4095;
+    const deep = "d".repeat(100);
+    // Room for the link `l` under the limit, and none for the folder below it.
+    let room = longest - 40 - Buffer.byteLength(join(base, "root/x/.pnpm-store"));
+    const padding: string[] = [];
+    for (; room > 0; room -= padding.at(-1)!.length + 1) padding.push("p".repeat(Math.max(1, Math.min(200, room - 1))));
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "pnpm-lock.yaml": "", [`x/.pnpm-store/real/${deep}/a.ts`]: "" },
+      links: [[`x/.pnpm-store/${padding.join("/")}/l`, `${"../".repeat(padding.length)}real`]],
+    });
+
+    const size = measureCodebaseSize(root, productSourceInventory(root));
+    expect(size.excludedFiles).toBe(1);
+    expect(size.definition).toContain("leaves out what is under 1 folder name(s)");
+  });
+
   // 536-R1-2: a file passed over has to be in the rows, by name or in the count, or the report leaves it out silently.
   it.each([
     // 32 names each for the file and for the link to a file beside it.
