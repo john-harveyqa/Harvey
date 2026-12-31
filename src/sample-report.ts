@@ -38,10 +38,11 @@ import { companionPhrase } from "./sample-page-counts.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { conservationIntegrityErrors, findingModule } from "../report-template/dispositions.mjs";
-import { conservationSection } from "../report-template/render.mjs";
-import { builtBundleSection, readinessSection, testQualityBlock } from "../report-template/sections.mjs";
+import { conservationIntegrityErrors, findingModule, prepareFindings } from "../report-template/dispositions.mjs";
+import { conservationSection, printedLedger } from "../report-template/render.mjs";
+import { builtBundleSection, printedJourneyCoverage, readinessSection, testQualityBlock } from "../report-template/sections.mjs";
 import { auditTargetId } from "./audit-diff.js";
+import { documentRows, printedLocations, printedNames } from "./scan/evidence-label.js";
 import { affectsRow, foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, modulesOfLedger, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
@@ -1575,20 +1576,22 @@ function measuredBlockText(document: FindingsDocument): [string, string][] {
 }
 
 /** The sections whose every printed value a render of this document must carry: what each prints from the document's own blocks. */
-function boundSections(document: FindingsDocument): [what: string, html: string][] {
+function boundSections(document: FindingsDocument, ledger: FindingsDocument["conservation"]): [what: string, html: string][] {
   return [
     ["the Audit Readiness section", readinessSection(document.readiness)],
     ["the built client assets section", builtBundleSection(document.builtBundle as Parameters<typeof builtBundleSection>[0], document.readiness)],
-    ["the raw occurrence accounting", conservationSection(document.conservation, { publicSample: true })],
+    ["the raw occurrence accounting", conservationSection(ledger, { publicSample: true })],
   ];
 }
 
 /** The texts each bound section prints for a document and how many times a render holds each, read again only when the bound blocks change. */
 let boundValues: { key: string; sections: (readonly [string, Map<string, PrintedValue>])[]; expected: Map<string, number> } | undefined;
 function boundValuesOf(document: FindingsDocument) {
-  const key = JSON.stringify([document.readiness ?? null, document.builtBundle ?? null, document.conservation ?? null]);
+  const recorded = prepareFindings(document.findings);
+  const ledger = printedLedger(document.conservation, recorded, printedNames(documentRows(recorded, document.baseline)));
+  const key = JSON.stringify([document.readiness ?? null, document.builtBundle ?? null, ledger ?? null]);
   if (boundValues?.key !== key) {
-    const sections = boundSections(document).map(([what, html]) => [what, printedValues(html)] as const);
+    const sections = boundSections(document, ledger).map(([what, html]) => [what, printedValues(html)] as const);
     boundValues = { key, sections, expected: expectedOccurrences(sections.map(([, printed]) => printed)) };
   }
   return boundValues;
@@ -1617,17 +1620,18 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
   const footer = (digits: number) => new RegExp(`${compact(document.meta.client).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\d{${digits}}`, "g");
   const haystacks = [1, 2, 3].map((digits) => whole.replace(footer(digits), ""));
   const haystack = haystacks[0]!;
+  const findings = printedLocations(document.findings, printedNames(documentRows(document.findings, document.baseline)));
   const required: [string, string][] = [
     ["the sample's name", document.meta.client],
     ["the synthetic-source notice", document.legalTerms?.text.split("\n")[0] ?? ""],
     ["the audited target", document.meta.commit],
-    ...document.findings.map((f): [string, string] => [`finding ${f.id}`, f.title]),
+    ...findings.map((f): [string, string] => [`finding ${f.id}`, f.title]),
     // The mark ends the evidence it marks (GitLab #3024): the end of each marked evidence, mark included, is in the render.
-    ...document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the adjusted-wording mark of finding ${f.id}`, evidenceEnd(f.evidence)]),
+    ...findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the adjusted-wording mark of finding ${f.id}`, evidenceEnd(f.evidence)]),
     // The sample note ends the evidence of a row in an unused file: the words before it, so the key is the row's own, and the note are in the render.
-    ...document.findings.filter((f) => f.evidence.includes(UNREACHED_NOTE) && !f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the sample note of finding ${f.id}`, evidenceEnd(f.evidence)]),
+    ...findings.filter((f) => f.evidence.includes(UNREACHED_NOTE) && !f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the sample note of finding ${f.id}`, evidenceEnd(f.evidence)]),
     ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note]), ...(row.notices ?? []).map((notice): [string, string] => [`a ${row.module} coverage notice`, notice.text])]),
-    ...journeyCoverageText(document.journeyCoverage),
+    ...journeyCoverageText(document.journeyCoverage && printedJourneyCoverage(document.journeyCoverage)),
     ...effectivenessText(document),
     ...measuredBlockText(document),
   ];

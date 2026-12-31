@@ -2,33 +2,67 @@
 // Every shape is a description, written only where the caller asks, so the comparison (src/cli/inventory-superset.ts)
 // and the pinned rows build the same trees. All of them are small: the growth they show is in links, not in bytes.
 
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { pathIsTooLong } from "./fs-walk.js";
 
 export interface TreeShape {
   /** Path under the audited root to text. A path starting `../` is outside it. */
   files: Record<string, string>;
   /** `[link path under the root, what it points to, as written]`. */
   links?: ReadonlyArray<readonly [string, string]>;
+  /** Files written once the links are there, by a name that passes them: their own path can be too long to write to. */
+  through?: Record<string, string>;
   /** Directories left mode 000, so the audit may not list them. */
   locked?: readonly string[];
+  /** Audited by a link to the root whose path is this many bytes longer than the root's own. */
+  longerRoot?: number;
 }
 
-/** Writes `shape` under `base/root` and returns that root. `unlock` must run before the tree can be removed. */
+/**
+ * In a shape's paths, folders in folders whose path ends a few bytes short of the longest the system allows, so nothing
+ * with a longer name than that can be opened in the last of them by its own path. In a link's text, UP leads from there
+ * to the root.
+ */
+const DEEP = "<deep>";
+const UP = "<up>";
+
+function deepFolders(root: string): string {
+  const longest = pathIsTooLong(`${root}/${"./".repeat(700)}`) ? 1023 : 4095;
+  const length = longest - Buffer.byteLength(root) - "/x/.pnpm-store/".length - 40;
+  const each = 100;
+  const folders = Math.floor(length / (each + 1));
+  return [...Array.from({ length: folders - 1 }, () => "a".repeat(each)), "a".repeat(length - (folders - 1) * (each + 1))].join("/");
+}
+
+/** Writes `shape` under `base/root` and returns that root. `unlock` must run before a tree with locked or deep folders can be removed. */
 export function writeShape(base: string, shape: TreeShape): { root: string; unlock: () => void } {
   const root = join(base, "root");
   mkdirSync(root, { recursive: true });
-  for (const [path, content] of Object.entries(shape.files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
-  for (const [at, to] of shape.links ?? []) {
-    mkdirSync(dirname(join(root, at)), { recursive: true });
-    symlinkSync(to, join(root, at));
-  }
+  const deep = deepFolders(root);
+  const placed = (text: string): string => text.replace(DEEP, deep).replace(UP, "../".repeat(deep.split("/").length));
+  // What is too long to name by its own path is removed by the name that made it.
+  const late: string[] = [];
+  const write = (path: string, make: (absolute: string) => void): void => {
+    const absolute = join(root, placed(path));
+    mkdirSync(dirname(absolute), { recursive: true });
+    make(absolute);
+    if (pathIsTooLong(join(realpathSync.native(dirname(absolute)), basename(absolute)))) late.unshift(absolute);
+  };
+  for (const [path, content] of Object.entries(shape.files)) write(path, (absolute) => writeFileSync(absolute, content));
+  for (const [at, to] of shape.links ?? []) write(at, (absolute) => symlinkSync(placed(to), absolute));
+  for (const [path, content] of Object.entries(shape.through ?? {})) write(path, (absolute) => writeFileSync(absolute, content));
   const locked = (shape.locked ?? []).map((path) => join(root, path));
   for (const path of locked) chmodSync(path, 0o000);
-  return { root, unlock: () => { for (const path of locked) chmodSync(path, 0o755); } };
+  const entered = shape.longerRoot === undefined ? root : `${root}${"r".repeat(shape.longerRoot)}`;
+  if (entered !== root) symlinkSync(root, entered);
+  return {
+    root: entered,
+    unlock: () => {
+      for (const path of locked) chmodSync(path, 0o755);
+      for (const path of late) rmSync(path, { recursive: true, force: true });
+    },
+  };
 }
 
 const range = (length: number): number[] => Array.from({ length }, (_, index) => index);
@@ -58,6 +92,46 @@ export function doublingChain(levels: number): TreeShape {
   return {
     files: { "package.json": "{}", ...Object.fromEntries(range(levels).map((index) => [`d${index}/note.txt`, ""])), [`d${levels - 1}/composer.json`]: "{}" },
     links: range(levels - 1).flatMap((index) => ["a", "b"].map((name) => [`d${index}/${name}`, `../d${index + 1}`] as const)),
+  };
+}
+
+const LONG = "k".repeat(60);
+
+/**
+ * 504-S1-1: a folder whose own path is near the longest the system allows, reached also by a short link. By its own path
+ * nothing with a long name in it can be opened; by the link, the same entries open: a link out of the tree, one inside
+ * it, one to a file outside, and a folder and a file that are really there. `within`: where the folder lies.
+ */
+export function deepFolder(within: "" | "x/.pnpm-store/"): TreeShape {
+  return {
+    files: {
+      "package.json": "{}", "src/a.ts": source, "../outside/lib.ts": source, [`${within}${DEEP}/z.ts`]: source,
+      ...(within ? { "pnpm-lock.yaml": "" } : {}),
+    },
+    links: [
+      ["b/l", `../${within}${DEEP}`],
+      [`b/l/out${LONG}`, `${UP}${within ? "../../" : ""}../outside`],
+      [`b/l/in${LONG}`, `${UP}${within ? "../../" : ""}src`],
+      [`b/l/file${LONG}.ts`, `${UP}${within ? "../../" : ""}../outside/lib.ts`],
+    ],
+    through: { [`b/l/own${LONG}.ts`]: source },
+  };
+}
+
+/** 504-S1-1, second case: a folder only links reach, where the first link to it is itself at a very long name. */
+export const firstNameTooLong: TreeShape = {
+  files: { "package.json": "{}", "pnpm-lock.yaml": "", "x/.pnpm-store/real/sub/a.ts": source, "../outside/lib.ts": source, [`${DEEP}/z.ts`]: source },
+  links: [[`${DEEP}/l`, `${UP}x/.pnpm-store/real`], ["b/l", "../x/.pnpm-store/real"], [`x/.pnpm-store/real/out${LONG}`, "../../../../outside"]],
+};
+
+/**
+ * 504-S1-2: `folders` folders in a line, each linked to the next and every eighth twice, so the routes along it double
+ * while the system follows them. The last declares a dependency folder.
+ */
+export function linkedLine(folders: number): TreeShape {
+  return {
+    files: { "package.json": "{}", ...Object.fromEntries(range(folders).map((index) => [`f${index}/note.txt`, ""])), [`f${folders - 1}/composer.json`]: "{}" },
+    links: range(folders - 1).flatMap((index) => (index % 8 === 0 ? ["l", "m"] : ["l"]).map((name) => [`f${index}/${name}`, `../f${index + 1}`] as const)),
   };
 }
 
@@ -161,11 +235,15 @@ export function sharedLibrary(apps: number, files: number): TreeShape {
 const tsconfig = (outDir: string, include: readonly string[]): string =>
   JSON.stringify({ compilerOptions: { types: [], outDir, allowJs: true }, include, exclude: [] });
 
-/** A folder `lib` reached also as `app/lib`, holding `files`: what it declares as output has files on disk. */
-const linkedLibrary = (files: Record<string, string>): TreeShape => ({
+/** A folder `lib` reached also as `app/lib`, holding `files` and `links`: what it declares as output has files on disk. */
+const linkedLibrary = (files: Record<string, string>, links: Record<string, string> = {}): TreeShape => ({
   files: { "package.json": "{}", ...Object.fromEntries(Object.entries(files).map(([path, text]) => [`lib/${path}`, text])) },
-  links: [["app/lib", "../lib"]],
+  links: [["app/lib", "../lib"], ...Object.entries(links).map(([at, to]) => [`lib/${at}`, to] as const)],
 });
+
+// Cut short, so TypeScript reads what it can and which files are compiled is not known: no declared output is left out.
+const unreadTsconfig = "{ \"compilerOptions\": { \"types\": [], \"outDir\": \"built\" }, \"include\": [\"*.ts\"";
+const includesDist = JSON.stringify({ compilerOptions: { types: [] }, include: ["dist", "*.ts"] });
 
 /** The outputs a linked folder can declare, each with something in it. Only names on disk are compared. */
 const linkedOutputs = {
@@ -176,6 +254,9 @@ const linkedOutputs = {
     "package.json": fiveOutputs, "composer.json": "{}",
     "dist/out.js": "1;\n", "vendor/dep.ts": source, "coverage/lcov.info": "", ".pnpm-store/pkg/index.ts": source,
   }),
+  unreadTsconfig: linkedLibrary({ "package.json": vite, "tsconfig.json": unreadTsconfig, "dist/api.ts": source, "built/api.ts": source, "a.ts": source }),
+  // Only the linked file says that dist holds compiled source.
+  tsconfigIsALink: linkedLibrary({ "package.json": vite, "settings.json": includesDist, "dist/api.ts": source }, { "tsconfig.json": "settings.json" }),
 };
 
 /**
@@ -190,7 +271,7 @@ function randomLinkTree(seed: number): TreeShape {
   };
   const folders = ["a", "b", "c", "a/d", "b/e"];
   // Each pick is a configuration or a file, with what makes its declared output hold something.
-  const contents: ReadonlyArray<Record<string, string>> = [
+  const contents: ReadonlyArray<Record<string, string | { linkTo: string }>> = [
     { "index.ts": source },
     { "package.json": vite, "dist/out.js": "1;\n" },
     { "package.json": JSON.stringify({ scripts: { test: "vitest run --coverage" } }), "coverage/lcov.info": "" },
@@ -202,15 +283,25 @@ function randomLinkTree(seed: number): TreeShape {
     { "vendor/dep.ts": source },
     { "dist/out.js": "1;\n" },
     { ".npmrc": "store-dir=store\n", "store/pkg.ts": source },
+    { "package.json": vite, "tsconfig.json": unreadTsconfig, "dist/api.ts": source, "built/api.ts": source },
+    { "package.json": vite, "settings.json": includesDist, "tsconfig.json": { linkTo: "settings.json" }, "dist/api.ts": source },
   ];
   const files: Record<string, string> = { "package.json": "{}", "../outside/lib.ts": source };
+  const placed = new Map<string, string>();
   for (const folder of folders) {
     files[`${folder}/note.txt`] = "";
     for (let pick = next(4); pick > 0; pick--) {
-      for (const [name, content] of Object.entries(contents[next(contents.length)]!)) files[`${folder}/${name}`] = content;
+      for (const [name, content] of Object.entries(contents[next(contents.length)]!)) {
+        const path = `${folder}/${name}`;
+        // The last pick of a name wins, whether it writes a file or a link there.
+        placed.delete(path);
+        delete files[path];
+        if (typeof content === "string") files[path] = content;
+        else placed.set(path, content.linkTo);
+      }
     }
   }
-  const links: Array<[string, string]> = [];
+  const links: Array<[string, string]> = [...placed];
   for (let index = 0; index < 6; index++) {
     const from = folders[next(folders.length)]!;
     const up = "../".repeat(from.split("/").length);
@@ -240,6 +331,13 @@ export function generatedShapes(seeds: number): ReadonlyArray<readonly [string, 
     ["link into a nested pnpm store", nestedPnpmStore],
     ["locked folder under links", lockedUnderLinks(3)],
     ["published asset folder", publicAssets],
+    ["deep folder with a short link to it", deepFolder("")],
+    ["deep folder in a nested pnpm store", deepFolder("x/.pnpm-store/")],
+    ["folder first linked at a very long name", firstNameTooLong],
+    // 504-S2-1: 30 bytes more leave the deep folder itself open and nothing in it, and 90 close the folder too.
+    ...([30, 90] as const).flatMap((longerRoot) => ([["deep folder", deepFolder("")], ["deep folder in a nested pnpm store", deepFolder("x/.pnpm-store/")], ["folder first linked at a very long name", firstNameTooLong]] as const)
+      .map(([name, shape]) => [`${name}, by a root ${longerRoot} bytes longer`, { ...shape, longerRoot }] as const)),
+    ["line of 48 linked folders", linkedLine(48)],
     ["3 apps linking one library", sharedLibrary(3, 20)],
     ...Object.entries(linkedOutputs).map(([name, shape]): [string, TreeShape] => [`linked outputs: ${name}`, shape]),
     ...range(seeds).map((seed): [string, TreeShape] => [`random link tree, seed ${seed + 1}`, randomLinkTree(seed + 1)]),

@@ -145,6 +145,8 @@ interface PrismaStandUpVerdict {
 export const RLS_NOT_APPLICABLE =
   "PostgREST/RLS cross-tenant matrix: NOT APPLICABLE — this is a Prisma/Postgres app with no PostgREST layer and no DB-level RLS. Tenant isolation is entirely app-layer, so it is tested through the app's HTTP routes (cross-tenant BOLA/IDOR + missing-auth), not the DB.";
 
+const NO_RUNNABLE_APP = "no dev/build/start script — the app can't be booted, and a Prisma app has no PostgREST layer to fall back to, so no dynamic tenancy surface can be probed (the schema still reproduces on the local Postgres)";
+
 // Can we stand this Prisma target up, and how fully? The app is the ONLY tenancy surface (no
 // PostgREST), so "no runnable app" means the DB reproduces but there is nothing to probe dynamically
 // — recorded honestly, never rounded up to a clean pass.
@@ -163,7 +165,7 @@ export function assessPrismaStandUp(layout: PrismaLayout): PrismaStandUpVerdict 
   }
   const canRunApp = Boolean(layout.scripts.dev || layout.scripts.build || layout.scripts.start);
   if (!canRunApp) {
-    limitations.push("no dev/build/start script — the app can't be booted, and a Prisma app has no PostgREST layer to fall back to, so no dynamic tenancy surface can be probed (the schema still reproduces on the local Postgres)");
+    limitations.push(NO_RUNNABLE_APP);
   }
   return {
     canStandUp: true,
@@ -181,7 +183,7 @@ export function assessPrismaStandUp(layout: PrismaLayout): PrismaStandUpVerdict 
 // explore step — the app routes are the whole surface.
 export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
-  // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908; installNote: 438-S6-1 (checkoutRootCopyNote)
+  // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908; installNote: 438-S6-1 (checkoutRootCopyNote), GitLab #4049
   runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string };
   pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[]; sourcesNotRead?: string }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786; sourcesNotRead: GitLab #2946, as the Supabase runner's
   credentialEnvironment?: StandUpRunner["credentialEnvironment"]; // GitLab #2082: as the Supabase runner's
@@ -260,9 +262,10 @@ function prismaOutcome(opts: {
   let coverage = verdict.coverage;
   const limitations = [...verdict.limitations];
   const notes: string[] = [db.output];
-  for (const s of db.seedSkips ?? []) {
-    limitations.push(`seed: table "${s.table}" was SKIPPED — its INSERT violated ${s.constraint || "a constraint"} (${s.reason}); a generic two-tenant seed can't satisfy this table's bespoke invariant`);
-  }
+  const seedSkips = (db.seedSkips ?? []).map((s) => `seed: table "${s.table}" was SKIPPED — its INSERT violated ${s.constraint || "a constraint"} (${s.reason}); a generic two-tenant seed can't satisfy this table's bespoke invariant`);
+  limitations.push(...seedSkips);
+  // GitLab #3953: why no app route was probed, held by name because other limitations follow it in the list.
+  let notProbedReason = NO_RUNNABLE_APP;
 
   if (coverage === "full") {
     const app = runner.runApp(targetDir);
@@ -270,7 +273,8 @@ function prismaOutcome(opts: {
     if (!app.ok) {
       // No PostgREST fallback on a Prisma app — a failed boot means no dynamic surface probed. Honest.
       coverage = "none";
-      limitations.push(`${app.refused ? "the app was refused" : "the app failed to boot"} (${app.output}) — a Prisma app has no PostgREST layer to probe instead, so no dynamic app-route probing ran; the schema DID reproduce on the local Postgres`);
+      notProbedReason = `${app.refused ? "the app was refused" : "the app failed to boot"} (${app.output}) — a Prisma app has no PostgREST layer to probe instead, so no dynamic app-route probing ran; the schema DID reproduce on the local Postgres`;
+      limitations.push(notProbedReason);
     } else {
       notes.push(app.output);
     }
@@ -287,8 +291,6 @@ function prismaOutcome(opts: {
   // stood up but whose app never booted probed nothing dynamically — recorded honestly, no artifact.
   // Judged on the PROBE's findings, before the scope disclosure is added: a disclosure is not evidence.
   const producedEvidence = coverage === "full" || findings.length > 0;
-  const notProbedReason = limitations[limitations.length - 1];
-  // GitLab #2946: after the reason above is taken, which is the last limitation of the steps before this one.
   if (pt.sourcesNotRead) limitations.push(pt.sourcesNotRead);
 
   // #875 — same scope disclosure as the Supabase path: the app-route probes ran against a Postgres
@@ -325,7 +327,9 @@ function prismaOutcome(opts: {
     target: targetDir, standUp: true, coverage,
     reason: coverage === "full"
       ? `Prisma dynamic validation ran (app-route probing; RLS matrix not-applicable)`
-      : `Prisma DB stood up but no app-route surface was probed — ${notProbedReason}`,
+      // The not-assessed record carries this string alone, so a skipped table is disclosed in it. It goes first: a long
+      // reason is cut from the front (recordM2NotAssessed), which must not take the cause.
+      : `${seedSkips.map((skip) => `${skip}. `).join("")}Prisma DB stood up but no app-route surface was probed — ${notProbedReason}`,
     limitations, notes, artifactPath, findings,
   };
 }

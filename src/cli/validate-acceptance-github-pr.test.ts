@@ -16,6 +16,7 @@ import { tarGz } from "./testing/tar-gz.js";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "validate-acceptance.ts");
 const HEAD = "c".repeat(40);
+const FORK = "f".repeat(40);
 const CANARY = "CANARY-private-criterion";
 
 interface World {
@@ -34,6 +35,8 @@ interface World {
   githubRefuse?: { status: number; retryAfter: string };
   /** GitLab answers 429 to this path `times` times, with this Retry-After, before it answers. */
   limit?: { path: string; times: number; retryAfter: string };
+  /** src/review-replay-cases.json on the default branch and at the head; absent, neither holds it. */
+  cases?: { main: string; head: string; fork?: string };
 }
 let world: World = { body: "", issues: {} };
 /** The head tree the stub serves: what `met` evidence is checked against, not this checkout. */
@@ -108,6 +111,22 @@ beforeAll(async () => {
       res.writeHead(200, { "content-type": "application/x-gzip" });
       res.end(tarGz(HEAD_FILES));
       return;
+    }
+    // Absent a `fork`, the head forked from the default branch as it is now.
+    if (world.cases && url.pathname === `/gh/repos/acme/widgets/compare/main...${HEAD}`) return send(200, { merge_base_commit: { sha: FORK } });
+    if (world.cases && url.pathname === "/gh/repos/acme/widgets/contents/src/review-replay-cases.json") {
+      const ref = url.searchParams.get("ref");
+      const which = ref === "main" ? "main" : ref === FORK ? "fork" : "head";
+      // Over 1 MB the contents route answers a blob id and no content.
+      return send(200, { sha: createHash("sha1").update(world.cases[which] ?? world.cases.main).digest("hex"), encoding: "none", content: "" });
+    }
+    const blob = world.cases && Object.values<string>(world.cases).find((t) => url.pathname === `/gh/repos/acme/widgets/git/blobs/${createHash("sha1").update(t).digest("hex")}`);
+    if (blob !== undefined) return send(200, { encoding: "base64", content: Buffer.from(blob).toString("base64") });
+    if (url.pathname === "/gl/projects/42/issues" && url.searchParams.has("iids[]")) {
+      return send(200, url.searchParams.getAll("iids[]").flatMap((iid) => {
+        const issue = world.issues[Number(iid)];
+        return issue ? [{ iid: Number(iid), state: issue.state ?? "opened", confidential: false, labels: issue.labels ?? [], description: issue.description }] : [];
+      }));
     }
     const file = /^\/gh\/repos\/acme\/widgets\/contents\/(.+)$/.exec(url.pathname)?.[1];
     const text = HEAD_FILES[file ?? ""];
@@ -288,9 +307,10 @@ describe("validate-acceptance --forge gitlab --github-pr (GitLab #2724)", () => 
     world = { body: `${met(1)}\n${met(2)}\n`, issues: { 5: { description: CRITERIA } }, githubOnce };
     const r = await run(ARGS, { GITHUB_ACTIONS: "true" });
     expect(r.code, r.out).toBe(0);
-    // The merged list, the pull request (read before and after scoring), its tree and package.json: no line here needs a test file.
-    expect(failed.size).toBe(4);
-    expect(r.out.match(/GitHub answered .*; retrying in 1 s/g)).toHaveLength(4);
+    // The merged list, the pull request (read before and after scoring), its tree and package.json, and the replay cases
+    // file on the default branch and at the head (GitLab#4064): no line here needs a test file.
+    expect(failed.size).toBe(6);
+    expect(r.out.match(/GitHub answered .*; retrying in 1 s/g)).toHaveLength(6);
   });
 
   it.each([
@@ -522,5 +542,54 @@ describe("--closed-issue --github-repo reads the venues the pull request gate re
     expect(r.code, r.out).toBe(2);
     expect(r.out).toContain("--github-repo needs");
     expect(calls).toEqual([]);
+  });
+});
+
+describe("validate-acceptance --github-pr and replay-case text (GitLab#4064)", () => {
+  const caseFile = (intent: string): string => JSON.stringify({ cases: [{ id: "planted", kind: "negative", issue: 990100, intent }], escapeExclusions: [] });
+  const main = caseFile("Tidies a helper.");
+  const planted = caseFile("Leaves GitLab #990001 for later.");
+  const issues = { 5: { description: CRITERIA }, 990001: { description: "planted", labels: ["security"] } };
+  const body = `${met(1)}\n${met(2)}\n`;
+
+  it("fails a pull request whose head adds a reference to a withheld issue, naming no issue in a public log", async () => {
+    world = { body, issues, cases: { main, head: planted } };
+    const local = await run(ARGS);
+    expect(local.code, local.out).toBe(1);
+    expect(local.out).toContain("replay-case text (GitLab#4064): 1 refused");
+    expect(local.out).toContain("its text names #990001");
+    const hosted = await run(ARGS, { GITHUB_ACTIONS: "true" });
+    expect(hosted.code, hosted.out).toBe(1);
+    expect(hosted.out).toContain("replay-case text (GitLab#4064): 1 refused");
+    expect(hosted.out).not.toContain("990001");
+  });
+
+  it("reads no issue for a head that holds the default branch's cases file", async () => {
+    world = { body, issues, cases: { main: planted, head: planted } };
+    const r = await run(ARGS);
+    expect(r.code, r.out).toBe(0);
+    expect(calls.filter((c) => c.startsWith("/gl/projects/42/issues ") || c.includes("/git/blobs/"))).toEqual([]);
+  });
+
+  it("passes a head that holds an entry main has since edited, reading no issue", async () => {
+    const fork = planted;
+    for (const head of [planted, JSON.stringify({ cases: [...(JSON.parse(planted) as { cases: unknown[] }).cases, { id: "added", kind: "negative", issue: 990101, intent: "Renames a helper." }], escapeExclusions: [] })]) {
+      calls.length = 0;
+      world = { body, issues, cases: { main, head, fork } };
+      const r = await run(ARGS);
+      expect(r.code, r.out).toBe(0);
+      expect(calls.filter((c) => c.startsWith("/gl/projects/42/issues "))).toEqual([]);
+    }
+  });
+
+  it("fails on an issue GitLab does not return, and cannot pass a head file that is not a case set", async () => {
+    world = { body, issues: { 5: issues[5] }, cases: { main, head: planted } };
+    const unread = await run(ARGS);
+    expect(unread.code, unread.out).toBe(1);
+    expect(unread.out).toContain("1 issue(s) not read");
+    world = { body, issues, cases: { main, head: "{" } };
+    const broken = await run(ARGS, { GITHUB_ACTIONS: "true" });
+    expect(broken.code, broken.out).toBe(2);
+    expect(broken.out).toContain("could not be checked (GitLab#4064)");
   });
 });
