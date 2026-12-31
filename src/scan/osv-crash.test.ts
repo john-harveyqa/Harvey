@@ -418,7 +418,7 @@ describe("OSV input inventory and effective examination (#2033)", () => {
     const meta: ReportMeta = { client: "Acme", subtitle: "s", date: "2026-12-31", commit: "abc1234", auditor: "Harvey", confidential: false, overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
     const html = buildHtml(assembleEngagementDocument([{ module: "M3", status: "ran", detail: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta));
     expect(html).toContain(REFUSAL);
-  }, 120_000);
+  });
 
   it("normalizes pnpm v6 scoped-peer keys for the pinned provider without changing identities, dev/optional flags, or the client lock", () => {
     const target = root();
