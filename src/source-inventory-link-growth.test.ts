@@ -134,6 +134,22 @@ describe("growth with links (GitLab #3908)", () => {
     expect(tried).toBeLessThan(1_000);
   });
 
+  // GitLab #4092: a name turned down costs a system call, and uncounted, every name of one folder cost one for each folder in it.
+  it("counts the names it turns down towards the bound", () => {
+    const folder = (path: string): TreeFolder => ({ path, home: path, base: ".", entries: new Map() });
+    const [root, hub] = [folder("."), folder("hub")];
+    const wide = Array.from({ length: 50 }, (_, index) => folder(`w${index}`));
+    for (let index = 0; index < 100; index++) root.entries.set(`l${index}`, { name: `l${index}`, link: true, folder: hub });
+    for (const held of wide) hub.entries.set(held.path, { name: held.path, link: false, folder: held });
+    let asked = 0;
+    // The names of the folders in the hub are refused, and no other.
+    const names = new FolderNames(root, [root, hub, ...wide], (name) => { asked++; return name.includes("/"); });
+
+    expect(names.each(new Set(wide), () => {}, 200)).toBe(201);
+    // The root, four names of the hub, and no more refusals than the bound. Uncounted, 5,100 were asked.
+    expect(asked).toBeLessThan(210);
+  });
+
   // What such a search leaves unsettled is left out and named, not dropped. macOS alone counts a link's text with the
   // rest of the name, which is what makes every name here too long.
   it.runIf(process.platform === "darwin")("leaves out what it did not get to try, and names it", () => {
@@ -366,6 +382,44 @@ describe("growth with links (GitLab #3908)", () => {
     }
 
     expect(entered).toEqual([50_001, 50_001]);
+  });
+
+  // GitLab #4092. Every name of `<deep>` that the mesh gives is short enough to enter it by, and too long for any folder
+  // in it. Each holds a file that only `y/l` opens, which the search meets last.
+  it.runIf(process.platform === "darwin")("tries no more names than its limit where each is too long to open", () => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-inventory-growth-"));
+    dirs.push(base);
+    const levels = 12;
+    const wide = Math.floor((1023 - 10 - Buffer.byteLength(join(base, "root")) - 8) / levels) - 1;
+    const folder = (index: number): string => `c${String(index).padStart(2, "0")}`;
+    const mesh = Array.from({ length: levels }, (_, index) => ["a", "b"].map((name) => [`${folder(index)}/${name.repeat(wide)}`, `../${folder(index + 1)}`] as const)).flat();
+    const { root } = writeShape(base, {
+      files: { "package.json": "{}", "<deep>/z.ts": "" },
+      links: [...mesh, [`${folder(levels)}/end`, "../<deep>"], ["y/l", "../<deep>"]],
+    });
+    const suffix = "s".repeat(34);
+    const inner = Array.from({ length: 100 }, (_, index) => `${String(index).padStart(6, "0")}${suffix}`);
+    for (const name of inner) {
+      mkdirSync(join(root, "y/l", name));
+      writeFileSync(join(root, "y/l", name, `${"f".repeat(60)}.ts`), "");
+    }
+    Object.assign(calls, { tried: 0, trying: suffix });
+    const each = FolderNames.prototype.each;
+    // Ended after the search: what follows it names every name that is too long.
+    const spy = vi.spyOn(FolderNames.prototype, "each").mockImplementation(function (this: FolderNames, ...given) {
+      each.apply(this, given);
+      throw new Error("the search has ended");
+    });
+    try {
+      expect(() => productSourceInventory(root, [], [], 2_000)).toThrow("the search has ended");
+    } finally {
+      spy.mockRestore();
+      calls.trying = "";
+      for (const name of inner) rmSync(join(root, "y/l", name), { recursive: true });
+    }
+
+    expect(calls.tried).toBeGreaterThan(1_000);
+    expect(calls.tried).toBeLessThan(2_000);
   });
 
   // The limit a scan has. Each of these is read by `main`, and was left out while the limit was 10,000.

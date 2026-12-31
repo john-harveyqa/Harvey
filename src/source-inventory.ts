@@ -903,9 +903,12 @@ interface InventoryAnswers {
 
 // How much the search for shorter names does that opens nothing before what is left is taken for a link out of the tree: a
 // chain of links can give a folder more names than can be tried. A folder entered is counted unless something was opened
-// in it or beneath it, and a try at an entry unless it opened (504-R4-1). What is not counted is bounded by the tree: an
-// entry is opened once, a real folder is listed and reopened at most once, and each of those leaves no more folders
-// uncounted than are on one path.
+// in it or beneath it, a try at an entry unless it opened (504-R4-1), and each name of a folder that the system turns
+// down (GitLab #4092). What is not counted is bounded by the tree: an entry is opened once, a real folder is listed and
+// reopened at most once, and each of those leaves no more folders uncounted than are on one path.
+// The longest search measured (macOS, 2026-12-31) took 17 s: links that give one folder of 40,000 folders many names,
+// which it reads through once for each name, so a wider folder takes longer. 17 levels of paired links into a folder of
+// 500 folders took 0.3 s, and 61 s while the names turned down were not counted.
 const UNTOLD_NAMES = 50_000;
 
 interface StaticCopyStep {
