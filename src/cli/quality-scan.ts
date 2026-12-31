@@ -49,7 +49,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
-import { redactedPath } from "../scan/evidence-label.js";
+import { printedPath, redactedPath } from "../scan/evidence-label.js";
 import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { specialFileRow } from "../special-file-row.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
@@ -1457,7 +1457,7 @@ for (const path of observedProductSources) {
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
   // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
-  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${path}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${printedPath(path)}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];

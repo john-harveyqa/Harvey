@@ -24,7 +24,7 @@ import { WORKTREE_DIR } from "../scan/scan-scope.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { type ProductSourceInventory, productSourceInventoryForTarget } from "../source-inventory.js";
 import { buildPacket, packetDigest, packetPopulation, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
-import { encodedTargetPath } from "../scan/target-path-identity.js";
+import { printedPath, redactedPath } from "../scan/evidence-label.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const briefPath = join(repoRoot, "briefs", "quality-extras.txt");
@@ -121,7 +121,7 @@ function listing(folder: string): Listing {
   if (known) return known;
   const dir = join(targetRoot, folder);
   // Without a repository of its own, git would answer for the one above.
-  if (folder !== "" && !(holdsGit(dir) && gitRepoRootStatus(dir).state === "root")) unlisted(`git lists no files of its own for ${encodedTargetPath(folder)}/, a submodule or nested repository`);
+  if (folder !== "" && !(holdsGit(dir) && gitRepoRootStatus(dir).state === "root")) unlisted(`git lists no files of its own for ${printedPath(folder)}/, a submodule or nested repository`);
   const indexed = trackedEntries(dir);
   // Compared with names from folder listings, so spelled as those are (GitLab #3998).
   const tracked = indexed && new Set([...indexed].map(listingSpeller(dir)));
@@ -213,7 +213,7 @@ function readable(file: string): boolean {
     unreadable.add(named);
     return false;
   }
-  if (stat === undefined) throw new Error(`ENOENT: ${named} was listed but is gone or cannot be resolved, so it was not read`);
+  if (stat === undefined) throw new Error(`ENOENT: ${printedPath(named)} was listed but is gone or cannot be resolved, so it was not read`);
   if (!stat.isFile()) {
     notRegular.add(named);
     return false;
@@ -281,7 +281,7 @@ const held = [...untrackedBelow].filter((rel) => {
   if (stat === undefined) unreadable.add(rel);
   return stat?.isFile() === true && readable(file) && !isGeneratedSource(file, readFileInside(targetDir, file));
 }).sort();
-if (held.length) noPacket(`a submodule or nested repository holds ${held.length} build-folder source file(s) git does not list (${held.slice(0, 5).map(encodedTargetPath).join(", ")}${held.length > 5 ? ", ..." : ""}). Audit a clean clone and rerun`, "the indicator layer reads untracked build-folder source that is not handed to reviewers");
+if (held.length) noPacket(`a submodule or nested repository holds ${held.length} build-folder source file(s) git does not list (${held.slice(0, 5).map(printedPath).join(", ")}${held.length > 5 ? ", ..." : ""}). Audit a clean clone and rerun`, "the indicator layer reads untracked build-folder source that is not handed to reviewers");
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 // GitLab #2942: the digest ties the list to the packet it was built with. A run that writes no packet writes only an
 // explicit --unreadable-out, leaving the list beside an earlier packet as it was.
@@ -290,10 +290,10 @@ const writeUnreadableList = (written?: string, scope?: PacketScope): void => {
   const tied = written !== undefined && outPath && path ? { packet: relative(dirname(resolve(path)), resolve(outPath)), packetSha256: packetDigest(written) } : {};
   if (path) writeFileSync(path, `${JSON.stringify({ target: targetDir, ...tied, unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort(), ...(scope ? { scope, population: packetPopulation(allFiles.map(targetRelative)) } : {}) })}\n`);
 };
-const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit could not ${refusal} ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().join(", ")}.` : ""}${unresolved.size ? ` Not assessed: links that could not be resolved, not read: ${[...unresolved].sort().map(encodedTargetPath).join(", ")}.` : ""}`;
+const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit could not ${refusal} ${[...unreadable].sort().map(printedPath).join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().map(printedPath).join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().map(printedPath).join(", ")}.` : ""}${unresolved.size ? ` Not assessed: links that could not be resolved, not read: ${[...unresolved].sort().map(printedPath).join(", ")}.` : ""}`;
 if (!allFiles.length) {
   writeUnreadableList();
-  console.error(`M6: no source files under ${targetDir} — nothing to review.${notAssessed("list or read")}`);
+  console.error(`M6: no source files under ${redactedPath(targetDir)} — nothing to review.${notAssessed("list or read")}`);
   process.exit(1);
 }
 
@@ -306,7 +306,7 @@ const scoped = scopePacketFiles(allFiles, targetDir, hotspots);
 if (hotspotsPath && !scoped.length) {
   writeUnreadableList();
   console.error(
-    `M6: --hotspots was given but none of its ${hotspots.length} entr${hotspots.length === 1 ? "y" : "ies"} matched a source file under ${targetDir} — refusing to fall back to the full ${allFiles.length}-file tree. Check the hotspot paths are relative to the target root.`,
+    `M6: --hotspots was given but none of its ${hotspots.length} entr${hotspots.length === 1 ? "y" : "ies"} matched a source file under ${redactedPath(targetDir)} — refusing to fall back to the full ${allFiles.length}-file tree. Check the hotspot paths are relative to the target root.`,
   );
   process.exit(1);
 }
@@ -318,18 +318,18 @@ const manifests = manifestPaths.filter(readable);
 const totalSourceFiles = allFiles.length - (scoped.length - files.length);
 if (!files.length) {
   writeUnreadableList();
-  console.error(`M6: no source files under ${targetDir} could be read — nothing to review.${notAssessed("read")}`);
+  console.error(`M6: no source files under ${redactedPath(targetDir)} could be read — nothing to review.${notAssessed("read")}`);
   process.exit(1);
 }
 
 if (!manifests.length) {
-  console.error(`M6: no package.json found under ${targetDir} — the packet will say the dependency-tree class is unverifiable.`);
+  console.error(`M6: no package.json found under ${redactedPath(targetDir)} — the packet will say the dependency-tree class is unverifiable.`);
 }
 
-if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit could not list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().join(", ")} (GitLab #2571, #2597); the packet says so.`);
-if (notRegular.size) console.error(`M6: NOT REVIEWED — ${notRegular.size} file(s) are not regular files (a named pipe or a device), not opened: ${[...notRegular].sort().join(", ")} (GitLab #2597); the packet says so.`);
-if (outsideTarget.size) console.error(`M6: NOT REVIEWED — ${outsideTarget.size} link(s) resolve outside the target (a name ending in / is a folder), not followed or read: ${[...outsideTarget].sort().join(", ")} (GitLab #2596); the packet says so.`);
-if (unresolved.size) console.error(`M6: NOT REVIEWED — ${unresolved.size} link(s) could not be resolved (they point at nothing, or somewhere the audit may not search), not read: ${[...unresolved].sort().map(encodedTargetPath).join(", ")} (GitLab #2923); the packet says so.`);
+if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit could not list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().map(printedPath).join(", ")} (GitLab #2571, #2597); the packet says so.`);
+if (notRegular.size) console.error(`M6: NOT REVIEWED — ${notRegular.size} file(s) are not regular files (a named pipe or a device), not opened: ${[...notRegular].sort().map(printedPath).join(", ")} (GitLab #2597); the packet says so.`);
+if (outsideTarget.size) console.error(`M6: NOT REVIEWED — ${outsideTarget.size} link(s) resolve outside the target (a name ending in / is a folder), not followed or read: ${[...outsideTarget].sort().map(printedPath).join(", ")} (GitLab #2596); the packet says so.`);
+if (unresolved.size) console.error(`M6: NOT REVIEWED — ${unresolved.size} link(s) could not be resolved (they point at nothing, or somewhere the audit may not search), not read: ${[...unresolved].sort().map(printedPath).join(", ")} (GitLab #2923); the packet says so.`);
 const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, totalSourceFiles, [...unreadable].sort(), [...notRegular].sort(), [...outsideTarget].sort(), [...loops].sort(), [...unresolved].sort()));
 if (hotspotsPath) {
   console.error(`M6: scoped packet to ${files.length} file(s) matching ${hotspots.length} M3 hotspot(s) (of ${allFiles.length} source files under the target).`);
