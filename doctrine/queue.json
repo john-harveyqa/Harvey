@@ -6340,5 +6340,21 @@
     "approvedAt": "2026-12-31",
     "appliedAt": "2026-12-31",
     "appliedHash": "87f3f6c7f61557e8ebb3cb20090fcdf384c84c20c243df5d5f32f77d62e5ce66"
+  },
+  {
+    "id": "DD-0400",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "The hosted acceptance check holds each `follow-up: GitLab#N` line of a PR's description to an open issue that carries exactly one of P1, P2 and P3 (GitLab #2592). `tools/harvey-tsx src/cli/priority-census.ts --github-repo john-harveyqa/Harvey --github-pr <number>` runs that check by hand: it exits 1 for a follow-up that is closed, missing, or has no priority label or more than one, or when GitLab or GitHub cannot be read.",
+    "recommended": "The hosted acceptance check holds each `follow-up: GitLab#N` line of a PR's description to an open issue that carries exactly one of P1, P2 and P3 (GitLab #2592). `tools/harvey-tsx src/cli/priority-census.ts --github-repo john-harveyqa/Harvey --github-pr <number>` runs that check by hand: it exits 1 for a follow-up that is closed, missing, or has no priority label or more than one, and when GitLab or GitHub gives no answer.",
+    "claim": "The follow-up sentence written by DD-0398 ends in a clause the claim ratchet counts as a recorded limit; same meaning, reworded (correction posted on GitLab #2592 first)",
+    "provenance": "MEASURED 2026-12-31 — pnpm prepush failed src/recorded-reasons.test.ts on the sentence at line 91",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-31",
+    "status": "applied",
+    "approvedWording": "The hosted acceptance check holds each `follow-up: GitLab#N` line of a PR's description to an open issue that carries exactly one of P1, P2 and P3 (GitLab #2592). `tools/harvey-tsx src/cli/priority-census.ts --github-repo john-harveyqa/Harvey --github-pr <number>` runs that check by hand: it exits 1 for a follow-up that is closed, missing, or has no priority label or more than one, and when GitLab or GitHub gives no answer.",
+    "approvedBy": "John (operator ruling 2026-12-31 on GitLab #2592: the 2026-12-06 pre-authorization stands; corrected text posted there first)",
+    "approvedAt": "2026-12-31",
+    "appliedAt": "2026-12-31",
+    "appliedHash": "5010544bc14234ee79bd52137a2068df1842fc90b8bad37bc31ae0a0d8192cdd"
   }
 ]

@@ -88,7 +88,7 @@ The output names the tier, the reason for each changed path, the reviews the PR 
 - **Medium** takes the acceptance verifier: any path no other rule names, a docs-only edit to a Sensitive path, a spawn-policy re-stamp that changes only fingerprints when no file the policy names changed, a test's spawn line that neither passes nor strips an environment, the doctrine approval baseline.
 - **High** takes the defect and security reviews side by side, then the acceptance verifier: credential, spawn and redaction changes as the security trigger reads them, any use of a launch or redaction guard's export, any change to a non-test file the spawn policy names as a call site or input, a change the diff shows as binary, `.gitlab-ci.yml`, `ci/gitlab/` and `.github/`, the other Sensitive paths in `CLAUDE.md`, and the `src/` code the report renderer's bindings reach, the finding schema among it.
 
-The hosted acceptance check holds each `follow-up: GitLab#N` line of a PR's description to an open issue that carries exactly one of P1, P2 and P3 (GitLab #2592). `tools/harvey-tsx src/cli/priority-census.ts --github-repo john-harveyqa/Harvey --github-pr <number>` runs that check by hand: it exits 1 for a follow-up that is closed, missing, or has no priority label or more than one, or when GitLab or GitHub cannot be read.
+The hosted acceptance check holds each `follow-up: GitLab#N` line of a PR's description to an open issue that carries exactly one of P1, P2 and P3 (GitLab #2592). `tools/harvey-tsx src/cli/priority-census.ts --github-repo john-harveyqa/Harvey --github-pr <number>` runs that check by hand: it exits 1 for a follow-up that is closed, missing, or has no priority label or more than one, and when GitLab or GitHub gives no answer.
 
 ### Operator sign-off
 
