@@ -19,6 +19,7 @@
 
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { leftoversNote } from "../client-run-group.js";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
@@ -42,7 +43,7 @@ import {
   type BaselineCache,
   type DiscoveredCommand,
 } from "./verify-harness.js";
-import { computeGreen, type CommandRun, type DetectorRun, type VerificationEvidence } from "./verify.js";
+import { computeGreen, leftRunning, type CommandRun, type DetectorRun, type VerificationEvidence } from "./verify.js";
 
 interface FixPromptInput {
   finding: Finding;
@@ -321,6 +322,7 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
   // 410-R2-1: a fix held back by the sandbox was told "no client verify command could be discovered", which is false
   // and sends the operator to add a script the project already has.
   const unverified = evidence.clientChecks.filter((c) => c.skipped === "not-verified-in-sandbox");
+  const besideLeftovers = evidence.clientChecks.filter(leftRunning);
 
   const rejectReason = green
     ? undefined
@@ -334,6 +336,8 @@ export async function ingestFixDiff(input: IngestInput): Promise<IngestResult> {
             ? `the detector is clean but the client's own checks FAIL after the fix: ${failedChecks.map((c) => `${c.command} (exit ${c.exitCode})`).join(", ")}`
             : unverified.length > 0
               ? `the detector is clean but ${unverified.length} client check(s) were not-verified-in-sandbox, so the client half has no verdict: ${unverified.map((c) => `${c.command} (${c.notRun !== undefined ? `not run: ${c.notRun}` : sandboxedBaselineFailure(c.sandboxCause)})`).join("; ")}. ${unverified.some((c) => c.notRun === undefined) ? "For a check that failed inside the sandbox, HARVEY_CLIENT_SANDBOX_LOOPBACK=1 opens the loopback interface for a suite that starts its own server. " : ""}HARVEY_CLIENT_SANDBOX=unavailable runs the checks with no sandbox`
+            : besideLeftovers.length > 0
+              ? `the detector is clean but Harvey could not end every process the client's checks left running, so a check may have run beside one and the client half has no verdict: ${besideLeftovers.map((c) => `${c.command} (${leftoversNote(c.leftovers ?? [])})`).join("; ")}. Run the fix again`
             : `no client verify command could be discovered in the target checkout — the §2.1 client half cannot be evidenced, so this fix is not verifiable green (add a verify/check/ci/test script, or a pull_request-triggered workflow, to the target)`;
 
   // 424-S2-1: the reason reaches the client handoff (fix-handoff.json), so it goes through the shared redaction.

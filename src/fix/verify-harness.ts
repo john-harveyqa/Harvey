@@ -7,6 +7,7 @@
 
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { checkoutClientCommit } from "../client-git.js";
+import type { Leftover } from "../client-run-group.js";
 import { clientSandbox, realOrSelf } from "../client-sandbox.js";
 import { randomUUID } from "node:crypto";
 import { readNamesSafe } from "../fs-walk.js";
@@ -273,6 +274,11 @@ function extractRunCommands(yaml: string, file: string): DiscoveredCommand[] {
   return commands;
 }
 
+/** 511-R1-1: what `run` left, under the name of the run: only one run's result becomes the check's record. */
+const leftBy = (name: string, run: CommandRun | undefined): Leftover[] => (run?.leftovers ?? []).map(({ end }) => ({ run: name, end }));
+/** `run` as the check's record, with what every run made for the check left (`run`'s own among them). */
+const withLeftovers = (run: CommandRun, leftovers: Leftover[]): CommandRun => (leftovers.length === 0 ? run : { ...run, leftovers });
+
 // Baseline run on the pinned commit (§2.1 step 3), keyed so the fixed run can look each command up.
 // Serial WITHIN one baseline root on purpose: these commands share a single worktree (and its linked
 // node_modules), so overlapping them would have two builds writing the same caches. Cross-component
@@ -281,20 +287,25 @@ function extractRunCommands(yaml: string, file: string): DiscoveredCommand[] {
 // runs (classifySandboxedFailure), which share the root and so run in the same serial order.
 export async function runBaseline(commands: DiscoveredCommand[], baselineRoot: string, run: Runner = sandboxedRunner): Promise<Map<string, CommandRun>> {
   const m = new Map<string, CommandRun>();
+  // The checks share this root, and a caller can keep one check's result without another's (BaselineCache), so what an
+  // earlier check left and Harvey could not end is carried into every later one.
+  const stillRunning: Leftover[] = [];
   for (const c of commands) {
     if (c.discoveryFailure) continue;
     // GitLab #2489: pnpm's first run in a checkout without installed dependencies also runs its own install, which the
     // controls after the check would skip, so its denials would read as the check's. pnpm's install comes first (its
-    // result is dropped), so the install is done before the check, and the check's own first run is judged.
-    await warmUp(c, baselineRoot, run);
+    // exit is dropped), so the install is done before the check, and the check's own first run is judged.
+    const leftovers = leftBy("pnpm's install on the baseline", await warmUp(c, baselineRoot, run));
     const { denials, ...result } = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true });
+    leftovers.push(...leftBy("the baseline run", result));
     if (result.sandboxed && result.exitCode !== 0 && result.notRun === undefined) {
-      const controls = denials === undefined ? undefined : await controlRuns(c, baselineRoot, run);
+      const controls = denials === undefined ? undefined : await controlRuns(c, baselineRoot, run, leftovers);
       result.sandboxCause = denials === undefined
         ? { cause: "unknown", reason: "the run was not watched for what the sandbox denied it" }
         : typeof controls === "string" ? { cause: "unknown", reason: controls } : classifySandboxedFailure(denials, controls ?? [], realOrSelf(baselineRoot));
     }
-    m.set(cmdKey(c), result);
+    m.set(cmdKey(c), withLeftovers(result, [...stillRunning, ...leftovers]));
+    stillRunning.push(...leftovers.filter(({ end }) => end.state === "not-stopped").map(({ end }) => ({ run: "an earlier check on the baseline", end })));
   }
   return m;
 }
@@ -309,15 +320,15 @@ const CONTROL_RUNS = 2;
 const PACKAGE_SCRIPT = /^(?:(?:pnpm|npm|yarn) run [\w:.-]+|(?:pnpm|npm|yarn) test)$/;
 
 /**
- * pnpm's own install, run before the check for what it leaves behind; its outcome is not read. 446-R2-1: it is the install
+ * pnpm's own install, run before the check for the packages it installs; its exit is not read. 446-R2-1: it is the install
  * pnpm's first run would make (MEASURED 2026-12-04, pnpm 11.18.0: `pnpm install`, then `pnpm run test` prints no second
  * install, and the project's `prepare` ran once), started with the client's own shell, so the client's lifecycle scripts
  * run as they do on the check's first run in the fixed worktree. The runner makes it only where the sandbox watches runs.
  * 446-R3-1: the fixed run is preceded by it too (pnpm 10, or verifyDepsBeforeRun: false, does not install on its own first run).
  */
-async function warmUp(c: DiscoveredCommand, root: string, run: Runner): Promise<void> {
-  if (!c.command.startsWith("pnpm ") || !PACKAGE_SCRIPT.test(c.command)) return;
-  await run("pnpm install", join(root, c.workspace), root, { warmUp: true });
+async function warmUp(c: DiscoveredCommand, root: string, run: Runner): Promise<CommandRun | undefined> {
+  if (!c.command.startsWith("pnpm ") || !PACKAGE_SCRIPT.test(c.command)) return undefined;
+  return run("pnpm install", join(root, c.workspace), root, { warmUp: true });
 }
 
 /**
@@ -335,9 +346,10 @@ async function warmUp(c: DiscoveredCommand, root: string, run: Runner): Promise<
  * 11.1.3 did with `shellEmulator: true` in the client's pnpm-workspace.yaml (and used the shell again with
  * pnpm_config_shell_emulator=false, which sandboxedClientRun now sets). So each control prints a one-time proof from its
  * shell, and a control whose output lacks it ran something else: there is then no control, and the cause is unknown.
- * The proof is in no evidence: a control's output is read here and dropped.
+ * The proof is in no evidence: a control's output is read here and dropped. What a control left running is added to
+ * `leftovers`, whatever the control showed.
  */
-async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runner): Promise<{ exitCode: number; observation: DenialObservation }[] | string> {
+async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runner, leftovers: Leftover[]): Promise<{ exitCode: number; observation: DenialObservation }[] | string> {
   if (/^bun(?: |$)/.test(c.command)) return "the check is run by bun, which has no setting that names the shell it starts a package script with (only --shell=bun or --shell=system), so no control run of it exists to compare its denials with";
   if (!PACKAGE_SCRIPT.test(c.command)) return "the check is not an npm, pnpm or yarn package script, so no control run of its runner exists to compare its denials with";
   const controls: { exitCode: number; observation: DenialObservation }[] = [];
@@ -351,6 +363,7 @@ async function controlRuns(c: DiscoveredCommand, baselineRoot: string, run: Runn
     }
     try {
       const control = await run(c.command, join(baselineRoot, c.workspace), baselineRoot, { observeDenials: true, scriptShell: shell });
+      leftovers.push(...leftBy("the control runs on the baseline", control));
       if (!control.outputTail.includes(proof)) {
         if (control.exitCode === 0) return "the runner did not start the package script with Harvey's control shell (a setting of the project's, such as pnpm's shellEmulator, can override it), so the control run ran something else and nothing compares the check's denials with a no-op";
         // GitLab #2491: a control that failed has not shown which: the runner can have failed before it started any script.
@@ -463,8 +476,9 @@ export async function buildVerificationEvidence(inputs: EvidenceInputs, fixedRoo
       continue;
     }
     // 446-R3-1: the same install before the check as on the baseline, whichever pnpm decides to install on its own first run.
-    await warmUp(c, fixedRoot, run);
-    const fixedRun = await run(c.command, cwd, fixedRoot);
+    const leftovers = [...(baselineRun?.leftovers ?? []), ...leftBy("pnpm's install on the fix", await warmUp(c, fixedRoot, run))];
+    const ran = await run(c.command, cwd, fixedRoot);
+    const fixedRun = withLeftovers(ran, [...leftovers, ...leftBy("the run on the fix", ran)]);
     clientChecks.push(fixedRun.notRun !== undefined ? { ...fixedRun, skipped: "not-verified-in-sandbox" } : fixedRun);
   }
 
