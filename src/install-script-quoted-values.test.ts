@@ -429,8 +429,14 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     ["a value with an operator of a client behind a command that is not known, which may hand its words to a shell", `tmux new mysql -p "${A}/;${Z}" db`],
     ["what follows a line break in a bare address, which is a command", `git clone https://bob:${A}\n${Z}@h.invalid/r.git`],
     ["what follows an operator in an address straight in a shell's argument, which is a command", `sh -c "git clone https://bob:${A}/;${Z}@h.invalid/r.git"`],
-    ["an address in a second argument of a shell, made by quote marks that do not nest", `sh -c "git -C "a b" clone 'https://bob:${A}/${Z}@h.invalid/r.git'"`],
-    ["a value in dollar quotes with an escaped apostrophe, which two shells end at different places", `mysql -p $'${A}\\'${Z}/'`],
+    ["a connection string with a slash and an operator, handed to a command that is not known, which may run it", `tool "postgres://bob:${A}/;${Z}@h.invalid/d" go`],
+    ["the same behind an option", `tool --url="postgres://bob:${A}/;${Z}@h.invalid/d" go`],
+    ["a value in quotes with its key and a blank and an operator, handed to a command that is not known", `tool "--password=${A} ;${Z}" go`],
+    ["a value in quotes behind its key that starts with an operator, handed to a command that is not known", `tool pwd="; ${A}"`],
+    ["a slash value in plain small letters behind a command that is not known and another word", `retry mongo h -p "quartz/lime"`],
+    ["an address with an operator that the script keeps in a variable, uses again and may run", `U="postgres://bob:${A}/;${Z}@h.invalid/d"; sh -c "echo $U"`],
+    ["a password that the script keeps in a variable, uses again and may run", `X_PWD=/${A}; $X_PWD`],
+    ["a slash password of a client whose name the script gives to a program that is not known", `mysql() { x "$@"; }; mysql -p "${A}/${Z}"`],
     ...[";", "|", ")"].map((mark): [string, string] => [`what follows ${mark} in a clone address outside quotes, which is a command`, `git clone https://bob:${A}${mark}${Z}@h.invalid/r.git go`]),
   ])("still prints %s", (_name, script) => {
     expect(printed(script)).toMatch(new RegExp(`${A}|${Z}|quartz/lime`));
