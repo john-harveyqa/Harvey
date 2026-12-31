@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 const calls = vi.hoisted(() => ({ follow: [] as string[], read: 0 }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  const hostile = (path: unknown): boolean => /[\\/](links[\\/]|chain[\\/]l[01]$)/.test(String(path));
+  const hostile = (path: unknown): boolean => /[\\/](links[\\/]|chain[\\/]l[01]$|config[\\/]secrets\.ts$)/.test(String(path));
   const following = <F extends (...args: never[]) => unknown>(name: string, real: F): F =>
     ((...args: Parameters<F>) => {
       if (hostile(args[0])) calls.follow.push(`${name} ${String(args[0])}`);
@@ -43,6 +43,11 @@ const { checkUnassessedAliases } = await import("./scan/path-identity-coverage.j
 const { productSourceInventoryForTarget } = await import("./source-inventory.js");
 const { outwardKnipLinks, costlyLinkRefusal } = await import("./scan/knip-sandbox.js");
 const { lonePackageTree } = await import("./sbom.js");
+const { redactHeldKeepingNames } = await import("./audit-runners.js");
+const { realPathOf } = await import("./client-sandbox.js");
+const { createAuditReplayBinding } = await import("./audit-replay.js");
+const { prepareVitalsRun } = await import("./vitals-history.js");
+const { runJscpd } = await import("./scan/duplication.js");
 
 const made: string[] = [];
 const temporary = (): string => {
@@ -229,6 +234,64 @@ describe("no walk follows a link whose chain is too long (GitLab#4079)", () => {
     symlinkSync("../links/k0", join(tree, "node_modules/p"));
     symlinkSync(padded(300, "../src/real/a.ts"), join(tree, "node_modules/q"));
     expect(lonePackageTree(tree)).toBe(false);
+  });
+
+  it("does not follow one that a text cites, when a held value makes the redactor look the citations up", () => {
+    const tree = hostileTarget(3);
+    const held = ["postgresqlprobe"];
+    writeFileSync(join(tree, "src/real/postgresqlprobe.ts"), "export const postgresqlprobeClient = 1;\n");
+    symlinkSync(padded(300, "../src/real/a.ts"), join(tree, "links/postgresqlprobe.ts"));
+    const cited = Array.from({ length: 40 }, (_, i) => {
+      symlinkSync(padded(300, "../src/real/a.ts"), join(tree, `links/f${i}.ts`));
+      return `Source alias links/f${i}.ts was not followed, nor links/k0/a.ts`;
+    }).join("\n");
+    // An ordinary cited file still vouches for the identifier it holds, and keeps its own name.
+    const ordinary = "see src/real/postgresqlprobe.ts for postgresqlprobeClient";
+    expect(redactHeldKeepingNames(ordinary, tree, held)).toBe(ordinary);
+    const { result, follow } = counted(() => redactHeldKeepingNames(`${cited}\n${ordinary}\nlinks/postgresqlprobe.ts`, tree, held));
+    expect(follow).toEqual([]);
+    expect(result).toContain(`${cited}\n${ordinary}\n`);
+    // Where an over-long link leads is not asked, so the held word in its name is hidden.
+    expect(result.split("\n").at(-1)).not.toContain("postgresqlprobe");
+  });
+
+  it("asks no real path of one in the shared resolver, the replay snapshot or the Vitals copy", () => {
+    const tree = hostileTarget(3);
+    expect(counted(() => realPathOf(join(tree, "links/k0")))).toMatchObject({ result: undefined, follow: [] });
+    const replay = counted(() => {
+      expect(() => createAuditReplayBinding(tree, {})).toThrow(/link chain is longer than/);
+    });
+    expect(replay.follow).toEqual([]);
+    for (const tracked of [false, true]) {
+      const target = hostileTarget(3);
+      if (tracked) {
+        const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
+        git("init", "-q");
+        git("add", "-A");
+        git("commit", "-qm", "fixture");
+      }
+      const { result, follow } = counted(() => prepareVitalsRun({ targetDir: target, cacheRoot: temporary(), toolVersion: "0.2.0" }));
+      try {
+        // The scratch clone's own links are removed, so a later stat of where one stood finds nothing to follow.
+        expect(follow.filter((call) => !(call.startsWith("statSync ") && call.includes("harvey-vitals-")))).toEqual([]);
+        expect(JSON.stringify(result), `tracked ${tracked}`).toContain(`longer than ${LINK_STEP_LIMIT} path steps`);
+      } finally {
+        result.cleanup();
+      }
+    }
+  });
+
+  it("lists one that is a credential-named file as before, without asking where it leads", () => {
+    const tree = temporary();
+    for (const folder of ["lib", "config", "links"]) mkdirSync(join(tree, folder));
+    const keys = Array.from({ length: 12 }, (_, i) => `export const k${i} = "Qm7vRt9xKp${i}";`).join("\n");
+    writeFileSync(join(tree, "lib/a.ts"), `// one\nexport const lead = 1;\n${keys}\n`);
+    writeFileSync(join(tree, "lib/b.ts"), `// two\n${keys}\n`);
+    writeFileSync(join(tree, "links/target.ts"), "export const one = 1;\n");
+    symlinkSync(padded(300, "../links/target.ts"), join(tree, "config/secrets.ts"));
+    const { result, follow } = counted(() => runJscpd(tree, { timeoutMs: 60_000, sourceFileCount: () => 3 }));
+    expect(result.credentialFilesInTarget).toEqual(["config/secrets.ts"]);
+    expect(follow.filter((call) => call.includes("config/secrets.ts"))).toEqual([]);
   });
 
   it("counts them as links knip must not be run over", () => {

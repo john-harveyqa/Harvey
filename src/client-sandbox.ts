@@ -19,7 +19,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { readEntriesLstatSafe } from "./fs-walk.js";
+import { isCostlyLink, readEntriesLstatSafe } from "./fs-walk.js";
 import { holdRegistryCredentialFile, INSTALL_CREDENTIAL_FILE, REGISTRY_CREDENTIAL_MIN_LENGTH, registryCredentialValues } from "./secret-redact.js";
 
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
@@ -46,6 +46,8 @@ export class ClientSandboxRefusal extends Error {}
  * whose real path is longer than the system allows still opens and lists.
  */
 export function realPathOf(path: string): string | undefined {
+  // GitLab#4079: an over-long link chain is not resolved; its real path is not asked, so it counts as unresolved.
+  if (isCostlyLink(path)) return undefined;
   try {
     return realpathSync.native(path);
   } catch {

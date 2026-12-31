@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isCostlyLink, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
@@ -442,12 +442,25 @@ const citedPath = (location: string): string => location.replace(/:\d+(?::\d+)?$
 function clientFileText(targetDir: string, location: string): string | undefined {
   const path = join(targetDir, location);
   const rel = relative(targetDir, path);
-  if (location === "" || rel === "" || rel.startsWith("..") || isAbsolute(rel)) return undefined;
+  if (location === "" || rel === "" || rel.startsWith("..") || isAbsolute(rel) || runsThroughCostlyLink(path, targetDir)) return undefined;
   try {
     return (statSafe(path)?.size ?? Infinity) <= CLIENT_FILE_LIMIT ? readFileInside(targetDir, path) : undefined;
   } catch {
     return undefined;
   }
+}
+// GitLab#4079: a text names the client's links, and Node's real-path call on an over-long chain costs about the square of it.
+// So each step of `name` below the root is judged before anything follows it. A name that runs through such a link is not
+// looked up: it is read for nothing, vouches for nothing and is not kept as the project's own path.
+function runsThroughCostlyLink(name: string, targetDir: string, realRoot?: string): boolean {
+  const path = isAbsolute(name) ? name : join(targetDir, name);
+  let at = [targetDir, realRoot].find((root) => root !== undefined && path.startsWith(root + sep));
+  if (at === undefined) return isCostlyLink(path);
+  for (const step of relative(at, path).split(sep)) {
+    at = join(at, step);
+    if (isCostlyLink(at)) return true;
+  }
+  return false;
 }
 // The part of an absolute path below the target root, as written or as its real path, or undefined for a path outside
 // the target or one whose root part holds a held value: the folders above the target are not the project's own name.
@@ -483,7 +496,7 @@ function ownNameVouching(held: readonly string[], targetDir: string): { holds: (
   };
   const projectPath = (name: string): boolean => {
     const rest = below(name);
-    if (realRoot === undefined || rest === undefined) return false;
+    if (realRoot === undefined || rest === undefined || runsThroughCostlyLink(rest, targetDir)) return false;
     try {
       const real = relative(realRoot, realpathSync.native(join(targetDir, rest)));
       return real !== "" && !real.startsWith("..") && !isAbsolute(real);
@@ -604,6 +617,8 @@ function realInDependency(real: string, realRoot: string): boolean {
 function inDependency(name: string, targetDir: string, realRoot: string | undefined): boolean {
   if (writtenInDependency(name, targetDir, realRoot)) return true;
   if (realRoot === undefined) return false;
+  // Where an over-long link leads is not asked, so the name counts as a dependency's and is hidden.
+  if (runsThroughCostlyLink(name, targetDir, realRoot)) return true;
   const real = realPathOf(name, targetDir);
   return real !== undefined && realInDependency(real, realRoot);
 }
@@ -630,7 +645,7 @@ function vouchingFiles(text: string, targetDir: string, realRoot: string | undef
     rootNames ??= rootEntryNames(targetDir);
     if (!rootNames.has(path.split("/")[0]!)) continue;
     const rel = relative(targetDir, join(targetDir, path));
-    if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) continue;
+    if (rel === "" || rel.startsWith("..") || isAbsolute(rel) || runsThroughCostlyLink(path, targetDir)) continue;
     let size: number | undefined;
     try {
       const info = statSafe(join(targetDir, path));
