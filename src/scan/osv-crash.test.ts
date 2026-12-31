@@ -297,6 +297,26 @@ describe("OSV input inventory and effective examination (#2033)", () => {
     expect(readFileSync(join(target, "pnpm-lock.yaml"), "utf8")).toBe(original);
   });
 
+  it("hands the pinned provider a lockfile with its merge keys resolved, so the v6 pass reaches a merged entry (GitLab#3986)", () => {
+    const target = root();
+    write(target, "pnpm-lock.yaml", [
+      "lockfileVersion: '6.0'",
+      "packages:",
+      "  <<:",
+      "    /plain@2.0.0(@types/react@18.3.3):",
+      "      resolution: {integrity: sha512-plain}",
+      "",
+    ].join("\n"));
+    osvBehavior = (args) => {
+      const providerPath = args.at(-1)!;
+      expect(readFileSync(providerPath, "utf8")).toContain('  /plain@2.0.0(@types/react@18.3.3):\n    name: "plain"\n    version: "2.0.0"');
+      return JSON.stringify({ results: [{ source: { path: providerPath }, packages: [{ package: { name: "plain", version: "2.0.0", ecosystem: "npm" } }] }] });
+    };
+    const run = runOsvScanner(target);
+    expect(run.failure).toBeUndefined();
+    expect(run.assessment).toMatchObject({ status: "assessed", invocations: [{ status: "assessed", examinedPackages: ["npm:plain@2.0.0"] }] });
+  });
+
   it("normalizes pnpm v6 scoped-peer keys for the pinned provider without changing identities, dev/optional flags, or the client lock", () => {
     const target = root();
     const original = [

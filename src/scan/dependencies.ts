@@ -33,6 +33,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, posix } from "node:path";
+import { resolvePnpmLockfileMerges } from "../client-workspace-yaml.js";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmLockfileAsOneDocument, pnpmLockfileDocuments, pnpmRegistryKey, reportVersions } from "../sbom.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
@@ -1303,7 +1304,7 @@ export interface OsvInputInventory {
     unresolvedPackages?: string[];
     workspacePackages?: string[];
     providerNormalization?: {
-      kind: "pnpm-v6-scoped-peer-metadata" | "pnpm-two-documents";
+      kind: "pnpm-v6-scoped-peer-metadata" | "pnpm-two-documents" | "pnpm-merge-keys";
       normalizedEntries: number;
       normalizedSha256: string;
     };
@@ -1348,7 +1349,12 @@ interface NormalizedPnpmInput {
 // 2026-12-23), which in pnpm 11's two-document file is pnpm's own packages. It is handed the packages of both as one.
 function normalizePnpmForOsv(text: string): NormalizedPnpmInput {
   const single = pnpmLockfileAsOneDocument(text);
-  return single ? { kind: "pnpm-two-documents", text: single[0], normalizedEntries: single[1], normalizedSha256: inputHash(single[0]) } : normalizePnpmV6ForOsv(text);
+  if (single) return { kind: "pnpm-two-documents", text: single[0], normalizedEntries: single[1], normalizedSha256: inputHash(single[0]) };
+  // GitLab#3986: the v6 pass below reads line by line, so it is given the lockfile with its merge keys resolved.
+  const resolved = resolvePnpmLockfileMerges(text);
+  if (!resolved || resolved === text) return normalizePnpmV6ForOsv(text);
+  const keyed = normalizePnpmV6ForOsv(resolved);
+  return keyed.normalizedEntries ? keyed : { kind: "pnpm-merge-keys", text: resolved, normalizedEntries: 1, normalizedSha256: keyed.normalizedSha256 };
 }
 
 // osv-scanner 2.3.8 embeds scalibr's pre-v9 pnpm parser at 9293bfa4f86f. That parser splits a

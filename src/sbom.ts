@@ -34,6 +34,7 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
+import { resolvePnpmLockfileMerges } from "./client-workspace-yaml.js";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
@@ -1364,10 +1365,14 @@ function isPnpmEnvDocument(lock: unknown): boolean {
  * project document comes first, is returned as given. Anything else is refused: `project` is empty text and there is
  * no `env`, so every reader finds nothing in the file and says so instead of answering from the wrong document.
  * Blank lines stand in for the text before each document, so a line number still names the client's line.
+ *
+ * GitLab#3986: a file with a `<<` merge key is rewritten with its merges resolved before it is split
+ * (resolvePnpmLockfileMerges), and its line numbers are then the rewritten text's.
  */
 export function pnpmLockfileDocuments(text: string): [project: string, env?: string] {
-  const plain = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
-  if (!/^(?:---|\.\.\.)(?=\s|$)/m.test(plain)) return [text];
+  const resolved = resolvePnpmLockfileMerges(text);
+  const plain = resolved.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  if (!/^(?:---|\.\.\.)(?=\s|$)/m.test(plain)) return [resolved];
   const documents = parseAllDocuments(plain);
   const starts = documents.map((document) => document.range[0]);
   const held = documents.flatMap((document, index) => {
@@ -1379,10 +1384,10 @@ export function pnpmLockfileDocuments(text: string): [project: string, env?: str
   const cut = (index: number): string => `${"\n".repeat(plain.slice(0, starts[index]).split("\n").length - 1)}${plain.slice(starts[index], starts[index + 1])}`;
   const [first, second] = held;
   // The parser puts a stray token's error on the document before it, so a broken project document can show up as pnpm's.
-  if (!first || !second) return !first || !isPnpmEnvDocument(first.value) ? [text] : first.broken ? [""] : ["", cut(first.index)];
+  if (!first || !second) return !first || !isPnpmEnvDocument(first.value) ? [resolved] : first.broken ? [""] : ["", cut(first.index)];
   if (held.length > 2 || first.broken || second.broken) return [""];
   const isProject = (value: unknown): boolean => isRecord(value) && isRecord(value.importers) && !isPnpmEnvDocument(value);
-  if (isProject(first.value) && isPnpmEnvDocument(second.value)) return [text];
+  if (isProject(first.value) && isPnpmEnvDocument(second.value)) return [resolved];
   const version = pnpmLockfileVersion(first.value, "") ?? 0;
   return isPnpmEnvDocument(first.value) && isProject(second.value) && version >= 9 && version === pnpmLockfileVersion(second.value, "")
     ? [cut(second.index), cut(first.index)] : [""];
@@ -1425,6 +1430,7 @@ function pnpmPackageLines(text: string): [number, string][] {
 // pnpm's own packages are listed with the project's; importers, links and ranges come from the project's document alone.
 export function parsePnpmLock(text: string): ParsedLock {
   const [project, env = ""] = pnpmLockfileDocuments(text);
+  const lineOf = resolvePnpmLockfileMerges(text) === text ? "line" : "merge keys resolved, line";
   const out = new Map<string, SbomComponent>();
   const installations = new Map<string, DependencyInstallation>();
   const selectedPackages = new Map<string, { name: string; selected: string; declaredAliasName?: string; malformedAlias: boolean }>();
@@ -1496,7 +1502,7 @@ export function parsePnpmLock(text: string): ParsedLock {
     if (entry.name && entry.version !== undefined && isComparableVersion(entry.version)) {
       const component = { name: entry.name, version: lockfileVersionForReport(entry.version) };
       out.set(`${entry.name}@${entry.version}`, component);
-      copies.push({ component, name: entry.name, raw: entry.version, where: `pnpm-lock.yaml line ${entry.line}` });
+      copies.push({ component, name: entry.name, raw: entry.version, where: `pnpm-lock.yaml ${lineOf} ${entry.line}` });
       sourceComponents++;
       // Lockfiles 5 and 6 key a git entry `github.com/<owner>/<repo>/<commit>`, with no `name@`, and an importer selects it by that text.
       sourceComponentKeys.add(`${entry.name}@${entry.spec ?? entry.key}`);
