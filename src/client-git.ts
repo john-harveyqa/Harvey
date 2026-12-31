@@ -577,8 +577,8 @@ const COMMIT_LOGS: readonly Shape[] = [["log", COUNT, COMMIT_FORMAT, "HEAD"], ["
 const CLONE: Shape = ["clone"];
 const SCANNER_CLONE: Shape = ["clone", "file://"];
 
-// GitLab #4029: git opens each of these by name and waits for ever on a FIFO. Beside each are the only commands started
-// while it is one; every other command, and a caller that names none, is refused. A shape is listed only where it returned
+// GitLab #4029: git opens each of these by name and waits for ever on a FIFO. Beside each are the only commands a caller
+// may start while it is one; every other command, and a caller that names none, is refused. A shape is listed only where it returned
 // with the entry a FIFO on the layouts of src/special-files-read.test.ts, which runs every listed shape on them: a history
 // with a merge, a tag, a renamed file and an added submodule, configuration with a conditional include and the branch held
 // only in packed-refs, and a sparse index. Other layouts and settings are covered only by the deadline proposed on

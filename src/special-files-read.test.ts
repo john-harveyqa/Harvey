@@ -271,6 +271,13 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
     // A merge, a tag, a file renamed and edited in one commit, and a submodule added inside the logs' window.
     "history with a submodule": () => {
       const root = history(mkdtempSync(join(work, "rich-")));
+      at(root)("checkout", "-q", "-b", "side");
+      tree({ "src/side.ts": "export const side = 1;\n" }, [], [], root);
+      at(root)("add", "-A");
+      at(root)("commit", "-q", "-m", "on a side branch");
+      at(root)("checkout", "-q", "-");
+      at(root)("merge", "-q", "--no-ff", "-m", "merge the side branch", "side");
+      expect(Number(at(root)("rev-list", "--merges", "--count", "HEAD"))).toBeGreaterThan(0);
       at(root)("-c", "protocol.file.allow=always", "submodule", "add", "-q", repository(mkdtempSync(join(work, "sub-"))), "sub");
       at(root)("commit", "-q", "-m", "add a submodule");
       return configured(root);
