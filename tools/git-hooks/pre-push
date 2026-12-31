@@ -23,16 +23,34 @@ while read -r _ local_sha remote_ref _; do
 done
 [ -n "$pushed" ] || exit 0
 
+# git sets GIT_DIR and friends for a hook. A test that builds a scratch repository would otherwise
+# write into this one.
+unset $(git rev-parse --local-env-vars)
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+# GitLab#4064: replay-case text naming a withheld issue is public once pushed, to a gh-ci/ branch too.
+cases=src/review-replay-cases.json
+main=
+git rev-parse --verify --quiet origin/main >/dev/null && main=origin/main
+written=$(git log --format= --raw --diff-merges=separate --full-history $pushed --not $main --remotes=origin -- "$cases") || written=unknown
+if [ -n "$written" ]; then
+  if [ ! -d node_modules ]; then
+    echo "pre-push: the push writes $cases and this checkout has no dependencies to check it with. Set it up (frozen lockfile), then push again." >&2
+    exit 1
+  fi
+  args=
+  for sha in $pushed; do args="$args --withheld-pushed $sha"; done
+  if ! tools/harvey-tsx src/cli/review-replay.ts $args </dev/null >&2; then
+    echo "pre-push: refused. The replay-case text in this push is not known to be publishable (see above)." >&2
+    exit 1
+  fi
+fi
+
 # A gh-ci/ branch is a throwaway that may hold deliberately failing code, to show a test failing on it.
 if [ -z "$checked" ]; then
   echo "pre-push: every ref pushed is under gh-ci/, a throwaway proof branch, so the checks are skipped." >&2
   exit 0
 fi
-
-# git sets GIT_DIR and friends for a hook. A test that builds a scratch repository would otherwise
-# write into this one.
-unset $(git rev-parse --local-env-vars)
-cd "$(git rev-parse --show-toplevel)" || exit 1
 
 head=$(git rev-parse HEAD)
 for sha in $pushed; do
