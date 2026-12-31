@@ -41,6 +41,7 @@ import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQuali
 import { GIT_HISTORY_UNUSABLE_PREFIX } from "./scan/git-probe.js";
 import { detectOrm, mayHoldSupabase, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
+import { printedPath, redactedPath, runPrinted } from "./scan/evidence-label.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
 import { heldContentChanges, notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parsePacketContents, type PacketContents, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
@@ -1504,7 +1505,7 @@ function m2ExaminedFromPass(ctx: RunContext, artifact: PassArtifact, ran: { deta
         : M2_LEGACY_REASON;
     return { ...base, unitsExamined: 1, scope: "recorded M2 dynamic pass artifact", reason };
   }
-  const verdict = m2ScopeVerdict(receipt);
+  const verdict = m2ScopeVerdict(receipt, (path) => runPrinted(path, printedPath));
   const units = receipt.projects.reduce((n, p) => n + p.rows.filter((r) => r.status === "probed").length, 0);
   const scope = "surfaces and identity classes the dynamic pass exercised";
   const notes = [M2_RECONSTRUCTION_NOTE, M2_SINGLE_INSTANCE_NOTE];
@@ -2839,7 +2840,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const discovered = conventional ? undefined : ctx.discoverSchemaFiles?.(appPath);
   const schemas = conventional ? [conventional] : (discovered?.files ?? []);
   if (schemas.length === 0) {
-    const probed = [...candidates, ...(discovered?.probed ?? [])];
+    const probed = [...candidates, ...(discovered?.probed ?? [])].map((candidate) => runPrinted(candidate, redactedPath));
     return {
       kind: "not-assessed",
       reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (GitLab #295)`,
@@ -2848,7 +2849,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
       ...instance,
     };
   }
-  const detail = `pnpm pii-classify --schema ${schemas.join(" ")}`;
+  const detail = `pnpm pii-classify --schema ${schemas.map((schema) => runPrinted(schema, redactedPath)).join(" ")}`;
   // #1043: the schema tier classifies PRESENCE only. Whether a sensitive column is PROTECTED needs
   // RLS state, anon/authenticated grants and encryption facts that exist only on a live connection —
   // so say so here, because "M10: partial, rows not sampled" reads as though protection was covered.
@@ -2859,7 +2860,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   // folder that is, is refused and named. An operator's own --schema hint is the operator's choice: held to itself.
   const rootArgs = conventional !== undefined && conventional === hintPath ? [] : ["--root", ctx.targetDir];
   const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...rootArgs, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
-  const command = `pnpm pii-classify --schema ${schemas.join(" ")}`;
+  const command = detail;
   const refused = m10RefusedPaths(stderr ?? "");
   if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(ctx, output, receipt, m10CauseLine(output))}${m10RefusedReason(refused)}`, provenance: "MEASURED", falsifier: command, ...(refused.length ? { findings: m10AliasFinding(refused) } : {}), ...instance };
   const columns = columnsClassified(output);

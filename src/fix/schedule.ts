@@ -7,6 +7,7 @@
 // Harvey never merges (§1.5).
 
 import type { Severity } from "../findings.js";
+import { redactedPath, runPrinted } from "../scan/evidence-label.js";
 import type { FixPlan } from "./plan.js";
 import { batch } from "./pipeline.js";
 
@@ -79,7 +80,7 @@ export function emitMergeOrder(components: ScheduledComponent[], nodes: Schedule
         const earlier = comp.findingIds[j] as string;
         const shared = [...(filesOf.get(later) ?? [])].filter((f) => filesOf.get(earlier)?.has(f));
         if (shared.length) {
-          notes.push(`PRs for ${earlier} and ${later} touch ${shared[0]}; merge ${earlier} first, then re-run CI on ${later}.`);
+          notes.push(`PRs for ${earlier} and ${later} touch ${runPrinted(shared[0]!, redactedPath)}; merge ${earlier} first, then re-run CI on ${later}.`);
           break; // one note per later fix — its nearest earlier overlap
         }
       }

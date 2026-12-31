@@ -6,7 +6,8 @@
 // Not ended: a process that moved to a session or process group of its own while the run lasted. When its parent has ended
 // nothing in the process table ties it to the run. leftoverNote says so.
 //
-// Owned here: M8's stub check, fix verification, and the runs src/client-run-sync.ts makes (the install into a run copy).
+// Owned here: M8's stub check, fix verification, and the runs src/client-run-sync.ts makes (the install into a run copy,
+// and M8's Stryker, line coverage, native vitest comparison and workspace commands).
 // GitLab #4049 carries the sandboxed runs that are not.
 import type { ChildProcess } from "node:child_process";
 import { watchOwnedGroup } from "./owned-group-watch.js";

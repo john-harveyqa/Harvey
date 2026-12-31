@@ -927,3 +927,26 @@ describe("a quoted credential name behind an ordinary assignment (327-R1-1, 327-
     }
   });
 });
+
+// GitLab #4017 widened which link fragments are excused. Every body the lists above expect to be refused is
+// still refused with a link to each of the added anchor spellings in front of it, behind it and on both sides.
+const ADDED_ANCHORS = ["10.12", "section-10.12", "1-install", "oauth2-flow", "step3", "release-v1.4.0", "build--and---test", "L12C5-L20C9", "r1234567890", "commitcomment-4567890123", "discussion-diff-4567890123R45"];
+
+describe("a refused body stays refused beside every added anchor spelling (GitLab #4017)", () => {
+  const link = (anchor: string): string => `see https://docs.example.com/guide#${anchor} for this`;
+  const refused = (body: string): boolean => { try { publishable([{ id: "x", body }], []); return false; } catch { return true; } };
+  const BODIES: [string, string][] = [
+    ...REFUSED, ...AFTER, ...LONE, ...LATE, ...JOINED.map(([name, word]): [string, string] => [name, `\`${HEADER}\` ${word}`]),
+    ...FILE_REFUSED, ...DOTENV_REFUSED, ...LATER_REFUSED, ...PATH_REFUSED,
+    ...RUN_FORMS.flatMap(([form, value]) => RUN_PATHS.map(([path, lead]): [string, string] => [`${form} behind ${path}`, `${lead}${value}`])),
+  ];
+  it.each(BODIES)("%s", (_name, body) => {
+    if (!refused(body)) return;
+    for (const anchor of ADDED_ANCHORS) {
+      for (const text of [`${link(anchor)}\n${body}`, `${body}\n\n${link(anchor)}`, `${link(anchor)}\n\n${body}\n\n${link(anchor)}`]) expect(refused(text), anchor).toBe(true);
+    }
+  });
+  it("is asked of bodies that are refused on their own", () => {
+    expect(BODIES.filter(([, body]) => refused(body)).length).toBeGreaterThan(BODIES.length * 0.95);
+  });
+});

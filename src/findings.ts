@@ -3,7 +3,7 @@
 
 import { brokenSourceHoldsCredential, maskSourceTokens, sourcePartTokenLike, TOKEN_MASK } from "./sbom.js";
 import { hideDottedPasswdUntilStable } from "./secret-redact.js";
-import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
+import { completenessStatement, deriveCompleteness, headlineClaimsCompletion, mayDeclareWithinBudget, WITHIN_BUDGET_PRODUCERS } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
 import { machinePathRefusals, RUN_PATH_PASS } from "./machine-paths.js";
@@ -414,12 +414,8 @@ export interface AbsorbedResult {
   by: string;
 }
 
-/** The intake producers whose measurements are compared with an engagement-stated budget. */
-export const WITHIN_BUDGET_PRODUCERS: readonly string[] = ["capacity-evidence"];
-
-/** Whether `finding` may declare an absorbed result `within-budget`: its intake receipt names a budget-measuring producer. */
-export const mayDeclareWithinBudget = (finding: { intake?: { producer?: unknown } }): boolean =>
-  typeof finding.intake?.producer === "string" && WITHIN_BUDGET_PRODUCERS.includes(finding.intake.producer);
+// Declared in a module with no imports, so the path printer can ask the same question (GitLab #4065).
+export { mayDeclareWithinBudget, WITHIN_BUDGET_PRODUCERS };
 
 // GitLab #1551: how many results a probe TOOK IN, stamped on every finding that is one of those
 // results (`fromResult`) and on every row that only absorbs them (SEM-SUPPRESS-00). The conservation

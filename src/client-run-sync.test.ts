@@ -7,6 +7,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -91,6 +92,92 @@ describe("the process Harvey starts a run through (GitLab #4049)", () => {
     const run = ownedRunSync(process.execPath, ["-e", 'const line = "x".repeat(1024 * 1024); const more = () => process.stdout.write(line, more); more(); setTimeout(() => process.exit(0), 30_000);'], { cwd: runCopy(), env: {} });
     expect(run).toMatchObject({ status: null, error: "ENOBUFS", end: { state: "none" } });
     expect(run.output.length).toBeLessThanOrEqual(32 * 1024 * 1024);
+  });
+});
+
+describe("a run of the client's suite (GitLab #4049)", () => {
+  const MIB = 1024 * 1024;
+  const suite = (copy: string, program: string, socketFd?: number, env: Record<string, string> = {}) => {
+    writeFileSync(join(copy, "suite.cjs"), program);
+    return ownedRunSync(process.execPath, ["suite.cjs"], { cwd: copy, env: { PATH: process.env.PATH, ...env }, suite: { socketFd } });
+  };
+  // Writes 1 MiB at a time until the reader closes the pipe.
+  const FLOOD = 'process.stdout.on("error", () => {}); const line = "x".repeat(1024 * 1024); const more = () => process.stdout.write(line, (failed) => { if (!failed) more(); }); more(); setTimeout(() => {}, 25_000);';
+
+  it("keeps the two streams apart, and names the exit code or the signal that ended it", () => {
+    const copy = runCopy();
+    expect(suite(copy, 'console.log("out"); console.error("err"); process.exitCode = 3;')).toEqual({ status: 3, signal: null, stdout: "out\n", stderr: "err\n", end: { state: "none" } });
+    expect(suite(copy, "process.abort();")).toMatchObject({ status: null, signal: "SIGABRT" });
+    expect(ownedRunSync(join(copy, "zq-no-such-program"), [], { cwd: copy, env: {}, suite: {} })).toEqual({ status: null, signal: null, errorCode: "ENOENT", stdout: "", stderr: "", end: { state: "none" } });
+  });
+
+  it("ends what the run left in its process group before it returns", () => {
+    const copy = runCopy();
+    const run = suite(copy, leave(false, true, 25_000));
+    expect(ownedNow(Number(readFileSync(join(copy, "left.pid"), "utf8")))).toBeUndefined();
+    expect(run).toMatchObject({ status: 0, stdout: "the script ran\n", end: { state: "ended", processes: 1 } });
+  });
+
+  it("keeps 64 MiB of a stream, and asks a run that writes more to stop", () => {
+    const copy = runCopy();
+    const whole = suite(copy, `process.stdout.write("x".repeat(${40 * MIB}));`);
+    expect(whole.errorCode).toBeUndefined();
+    expect(whole.stdout.length).toBe(40 * MIB);
+    const flooded = suite(copy, `process.on("SIGTERM", () => process.exit(0)); ${FLOOD}`);
+    expect(flooded).toMatchObject({ status: 0, signal: null, errorCode: "ENOBUFS", end: { state: "none" } });
+    expect(flooded.stdout.length).toBeGreaterThan(40 * MIB);
+    expect(flooded.stdout.length).toBeLessThanOrEqual(64 * MIB);
+  });
+
+  it("kills a run that goes on after it was asked to stop", () => {
+    expect(suite(runCopy(), `process.on("SIGTERM", () => {}); ${FLOOD}`)).toMatchObject({ status: null, signal: "SIGKILL", errorCode: "ENOBUFS" });
+  });
+
+  describe("and Stryker's logging socket", () => {
+    const listening = async (use: (fd: number, port: number) => void): Promise<void> => {
+      const server = createServer((socket) => socket.destroy());
+      await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+      try {
+        use((server as unknown as { _handle: { fd: number } })._handle.fd, (server.address() as { port: number }).port);
+      } finally {
+        await new Promise((done) => server.close(done));
+      }
+    };
+    const HAS_SOCKET = 'const has = () => { try { return fs.fstatSync(3).isSocket(); } catch { return false; } };';
+
+    it("gets it as descriptor 3 when Harvey passes one, can serve on it, and otherwise has none", async () => {
+      await listening((fd, port) => {
+        const copy = runCopy();
+        const loaded = join(copy, "loaded");
+        writeFileSync(join(copy, "preload.cjs"), `require("node:fs").appendFileSync(${JSON.stringify(loaded)}, process.argv.slice(1).join(" ") + "\\n");\n`);
+        const served = suite(copy, `const fs = require("node:fs"), net = require("node:net"); ${HAS_SOCKET}
+if (!has()) { console.log("no socket"); process.exit(0); }
+const server = net.createServer((one) => one.end("served by the run")).listen({ fd: 3 }, () => net.connect(${port}, "127.0.0.1").on("data", (text) => { console.log(String(text)); process.exit(0); }));`, fd, { NODE_OPTIONS: `--require=${join(copy, "preload.cjs")}` });
+        expect(served).toMatchObject({ status: 0, stdout: "served by the run\n" });
+        // The client's preload ran in the run alone, not in the process that held the socket for it.
+        expect(readFileSync(loaded, "utf8").trim().split("\n")).toEqual([realpathSync(join(copy, "suite.cjs"))]);
+        expect(suite(copy, `const fs = require("node:fs"); ${HAS_SOCKET} console.log(has());`).stdout).toBe("false\n");
+      });
+    });
+
+    // /proc names what each process holds open. The run looks once its group's watcher has started.
+    it.runIf(process.platform === "linux")("is held by the run and by the process that started it, and not by the group's watcher", async () => {
+      await listening((fd) => {
+        const seen = suite(runCopy(), `const fs = require("node:fs");
+const read = (use) => { try { return use(); } catch { return undefined; } };
+const mine = fs.readlinkSync("/proc/self/fd/3");
+setTimeout(() => {
+  const all = fs.readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name)).map((pid) => ({
+    pid: Number(pid),
+    args: read(() => fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\\0")) ?? [],
+    holds: (read(() => fs.readdirSync("/proc/" + pid + "/fd")) ?? []).some((fd) => read(() => fs.readlinkSync("/proc/" + pid + "/fd/" + fd)) === mine),
+  }));
+  const watcher = all.find((one) => one.args.some((arg) => arg.endsWith("owned-group-watcher.mjs")) && one.args.includes(String(process.pid)));
+  console.log(JSON.stringify({ run: all.find((one) => one.pid === process.pid).holds, starter: all.find((one) => one.pid === process.ppid).holds, watcher: watcher && watcher.holds }));
+}, 2_000);`, fd);
+        expect(JSON.parse(seen.stdout)).toEqual({ run: true, starter: true, watcher: false });
+      });
+    });
   });
 });
 
