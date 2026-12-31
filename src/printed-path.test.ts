@@ -1,6 +1,6 @@
 // GitLab #2800: a credential in a client file or folder name must not reach a row that names the path. Each value is built
 // at run time, so this file holds no token shape of its own.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -21,7 +21,7 @@ import { detectTestIntentFindings } from "./detectors/test-intent.js";
 import { findingMarker, findingToTicket, planTickets } from "./trackers/findings-to-tickets.js";
 import { planWriteback } from "./trackers/verify-writeback.js";
 import { runGate } from "./fix/gate.js";
-import { entryNamesUnder } from "./fs-walk.js";
+import { entryNamesUnder, readNamesSafe } from "./fs-walk.js";
 import { detectExpressPoweredByFindings } from "./scan/express-powered-by.js";
 import { isOrdinaryHeld, setDeclaredCredentials } from "./secret-redact.js";
 import type { ModuleCoverage } from "./audit-coverage.js";
@@ -1380,7 +1380,7 @@ describe("where the page's own text comes from", () => {
 
   it("imports no module the check over the finished page has not been told about", () => {
     const folder = join(REPO, "report-template");
-    const modules = readdirSync(folder).filter((name) => name.endsWith(".mjs"));
+    const modules = readNamesSafe(folder).filter((name) => name.endsWith(".mjs"));
     expect(modules).toEqual(expect.arrayContaining(["render.mjs", "sections.mjs", "dispositions.mjs"]));
     const imported = modules.flatMap((name) => [...readFileSync(join(folder, name), "utf8").matchAll(/(?:\bfrom|\bloadTs\(|\bimport\()\s*"(\.[^"]*)"/g)].map((match) => match[1]!));
     const outside = [...new Set(imported.filter((path) => !/^\.\/[^/]+\.mjs$/.test(path)).map((path) => path.replace(/^\.\.\/src\//, "")))];
