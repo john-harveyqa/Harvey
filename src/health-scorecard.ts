@@ -33,7 +33,7 @@
 // tier's "real strength" bucket.
 
 import { basename } from "node:path";
-import type { Finding } from "./findings.js";
+import type { Finding, MaskedName } from "./findings.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { SourceInput } from "./detectors/common.js";
 import { FRAMEWORK_LABELS, type TargetFramework, type WorkspaceFramework } from "./scan/framework-detect.js";
@@ -525,6 +525,8 @@ export interface ScorecardInput {
   unfollowedPaths?: readonly string[];
   /** Files declined at admission because their path is outside the target-relative identity contract (GitLab #2254, M1-PATH-00). */
   unadmittedPaths?: readonly string[];
+  /** GitLab#4155: the judged-secret names of the target tree, each with the form it prints in. */
+  maskedNames?: readonly MaskedName[];
 }
 
 // GitLab !324 324-R1-1: the M5, M7 and M9 rows walk the loaded sources, which leave out a file too deeply
@@ -926,9 +928,10 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
         (notGraded.length ? `, and ${notGraded.length} more (${notGraded.join(", ")}) produced indicators that are deliberately not graded` : "") +
         `. Absence of a result for those is NOT evidence that they are clean — each row below says what it would take to answer it.${bandClause}`;
 
-  // GitLab #4065: a row's title or sentence can name a path its location or the source list holds.
+  // GitLab #4065: a row's title or sentence can name a path its location or the source list holds. GitLab#4155: or a name
+  // only the tree holds, such as an imported data file's folder.
   const read = [...input.sources.map((source) => ({ location: source.path })), ...(input.m1.findings ?? []), ...(input.m1.coverageRows ?? []), ...(input.duplicationFindings ?? []), ...(input.pipeline?.findings ?? [])];
-  return printedNames(read)({
+  return printedNames(read, input.maskedNames)({
     dimensions,
     ...(score === undefined ? {} : { grade: gradeOf(score), score }),
     gradedModules: graded.map((d) => d.module),
