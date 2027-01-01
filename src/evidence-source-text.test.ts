@@ -1217,9 +1217,15 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
   // one program and the trail each part resolved.
   const PARTS = 4;
   const producers = sourceFiles(PRODUCER_DIRECTORIES);
+  // Whichever producer is followed first pays for the checker's lazy typing and most of the shared trail, so it
+  // is a test of its own: with a part on top it passed 30 s at the pre-push hook's background priority (GitLab #4033).
+  it("follows the finding text of the first producer", () => {
+    tree ??= analyse(producers);
+    tree.visit(producers.slice(0, 1));
+  });
   it.each(Array.from({ length: PARTS }, (_, part) => part))("follows the finding text of producer part %i", (part) => {
     tree ??= analyse(producers);
-    tree.visit(producers.filter((_, index) => index % PARTS === part));
+    tree.visit(producers.slice(1).filter((_, index) => index % PARTS === part));
   });
 
   it("finds no source text in finding text outside the listed rows, and every listed row still", () => {
