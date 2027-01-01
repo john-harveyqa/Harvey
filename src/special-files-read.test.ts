@@ -4,11 +4,12 @@
 // a preload that logs every open of an entry that is not a regular file, blocking or not.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { readEntriesSafe, statSafe } from "./fs-walk.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -671,10 +672,9 @@ describe("the readiness line for an entry outside the source (GitLab #4020)", ()
 
 /** Every package.json under `dir`, by real folders only (a link is not followed, so each file is listed once). */
 function packageJsons(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return packageJsons(path);
-    return entry.name === "package.json" ? [path] : [];
+  return readEntriesSafe(dir).entries.flatMap((entry) => {
+    if (entry.isDirectory) return packageJsons(entry.path);
+    return basename(entry.path) === "package.json" ? [entry.path] : [];
   });
 }
 
@@ -703,8 +703,8 @@ describe("a manifest in a linked package outside the target (GitLab #4041)", () 
     // file, and the pipe the package holds (private-folder/package.json) is not one, so the row is not wrong.
     const manifests = packageJsons(outer);
     expect(manifests.length).toBeGreaterThan(1);
-    expect(statSync(join(outer, core, "private-folder/package.json")).isFile()).toBe(false);
-    expect(manifests.every((path) => statSync(path).isFile())).toBe(false);
+    expect(statSafe(join(outer, core, "private-folder/package.json"))?.isFile()).toBe(false);
+    expect(manifests.every((path) => statSafe(path)?.isFile() === true)).toBe(false);
     expect(row?.title).toBe("A package manifest outside the target is not a regular file, so it was not read");
   });
 });
