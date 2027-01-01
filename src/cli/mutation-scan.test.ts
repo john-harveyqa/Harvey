@@ -886,6 +886,55 @@ fs.writeFileSync(cfg.jsonReporter.fileName, ${MINIMAL_REPORT_JSON});
   });
 });
 
+// GitLab #4259: one folder link that stays inside the target made Stryker stop with EISDIR, through the real command,
+// vitest and Stryker.
+describe("mutation-scan on a tree holding a folder link (GitLab #4259, child process)", () => {
+  type Output = { workspaces?: { id: string; state: string; reason: string }[]; summary?: { overall: { mutationScore: number } }; moduleRecord?: { note: string } };
+  const spec = (subject: string) => `import { it, expect } from 'vitest';\nimport { add } from '${subject}';\nit('adds', () => { expect(add(1, 2)).toBe(3); });\n`;
+  const ADD = "export const add = (a, b) => a + b;\n";
+
+  function tree(files: Record<string, string>, links: Record<string, string>): string {
+    const repo = fixtureRepo(files);
+    mkdirSync(join(repo, "node_modules", "@stryker-mutator"), { recursive: true });
+    mkdirSync(join(repo, "node_modules", ".bin"));
+    for (const name of ["vitest", "typescript", "@stryker-mutator/core", "@stryker-mutator/vitest-runner"]) symlinkSync(realpathSync(join(REPO_ROOT, "node_modules", name)), join(repo, "node_modules", name), "dir");
+    symlinkSync("../@stryker-mutator/core/bin/stryker.js", join(repo, "node_modules", ".bin", "stryker"));
+    for (const [path, leadsTo] of Object.entries(links)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      symlinkSync(leadsTo, join(repo, path));
+    }
+    return repo;
+  }
+
+  it("reports a workspace member's score", async () => {
+    const repo = tree({
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["apps/*"], devDependencies: { vitest: "^3.0.0" } }),
+      "apps/web/package.json": JSON.stringify({ name: "web", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "apps/web/vitest.config.mjs": "export default { test: {} };\n",
+      "apps/web/src/a.js": ADD,
+      "apps/web/src/a.test.js": spec("./a.js"),
+      "shared/n.md": "notes\n",
+    }, { "docs/s": "../shared" });
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    const web = parsed.workspaces!.find((row) => row.id === "workspace:apps/web")!;
+    expect(web.state, web.reason).toBe("complete");
+    expect(parsed.summary?.overall.mutationScore).toBe(100);
+  }, 240_000);
+
+  it("names a left-out link in the M8 reason when the suite cannot load without it", async () => {
+    const repo = tree({
+      "package.json": JSON.stringify({ name: "one", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "src/lib/add.js": ADD,
+      "test/add.test.js": spec("../vendor/add.js"),
+    }, { vendor: "src/lib" });
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as Output).moduleRecord?.note).toContain("does not hold this one, so a test that imports through it cannot load there: vendor (it leads to source the run mutates");
+  }, 240_000);
+});
+
 // GitLab #3313, #3315, #3317, #3323: the node_modules links of the target in the copies the stub check and Stryker run in.
 describe("node_modules links in M8's copies (GitLab #3313, child process)", () => {
   const SEATBELT = clientSandbox().kind === "seatbelt";

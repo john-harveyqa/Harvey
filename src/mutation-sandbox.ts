@@ -416,6 +416,32 @@ export function strykerProjectInclude(root: string, config: Record<string, unkno
   };
 }
 
+// The installed schema's default `mutate`, without its negation.
+const STRYKER_DEFAULT_MUTATE = "{src,lib}/**/!(*.+(s|S)pec|*.+(t|T)est).+(cjs|mjs|js|ts|mts|cts|jsx|tsx|html|vue|svelte)";
+
+/**
+ * GitLab #4259: whether a run of `config` in `root` may mutate the file at `relativePath`. A `!` rule is not applied and a
+ * line range counts as its whole file, so the answer errs towards yes.
+ */
+export function strykerMutates(root: string, config: Record<string, unknown> | undefined): (relativePath: string) => boolean {
+  const core = createRequire(import.meta.url).resolve("@stryker-mutator/core/package.json");
+  const { Minimatch } = createRequire(core)("minimatch") as { Minimatch: new (pattern: string, options: Record<string, boolean>) => StrykerRule };
+  const declared = Array.isArray(config?.mutate) ? config.mutate.filter((entry): entry is string => typeof entry === "string") : [STRYKER_DEFAULT_MUTATE];
+  const rules = declared.filter((entry) => !entry.startsWith("!")).map((entry) => {
+    const file = entry.replace(/:\d+(?::\d+)?-\d+(?::\d+)?$/, "");
+    const pattern = isAbsolute(file) ? relative(root, file) : file.replace(/^(?:\.\/)+/, "");
+    return { pattern, rule: new Minimatch(pattern, { dot: true }) };
+  });
+  // The literal comparison covers a path that holds pattern characters, such as a `[id]` route folder.
+  return (path) => rules.some(({ pattern, rule }) => pattern === path || rule.match(path));
+}
+
+/** GitLab #4259: the folder links the copy Stryker ran in does not hold, named from the folder Stryker ran in. */
+export function folderLinksLeftOutNote(links: readonly { path: string; reason: string }[]): string {
+  const named = links.slice(0, 5).map(({ path, reason }) => `${printedPath(path)} (${reason})`).join(", ");
+  return `Stryker cannot copy a folder link, and the copy it ran in does not hold ${links.length === 1 ? "this one" : "these"}, so a test that imports through ${links.length === 1 ? "it" : "them"} cannot load there: ${named}${links.length > 5 ? `, and ${links.length - 5} more` : ""}.`;
+}
+
 /**
  * GitLab #2521 (item 4): the version of the Stryker core whose file rules strykerProjectInclude applies: Harvey's own (a dev
  * dependency of Harvey), not the client's installed Stryker, which the M8 record names beside it.

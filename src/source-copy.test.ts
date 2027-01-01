@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, constants, Dir, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, SourceCopyError } from "./source-copy.js";
+import { readNamesSafe } from "./fs-walk.js";
+import { assertVerifiedSourceProjection, copyFilteredSourceTree, copyFilteredSourceTreeVerified, type FolderLinkReplacement, SourceCopyError } from "./source-copy.js";
 import { raceOnListing } from "./directory-race-test-support.js";
 
 const hooks = vi.hoisted(() => ({
@@ -729,5 +730,83 @@ describe("verified source projections", () => {
     expect(readlinkSync(join(dest, "a-link"))).toBe(kind === "retargeted" ? "c.ts" : "b.ts");
     expect(realpathSync(join(dest, "a-link"))).toBe(kind === "retargeted" ? join(dest, "c.ts") : join(external, "foreign.ts"));
     expect(readFileSync(join(external, "foreign.ts"), "utf8")).toBe("foreign");
+  });
+});
+
+// GitLab #4259: Stryker copies a folder link as a file and stops with EISDIR, so the copy it runs from holds none.
+describe("a copy that replaces folder links", () => {
+  const write = (root: string, path: string, text = path) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const link = (root: string, path: string, target: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    symlinkSync(target, join(root, path));
+  };
+  const replace = (root: string, dest: string, over: Partial<FolderLinkReplacement> = {}) => {
+    const left: string[] = [];
+    copyFilteredSourceTree(root, dest, () => true, undefined, undefined, undefined, undefined, undefined, undefined,
+      { applies: () => true, mutates: () => false, leftOut: (path) => left.push(path), ...over });
+    return left.sort();
+  };
+  const foldersAndFiles = (folder: string): number => readNamesSafe(folder).reduce((count, name) =>
+    count + 1 + (lstatSync(join(folder, name)).isDirectory() ? foldersAndFiles(join(folder, name)) : 0), 0);
+
+  it("makes each accepted folder link a real folder, in one copy holding several, and keeps a file link", () => {
+    const root = temp(), dest = temp();
+    write(root, "shared/a.md");
+    write(root, "lib/b.ts");
+    link(root, "shared/inner", "../lib");
+    link(root, "docs/s", "../shared");
+    link(root, "web/kept", "../lib");
+    link(root, "file.md", "shared/a.md");
+    expect(replace(root, dest, { applies: (path) => path !== "web/kept" })).toEqual([]);
+    for (const folder of ["docs/s", "docs/s/inner", "shared/inner"]) expect(lstatSync(join(dest, folder)).isDirectory(), folder).toBe(true);
+    expect(readFileSync(join(dest, "docs/s/inner/b.ts"), "utf8")).toBe("lib/b.ts");
+    expect(lstatSync(join(dest, "web/kept")).isSymbolicLink()).toBe(true);
+    expect(lstatSync(join(dest, "file.md")).isSymbolicLink()).toBe(true);
+  });
+
+  it("leaves out, and names, a link holding a source the program changes, directly or through a second link", () => {
+    const root = temp(), dest = temp();
+    write(root, "src/a.ts");
+    write(root, "notes/n.md");
+    write(root, "wrap/early.md");
+    link(root, "wrap/through", "../src");
+    link(root, "docs/direct", "../src");
+    link(root, "docs/wrapped", "../wrap");
+    link(root, "docs/notes", "../notes");
+    expect(replace(root, dest, { mutates: (path) => path === "src/a.ts" })).toEqual(["docs/direct", "docs/wrapped", "wrap/through"]);
+    for (const gone of ["docs/direct", "docs/wrapped", "wrap/through"]) expect(existsSync(join(dest, gone)), gone).toBe(false);
+    expect(readFileSync(join(dest, "src/a.ts"), "utf8")).toBe("src/a.ts");
+    expect(readFileSync(join(dest, "docs/notes/n.md"), "utf8")).toBe("notes/n.md");
+  });
+
+  it("refuses the copy, naming the link, past the bound on what folder links multiply into", () => {
+    const root = temp(), dest = temp();
+    // 2^20 copies of `leaf.txt` if every route were followed.
+    for (let depth = 0; depth < 20; depth++) for (const name of ["x", "y"]) link(root, `d${depth}/${name}`, `../d${depth + 1}`);
+    write(root, "d20/leaf.txt");
+    const left: string[] = [];
+    expect(() => replace(root, dest, { maxEntries: 50, leftOut: (path) => left.push(path) })).toThrow(/Cannot replace the folder link d\d+\/[xy] with a copy/);
+    expect(left).toHaveLength(1);
+    // The 21 real folders and their one file, and at most one listing per entry the bound admits.
+    expect(foldersAndFiles(dest)).toBeLessThanOrEqual(22 + 50);
+  });
+
+  it("admits a tree at the bound and refuses one entry past it", () => {
+    const root = temp();
+    for (const name of ["a", "b", "c"]) write(root, `shared/${name}`);
+    link(root, "one", "shared");
+    expect(replace(root, temp(), { maxEntries: 3 })).toEqual([]);
+    expect(() => replace(root, temp(), { maxEntries: 2 })).toThrow(SourceCopyError);
+  });
+
+  it("still refuses a folder link that leads out of the tree, and copies nothing through it", () => {
+    const root = temp(), dest = temp(), outside = temp();
+    write(outside, "payroll.txt");
+    link(root, "out", outside);
+    expect(() => replace(root, dest)).toThrow(/outside the selected source tree/);
+    expect(existsSync(join(dest, "out"))).toBe(false);
   });
 });

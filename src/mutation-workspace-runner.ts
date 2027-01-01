@@ -8,7 +8,7 @@ import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import type { Leftover } from "./client-run-group.js";
 import { ownedRunSync, type SuiteRun } from "./client-run-sync.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, folderLinksLeftOutNote, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
 import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
@@ -344,8 +344,14 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
 function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: ReturnType<typeof manifestUnder>[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   let notMirrored: string[] = [];
+  let foldersLeftOut: { path: string; reason: string }[] = [];
   const leftovers: Leftover[] = [];
-  const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, ...(leftovers.length ? { leftovers } : {}), state, reason: notMirrored.length ? `${reason.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(notMirrored)}` : reason });
+  const stop = (state: State, reason: string): WorkspaceResult => {
+    // A nested record's own note may already say this (GitLab #4259).
+    const left = foldersLeftOut.length ? folderLinksLeftOutNote(foldersLeftOut) : "";
+    const notes = [...(notMirrored.length ? [linksNotMirroredNote(notMirrored)] : []), ...(left && !reason.includes(left) ? [left] : [])];
+    return { ...result, ...(leftovers.length ? { leftovers } : {}), state, reason: notes.length ? [reason.replace(/\.?\s*$/, "."), ...notes].join(" ") : reason };
+  };
   // GitLab #2448: a native vitest failure under the sandbox may be the sandbox's, and the reason says so.
   const noted = (reason: string): string => (clientSandbox().kind === "seatbelt" ? `${reason} ${SANDBOXED_SUITE_NOTE}` : reason);
   const stopped = workspacePlanStop(workspace);
@@ -436,6 +442,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     result.receipts.push(run.receipt);
     result.artifactPath = artifactPath;
     const artifact = parseJson(artifactPath); result.artifact = artifact;
+    foldersLeftOut = (artifact?.folderLinksLeftOut as typeof foldersLeftOut | undefined) ?? [];
     // Order matters (1b77714ae): an interrupted measurement is never a specific state. The workspace
     // child's own receipt is judged first, and the specific states below read only the upstream
     // Stryker receipt of a child that itself completed.

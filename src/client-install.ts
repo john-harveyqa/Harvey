@@ -25,7 +25,7 @@ import { type ClientSandbox, realOrSelf, sandboxedClientRun } from "./client-san
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { findOnPath, makeRunFolder, runFolderIntact } from "./mutation-sandbox.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecretsThen } from "./secret-redact.js";
-import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
+import { copyFilteredSourceTree, SourceCopyError, type FolderLinkReplacement } from "./source-copy.js";
 import { homeAsTilde, relativizeRunPaths } from "./terminal-text.js";
 import ts from "typescript";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
@@ -310,8 +310,8 @@ export function checkoutRootCopyNote(reach: InstallCopyReach): string | undefine
  * lockfile the copy did not get (an install there would resolve an unlocked tree). A root outside what the operator named
  * (M8's root-scoped run, GitLab #2532) has its paths left out of that cause, since they spell folders above the target.
  */
-export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string; reach: InstallCopyReach } {
-  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install");
+export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true, appFolderLinks?: FolderLinkReplacement): { root: string; appDir: string; reach: InstallCopyReach } {
+  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install", appFolderLinks);
 }
 
 /**
@@ -397,7 +397,7 @@ export function isWorkspacePackage(root: string, dir: string): boolean {
   }
 }
 
-function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string): { root: string; appDir: string; reach: InstallCopyReach } {
+function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string, appFolderLinks?: FolderLinkReplacement): { root: string; appDir: string; reach: InstallCopyReach } {
   const names = operatorNames(bound);
   const quotable = names.named(root);
   const target = realOrSelf(bound.target);
@@ -414,8 +414,15 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
     if (path === app || path.startsWith(`${app}/`)) return appInclude(path === app ? "" : path.slice(app.length + 1));
     return true;
   };
+  // GitLab #4259: only the links inside `dir`, which Stryker walks, named from `dir`.
+  const prefix = app === "" ? "" : `${app}/`;
+  const folderLinks: FolderLinkReplacement | undefined = appFolderLinks && {
+    applies: (path) => path.startsWith(prefix) && appFolderLinks.applies(path.slice(prefix.length)),
+    mutates: (path) => path.startsWith(prefix) && appFolderLinks.mutates(path.slice(prefix.length)),
+    leftOut: (path, reason) => appFolderLinks.leftOut(path.slice(prefix.length), reason),
+  };
   try {
-    copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path));
+    copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path), undefined, undefined, undefined, undefined, folderLinks);
   } catch (error) {
     if (error instanceof SourceCopyError) throw new InstallCopyError(`the checkout's files could not be copied for the sandboxed ${step}: ${quotable ? error.message : "a link in the workspace root above the target leads out of it, or out of what Harvey copies"}`);
     const code = (error as NodeJS.ErrnoException).code;

@@ -259,6 +259,29 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     expect(result.score!.mutationScore).toBeGreaterThan(0);
   });
 
+  // GitLab #4259: Stryker copies a folder link as a file and stops with EISDIR. Three links in one run: the suite
+  // imports through one, one holds only notes, and one leads back to the mutated source.
+  it("scores a member of a tree holding folder links, and names the one left out", () => {
+    const through = CASE.replace("expect(add(1, 2)).toBe(3)", "expect(add(1, 2)).toBe(three)").replace("\nit(", "\nimport { three } from '../src/vendor/three.js';\nit(");
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const target = install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": through } } }));
+    for (const [path, text] of [["shared/lib/three.js", "export const three = 3;\n"], ["shared/notes.md", "notes\n"]] as const) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text);
+    }
+    mkdirSync(join(target, "docs"));
+    symlinkSync("../shared", join(target, "docs/s"));
+    symlinkSync("../packages/a/src", join(target, "docs/w"));
+    symlinkSync("../../../shared/lib", join(target, "packages/a/src/vendor"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]);
+    logged.mockRestore();
+    expect(result.row("a").state, result.row("a").reason).toBe("complete");
+    expect(result.score!.mutationScore).toBe(100);
+    expect(result.row("a").reason).toContain("docs/w (it leads to source the run mutates");
+    expect(result.row("a").reason).not.toMatch(/vendor|docs\/s \(/);
+  });
+
   it("asks native discovery first, then reads not assessed for a member with a gap and no suite for a plain one", () => {
     const plain = module_("{ environment: 'node' }");
     const members = { "nothing-found": module_("{ include: ['checks/**/*.js'] }"), "plain": { manifest: plain.manifest, files: { ...plain.files, "tsconfig.json": '{ "extends": "../../tsconfig.base.json" }\n' } } };
