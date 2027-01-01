@@ -106,6 +106,8 @@ const REVIEWED: Record<string, "rowed" | "other" | "not-a-skip"> = {
   "src/findings.ts#validateDependencyReviewQueue": "not-a-skip",
   "src/journey-discovery.ts#EXCLUDED_DIRECTORY": "other",
   "src/m2-scope-receipt.ts#readM2ScopeReceipt": "not-a-skip",
+  // A path of Vitest's own entry file, not a folder the audit leaves out.
+  "src/mutation-scan.ts#VITEST_CLI": "not-a-skip",
   "src/pentest/custom-auth.ts#SKIP_DIRS": "other",
   "src/pentest/live-standup.ts#createLiveStandUp": "not-a-skip",
   "src/pentest/prisma-standup.ts#createPrismaLiveStandUp": "not-a-skip",
