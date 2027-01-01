@@ -22,7 +22,7 @@
 import { withholdReportMachinePaths } from "../machine-paths.js";
 import { PartialTrackerWriteError } from "./recovery.js";
 import { createHash } from "node:crypto";
-import type { Confidence, Finding, Severity } from "../findings.js";
+import type { Confidence, Finding, Severity, MaskedName } from "../findings.js";
 import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
 import { FIX_WITHHELD_NOTE, renderFixSection } from "./fix-diff.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
@@ -51,11 +51,13 @@ export interface FileOptions extends FindingIdentityOptions {
   pacer?: Pacer;
   // GitLab #4065: the findings document's other rows (documentRows), whose paths a filed finding's sentences may name.
   documentRows?: readonly Finding[];
+  // GitLab#4095: the findings document's maskedNames, masked in everything posted.
+  maskedNames?: readonly MaskedName[];
 }
 
 // One name step for every ticket of a plan, over the same rows the report reads.
 const ticketNames = (findings: readonly Finding[], opts: FileOptions): ReturnType<typeof printedNames> =>
-  printedNames(withholdReportMachinePaths({ findings: [...findings, ...(opts.documentRows ?? [])] }).document.findings);
+  printedNames(withholdReportMachinePaths({ findings: [...findings, ...(opts.documentRows ?? [])] }).document.findings, opts.maskedNames);
 
 // #824: filing eligibility. Free-tier output is Info-severity / Review-confidence *indicators* (M6
 // hand-rolled hints, jscpd small-clones, perf heuristics) — too noisy to file into a client's own

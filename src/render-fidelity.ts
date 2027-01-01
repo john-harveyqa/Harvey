@@ -127,8 +127,8 @@ function regionsById(html: string): Map<string, string> {
  */
 export function renderFidelityBreaches(doc: FindingsDocument, html: string): FidelityBreach[] {
   const recorded = prepareFindings(doc.findings);
-  const names = printedNames(documentRows(recorded, doc.baseline));
-  doc = { ...doc, findings: printedLocations(recorded, names) };
+  const names = printedNames(documentRows(recorded, doc.baseline), doc.maskedNames);
+  doc = { ...doc, findings: printedLocations(recorded, names), ...(doc.coverage ? { coverage: names(doc.coverage) } : {}) };
   const breaches: FidelityBreach[] = [];
   const population = populationSummary(doc.findings);
   const actionable = doc.findings.filter((f) => assertsFinding({ ...f, assessment: assessmentFor(f) }) && !f.reviewFlagOnly);

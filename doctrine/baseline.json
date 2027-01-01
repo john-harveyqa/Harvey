@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "b267377083000a55c67fc7db7a87568e3e538a5545999e18779c151527ceb8e4",
-    "entryId": "DD-0393",
-    "at": "2026-12-30"
+    "sha": "87f3f6c7f61557e8ebb3cb20090fcdf384c84c20c243df5d5f32f77d62e5ce66",
+    "entryId": "DD-0400",
+    "at": "2026-12-31"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "46eb7cf2adbdf1b0214c462e7cc9f0139faa8d79b776dfc5b5b62f62ba2380fd",
@@ -50,14 +50,14 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "1998e1c66fa8f962f949e3441961c13bfd27a811e462497eaf6f12e0775c5ded",
-    "entryId": "DD-0390",
-    "at": "2026-12-30"
+    "sha": "fa1c233703d7e474e5b8dac16c004a778e0dd0be4d903f64d8be0fa2ea476697",
+    "entryId": "DD-0395",
+    "at": "2026-12-31"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "c0c04900249763e328be4fd6d9eded5ad331e098c227deb6167b83d9f37e19be",
-    "entryId": "DD-0387",
-    "at": "2026-12-30"
+    "sha": "ce963701be73966b24af8728ef9986f1fd937647985062e24f389fa79bfda025",
+    "entryId": "DD-0403",
+    "at": "2026-12-31"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
@@ -70,9 +70,9 @@
     "at": "2026-12-10"
   },
   "docs/runbooks/m2-pentest-ops.md": {
-    "sha": "d8e0bafc15143f451d199828be9f1421b7f70fb9a80ce33f16a0e71e6bf5204c",
-    "entryId": "DD-0164",
-    "at": "2026-11-26"
+    "sha": "69b9461c300006c939049752c02b5fb5f541ff65630d5406d3770b758bd694ed",
+    "entryId": "DD-0404",
+    "at": "2027-01-01"
   },
   "docs/runbooks/pr-self-review.md": {
     "sha": "0252ea22ed699d7ee2c24ca9d7d6f8ef0442d8e0906ce6064240104fd4169834",
@@ -90,8 +90,8 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "04134b7984cdb1073b28d8515b519da9ef862465761250d282bf24b055eeb529",
-    "entryId": "DD-0394",
+    "sha": "68c5fb4201eafa556fbaed257f509f152d4148ed9c4857557618d5fbaa739492",
+    "entryId": "DD-0402",
     "at": "2026-12-31"
   },
   "MEMORY-INDEX-ARCHIVE.md": {

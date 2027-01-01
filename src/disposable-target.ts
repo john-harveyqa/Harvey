@@ -93,8 +93,15 @@ type OwnedDirectory = { root: string; chain: DirectoryChain; info: BigIntStats; 
 const sourceObservations = new WeakMap<SourceSentinelV1, SourceObservation>();
 
 class BoundaryError extends Error {
+  /** GitLab #4020: the source-relative entry refused for not being a regular file. Not in the message: it is the client's name, for a caller to redact. */
+  specialEntry?: string | null;
   constructor(readonly code: string, message: string) { super(message); }
 }
+// A `.git` pointer, `commondir` or `include.path` can lead these reads out of the source, where a name is not the target's to print: null.
+const namingSpecial = (error: BoundaryError, sourceRoot: string, path: string): BoundaryError =>
+  Object.assign(error, { specialEntry: within(sourceRoot, path) ? relative(sourceRoot, path).split(sep).join("/") : null });
+/** The source-relative entry `error` refused because it is not a regular file, null for one outside the source, or undefined. */
+export const refusedSpecialEntry = (error: unknown): string | null | undefined => (error instanceof BoundaryError ? error.specialEntry : undefined);
 const wideDirectory = (code: string) => (): BoundaryError =>
   new BoundaryError(code, "A directory holds more entries than the per-directory enumeration bound; reading stopped at the bound instead of listing the rest.");
 // Revalidation reads no further than the admitted child count: one name more is already a change.
@@ -423,7 +430,10 @@ async function gitSentinel(sourceRoot: string, maxDirectoryEntries: number): Pro
       return undefined;
     }
     if (!info.isFile() || info.isSymbolicLink() || info.size > BigInt(maxBytes) || info.size > BigInt(GIT_CONTROL_MAX_BYTES - bytes)
-      || held.size + absent.size >= GIT_CONTROL_MAX_FILES) throw new BoundaryError("git-control-unsupported", "Git control metadata is not a bounded regular-file population.");
+      || held.size + absent.size >= GIT_CONTROL_MAX_FILES) {
+      const refused = new BoundaryError("git-control-unsupported", "Git control metadata is not a bounded regular-file population.");
+      throw info.isFile() || info.isDirectory() || info.isSymbolicLink() ? refused : namingSpecial(refused, sourceRoot, path);
+    }
     const chain = directoryChain(dirname(path));
     chains.push(chain);
     const chunks: Buffer[] = [];
@@ -695,7 +705,7 @@ export async function captureSourceSentinel(source: string, requestedLimits: Dis
       await readRegular(path, info, limits.maxBytes, (chunk) => { digest.update(chunk); });
       hash.update(JSON.stringify(["file", Number(info.size), digest.digest("hex")]));
     } else {
-      throw new BoundaryError("unsupported-source-entry", "The source contains a device, socket, or other unsupported special file.");
+      throw namingSpecial(new BoundaryError("unsupported-source-entry", "The source contains a device, socket, or other unsupported special file."), sourceRoot, path);
     }
     assertEntries([observation]);
     assertChain(chain);

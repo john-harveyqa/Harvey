@@ -38,7 +38,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
-import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
+import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory, withUnlistedNames } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
@@ -49,7 +49,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
-import { printedPath, redactedPath } from "../scan/evidence-label.js";
+import { printedPath } from "../scan/evidence-label.js";
 import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { specialFileRow } from "../special-file-row.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
@@ -71,6 +71,7 @@ import {
   jscpdSettingsFinding,
   jscpdToFindings,
   jscpdUnavailableFinding,
+  sourceGapEntries,
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
   knipReachFinding,
@@ -809,14 +810,14 @@ function withProductInventoryIgnore(config: Record<string, unknown>, inventory: 
 
 // GitLab #2499 (457-R1-1): the folders this run found it may not list, as detectTargetFramework's source loader is
 // told them (`root`-relative, a directory with a trailing `/`), so it leaves them out as the other walks do.
-function unlistableFolders(root: string, inventory: ProductSourceInventory): ReadonlySet<string> {
+function unlistableFolders(root: string, inventory: ProductSourceInventory): Pick<ReadonlySet<string>, "has"> {
   const folders = new Set<string>();
   for (const gap of inventory.unresolvedConfigurations) if (gap.kind === "unreadable") folders.add(gap.path);
   for (const folder of unreadablePaths) {
     const inside = relative(root, join(targetDir, folder)).split(sep).join("/");
     if (inside !== "" && inside !== ".." && !inside.startsWith("../")) folders.add(folder.endsWith("/") ? `${inside}/` : inside);
   }
-  return folders;
+  return withUnlistedNames(inventory, root, folders);
 }
 
 function sourceOnlyKnipConfig(dir: string, inventory: ProductSourceInventory, graph?: KnipGraph): Record<string, unknown> {
@@ -1161,8 +1162,7 @@ const jscpdReports: JscpdReport[] = [];
 const jscpdGaps: ScanGap[] = [];
 const knipReports: KnipReport[] = [];
 const knipGaps: ScanGap[] = knipWorkspaceDiscoveryFailures.map((reason) => ({ scope: "(repo root)", reason }));
-for (const gap of sourceInventory.unresolvedConfigurations) {
-  const reason = `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`;
+for (const reason of sourceGapEntries(sourceInventory.unresolvedConfigurations)) {
   jscpdGaps.push({ scope: "(whole repo product inventory)", reason });
 }
 const knipUncertainScopes: ScanGap[] = [];
@@ -1283,8 +1283,8 @@ for (const run of knipRuns) {
   // !367 367-S2-1: a run from a graph root above the target reads that repository's inventory; a gap elsewhere in it is
   // counted, not named, because its path and reason belong to folders outside the audit target.
   const { named, elsewhere } = gapsInTarget(runInventory, run.stripPrefix);
-  for (const gap of named) {
-    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}` });
+  for (const reason of sourceGapEntries(named)) {
+    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason });
   }
   if (elsewhere.length > 0) {
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${elsewhere.length} source configuration(s) elsewhere in the repository knip runs from could not be resolved, so the dead-code result for this target may be incomplete` });
@@ -1475,7 +1475,7 @@ const zeroSourceDisposition = eligibleFileCount === 0 ? {
   status: "not-assessed" as const,
   reason: [
     "quality-scan read no eligible JavaScript/TypeScript product sources; its source passes were not assessed.",
-    ...sourceInventory.unresolvedConfigurations.map((gap) => `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`),
+    ...sourceGapEntries(sourceInventory.unresolvedConfigurations),
   ].join(" "),
   provenance: "MEASURED: quality-scan completed its in-process product-source walk with 0 admitted files after applying the target source inventory.",
   falsifier: "Rerun quality-scan --scope-out after adding an admitted product source or repairing the disclosed source boundary; a nonempty observed path digest invalidates this zero-source disposition.",
