@@ -692,6 +692,16 @@ describe("redactTerminalText", () => {
     expect(clientFailureExcerpt(`\x9d8;;https://ci.test/run/12\x9c-p \x1b[564329282\x9b1;4361864" end`, 600, [])).toBe("-p [[REDACTED]");
   });
 
+  // 570-S3-1: a short flag's value is hidden where a `;` follows it. The link's end held one on main, and what hides the value
+  // is the last step of some of these readers, or the reason that quotes a child's output, not the redaction they begin with. A stored
+  // journey report keeps its controls and prints the value as it did.
+  it.each([...READERS.filter(([reader]) => reader !== "a stored journey report"), ["the M4 reason that quotes a stand-up child", (text: string) => m4Reason(redactChildOutput(text, []))] as const])("hides in %s a short flag's value before an 8-bit link's end", async (_reader, read) => {
+    const value = "phtzsnrzkxjczqdsjphtz";
+    const shown = await read(`mysql -p ${value}\x9d8;;\x07 done`);
+    expect(shown).not.toContain(value.slice(0, 6));
+    expect(shown).toContain("mysql");
+  });
+
   it("hides what only a later reading with the 8-bit controls left in it finds", () => {
     const text = `https\x9d8;;\x9c://ci.test/a?token=\x1b]0;a b\x1b]8;;https://ci.test/a?d=1\x07${BODY.slice(0, 12)}\x9eq x\x1b]8;;https://ci.test/12\x1b\\${BODY.slice(12)}?`;
     expect(redactTerminalText(text, heldRedactor([], redactSecrets), { removes: NOTHING_REMOVED })).not.toContain(BODY.slice(12));

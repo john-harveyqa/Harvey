@@ -66,6 +66,10 @@ const FORMER_NODE_SEQUENCE = /[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/
 /** REMOVED_BY_LINE as it was, which left the 8-bit controls in a line. */
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
 export const FORMER_REMOVED_BY_LINE: Removal = [/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g, FORMER_REMOVED[1]!];
+/** Each part of a removal that takes more than it did, and what it was. */
+const FORMERLY = new Map<RegExp, RegExp>([
+  [REMOVED[0]!, FORMER_REMOVED[0]!], [REMOVED_BY_LINE[0]!, FORMER_REMOVED_BY_LINE[0]!], [CONTROL, FORMER_REMOVED[1]!], [NODE_SEQUENCE, FORMER_NODE_SEQUENCE],
+]);
 /** Part of what Node's function removes. The M8 detail compares its two readings through it (src/mutation-scan.ts). */
 export const NODE_PARTLY_REMOVED: Removal = [FORMER_NODE_SEQUENCE];
 
@@ -75,6 +79,9 @@ export interface TerminalRedactor {
   read: (text: string) => string;
   /** The redactions a later step can make of the result, where they are not those with the values this process holds. */
   later?: readonly ((text: string) => string)[];
+  /** All that the site's steps, or a reader of its result, hide in a text, where that is more than `read` does. What it hid
+   *  in the text as the site's former removal left it stays hidden. */
+  all?: (text: string) => string;
 }
 const laterWith = (held: readonly string[]): readonly ((text: string) => string)[] => [(text) => redactSecrets(text, held), (text) => hideQuotedValuesJoined(redactSecrets(text, held))];
 const laterThan = (redactor: TerminalRedactor): readonly ((text: string) => string)[] => redactor.later ?? laterWith(heldCredentials());
@@ -254,6 +261,18 @@ function mayHide(text: string, redacted: string): Uint8Array {
   if (places) return shownIn(text.length, places, true).map((shown) => 1 - shown);
   const [from, to] = differs(text, redacted);
   return new Uint8Array(text.length).fill(1, from, to);
+}
+/** mayHide for a redaction that can rewrite more than it marks (a local path): what one line leaves unplaced is hidden in that line. */
+function mayHideByLine(text: string, redacted: string): Uint8Array {
+  const [lines, after] = [text.split("\n"), redacted.split("\n")];
+  if (lines.length !== after.length) return mayHide(text, redacted);
+  const hidden = new Uint8Array(text.length);
+  let at = 0;
+  lines.forEach((line, i) => {
+    if (line !== after[i]) hidden.set(mayHide(line, after[i]!), at);
+    at += line.length + 1;
+  });
+  return hidden;
 }
 // The stretch of `text` that is not at the start or the end of `other` too.
 function differs(text: string, other: string): [number, number] {
@@ -613,16 +632,20 @@ function hiddenInReadings({ whole, short, words, left }: Taken, redactor: Termin
   const removes = site.removes ?? REMOVED;
   const readings = readingsOf(whole, short === whole ? left : removedFrom(whole, removes), asBefore);
   if (short !== whole) readings.push(...readingsOf(short, left, asBefore));
+  const own = readings[0]!;
+  // What this site's own removal left before: one that stops at a line end left more than FORMER_REMOVED does.
+  const former = removedFrom(whole, removes.map((sequences) => FORMERLY.get(sequences) ?? sequences));
+  if (!asBefore) readings.push(former);
   const hidden = new Uint8Array(whole.text.length);
   const known = new Map<string, Uint8Array | undefined>();
-  const hides = (text: string): Uint8Array | undefined => {
+  const found = (text: string): Uint8Array | undefined => {
     if (!known.has(text)) {
       const redacted = redactor.read(text);
       known.set(text, redacted === text ? undefined : mayHide(text, redacted));
     }
     return known.get(text);
   };
-  const markBy = (one: Reading, marks: Uint8Array): void => {
+  const markBy = (one: Reading, marks: Uint8Array, hides: typeof found): void => {
     // A run is hidden with whatever stands between its characters in the text, up to a line end the reading put in.
     let before = -1;
     hides(one.text)?.forEach((hide, i) => {
@@ -634,22 +657,24 @@ function hiddenInReadings({ whole, short, words, left }: Taken, redactor: Termin
       }
     });
   };
-  const mark = (one: Reading): void => {
+  const mark = (one: Reading, hides = found): void => {
     const apart = words.length > 0 ? partedFrom(one, words) : undefined;
     if (!apart) {
-      markBy(one, hidden);
+      markBy(one, hidden, hides);
       return;
     }
     const marks = new Uint8Array(whole.text.length);
-    markBy(one, marks);
+    markBy(one, marks, hides);
     for (const { from, to } of apart.joined) marks.fill(0, from, to);
-    markBy(apart.parted, marks);
+    markBy(apart.parted, marks, hides);
     marks.forEach((hide, place) => { if (hide) hidden[place] = 1; });
   };
   // Two steps make what some sites print: this one, and a removal after it. What the two left out before stays out.
   const before = site.removes === NODE_REMOVED ? formerly(formerly(whole, NODE_PARTLY_REMOVED, redactor), FORMER_REMOVED, redactor)
     : site.rewrite && removes.length === 0 ? removedFrom(formerly(whole, removes, redactor), FORMER_REMOVED) : undefined;
-  readings.forEach(mark);
+  readings.forEach((one) => mark(one));
+  const { all } = redactor;
+  if (all && !asBefore && former.text !== own.text) mark(former, (text) => mayHideByLine(text, all(text)));
   if (before) {
     const shown = new Set(before.at);
     for (const { from, to } of words) for (let place = from; place < to; place++) shown.add(place);

@@ -530,9 +530,10 @@ const PUSH_SUMMARY_LIMIT = 600;
 function pushSummary(stderr: string, repo: string): string | undefined {
   const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
   const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
+  const summarised = byLine((line) => line.replace(/\S(?:.*\S)?/s, (words) => gitRefusalSummary(words, repo)));
   const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(line, repo)));
   // The summary of a line redacts it by itself, so each line is given to it as git wrote it.
-  return redactTerminalText(stderr, { redact: (text) => text, read: redacted }, { removes: REMOVED_BY_LINE, within: redacted, rewrite: summary, cut: pushExcerpt }) || undefined;
+  return redactTerminalText(stderr, { redact: (text) => text, read: redacted, all: summarised }, { removes: REMOVED_BY_LINE, within: summarised, rewrite: summary, cut: pushExcerpt }) || undefined;
 }
 function pushExcerpt(summaries: string): string {
   const lines = summaries.split("\n").filter((line) => line !== "");
