@@ -16,7 +16,7 @@ import { heldNameMask, recordM2NotAssessed, redactChildOutput } from "./dynamic-
 import { redactJsonReport } from "./journey-run-report.js";
 import { clientFailureExcerpt, detectDryRunFailure, dryRunFailureFinding, projectText, readDryRunFailure } from "./mutation-scan.js";
 import { environmentCredentialValues, heldCredentials, hideDottedPasswdThrough, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
-import { heldRedactor, heldSpellings, NODE_REMOVED, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, heldSpellings, NODE_REMOVED, redactTerminalLine, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, clientPathText } from "./terminal-text.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -198,16 +198,17 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
   // Made-up letters that no rule knows by their shape.
   const PLAIN = "Qzkfjwmvbrtplxnh";
   const LIST = "One or more tests failed in the initial test run:\n\t";
-  /** The detail as main's reader prints it under each Node line's own function. */
-  const readings = (output: string): string[] => Object.values(NODE_FUNCTIONS).map((pattern) => readDryRunFailure(output, (text) => text.replace(pattern, "")).detail);
+  /** The detail as it reads under each Node line's own function, by the readings made before GitLab #4025 alone. */
+  const readings = (output: string): string[] => Object.values(NODE_FUNCTIONS).map((pattern) => readDryRunFailure(output, pattern, undefined, undefined, { asBefore: true }).detail);
   const isSubsequence = (part: string, whole: string): boolean => {
     let found = 0;
     for (const character of whole) if (character === part[found]) found++;
     return found === part.length;
   };
+  // A mark is no text of the output: it can stand where neither of those readings hid anything.
   const beyondEither = (outputs: string[]): string[] => outputs.filter((output) => {
     const { detail } = detectDryRunFailure(output);
-    return detail !== UNQUOTED && !readings(output).every((reading) => isSubsequence(detail!, reading));
+    return detail !== UNQUOTED && !readings(output).every((reading) => isSubsequence(detail!.replaceAll("[REDACTED]", ""), reading));
   }).map((output) => JSON.stringify(output));
 
   it("prints no more than the reading under either Node line, for generated hostile output", () => {
@@ -284,6 +285,22 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
     expect(unhidden(output, [value]), JSON.stringify(output)).toEqual([]);
   });
 
+  // Only the older reading marks the value, which the first title spells: its characters stand in both readings, in order.
+  it("keeps a quoted value one reading hid where the other holds no mark (GitLab #4172)", () => {
+    const value = "Dk4n By6c Qx7v Lm2p";
+    const output = `✖ adds tax \x1b]0;see ${[...value].join(".")} at the end\x07\x1b]0;see password: "\x07${value}\n${FAILED}\n`;
+    const [older, newer] = readings(output);
+    expect([older!.includes(value), newer!.includes(value), newer!.includes(MARKER)], "one reading hides it").toEqual([false, true, false]);
+    expect(detectDryRunFailure(output).detail).toBe(UNQUOTED);
+  });
+
+  it("says that the run failed where all it would quote is the mark of a failure (GitLab #4172)", () => {
+    const rest = `adds tax: expected [${Array.from({ length: 1_200 }, (_, i) => i).join(", ")}] ${VENDOR}`;
+    for (const mark of ["✖", "FAIL", "×"]) for (const sequence of ["\x1b]0;npm run test\x07", "\x1b]8;;file:///work/src/(app)/page.test.tsx\x07", "\x1b[38:2::255:0:0m"]) {
+      expect(detectDryRunFailure(`${mark} ${sequence}${rest}\n${FAILED}\n`).detail, JSON.stringify(mark + sequence)).toBe(UNQUOTED);
+    }
+  });
+
   // The output's own "[REDACTED]" stands where the other reading's mark stands.
   it("keeps a value one reading hid where the output spells a mark of its own", () => {
     const value = "Qk7mZ2vR9tLp4XwB8nHs";
@@ -297,7 +314,7 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
   it("prints no value the other reading hid past the cut", () => {
     const value = "Qk7mZ2vR9tLp4XwB8nHs";
     const output = `✖ adds tax \x1b]0;see ${[...value].join(".")}\x07\x1b]0;${"pad ".repeat(1_100)}password: \x07${value}\n${FAILED}\n`;
-    const older = readDryRunFailure(output, (text) => text.replace(NODE_FUNCTIONS["22.22 and 24.19"], ""), undefined, Number.POSITIVE_INFINITY).detail;
+    const older = readDryRunFailure(output, NODE_FUNCTIONS["22.22 and 24.19"], undefined, Number.POSITIVE_INFINITY).detail;
     expect([older.includes(MARKER), older.includes(value)], "the whole older reading hides it").toEqual([true, false]);
     expect(detectDryRunFailure(output).detail).not.toContain(value);
   });
@@ -533,13 +550,110 @@ describe("redactTerminalText", () => {
   });
 
   it("takes out what the pinned Node's own function takes out", () => {
-    const parts = ["\x1b", "\x9b", "[", "]", "(", ")", "#", ";", "?", "0", "31", "1234", "m", "B", "7", "8", "c", "=", ">", "K", "a", "/", "\x07", "\\", "\x9c", " ", "word", "~", "h"];
+    // Every character that can end a sequence, the colon and what a parameter or a title holds.
+    const finals = [..."0123456789ABCDEFGHIJKLMNOPRSTZcfghijklmnqrstuy=><~"];
+    const parts = ["\x1b", "\x9b", "\x1b]", "[", "]", "(", ")", "#", ";", ":", "?", "31", "1234", "a", "/", "\x07", "\x1b\\", "\x9c", " ", "word", ...finals];
     let seed = 3614;
-    for (let n = 0; n < 20_000; n++) {
-      const text = Array.from({ length: 1 + (n % 9) }, () => parts[(seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) % parts.length]!).join("");
-      const joined = NODE_REMOVED.reduce((rest, sequences) => rest.replace(sequences, ""), text);
-      expect(joined, JSON.stringify(text)).toBe(text.replace(NODE_FUNCTIONS["22.22 and 24.19"], ""));
-    }
+    const next = (below: number): number => (seed = (seed * 48_271) % 2_147_483_647) % below;
+    const texts = [
+      ...finals.flatMap((final) => ["\x1b[", "\x9b", "\x1b[38:5:1", "\x1b[1;31", "\x1b"].map((start) => `${start}${final}`)),
+      ...Array.from({ length: 20_000 }, (_, n) => `${n % 2 ? "\x1b" : ""}${Array.from({ length: 1 + (n % 9) }, () => parts[next(parts.length)]!).join("")}`),
+    ];
+    const taken = new Set(texts.flatMap((text) => Object.values(NODE_FUNCTIONS).flatMap((pattern) => text.match(pattern) ?? [])));
+    // The one bound the pattern names: a title with more openers inside it. No title here holds a line end.
+    const left = [...taken].filter((sequence) => sequence.split("\x1b]").length <= 10 && NODE_REMOVED.reduce((rest, sequences) => rest.replace(sequences, ""), `a ${sequence} b`) !== "a  b");
+    expect(left.slice(0, 5).map((sequence) => JSON.stringify(sequence))).toEqual([]);
+    expect(taken.size).toBeGreaterThan(2_000);
+  });
+
+  it("keeps a title's text out where Node's removal is the site's, and still hides by a label in it", () => {
+    const read = (text: string): string => redactTerminalText(text, heldRedactor([], redactSecrets), { removes: NODE_REMOVED });
+    expect(read("\x1b]0;npm run test\x07adds \x1b[38:2::255:0:0mtax\x1b[0m and \x1b[sships\x1b[u")).toBe("adds tax and ships");
+    expect(read(`see \x1b]0;my password: \x07${BODY}`)).toBe("see [REDACTED]");
+    // The former removal dropped all that follows a title it did not take.
+    expect(read(`see \x1b]x title\x9c${BODY}`)).toBe("see [REDACTED]");
+    // The colon of a colour code it did not take stood after the label, over a line separator and an 8-bit control.
+    expect(read("pass\x9d\r\x1b\\\u2028\x1b[38:5:1mQzkfjwmvbrtplxnh")).not.toContain("Qzkfjwmvbrtplxnh");
+  });
+
+  // GitLab #4025: a provider's key is found at the start of a word, and these leave another character before it or take its first.
+  describe("a provider's key beside a malformed sequence", () => {
+    const readers: [string, (text: string) => string][] = [
+      ["redactTerminalText", (text) => redactTerminalText(text, heldRedactor([], redactSecrets))],
+      ["redactTerminalLine", (text) => redactTerminalLine(text, [])],
+      ["the M8 detail", (text) => detectDryRunFailure(`✖ adds tax ${text}\nThere were failed tests in the initial test run.\n`).detail!],
+    ];
+
+    it.each(readers)("is hidden by %s after a bare escape and bracket", (_name, read) => {
+      for (const before of ["see ", "word"]) for (const opener of ["\x1b[", "\x1b[?", "\x9b", "\x9b9", "\x1b[["]) {
+        const printed = read(`${before}${opener}${VENDOR} end`);
+        expect(printed, JSON.stringify(before + opener)).toContain("[REDACTED] end");
+        expect(printed).not.toContain(BODY.slice(0, 8));
+      }
+    });
+
+    it.each(readers)("is hidden by %s after each sequence of the grammar", (_name, read) => {
+      const left: string[] = [];
+      let seed = 4025;
+      const texts = ["\x1b", "\x9b", "\x1b\x1b", "\x1b\x9b", "\x9d", "\x90", "\x1bP"].flatMap((opener) => ["", "[", "]", "(", "[[", "#", "[?", "]]", ";", "[".repeat(17)].flatMap((run) =>
+        ["", "0", "38:5:1", "1;31", "12345", "?25"].flatMap((parameter) => ["", "m", "x", "s", "u", "=", "\x07", "\x1b\\", "\x9c", " q", "x9", "9"].map((end) => `${opener}${run}${parameter}${end}${VENDOR}`))));
+      for (const text of texts.filter(() => (seed = (seed * 48_271) % 2_147_483_647) % 6 === 0)) for (const before of ["see ", "word"]) if (read(`${before}${text} end`).includes(BODY.slice(0, 8))) left.push(JSON.stringify(before + text));
+      expect(texts.length).toBe(5_040);
+      expect(left).toEqual([]);
+    });
+
+    it.each(readers)("is hidden by %s where a malformed sequence cuts it", (_name, read) => {
+      const left: string[] = [];
+      for (const value of [VENDOR, CLOUD]) for (let at = 1; at < value.length; at++) for (const sequence of ["\x1b[", "\x9b", "\x1b]", "\x9d", "\x90", "\x1b", "\x85", "\x1b[38:5:1m", "\x1b[s"]) {
+        const printed = read(`see ${value.slice(0, at)}${sequence}${value.slice(at)}`).replace(/[^\w-]/g, "");
+        if (printed.includes(value.slice(0, 12)) || printed.includes(value.slice(-12))) left.push(JSON.stringify([value.slice(0, at), sequence]));
+      }
+      expect(left).toEqual([]);
+    });
+
+    it("is hidden by the M8 detail where the sequence starts or ends a line of Stryker's list", () => {
+      const list = (line: string): string => detectDryRunFailure(`One or more tests failed in the initial test run:\n\t${line}\n\t\tboom\nThere were failed tests in the initial test run.\n`).detail!;
+      expect(list(`\x1b[${VENDOR} end`)).toBe("[REDACTED] end: boom");
+      expect(list(`see ${CLOUD.slice(0, -2)}\x1b[${CLOUD.slice(-2)}`)).toBe("see [REDACTED]: boom");
+    });
+
+    it.each(readers)("prints in %s after two characters glued to a whole colour code, as without any code", (_name, read) => {
+      // The shape that is left: the text a terminal shows has the key inside a word, where no rule looks for one.
+      expect(redactSecrets(`see x9${VENDOR}`)).toContain(VENDOR);
+      expect(read(`see \x1b\x1b[38:5:1mx9${VENDOR}`)).toContain(VENDOR);
+    });
+  });
+
+  it("takes 8-bit sequences and controls out of a text, and keeps what follows one that does not end", () => {
+    expect(stripTerminalControls("ok \x9d52;c;aGVsbG8=\x07\x9b31mred\x9b0m\x85 \x9dtext")).toBe("ok red text");
+    const { detail } = detectDryRunFailure("✖ adds \x9d52;c;aGVsbG8=\x07tax\x9b0m\x85\u061c\u2060\ufeff on\x98 time\nThere were failed tests in the initial test run.\n");
+    expect(detail).toBe("✖ adds tax on time");
+  });
+
+  // GitLab #4034: the first linked word was read as the end of the address's last value.
+  describe("the text of a link whose address has a query or a fragment", () => {
+    const readers: [string, (text: string) => string][] = [
+      ["redactTerminalText", (text) => redactTerminalText(`✖ adds ${text}`, heldRedactor([], redactSecrets))],
+      ["the M8 detail", (text) => detectDryRunFailure(`✖ adds ${text}\nThere were failed tests in the initial test run.\n`).detail!],
+    ];
+    const link = (open: string, end: string, address: string, text: string): string => `${open}8;;${address}${end}${text}${open}8;;${end}`;
+    const FORMS: [string, string, string][] = [["7-bit", "\x1b]", "\x07"], ["7-bit, ended by ST", "\x1b]", "\x1b\\"], ["8-bit", "\x9d", "\x9c"], ["8-bit, ended by a bell", "\x9d", "\x07"]];
+    it.each(readers.flatMap(([name, read]) => FORMS.map(([form, open, end]) => [name, form, read, open, end] as const)))("prints whole in %s, in the %s form", (_name, _form, read, open, end) => {
+      for (const address of ["https://ci.test/run?d=1", "https://ci.test/run#L3", "https://ci.test/(app)/run?job=12&step=2#auth-flow"]) {
+        expect(read(link(open, end, address, "cart totals")), address).toBe("✖ adds cart totals");
+      }
+    });
+    it.each(readers)("stays hidden in %s where it can be the value", (_name, read) => {
+      for (const [open, end] of [["\x1b]", "\x07"], ["\x9d", "\x9c"]] as const) for (const address of ["https://ci.test/run?token=", "https://ci.test/run?token", "https://ci.test/run?d=1&password="]) {
+        expect(read(link(open, end, address, "Qzkfjwmvbrtplxnh")), address).not.toContain("Qzkfjwmvbrtplxnh");
+      }
+      // Hidden before the 8-bit link was left out of the text, and so still hidden.
+      for (const word of [BODY, "Qzkfjwmvbrtplxnh", "Qk7m\x1b[0mZ2vR9t", "cart\x85Qk7mZ2vR"]) expect(read(link("\x9d", "\x9c", "https://ci.test/run?d=1", word)), JSON.stringify(word)).not.toMatch(/Zk4nBy|Qzkf|Z2vR/);
+    });
+    it("stays hidden in an error's excerpt after a linked label", () => {
+      const text = link("\x9d", "\x07", "https://ci.test/run?d=1", "password: \x1b]8;;https://ci.test/run?d=1\x07word: Qzkfjwmvbrtplxnh");
+      expect(clientFailureExcerpt(text, 600, [])).not.toContain("Qzkfjwmvbrtplxnh");
+    });
   });
 
   it("has each Node line's own function as one of the two the M8 detail is read under", () => {
@@ -621,7 +735,7 @@ describe("redactTerminalText", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 
-  it.each([["U+0090", "\x90"], ["U+0098", "\x98"], ["U+009E", "\x9e"], ["U+009F", "\x9f"], ["escape", "\x1b"], ["U+009B", "\x9b"], ["escape ;?", "\x1b;?"]])("reads a long run of %s once", (_name, opener) => {
+  it.each([["U+0090", "\x90"], ["U+0098", "\x98"], ["U+009E", "\x9e"], ["U+009F", "\x9f"], ["escape", "\x1b"], ["U+009B", "\x9b"], ["escape ;?", "\x1b;?"], ["a link's 8-bit opener", "\x9d8;"], ["a link with a query", "\x9d8;;u?d=1\x07w"]])("reads a long run of %s once", (_name, opener) => {
     const text = opener.repeat(1_000_000 / opener.length);
     const started = performance.now();
     expect(redactChildOutput(`start ${text} end`, [])).toContain("end");
@@ -682,7 +796,7 @@ describe("terminal controls are removed inside a call of src/terminal-controls.t
     "src/guard-mutation-bundle.ts": { count: 1, why: "a bundle of Harvey's own guard-mutation run" },
     "src/journey-run-report.ts": { count: 2, why: "the colour a diagnostic's call removes, and the check that a quoted text holds no control" },
     "src/lighthouse-provenance.ts": { count: 1, why: "a character class that ends a URL; nothing is removed" },
-    "src/mutation-scan.ts": { count: 20, why: "the two Node lines' removals and the patterns that name the escapes in them; under each, the failing lines are looked up, read as they were written, and quoted text is checked to print whole or not at all" },
+    "src/mutation-scan.ts": { count: 18, why: "the two Node lines' removals and the patterns that name the escapes in them; under each, the failing lines are looked up, read as they were written, and quoted text is checked to print whole or not at all" },
     "src/mutation-workspace-runner.ts": { count: 1, why: "a lookup of Stryker's plugin error; only a checked plugin name is quoted" },
     "src/review-threads-github.ts": { count: 2, why: "patterns that recognise escapes in a comment; nothing is removed" },
     "src/sandbox-denials.ts": { count: 1, why: "the sandbox's own denial lines" },
