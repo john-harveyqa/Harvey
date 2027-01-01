@@ -2,7 +2,7 @@
 // that keeps every other git child out of one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, extname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1409,7 +1409,9 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
       expect(printed).not.toContain(token);
       expect(printed).not.toContain("harvey-push-");
     }
-    expect(failure.message).toMatch(/^git push failed \(exit 128\): fatal: /);
+    // GitLab #4160: the URL git quotes is the client's `.git/config` text.
+    expect(failure.message).toMatch(/^git push failed \(exit 128\): fatal: unable to access '\[withheld\]': /);
+    expect(failure.message).not.toContain("acme/app");
     expect(client.ran().filter((line) => line !== "operator-credential")).toEqual([]);
   });
 
@@ -1437,6 +1439,257 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
       expect(printed).not.toContain("harvey-push-");
     }
     expect(failure.message).toMatch(/^git push failed \(exit 1\): ! \[rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \((?:fetch first|non-fast-forward)\)/);
+  });
+
+  // GitLab #4160: git quotes the push URL in forms with no scheme and before words of its own; none of it may print.
+  it("names why an scp-style push was refused, with none of the URL the client wrote", () => {
+    const client = pushClient((remote) => `harvey.invalid:${remote}`);
+    const push = (fix: ReturnType<typeof fixOf>): unknown => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix));
+    expect(push(fixOf(client))).toEqual({ pushed: true });
+    let thrown: unknown;
+    try { push(fixOf(client, "1764720000 +0000")); } catch (error) { thrown = error; }
+    const failure = thrown as Error & { stderr: unknown };
+    expect(String(failure.stderr), "git quotes the remote").toContain(`failed to push some refs to 'harvey.invalid:${client.remote}'`);
+    expect(failure.message).toContain("error: failed to push some refs to '[withheld]'");
+    expect(failure.message).not.toContain(client.remote);
+  });
+
+  it("says an https repository was not found, with none of the URL the client wrote", async () => {
+    const root = scratch();
+    const [key, cert, server] = [join(root, "key.pem"), join(root, "cert.pem"), join(root, "missing.cjs")];
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=127.0.0.1", "-days", "1"], { stdio: "ignore" });
+    writeFileSync(server, `const fs = require("node:fs");\nrequire("node:https").createServer({ key: fs.readFileSync(process.argv[2]), cert: fs.readFileSync(process.argv[3]) }, (request, response) => { response.writeHead(404); response.end(); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });\n`);
+    const child = spawn(process.execPath, [server, key, cert], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const port = await new Promise<string>((done, fail) => {
+        child.stdout.once("data", (chunk: Buffer) => done(chunk.toString().trim()));
+        child.once("exit", () => fail(new Error("the test https server exited")));
+      });
+      const client = pushClient(() => `https://127.0.0.1:${port}/Zq4160Marker/app.git`, { ssh: false });
+      const fix = fixOf(client);
+      let thrown: unknown;
+      try { withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix)); } catch (error) { thrown = error; }
+      const failure = thrown as Error & { stderr: unknown };
+      expect(String(failure.stderr), "git quotes the remote").toContain("Zq4160Marker");
+      expect(failure.message).toMatch(/fatal: repository '\[withheld\]' not found/);
+      expect(failure.message).not.toContain("Zq4160Marker");
+    } finally {
+      child.kill();
+    }
+  });
+
+  // GitLab #4160: the address git quotes is the client's text in whatever spelling git or the operator's own rewrite
+  // rules made of it, so it is withheld by where it stands in git's words and not by its value.
+  const pushRefused = (client: PushClient, fix = fixOf(client)): Error & { stderr: unknown } => {
+    let thrown: unknown;
+    try { withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix)); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(Error);
+    return thrown as Error & { stderr: unknown };
+  };
+
+  it.each(["insteadOf", "pushInsteadOf"])("withholds an address the operator's %s rule rewrote to ssh", (rule) => {
+    const client = pushClient((remote) => `https://harvey.invalid${remote}`);
+    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, `[url "ssh://rewritten.invalid/"]\n\t${rule} = https://harvey.invalid/\n`);
+    expect(withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fixOf(client)))).toEqual({ pushed: true });
+    const failure = pushRefused(client, fixOf(client, "1764720000 +0000"));
+    expect(String(failure.stderr), "git quotes the rewritten address").toContain(`failed to push some refs to 'ssh://rewritten.invalid${client.remote}'`);
+    expect(failure.message).toContain("error: failed to push some refs to '[withheld]'");
+    expect(failure.message).not.toContain(client.remote);
+  });
+
+  it.each([
+    ["a path git rewrites before it sends it", (): string => "ssh://harvey.invalid/~Zq4160Marker/app.git", /fatal: '\[withheld\]' does not appear to be a git repository/],
+    ["a second @ in the user part", (): string => "https://a@Zq4160Marker@127.0.0.1:1/app.git", /fatal: unable to access '\[withheld\]': /],
+  ])("withholds the address for %s", (_what, url, kept) => {
+    const client = pushClient(url);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr), "git quotes it").toContain("Zq4160Marker");
+    expect(failure.message).toMatch(kept);
+    expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  /** An ssh that answers as OpenSSH does for a name it does not resolve, naming the destination git gave it. */
+  const unresolvingSsh = (client: PushClient): void => {
+    const ssh = join(client.remote, "..", "unresolving-ssh");
+    writeFileSync(ssh, `#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\ndestination="$1"\necho "ssh: Could not resolve hostname \${destination##*@}: Name or service not known" >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+  };
+
+  // A made-up secret, in two halves around the mark that moves the host.
+  it.each([
+    ["an encoded slash in an ssh user part", "ssh://git:Zq4160Head%2FZq4160Tail@harvey.invalid/acme/app.git"],
+    ["a raw question mark in an https user name", "https://Zq4160Head?Zq4160Tail@harvey.invalid/acme/app.git"],
+    ["a raw slash in an https user name", "https://Zq4160Head/Zq4160Tail@harvey.invalid/acme/app.git"],
+  ])("pushes to no URL with %s, and prints none of it", (_what, url) => {
+    const client = pushClient(() => url);
+    unresolvingSsh(client);
+    const { message } = pushRefused(client);
+    expect(message).toContain("where its user name or password stands");
+    expect(message).not.toMatch(/zq4160/i);
+  });
+
+  it("pushes an https URL whose login holds an encoded slash, question mark or hash", async () => {
+    const root = scratch();
+    const [key, cert, server] = [join(root, "key.pem"), join(root, "cert.pem"), join(root, "backend.cjs")];
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=127.0.0.1", "-days", "1"], { stdio: "ignore" });
+    writeFileSync(server, [
+      `const fs = require("node:fs"); const { spawn } = require("node:child_process");`,
+      `require("node:https").createServer({ key: fs.readFileSync(process.argv[2]), cert: fs.readFileSync(process.argv[3]) }, (request, response) => {`,
+      `  const [path, query = ""] = request.url.split("?");`,
+      `  const cgi = spawn("git", ["http-backend"], { env: { PATH: process.env.PATH, GIT_PROJECT_ROOT: "/", GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "operator", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] || "", HTTP_CONTENT_ENCODING: request.headers["content-encoding"] || "", HTTP_GIT_PROTOCOL: request.headers["git-protocol"] || "" } });`,
+      `  request.pipe(cgi.stdin);`,
+      `  const out = []; cgi.stdout.on("data", (chunk) => out.push(chunk));`,
+      `  cgi.on("close", () => { const all = Buffer.concat(out); const end = all.indexOf("\\r\\n\\r\\n"); let status = 200; const headers = {};`,
+      `    for (const line of all.subarray(0, end).toString().split("\\r\\n")) { const [name, value] = line.split(/: (.*)/); if (name === "Status") status = parseInt(value, 10); else headers[name] = value; }`,
+      `    response.writeHead(status, headers); response.end(all.subarray(end + 4)); });`,
+      `}).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
+    ].join("\n"));
+    const child = spawn(process.execPath, [server, key, cert], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const port = await new Promise<string>((done, fail) => {
+        child.stdout.once("data", (chunk: Buffer) => done(chunk.toString().trim()));
+        child.once("exit", () => fail(new Error("the test https server exited")));
+      });
+      for (const mark of ["%2F", "%3F", "%23"]) {
+        const client = pushClient((remote) => `https://operator:Zq4160${mark}x@127.0.0.1:${port}${remote}`, { ssh: false });
+        const fix = fixOf(client);
+        expect(withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix)), mark).toEqual({ pushed: true });
+        expect(pushedBranch(client).commit).toBe(fix.commit);
+      }
+    } finally {
+      child.kill();
+    }
+  });
+
+  it.each([["", "remote:Zq4160Marker"], [", with an encoded space after the colon", "remote:%20Zq4160Marker"]])("withholds the user part of an ssh user named remote%s", (_what, user) => {
+    const client = pushClient(() => `ssh://${user}@harvey.invalid/acme/app.git`);
+    const ssh = join(client.remote, "..", "denying-ssh");
+    writeFileSync(ssh, `#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\nprintf '%s: Permission denied (publickey).\\n' "$1" >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    const failure = pushRefused(client);
+    expect(String(failure.stderr), "ssh repeats the user").toContain("Zq4160Marker");
+    expect(failure.message).toContain("[withheld]: Permission denied (publickey).");
+    expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  /** An ssh that refuses the login: `report` prints its line from "$1", the destination git gave it. */
+  const refusingSsh = (client: PushClient, report: string): void => {
+    const ssh = join(client.remote, "..", "refusing-ssh");
+    writeFileSync(ssh, `#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\n${report} >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+  };
+
+  it.each([["an empty method list", ""], ["a vendor method", "zq4160@vendor.invalid"]])("withholds the user part of an ssh user named remote when the server sends %s", (_what, methods) => {
+    const client = pushClient(() => "ssh://remote:%20Zq4160Marker@harvey.invalid/acme/app.git");
+    refusingSsh(client, `printf '%s: Permission denied (%s).\\n' "$1" '${methods}'`);
+    const failure = pushRefused(client);
+    expect(failure.message).toContain("[withheld]: Permission denied ([withheld]).");
+    expect(failure.message).not.toMatch(/zq4160/i);
+  });
+
+  // OpenSSH cuts a log message, so a long user part loses the words the refused-login row goes by, and writes a backslash
+  // and a non-ASCII character escaped.
+  it.each([
+    ["a plain", "remote:%20Zq4160Marker"],
+    ["a leading encoded space in a", "%20remote:%20Zq4160Marker"],
+    ["a backslash in a", "remote:%5CZq4160Marker"],
+    ["an accented letter in a", "remote:%C3%A9Zq4160Marker"],
+    ["a ref status shape in a", `!%20%5Brejected%5D%20${"1".repeat(40)}%20->%20x%20(Zq4160Marker)`],
+    ["the unpack-failed words in a", "error:%20remote%20unpack%20failed:%20Zq4160Marker"],
+  ])("prints no line as written when ssh cuts %s long user part that reads as one", (_what, user) => {
+    const client = pushClient(() => `ssh://${user}${"x".repeat(1100)}@harvey.invalid/acme/app.git`);
+    refusingSsh(client, `echo 'remote: server words' >&2\nprintf '%s: Permission denied (publickey).\\n' "$1" | sed 's/\\\\/\\\\\\\\/g; s/é/\\\\303\\\\251/g' | head -c 1023`);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr), "ssh repeats the user").toContain("Zq4160Marker");
+    expect(failure.message).toContain("[a line Harvey does not print]");
+    expect(failure.message).not.toContain("server words");
+    expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  it.each([["git", "git@"], ["one letter", "r@"], ["none", ""]])("prints the server's line when the ssh user is %s", (_what, user) => {
+    const client = pushClient(() => `ssh://${user}harvey.invalid/acme/app.git`);
+    refusingSsh(client, `echo 'remote: server words' >&2`);
+    expect(pushRefused(client).message).toContain("remote: server words");
+  });
+
+  it.each(["insteadOf", "pushInsteadOf"])("refuses an https URL the operator's %s rule turns into an ssh URL with a slash encoded in the user part", (rule) => {
+    const client = pushClient(() => "https://Zq4160Head%2fZq4160Tail@harvey.invalid/acme/app.git");
+    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, `[url "ssh://"]\n\t${rule} = https://\n`);
+    refusingSsh(client, `echo operator-ssh-ran >> '${client.marker}'`);
+    const fix = fixOf(client);
+    expect(() => withEnv(client.operator, () => pushClientCommit(client.repo, fix.commit, fix, "harvey/fix/F-2413"))).toThrow(/after your url\.<base>\.insteadOf rules/);
+    expect(client.ran()).toEqual([]);
+  });
+
+  // The replaced spelling of a push URL can cut the scheme or key the shared redaction goes by.
+  it.each([
+    ["https://d", "remote: mirror push failed: https://deploy:Zq4160Secret@git.invalid/x"],
+    ["d:password", "remote: 'password'=Zq4160Secret x"],
+  ])("prints no value the redaction hides when the push URL is %s", (url, line) => {
+    const client = pushClient(() => url);
+    const ssh = join(client.remote, "..", "echoing-ssh");
+    writeFileSync(ssh, `#!/bin/sh\ncat >&2 <<'LINE'\n${line}\nLINE\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, `[url "ssh://harvey.invalid/x"]\n\tinsteadOf = ${url}\n`);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr)).toContain("Zq4160Secret");
+    expect(failure.message).toContain("[a line Harvey does not print] | fatal: Could not read from remote repository.");
+    expect(failure.message).not.toContain("Zq4160Secret");
+  });
+
+  it("says a push URL's path is not valid UTF-8, without the URL", () => {
+    const client = pushClient(() => "https://harvey.invalid/Zq4160Marker%FF.git");
+    const { message } = pushRefused(client);
+    expect(message).toContain("push URL holds a percent-encoded byte that is not valid UTF-8");
+    expect(message).not.toContain("Zq4160Marker");
+  });
+
+  it("names why ssh did not resolve the host, without the host", () => {
+    const client = pushClient(() => "ssh://zq4160host.invalid/acme/app.git");
+    unresolvingSsh(client);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr)).toContain("zq4160host.invalid");
+    expect(failure.message).toContain("ssh: Could not resolve hostname [withheld]: Name or service not known");
+    expect(failure.message).not.toContain("zq4160host");
+  });
+
+  it.each([
+    ["a read-only deploy key", "ERROR: The key you are authenticating with has been marked as read only.", "ERROR: The key you are authenticating with has been marked as read only."],
+    ["a host key type mismatch", "Unable to negotiate with harvey.invalid port 22: no matching host key type found. Their offer: ssh-rsa", "Unable to negotiate with [withheld] port [withheld]: no matching host key type found. Their offer: [withheld]"],
+  ])("says that ssh refused the push for %s", (_what, said, printed) => {
+    const client = pushClient(sshUrl);
+    const ssh = join(client.remote, "..", "refusing-ssh");
+    writeFileSync(ssh, `#!/bin/sh\necho '${said}' >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    expect(pushRefused(client).message).toContain(`${printed} | fatal: Could not read from remote repository.`);
+  });
+
+  it("prints no line of a failed push that is not a wording it knows", () => {
+    const client = pushClient(sshUrl);
+    const ssh = join(client.remote, "..", "talking-ssh");
+    writeFileSync(ssh, "#!/bin/sh\nprintf 'Zq4160Marker in words of its own\\nand Zq4160Marker again\\nERROR: Permission to Zq4160Marker/app.git denied to Zq4160Marker.\\n' >&2\nexit 255\n");
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    const failure = pushRefused(client);
+    expect(failure.message).toContain("[a line Harvey does not print] | ERROR: Permission to [withheld] denied to [withheld]. | fatal: Could not read from remote repository.");
+    expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  it.each([
+    ["a line break", "https://127.0.0.1:1/Zq4160\nMarker/app.git"],
+    ["a control character", "https://127.0.0.1:1/Zq4160\x01Marker/app.git"],
+    ["a percent-encoded line break", "ssh://harvey.invalid/app%0Aremote:%20Zq4160Marker"],
+  ])("pushes to no URL that holds %s, and says so without the URL", (_what, url) => {
+    const client = pushClient(() => url);
+    const failure = (): unknown => withEnv(client.operator, () => pushClientCommit(client.repo, client.base, { baseline: client.base, diff: FIX_DIFF, message: "m\n", date: "0 +0000" }, "harvey/fix/F-2413"));
+    expect(failure).toThrow(/holds a line break or other control character/);
+    expect(failure).not.toThrow(/Zq4160/);
+    expect(client.ran()).toEqual([]);
   });
 
   // 461-R2-1: ssh prints its own reason before git's generic `fatal: Could not read from remote repository.`, and a hook
@@ -1513,6 +1766,33 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
       expect(read).not.toContain("| remote: note");
       expect(read).not.toContain("By6c Qx7v");
       expect(read).not.toContain(body);
+    }
+  });
+
+  // GitLab #4207: a push stopped at its deadline left `git-remote-https`, which a killed git does not take with it,
+  // running until the remote closed the connection.
+  it("ends the transport helper of a push it stops at its deadline, and says the remote may still take the branch", async () => {
+    const root = scratch();
+    const server = join(root, "stalled.cjs");
+    // Takes the connection and never answers, so the TLS handshake and everything after it wait.
+    writeFileSync(server, `require("node:net").createServer(() => {}).listen(0, "127.0.0.1", function () { console.log(this.address().port); });\n`);
+    const child = spawn(process.execPath, [server], { stdio: ["ignore", "pipe", "ignore"] });
+    let port = "";
+    const ofThisPush = (): string[] => execFileSync("ps", ["-A", "-ww", "-o", "stat=,args="], { encoding: "utf8" }).split("\n").filter((line) => !line.trimStart().startsWith("Z") && line.includes(`127.0.0.1:${port}/`));
+    try {
+      port = await new Promise<string>((done, fail) => {
+        child.stdout.once("data", (chunk: Buffer) => done(chunk.toString().trim()));
+        child.once("exit", () => fail(new Error("the stalled test server exited")));
+      });
+      const client = pushClient(() => `https://127.0.0.1:${port}/acme/app.git`, { ssh: false });
+      const fix = fixOf(client);
+      const attempt = (): unknown => withEnv({ ...client.operator, HARVEY_GIT_DEADLINE_SECONDS: "5" }, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix));
+      expect(attempt).toThrow(`client-git: \`git push\` did not finish within 5 s, so Harvey stopped git. The transfer may still complete (a program git started, such as ssh, can still be sending, and the remote may already hold the data): before pushing again, look on the remote itself for the branch harvey/fix/F-2413 at commit ${fix.commit}`);
+      // A killed process can be listed for a moment.
+      for (let waited = 0; ofThisPush().length > 0 && waited < 50; waited++) await new Promise((done) => setTimeout(done, 100));
+      expect(ofThisPush()).toEqual([]);
+    } finally {
+      child.kill();
     }
   });
 

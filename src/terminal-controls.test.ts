@@ -676,6 +676,7 @@ describe("terminal controls are removed inside a call of src/terminal-controls.t
     "src/audit-report.ts": { count: 1, why: "the check that a ledger text holds no control and prints as recorded" },
     "src/capacity-findings.ts": { count: 1, why: "what the conversion redactTerminalDocument reads does to each string" },
     "src/cli/quality-scan.ts": { count: 3, why: "the window rule, which redacts the output with its controls and without them" },
+    "src/client-git.ts": { count: 1, why: "the check that a push URL holds no control character; nothing is removed" },
     "src/client-path-text.ts": { count: 1, why: "a folder name printed percent-encoded" },
     "src/dynamic-validate.ts": { count: 1, why: "the file name heldNameMask compares with its redaction" },
     "src/fix/detector-rerun.ts": { count: 1, why: "inside the `cut` of the re-run's reason" },

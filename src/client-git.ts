@@ -35,6 +35,8 @@
 //        starts in the filesystem root, outside its source.
 // One child keeps the operator's configuration on purpose: the fix tier's live push (pushClientCommit), which needs the
 // operator's credentials. It runs in a clone Harvey makes, so the client's configuration is not in play (GitLab #2413).
+// So does the `remote -v` that push starts in the same clone, only when the push URL holds an encoded slash, to learn the
+// URL the operator's rewrite rules give; its output is compared and never printed.
 // The fix commit takes only the operator's name and email from it, read outside any repository (GitLab #2442).
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
@@ -45,7 +47,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { isSpecialFile, readByteEntriesSafe, readRegularFileText, statSafe } from "./fs-walk.js";
-import { gitRefusalSummary } from "./scan/git-refusal.js";
+import { gitRefusalSummary, pushLineWithoutClientText, withoutClientText } from "./scan/git-refusal.js";
 import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { REMOVED_BY_LINE, redactTerminalLine, redactTerminalText } from "./terminal-controls.js";
 
@@ -509,33 +511,82 @@ function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes:
 // `error.message` then prints. The error a caller sees names the subcommand and carries git's first line through the same
 // redaction every probe uses (src/scan/git-refusal.ts); the raw `stderr` and `stdout` stay readable for the callers that
 // classify a failure by them (gitProbeRefusal) but are not enumerable, so they print nowhere by themselves.
-function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }): Error {
+function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }, destination: readonly string[] = [], login = ""): Error {
   const first = failure.stderr.trim() || failure.note || "git failed without a diagnostic";
   const exit = failure.status === undefined || failure.status === null ? failure.signal ?? "no status" : failure.status;
-  const summary = (label === "push" ? pushSummary(failure.stderr, repo) : undefined) ?? gitRefusalSummary(first, repo);
+  // `apply` runs only in Harvey's own clone, on Harvey's own diff, whose files its message names. It also reads the
+  // client's tracked .gitattributes there and can quote it (GitLab #4276).
+  const printable = label === "apply" ? failure.stderr.trim() : withoutClientText(failure.stderr, fixedText(repo), label);
+  const summary = (label === "push" ? pushSummary(failure.stderr, repo, destination, login) : undefined) ?? gitRefusalSummary(printable || first, repo);
   const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${summary}`), { code: failure.status ?? failure.signal });
   if (typeof failure.status === "number") Object.assign(error, { status: failure.status });
-  return Object.defineProperties(error, { stderr: { value: failure.stderr, enumerable: false }, stdout: { value: failure.stdout, enumerable: false } });
+  // `printable` is what a caller may print of git's stderr (gitProbeRefusal); `stderr` is for classifying only.
+  return Object.defineProperties(error, { stderr: { value: failure.stderr, enumerable: false }, stdout: { value: failure.stdout, enumerable: false }, printable: { value: printable, enumerable: false } });
+}
+
+/** What git's message may name beside its own words: the repository, and the entries of its Git directory Harvey knows by a fixed name. */
+function fixedText(repo: string): ReadonlySet<string> {
+  const inGitDir = [...Object.keys(RETURNS), "config.worktree"];
+  const entries = [".git", ".gitattributes", ".gitignore", ".gitmodules", ...inGitDir.map((entry) => `.git/${entry}`)];
+  // A clone's upload-pack runs inside the client's git directory and writes "./packed-refs".
+  const names = [...entries, ...[...entries, ...inGitDir].map((entry) => `./${entry}`)];
+  return new Set(["/dev/null", ...names, ...[repo, real(repo)].flatMap((root) => [root, ...names.map((name) => join(root, name))])]);
 }
 
 // 461-R1-1, 461-R2-1: a failed push says why across several lines, and which one holds the reason depends on the failure
 // (git 2.54.0): a refused ref prints `To <url>` and then ` ! [rejected] <src> -> <branch> (fetch first)`; ssh prints its
 // own reason (`Permission denied (publickey).`, an unknown host) before git's generic `fatal: Could not read from remote
 // repository.`; a hook decline prints the hook's `remote:` lines before ` ! [remote rejected] … (pre-receive hook
-// declined)`. So no one line is picked: every line but the `To <url>` header and the empty or rule-only `remote:` lines is
-// kept, each with its escapes and control characters removed and through the same summary as any git refusal (so no URL
-// credential or local path prints), joined on one line. Past PUSH_SUMMARY_LIMIT characters the ` ! ` status lines are
-// kept and the rest is cut from the end, which says so.
+// declined)`. So no one line is picked: every line is read but the `To <url>` header, git's `hint:` advice and the empty
+// or rule-only `remote:` lines. Each has its escapes and control characters removed and goes through
+// pushLineWithoutClientText (GitLab #4160) and then the same summary as any git refusal (so no URL credential or local
+// path prints), joined on one line. Past PUSH_SUMMARY_LIMIT characters the ` ! ` status lines are kept and the rest is
+// cut from the end, which says so.
 const PUSH_SUMMARY_LIMIT = 600;
-function pushSummary(stderr: string, repo: string): string | undefined {
+const UNPRINTED = "[a line Harvey does not print]";
+/**
+ * GitLab #4160: the push URL as git writes it, longest first: as it is, without its user part, each with and without a
+ * trailing slash. An scp-like `user@host:path` loses its user the same way.
+ */
+function destinationForms(url: string, path: string): readonly string[] {
+  const bare = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url) ? url.replace(/^([^:]+:\/\/)[^/]*@/, "$1") : url.replace(/^[^@/:]*@/, "");
+  const forms = [url, bare].map((form) => form.replace(/\/+$/, "")).flatMap((form) => [`${form}/`, form]);
+  // A server names the repository by its path alone, quoted.
+  return [...new Set([...forms, `'${path}'`])].filter((form) => form.length > 2).sort((a, b) => b.length - a.length);
+}
+/** The user part of a push URL as git hands it to ssh, percent-decoded; "" when there is none. */
+function pushLogin(url: string): string {
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(url)?.[1] ?? "";
+  const login = authority.slice(0, Math.max(authority.lastIndexOf("@"), 0));
+  return login.replace(/(?:%[0-9A-Fa-f]{2})+/g, (bytes) => Buffer.from(bytes.replaceAll("%", ""), "hex").toString());
+}
+// The shapes of the lines a failed push prints as the server wrote them.
+const AS_WRITTEN = /^(?:remote:|! \[(?:rejected|remote rejected|remote failure)\]|error: remote unpack failed:)/;
+function pushSummary(stderr: string, repo: string, destination: readonly string[], login: string): string | undefined {
+  // ssh starts its refused-login line with the login, cuts a long one before the words the row goes by and escapes some
+  // characters. So for a login that starts like a line printed as written, no line of those shapes prints.
+  const mimicked = AS_WRITTEN.test(login.trimStart());
   const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
   const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
-  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(line, repo)));
+  // Second layer: what is left of the push URL in a server's or curl's own words is replaced where it is spelled as here.
+  const hidden = (line: string): string => destination.reduce((text, form) => text.replaceAll(form, form.startsWith("'") ? "'[withheld]'" : "[withheld]"), line);
+  const shown = (line: string): string => {
+    if (line === "" || /^(?:To \S|hint:)/.test(line) || /^remote:[\s=*-]*$/.test(line)) return "";
+    const printable = pushLineWithoutClientText(line);
+    if (printable === undefined || (mimicked && printable === line && AS_WRITTEN.test(line))) return UNPRINTED;
+    // The redaction reads the line first: a spelling replaced before it can cut the scheme or key it goes by. Where both
+    // would change the line, neither result shows what the other hid.
+    const read = gitRefusalSummary(printable, repo);
+    const replaced = hidden(printable);
+    if (replaced === printable) return read;
+    return read === printable ? replaced : UNPRINTED;
+  };
+  const summary = byLine((line) => shown(line.trim()));
   // The summary of a line redacts it by itself, so each line is given to it as git wrote it.
   return redactTerminalText(stderr, { redact: (text) => text, read: redacted }, { removes: REMOVED_BY_LINE, within: redacted, rewrite: summary, cut: pushExcerpt }) || undefined;
 }
 function pushExcerpt(summaries: string): string {
-  const lines = summaries.split("\n").filter((line) => line !== "");
+  const lines = summaries.split("\n").filter((line) => line !== "").filter((line, at, all) => line !== UNPRINTED || all[at - 1] !== UNPRINTED);
   const whole = lines.join(" | ");
   if (whole.length <= PUSH_SUMMARY_LIMIT) return whole;
   const status = lines.filter((line) => line.startsWith("! "));
@@ -593,11 +644,11 @@ const run = (argv: string[], env: Record<string, string>, options: ClientGitOpti
 };
 
 /** What execFileSync threw, as the error a caller may print: see `refusal`. A child that never ran is returned as it was. */
-function summarized(error: unknown, repo: string, label: string): unknown {
+function summarized(error: unknown, repo: string, label: string, destination: readonly string[] = [], login = ""): unknown {
   const failure = error as { status?: number | null; signal?: string | null; code?: string; stderr?: unknown; stdout?: unknown };
   // A child that never ran (ENOENT, a refused spawn) has no git text to hide, and callers match on its code.
   if (failure.stderr === undefined || failure.stderr === null) return error;
-  return refusal(repo, label, { status: failure.status ?? failure.code, signal: failure.signal ?? null, stderr: String(failure.stderr), stdout: String(failure.stdout ?? "") });
+  return refusal(repo, label, { status: failure.status ?? failure.code, signal: failure.signal ?? null, stderr: String(failure.stderr), stdout: String(failure.stdout ?? "") }, destination, login);
 }
 
 /** The directory holding the `.git` entry git discovers from `path`, or undefined when there is none. */
@@ -683,8 +734,42 @@ function isGitMarker(marker: string): boolean {
 const namedPath = (text: string): string => text.replace(/[\r\n]+$/, "").split("\0")[0]!;
 
 /**
+ * GitLab #4160: whether git dies on `path`: a name too long for the file system, or more symbolic links than git
+ * follows (it refuses the 34th; MEASURED on git 2.43.0). git's own message then quotes the path, which the client wrote.
+ * Each step is one lstat, a name too long ends the walk, and so does the 34th link.
+ */
+function gitDiesOn(path: string): boolean {
+  const pending = path.split(sep).reverse();
+  let at = "";
+  let links = 0;
+  try {
+    while (pending.length > 0) {
+      const step = pending.pop()!;
+      if (step === "" || step === ".") continue;
+      if (step === "..") {
+        at = at.slice(0, Math.max(0, at.lastIndexOf(sep)));
+        continue;
+      }
+      const next = `${at}${sep}${step}`;
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = next;
+        continue;
+      }
+      if (++links > 33) return true;
+      const target = readlinkSync(next);
+      if (isAbsolute(target)) at = "";
+      pending.push(...target.split(sep).reverse());
+    }
+  } catch (error) {
+    // Any other failure (a missing entry, a permission) is git's to report.
+    return (error as { code?: unknown }).code === "ENAMETOOLONG";
+  }
+  return false;
+}
+
+/**
  * What is wrong with the first entry of `folder`'s Git metadata that `command` may not be started beside: a FIFO, socket or
- * device, or a check that failed. The entry is named from the audited folder, and no filesystem error's message is repeated,
+ * device, a check that failed, or a `commondir` that names a path git dies on. The entry is named from the audited folder, and no filesystem error's message is repeated,
  * since it quotes a path the client wrote.
  */
 function specialGitMetadata(folder: string, command: readonly string[]): string | undefined {
@@ -710,16 +795,23 @@ function specialGitMetadata(folder: string, command: readonly string[]): string 
   const marker = join(checkout, ".git");
   let gitDir = marker;
   let common: string | undefined;
+  let unopened = false;
   try {
     if (statSafe(marker)?.isFile()) {
       const pointer = readRegularFileText(marker);
       if (!pointer.startsWith("gitdir: ")) return undefined;
       gitDir = resolve(checkout, namedPath(pointer.slice("gitdir: ".length)));
     }
-    if (statSafe(join(gitDir, "commondir"))?.isFile()) common = resolve(gitDir, namedPath(readRegularFileText(join(gitDir, "commondir"))));
+    if (statSafe(join(gitDir, "commondir"))?.isFile()) {
+      const named = namedPath(readRegularFileText(join(gitDir, "commondir")));
+      common = resolve(gitDir, named);
+      // Not `common`: resolve() drops a `x/..` that git walks.
+      unopened = gitDiesOn(isAbsolute(named) ? named : `${gitDir}${sep}${named}`);
+    }
   } catch {
     // git's own read of it gives the answer.
   }
+  if (unopened) return `${gitDir === marker ? ".git/commondir" : "commondir in the Git directory that .git names"} names a path git does not open (too long, or through too many symbolic links)`;
   for (const dir of new Set([gitDir, common ?? gitDir])) {
     const first = firstIn(dir);
     if (first !== undefined) return `${dir === marker ? `.git/${first.entry}` : `${first.entry} in the Git directory that .git names`} ${first.found}`;
@@ -1456,12 +1548,12 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
  * Kills the processes whose arguments hold `mark`, and what they started: an upload-pack run as a program of its own does
  * not repeat its parent's settings. A table that is not read is said, never thrown: the refusal follows.
  */
-function endMarked(mark: string): void {
+function endMarked(mark: string, unseen: string): void {
   let table: string;
   try {
     table = execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=,ppid=,args="], { env: { LC_ALL: "C" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 16 * 1024 * 1024 });
   } catch {
-    process.stderr.write("client-git: the process table was not read, so the clone's upload-pack may still be running\n");
+    process.stderr.write(`client-git: the process table was not read, so ${unseen} may still be running\n`);
     return;
   }
   const rows = table.split("\n").flatMap((line) => {
@@ -1506,7 +1598,7 @@ export function cloneClientRepository(source: string, destination: string, optio
     execFileSync(GIT, cloneArgv(gitDir, destination, flags, UPLOAD_PACK.replace(/^git /, `git -c ${mark} `)), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
   } catch (error) {
     if ((error as { code?: unknown }).code === "ETIMEDOUT") {
-      endMarked(mark);
+      endMarked(mark, "the clone's upload-pack");
       throw deadlineError("clone", timeout);
     }
     throw summarized(error, gitDir, "clone");
@@ -1601,11 +1693,36 @@ const OPERATOR_TRANSPORT = [
 const OPERATOR_GH = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "GH_PROMPT_DISABLED"] as const;
 /** Command-line settings of the push: they rank above the operator's own configuration. */
 const PUSH_CONFIG = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"];
-/** The remote the push names in Harvey's clone; its URL is set in the push's environment. */
-const PUSH_REMOTE = "harvey-fix";
 
 const operatorEnv = (names: readonly string[], grants: Record<string, string | undefined> = {}): Record<string, string> =>
   clientChildEnv(process.env, { ...Object.fromEntries(names.map((name) => [name, process.env[name]])), ...grants });
+
+// git decodes an ssh URL before it looks for the host, under each of its three names for ssh.
+const sshEncodedSlash = (url: string): boolean => /^(?:ssh|git\+ssh|ssh\+git):\/\/[^/?#]*%2f/i.test(url);
+
+/**
+ * GitLab #4160: whether git or curl would take part of a URL's user name or password for its host. git decodes `%XX` in
+ * an ssh URL and then ends the host at the first `/`, so `%2F` moves it there (MEASURED on git 2.43.0: `%3F` and `%23`
+ * do not); curl ends it at the first raw `/`, `?` or `#`. An `@` after such a raw
+ * mark is taken as the user part's own when the mark is `?` or `#`, or when what stands before it names no `@` and no
+ * dotted host.
+ */
+function movesHost(url: string): boolean {
+  const parts = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)(.*)$/s.exec(url);
+  if (!parts) return false;
+  const [, authority = "", rest = ""] = parts;
+  if (sshEncodedSlash(url)) return true;
+  return rest.includes("@") && (!rest.startsWith("/") || !/[@.]/.test(authority));
+}
+
+function decodedPath(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    // Node's own message is "URI malformed", which does not say what was malformed.
+    throw new Error("client-git: the path of the checkout's remote \"origin\" push URL holds a percent-encoded byte that is not valid UTF-8; Harvey pushes to no such URL");
+  }
+}
 
 /** The one push URL of the client checkout's remote "origin", as host and repository path; the reason names no URL, which can hold a credential. */
 function originPushTarget(repo: string, operator: OperatorGit): { url: string; host: string; path: string } {
@@ -1621,13 +1738,16 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
   const urls = pushUrls.length > 0 ? pushUrls : values("remote.origin.url");
   if (urls.length !== 1) throw new Error(`client-git: the checkout's remote "origin" names ${urls.length === 0 ? "no" : "more than one"} push URL; Harvey pushes a fix branch to exactly one`);
   const url = urls[0]!;
+  // git prints a push error a line at a time, with `?` for a control character, and decodes `%XX` before it sends a path.
+  if (/[\p{Cc}\u2028\u2029]|%(?:[01][0-9A-Fa-f]|7[Ff])/u.test(url)) throw new Error("client-git: the checkout's remote \"origin\" push URL holds a line break or other control character, written out or percent-encoded; Harvey pushes to no such URL");
+  if (movesHost(url)) throw new Error("client-git: the checkout's remote \"origin\" push URL holds a slash, question mark or hash where its user name or password stands (written out, or a slash percent-encoded in an ssh URL), so git or curl could take part of that for the host; Harvey pushes to no such URL");
   const host = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url)) {
     let parsed: URL | undefined;
     try {
       parsed = new URL(url);
     } catch { /* refused below */ }
-    if (parsed && ["https:", "ssh:"].includes(parsed.protocol) && host.test(parsed.hostname)) return { url, host: parsed.hostname, path: decodeURIComponent(parsed.pathname) };
+    if (parsed && ["https:", "ssh:"].includes(parsed.protocol) && host.test(parsed.hostname)) return { url, host: parsed.hostname, path: decodedPath(parsed.pathname) };
   } else {
     // scp-like `[user@]host:path`: no `::` (a remote helper's address), and a host that starts with a letter or digit, never an option's `-`.
     const scp = /^(?:[A-Za-z0-9._~+-]+@)?([^@:/]+):([^:\s][^\s]*)$/.exec(url);
@@ -1658,7 +1778,7 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
   if (recipe.baseline.startsWith("-")) throw new Error("client-git: a push source starting with '-' is refused");
   if (!isGitBranchName(branch)) throw new Error(`client-git: refusing to push a branch name git would not accept or that names a second ref: ${redactTerminalLine(branch)}`);
   const operator = usableGit();
-  const { url } = originPushTarget(repo, operator);
+  const { url, path } = originPushTarget(repo, operator);
   const baseline = runClientGit(repo, ["rev-parse", "--verify", "--quiet", `${recipe.baseline}^{commit}`]).trim();
   const scratch = mkdtempSync(join(tmpdir(), "harvey-push-"));
   try {
@@ -1666,18 +1786,35 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
     cloneClientRepository(repo, clone, { shared: true, checkout: false });
     const commit = buildFixCommit(clone, { ...recipe, baseline });
     if (commit !== fixCommit) throw new Error(`client-git: the fix commit rebuilt from the baseline and the verified diff is ${commit}, not the verified ${fixCommit} (the baseline, the operator's git identity or the diff changed since verification); Harvey pushes only the commit it verified`);
+    // GitLab #4207: an http(s) transport helper outlives a killed git (MEASURED on git 2.43.0 against a stalled server). Its
+    // arguments repeat the remote's name and none of git's -c settings, so the name is what marks this push's processes.
+    const remote = `harvey-fix-${randomUUID()}`;
     // The URL can hold a credential the client wrote into it, so it travels in the environment, never in the argv.
-    const env = { ...operatorEnv(OPERATOR_TRANSPORT), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `remote.${PUSH_REMOTE}.url`, GIT_CONFIG_VALUE_0: url };
+    const env = { ...operatorEnv(OPERATOR_TRANSPORT), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `remote.${remote}.url`, GIT_CONFIG_VALUE_0: url };
     // GitLab #2504 (433-S1-1): git hides a URL's user and password in its push error but prints its query, which a client
     // can fill with a token, and the error names this temporary clone. The error is summarised as every other launcher
     // error is (refusal), so neither reaches the operator's terminal through an uncaught throw.
     const timeout = deadlineMs();
+    // The operator's url.<base>.insteadOf rules can turn an https URL, where an encoded slash in the login is harmless,
+    // into an ssh one, where git decodes it and hands ssh part of the login as the host. A rule keeps the rest of the URL,
+    // so only a URL holding %2F is asked about. `remote get-url` refuses a remote configured only in the environment;
+    // `remote -v` lists it (MEASURED on git 2.43.0).
+    if (/%2f/i.test(url)) {
+      const listed = run([...PUSH_CONFIG, "--no-pager", "-C", clone, "remote", "-v"], env).split("\n");
+      const used = listed.find((line) => line.startsWith(`${remote}\t`) && line.endsWith(" (push)"))?.slice(remote.length + 1, -" (push)".length);
+      if (used === undefined) throw new Error("client-git: git did not report the URL it would push to, so Harvey does not push");
+      if (sshEncodedSlash(used)) throw new Error("client-git: the URL git would push to for the checkout's remote \"origin\", after your url.<base>.insteadOf rules, is an ssh URL with a slash percent-encoded where its user name or password stands, so ssh would take part of that for the host; Harvey pushes to no such URL");
+    }
     try {
-      execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", PUSH_REMOTE, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
+      execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", remote, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
     } catch (error) {
       // Not deadlineError: a push waits on the network or a credential prompt, and the remote may have taken the branch.
-      if ((error as { code?: unknown }).code === "ETIMEDOUT") throw new Error(`client-git: \`git push\` did not finish within ${timeout / 1000} s, so Harvey stopped it; check the remote for the branch before pushing again`);
-      throw summarized(error, clone, "push");
+      if ((error as { code?: unknown }).code === "ETIMEDOUT") {
+        endMarked(remote, "the push's transport helper");
+        // ssh is git's own child and carries no mark, so the message never says the transfer stopped.
+        throw new Error(`client-git: \`git push\` did not finish within ${timeout / 1000} s, so Harvey stopped git. The transfer may still complete (a program git started, such as ssh, can still be sending, and the remote may already hold the data): before pushing again, look on the remote itself for the branch ${branch} at commit ${commit}`);
+      }
+      throw summarized(error, clone, "push", destinationForms(url, path), pushLogin(url));
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
