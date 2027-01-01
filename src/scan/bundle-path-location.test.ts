@@ -58,6 +58,17 @@ vi.mock("node:child_process", async (importOriginal) => {
     }),
   };
 });
+vi.mock("../client-run-sync.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../client-run-sync.js")>();
+  const { spawnSync } = await import("node:child_process");
+  // GitLab #4258: TruffleHog starts through ownedRunSync; its runs are answered by this file's spawnSync stand-in.
+  const ownedRunSync = (file: string, args: readonly string[], options: Parameters<typeof actual.ownedRunSync>[2]): unknown => {
+    if (file !== "trufflehog") return actual.ownedRunSync(file, args, options);
+    const run = spawnSync(file, [...args], options as never) as unknown as { status: number | null; signal: NodeJS.Signals | null; error?: NodeJS.ErrnoException; stdout: string | null; stderr: string | null };
+    return { status: run.status, signal: run.signal, ...(run.error === undefined ? {} : { errorCode: run.error.code }), stdout: run.stdout ?? "", stderr: run.stderr ?? "", end: { state: "none" } };
+  };
+  return { ...actual, ownedRunSync };
+});
 vi.mock("./supply-chain.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./supply-chain.js")>();
   return { ...actual, checkSlopsquat: vi.fn(async () => []), checkLicenseCompliance: vi.fn(async () => []) };

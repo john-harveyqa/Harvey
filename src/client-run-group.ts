@@ -8,7 +8,7 @@
 //
 // Owned here: M8's stub check, fix verification, and the runs src/client-run-sync.ts makes (the install into a run copy,
 // M8's Stryker, line coverage, native vitest comparison and workspace commands, the build and command-line steps of
-// src/client-app-run.ts, and the next-auth session mint).
+// src/client-app-run.ts, the next-auth session mint, and (GitLab #4258) M8's in-place install and each TruffleHog run).
 // GitLab #4049 carries the sandboxed runs that are not.
 import type { ChildProcess } from "node:child_process";
 import { watchOwnedGroup } from "./owned-group-watch.js";
