@@ -290,9 +290,11 @@ if (held.length) noPacket(`a submodule or nested repository holds ${held.length}
 // generated output is still compared. No packet is built.
 if (contentsOutPath) {
   const files = walkedFiles.map((file) => [targetRelative(file), readable(file) ? packetDigest(readFileInside(targetDir, file)) : null]);
+  // GitLab #4262: a manifest is no source file, but one the packet would leave out is named too.
+  manifestPaths.forEach(readable);
   const notRead = [...unreadable, ...notRegular, ...outsideTarget, ...unresolved];
   const folders = notRead.filter((name) => name.endsWith("/")).sort();
-  writeFileSync(contentsOutPath, `${JSON.stringify({ files: [...files, ...notRead.filter((name) => !name.endsWith("/")).map((name) => [name, null])], unlisted: folders, taken: allFiles.map(targetRelative) })}\n`);
+  writeFileSync(contentsOutPath, `${JSON.stringify({ files: [...files, ...notRead.filter((name) => !name.endsWith("/")).map((name) => [name, null])], unlisted: folders, taken: allFiles.map(targetRelative), unresolved: [...unresolved].sort() })}\n`);
   process.exit(0);
 }
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
