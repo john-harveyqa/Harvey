@@ -532,7 +532,12 @@ if (artifactsDirPath && usableCapture) {
   const tier = reduced ? "reduced" : unranked ? "unranked" : "full";
   const passArtifact = buildM3PassArtifact({ targetDir, findings, hotspots: top, rankedCount: ranked.length, tier, generatedAt: new Date().toISOString() });
   const path = writePassArtifact(artifactsDirPath, passArtifact);
-  console.log(`\nM3 pass artifact → ${path} (run-audit --artifacts-dir ${artifactsDirPath} derives M3 ran from it)`);
+  // What the row reads also depends on run-audit's own scan, so the line says only what this pass adds (GitLab #3983).
+  const fallback = "run-audit's own scan fails or prints no ranking table";
+  const reading = tier === "full"
+    ? `run-audit --artifacts-dir ${artifactsDirPath} can read M3 as ran from it when ${fallback}`
+    : `this pass is ${tier}: when ${fallback}, on its own it reads M3 as partial, not ran`;
+  console.log(`\nM3 pass artifact → ${path} (${reading})`);
 } else if (artifactsDirPath) {
   say(`\n⚠ M3 EMPTY CAPTURE: retained any existing M3 pass artifact in ${artifactsDirPath}`);
 }

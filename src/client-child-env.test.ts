@@ -196,6 +196,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget": GIT,
   "src/corpus-scanner-runner.ts#waitForScannerChild.<callback:Promise:0>": HARVEY_CLI,
   "src/client-git.ts#cloneClientRepository": CLIENT_GIT,
+  "src/client-git.ts#endMarked": "a fixed /bin/ps read of the process table with a literal environment; no client data in argv (GitLab #4089)",
   "src/client-run-sync.ts#ownedRunSync": "Harvey's own committed runner script, given a three-constant environment; the client run reaches it as data on its standard input (GitLab #4049, RELAY above)",
   "src/client-git.ts#operatorGit": "git config reading back the launcher's own override outside any repository, with the launcher's environment",
   "src/client-git.ts#pushClientCommit": "the fix tier's live git push, in a clone Harvey makes from the client's repository (no client configuration, hook or include), over https or ssh only, with clientChildEnv plus the operator's ssh agent, ssh and credential settings (GitLab #2413)",

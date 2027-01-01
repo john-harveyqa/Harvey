@@ -35,6 +35,8 @@ export interface SourceInventoryGap {
   kind?: "source-alias" | "unreadable";
   path: string;
   reason: string;
+  /** Set where `path` is not a path: the words that count names too long to open and not listed (GitLab #4165). */
+  unlisted?: true;
 }
 
 // A gap as the inventory holds it: the reason's paths are still values, so one cause is one RawGap whichever
@@ -2199,7 +2201,7 @@ function inventoryFrom(
   // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
   // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
   const written = gaps.map((gap): SourceInventoryGap => {
-    const said: SourceInventoryGap = { ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame) };
+    const said: SourceInventoryGap = { ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame), ...(gap.unlisted ? { unlisted: true as const } : {}) };
     gapIdentities.set(said, JSON.stringify([gap.file, gap.cause]));
     return said;
   });

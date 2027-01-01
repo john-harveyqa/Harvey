@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Finding } from "./findings.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { childOutputExcerpt, clientPathText, cutQuote, pathSpellings, relativizeFindingProse, relativizeRunPaths, relativizeRunPathsDeep } from "./terminal-text.js";
@@ -242,6 +242,24 @@ describe("relativizeRunPaths: every spelling, and checkout names that hold any c
       expect(relativizeRunPaths(`reads ${real}/x`, spellings)).toBe("reads <target>/x");
       // The relative spelling itself is never a pattern: a word that is a folder's name is left alone.
       expect(relativizeRunPaths("the acme folder", pathSpellings("acme"))).toBe("the acme folder");
+    });
+  });
+
+  // GitLab #3454: on a case-insensitive volume a target typed in another letter case is the same folder, and a child writes it by
+  // its disk spelling. The macOS volume folds case and the test asserts that precondition, so it is skipped elsewhere: the
+  // case-sensitive filesystems of Linux have no second spelling of the folder to miss.
+  describe.skipIf(process.platform !== "darwin")("a target typed in another letter case (GitLab #3454)", () => {
+    let base = "";
+    beforeAll(() => {
+      base = mkdtempSync(join(tmpdir(), "harvey-case-3454-"));
+      mkdirSync(join(base, "Acme Case", "MyApp", "src"), { recursive: true });
+    });
+    afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+    it("replaces the disk spelling of a target typed in lower case with the placeholder", () => {
+      const typed = join(base, "acme case", "myapp");
+      expect(existsSync(typed)).toBe(true);
+      expect(relativizeRunPaths(`ENOENT open ${join(base, "Acme Case", "MyApp")}/src/a.ts`, typed)).toBe("ENOENT open <target>/src/a.ts");
     });
   });
 });
