@@ -127,6 +127,7 @@ import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { isSpecialFile, isUnreadablePathError, manifestUnder, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
+import { toolDeadlineMs } from "../child-deadline.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -1240,7 +1241,7 @@ function attemptRootScopedRun(rootSuite: { root: string; levels: number; reason:
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     console.error(`#655/#1284: installing ${missingPkgs.join(" + ")} into the workspace root at ${rootName} (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"], timeout: toolDeadlineMs(30 * 60), killSignal: "SIGKILL" }));
     } catch (err) {
       return { degradeReason: `could not install ${missingPkgs.join(" + ")} at the workspace root (${bin} ${args.join(" ")} failed: ${clientFailureExcerpt((err as Error).message, 200, [targetDir, rootSuite.root])})` };
     }
@@ -2558,7 +2559,7 @@ if (!reportPath && !effectiveConfigPath) {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     console.error(`#513/#1284: installing ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest([managerRoot, targetDir], targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest([managerRoot, targetDir], targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"], timeout: toolDeadlineMs(30 * 60), killSignal: "SIGKILL" }));
     } catch (err) {
       degradeExit(`could not install ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")} failed: ${(err as Error).message.slice(0, 200)})${managerNote ? `. ${managerNote}` : ""}`);
     }

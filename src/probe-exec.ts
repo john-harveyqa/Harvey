@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { commandDeadlineMs } from "./child-deadline.js";
 import type { RunContext } from "./audit-runner.js";
 import {
   commandReceiptSucceeded,
@@ -238,6 +239,8 @@ export const probeExec: RunContext["exec"] = async (command, argv, opts) => {
   const { now: receiptNow, ...receiptValues } = metadata ?? {};
   const options: ProbeExecOptions = {
     ...structuredClone(execution),
+    // GitLab #4031: every command has a deadline, so one that waits on the target for ever ends and is reported.
+    timeoutMs: execution.timeoutMs ?? commandDeadlineMs(args),
     cwd: resolve(execution.cwd ?? process.cwd()),
     ...(signal ? { signal } : {}),
     ...(metadata ? { receipt: { ...structuredClone(receiptValues), ...(receiptNow ? { now: receiptNow } : {}) } } : {}),
