@@ -1,7 +1,7 @@
 // GitLab #4031: a child that never ends (a tool waiting to open a named pipe in the target) is stopped at a deadline and
 // reported. Each row runs the production caller against a stand-in that never ends.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { commandDeadlineMs, toolDeadlineMs } from "./child-deadline.js";
+import { killIfStillOwned, ownedNow } from "./cli/process-start-test-support.js";
 import { installInRunCopy } from "./client-install.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { planMutationWorkspaces } from "./mutation-workspace.js";
@@ -36,6 +37,20 @@ const standIns = (names: string[]): string => {
   for (const name of names) chmodSync(join(bin, name), 0o755);
   return bin;
 };
+
+// GitLab #4258: a stand-in that never ends because a process it started does not. It writes that process's pid, and its
+// temporary folder with a file in it, into `record`; the process ends by itself, so a failed row leaves nothing for long.
+const startsAChild = (name: string, record: string, say = ""): string => {
+  const bin = tree({ [name]: `#!/bin/sh\n${say}echo "$TMPDIR" > ${JSON.stringify(join(record, "tmpdir"))}\necho partial > "\${TMPDIR:-/nowhere}/clone-of-history" 2>/dev/null\nsleep 40 >/dev/null 2>&1 &\necho $! >> ${JSON.stringify(join(record, "pids"))}\nwait\n` });
+  chmodSync(join(bin, name), 0o755);
+  return bin;
+};
+/** Which of the recorded processes still run, after ending them so a failed row leaves none behind. */
+const leftRunning = (record: string): number[] => readFileSync(join(record, "pids"), "utf8").trim().split("\n").map(Number).filter((pid) => {
+  const owned = ownedNow(pid);
+  if (owned) killIfStillOwned(owned);
+  return owned !== undefined;
+});
 
 describe("the deadlines", () => {
   it("give a mutation run longer than other commands, and take the operator's number for either", () => {
@@ -119,7 +134,40 @@ describe("a tool inside a module that never ends", () => {
       env: { ...process.env, PATH: `${standIns(["npm"])}:${process.env.PATH}`, HARVEY_TOOL_DEADLINE_SECONDS: "2", HARVEY_CLIENT_SANDBOX: "off" },
     });
     expect(run.error).toBeUndefined();
-    expect(readFileSync(out, "utf8")).toContain("npm ETIMEDOUT");
+    expect(readFileSync(out, "utf8")).toContain("the install did not run to completion (ETIMEDOUT)");
+  });
+
+  // GitLab #4258: npm's lifecycle scripts are processes of their own.
+  it("M8's in-place install leaves nothing it started running, and the operator sees what it writes", () => {
+    const target = tree({
+      "package.json": JSON.stringify({ name: "shop", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "src/add.js": "export const add = (a, b) => a + b;\n",
+      "src/add.test.js": "import { it, expect } from 'vitest';\nimport { add } from './add';\nit('adds', () => { expect(add(1, 2)).toBe(3); });\n",
+    });
+    const record = mkdtempSync(join(root, "record-"));
+    const out = join(mkdtempSync(join(root, "out-")), "m8.json");
+    const run = spawnSync(join(HARVEY, "tools/harvey-tsx"), ["src/cli/mutation-scan.ts", target, "--install", "--out", out], {
+      cwd: HARVEY, encoding: "utf8", timeout: 50_000, killSignal: "SIGKILL",
+      env: { ...process.env, PATH: `${startsAChild("npm", record, "echo the-install-says-this\n")}:${process.env.PATH}`, HARVEY_TOOL_DEADLINE_SECONDS: "4", HARVEY_CLIENT_SANDBOX: "off" },
+    });
+    expect(run.error).toBeUndefined();
+    expect(leftRunning(record)).toEqual([]);
+    expect(run.stderr).toContain("the-install-says-this");
+    expect(readFileSync(out, "utf8")).toContain("Harvey ended 1 process the install left running");
+  });
+
+  // GitLab #4258: TruffleHog's history pass is a git clone into its temporary folder.
+  it("a TruffleHog stopped at its deadline leaves no process it started running, and no temporary folder", () => {
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "3");
+    const record = mkdtempSync(join(root, "record-"));
+    vi.stubEnv("PATH", `${startsAChild("trufflehog", record)}:${standIns(["gitleaks"])}:${process.env.PATH}`);
+    const target = tree({ "src/a.ts": "export const a = 1;\n" });
+    const evidence = scanSecrets(target, target).map((finding) => finding.evidence).join("\n");
+    expect(evidence).toContain("trufflehog run did not complete (killed by signal SIGKILL; it passed its deadline");
+    expect(leftRunning(record)).toEqual([]);
+    const scratch = readFileSync(join(record, "tmpdir"), "utf8").trim();
+    expect(scratch).toContain("harvey-trufflehog-");
+    expect(existsSync(scratch)).toBe(false);
   });
 
   it("TruffleHog and gitleaks are stopped and the secret scan says they did not complete", () => {

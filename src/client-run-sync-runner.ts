@@ -4,6 +4,7 @@
 // termination or a hang-up, and when Harvey is gone. Killed outright, it leaves that to the group's watcher
 // (src/owned-group-watch.ts).
 import { type ChildProcess, spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { ownRunGroup } from "./client-run-group.js";
 import type { OwnedRunReport, OwnedRunRequest } from "./client-run-sync.js";
 
@@ -19,17 +20,26 @@ const SOCKET_FD = 3;
 
 let group: ReturnType<typeof ownRunGroup> | undefined;
 let abandoned = false;
+const scratch: { folder?: string } = {};
+function removeScratch(): void {
+  try {
+    if (scratch.folder !== undefined) rmSync(scratch.folder, { recursive: true, force: true });
+  } catch {
+    // Harvey removes it again when it reads the report; a second failure leaves it in the temporary folder.
+  }
+}
 async function abandon(): Promise<void> {
   if (abandoned) return;
   abandoned = true;
   await group?.end();
+  removeScratch();
   process.exit(1);
 }
 
 async function runOwned(request: OwnedRunRequest): Promise<OwnedRunReport> {
   let child: ChildProcess;
   try {
-    child = spawn(request.file, request.args, { cwd: request.cwd, env: request.env, stdio: ["ignore", "pipe", "pipe", ...(request.suite?.socket ? [SOCKET_FD] : [])], detached: true });
+    child = spawn(request.file, request.args, { cwd: request.cwd, env: request.env, stdio: ["ignore", ...(request.passOutput ? [2, 2] as const : ["pipe", "pipe"] as const), ...(request.suite?.socket ? [SOCKET_FD] : [])], detached: true });
   } catch (thrown) {
     return { status: null, signal: null, error: (thrown as NodeJS.ErrnoException).code ?? "error", stdout: "", stderr: "", end: { state: "none" } };
   }
@@ -47,8 +57,9 @@ async function runOwned(request: OwnedRunRequest): Promise<OwnedRunReport> {
     child.stderr?.destroy();
     setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
   };
-  const collect = (stream: NodeJS.ReadableStream): Buffer[] => {
+  const collect = (stream: NodeJS.ReadableStream | null): Buffer[] => {
     const chunks: Buffer[] = [];
+    if (stream === null) return chunks;
     let size = 0;
     stream.on("data", (chunk: Buffer) => {
       size += chunk.length;
@@ -60,8 +71,8 @@ async function runOwned(request: OwnedRunRequest): Promise<OwnedRunReport> {
     });
     return chunks;
   };
-  const stdout = collect(child.stdout!);
-  const stderr = collect(child.stderr!);
+  const stdout = collect(child.stdout);
+  const stderr = collect(child.stderr);
   const closed = new Promise<void>((done) => child.once("close", () => done()));
   const deadline = request.timeoutMs === undefined ? undefined : setTimeout(() => {
     error ??= "ETIMEDOUT";
@@ -94,5 +105,7 @@ try {
 const harveyGone = (): boolean => process.ppid !== request.parent;
 if (harveyGone()) process.exit(1);
 setInterval(() => { if (harveyGone()) void abandon(); }, HARVEY_POLL_MS);
+scratch.folder = request.removeAfter;
 const report = await runOwned(request);
+removeScratch();
 process.stdout.write(JSON.stringify(report), () => process.exit(0));

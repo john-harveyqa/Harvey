@@ -143,14 +143,16 @@ const SCANNER_GIT_CONFIG: readonly (readonly [string, string])[] = [["safe.bareR
  * found (TruffleHog's --only-verified), so a candidate it reports is one a provider answered for, wherever the operator's
  * network sends those requests. `git: false` leaves the git configuration out, for a scanner whose own git must reach a
  * repository over a transport the overrides refuse (TruffleHog's file:// clone; on a git whose upload-pack would lazy-fetch,
- * src/scan/secrets.ts does not start that clone for a partial-clone source, GitLab #2421).
+ * src/scan/secrets.ts does not start that clone for a partial-clone source, GitLab #2421). `tmpdir` replaces the
+ * operator's temporary folder with one Harvey made for the run, so what a stopped scanner leaves there goes with it.
  */
-export function scannerChildEnv(options: { network?: boolean; git?: false } = {}): Record<string, string> {
+export function scannerChildEnv(options: { network?: boolean; git?: false; tmpdir?: string } = {}): Record<string, string> {
   const env = clientChildEnv(process.env, options.network ? Object.fromEntries(PROXIES.map((name) => [name, process.env[name]])) : {});
   // 413-R1-1: a git that honours this variable but whose upload-pack does not default it (2.45.0) would otherwise
   // lazy-fetch through a partial clone's promisor remote in TruffleHog's clone; src/client-git.ts's probe is the check,
   // this is the second wall.
   env.GIT_NO_LAZY_FETCH = "1";
+  if (options.tmpdir !== undefined) env.TMPDIR = options.tmpdir;
   if (options.git === false) return env;
   SCANNER_GIT_CONFIG.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;
