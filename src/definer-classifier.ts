@@ -17,6 +17,8 @@ export interface DefinerFunction {
   exposedTo: string[];
   /** The function body text (from pg_get_functiondef), not the full CREATE statement. */
   body: string;
+  /** Migration feed only: the same body as written, where `body` has its `--` runs blanked position for position. */
+  source?: string;
 }
 
 export interface DefinerVerdict {
@@ -39,7 +41,8 @@ function qualifiedName(fn: Pick<DefinerFunction, "schema" | "name">): string {
 }
 
 function paramUsedInBody(body: string, param: string): boolean {
-  return new RegExp(`\\b${param}\\b`, "i").test(body);
+  // A quoted parameter name can hold pattern characters.
+  return new RegExp(`\\b${param.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(body);
 }
 
 export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {

@@ -560,6 +560,62 @@ export function redactedSqlText(sql: string): string {
   return redactSecrets(sql);
 }
 
+const MARKER = "[REDACTED]";
+
+// Which characters of `text` its redaction certainly shows (1), or undefined when the shown pieces have no place in it.
+// A piece that could lie in more than one place shows only the characters every placement covers. The redaction may write
+// an http query's `#` as `?`, so both read as one.
+function certainlyShown(text: string, redacted: string): Uint8Array | undefined {
+  const plain = text.replaceAll("#", "?");
+  const pieces = redacted.replaceAll("#", "?").split(MARKER);
+  const last = pieces.length - 1;
+  const shown = new Uint8Array(text.length);
+  if (last === 0) return plain === pieces[0] ? shown.fill(1) : undefined;
+  if (!plain.startsWith(pieces[0]!) || !plain.endsWith(pieces[last]!)) return undefined;
+  const tail = plain.length - pieces[last]!.length;
+  const left = [0];
+  let at = pieces[0]!.length;
+  for (let i = 1; i < last; i++) {
+    const from = plain.indexOf(pieces[i]!, at);
+    if (from < 0) return undefined;
+    left.push(from);
+    at = from + pieces[i]!.length;
+  }
+  if (at > tail) return undefined;
+  shown.fill(1, 0, pieces[0]!.length);
+  shown.fill(1, tail);
+  // The forward search placed every piece before `tail`, so the backward one finds each too.
+  for (let i = last - 1, end = tail; i >= 1; i--) {
+    const right = plain.lastIndexOf(pieces[i]!, end - pieces[i]!.length);
+    const leftEnd = left[i]! + pieces[i]!.length;
+    if (right < leftEnd) shown.fill(1, right, leftEnd);
+    end = right;
+  }
+  return shown;
+}
+
+// GitLab #3853: the shared step for SQL whose line comments are blanked before it prints. `blanked` is `source` with
+// spaces in place of what was taken out, position for position. A key's BEGIN line or a connection string can hold the
+// dashes that start a comment, so the credentials are read on the text as written; they are read on the blanked text too,
+// because a comment can stand between a label and its value. What either reading hides is hidden, and what was blanked
+// stays blank. A reading with no placement in its text withholds all of it.
+export function redactedSqlBlanked(source: string, blanked: string): string {
+  const asWritten = redactSecrets(source);
+  if (source === blanked || asWritten === source) return redactedSqlText(blanked.trim());
+  const first = certainlyShown(source, asWritten);
+  const second = certainlyShown(blanked, redactSecrets(blanked));
+  if (source.length !== blanked.length || !first || !second) return MARKER;
+  let out = "";
+  for (let i = 0; i < source.length;) {
+    const from = i;
+    while (i < source.length && !(first[i] && second[i])) i++;
+    const hidden = blanked.slice(from, i);
+    out += hidden.trim() === "" ? hidden : MARKER;
+    if (i < source.length) out += blanked[i++]!;
+  }
+  return out.trim();
+}
+
 // The printable names of a property/element-access chain rooted at an identifier, outermost last,
 // or undefined when the chain does not bottom out in one. Every element key, literal or computed,
 // prints as the placeholder; property names and the root identifier print as written.
