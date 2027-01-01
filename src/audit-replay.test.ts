@@ -68,6 +68,18 @@ describe("bound audit replay", () => {
     f.passes[0]!.rawArtifacts = [f.raw, report];
   };
 
+  it("keeps every finding of a very long retained list (GitLab#4138)", async () => {
+    const f = fixture();
+    const produced = Array.from({ length: 130_000 }, (_, index) => finding(`LONG-${index}`, "M1"));
+    f.passes[0]!.result = { ...(f.passes[0]!.result as Examined), findings: produced };
+    f.write();
+
+    const { result } = await replayAuditBundle(f.bundle, f.target, { now: f.now });
+
+    expect(result.failures).toEqual([]);
+    expect(result.findings.filter((entry) => entry.id.startsWith("LONG-"))).toHaveLength(produced.length);
+  });
+
   it("rejects a substituted derived result and missing command catalogs from real process evidence", async () => {
     for (const defect of ["result", "missing-catalog", "empty-catalog"] as const) {
       const f = fixture();
