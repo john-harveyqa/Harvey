@@ -416,6 +416,23 @@ export function isDirectorySafe(path: string): boolean {
   return statSafe(path)?.isDirectory() ?? false;
 }
 
+const tooLongOmittedUnder = new Set<string>();
+
+/**
+ * Leave out of every later listing below `root` each entry whose own path is longer than the system allows, so no walk steps
+ * into a folder it cannot open (GitLab #4106: a scope copy's folder links spell such paths). Only for a caller that has
+ * already named every such entry: the listing no longer says they are there. Returns the undo.
+ */
+export function omitTooLongEntries(root: string): () => void {
+  const spellings = [root, realOrSelfPath(root)];
+  for (const spelling of spellings) tooLongOmittedUnder.add(spelling);
+  return () => { for (const spelling of spellings) tooLongOmittedUnder.delete(spelling); };
+}
+
+// 1024 bytes is macOS's limit with its terminator, the shortest Harvey runs on, so a shorter path costs no extra call.
+const isOmittedTooLong = (dir: string, path: string): boolean => Buffer.byteLength(path) >= 1024
+  && [...tooLongOmittedUnder].some((root) => dir === root || dir.startsWith(`${root}${sep}`)) && pathIsTooLong(path);
+
 // Default-safe by construction: unresolvable links land in `dangling`, not `entries`, so a caller
 // has nothing to remember before `readFileSync`. `dangling` carries those names out rather
 // than dropping them, because a skipped link named `foo.ts` is a source file that went unscanned —
@@ -428,6 +445,7 @@ export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): 
   const dangling: string[] = [];
   for (const e of listEntries(dir, undecodable)) {
     const path = join(dir, e.name);
+    if (isOmittedTooLong(dir, path)) continue;
     if (!e.isSymbolicLink()) {
       entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
       continue;

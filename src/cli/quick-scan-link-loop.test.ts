@@ -12,11 +12,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { runAudit } from "../audit-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
+import { omitTooLongEntries, readEntriesSafe } from "../fs-walk.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import type { Finding, ReportMeta } from "../findings.js";
 import { runJscpd } from "../scan/duplication.js";
+import { runViteConfigExplicitPass } from "../scan/semgrep.js";
+import { checkWebExtensionManifest } from "../scan/webext-manifest.js";
 import { productSourceInventoryForTarget } from "../source-inventory.js";
-import { CLI, createQuickScanTestHarness } from "./quick-scan-test-support.js";
+import { CLI, createQuickScanTestHarness, QUICK_SCAN_TEST_TIMEOUT_MS } from "./quick-scan-test-support.js";
 
 const { run, cleanup } = createQuickScanTestHarness();
 // The mesh row: MEASURED 2026-12-06 by hand, the 5-folder mesh run took 3 s wall at 356 MB peak RSS, so a 20 s CPU budget
@@ -255,5 +258,52 @@ describe("quick-scan CLI over a directory-link loop (#2617)", () => {
     const report = runJscpd(repo, { timeoutMs: 20_000, sourceFileCount: () => 2, ignoreGlobs: inventory.jscpdIgnoreGlobs }) as { statistics?: { total?: { lines?: number; duplicatedLines?: number } } };
     // src/main.ts and src/other.ts, 7 lines each, read once.
     expect(report.statistics?.total).toMatchObject({ lines: 14, duplicatedLines: 0 });
+  });
+});
+
+// GitLab#4106: each folder links to the next by a 250-byte name, so the names through the links pass the longest path the
+// system opens (1,024 bytes on macOS, 4,096 on Linux) while every real path stays short. The scope copy holds the same links,
+// and quick-scan exited 1 with ENAMETOOLONG when a pass over the copy listed one of those names.
+const LONG = "a".repeat(250);
+const LEVELS = Math.ceil((process.platform === "linux" ? 4096 : 1024) / LONG.length) + 1;
+const folder = (i: number) => `c${String(i).padStart(2, "0")}`;
+const longLinks = (): string => build({
+  files: {},
+  // A real folder in each one, so a walk also meets a folder, not only a link, at a name too long to open.
+  folders: Array.from({ length: LEVELS + 1 }, (_, i) => `${folder(i)}/${"d".repeat(LONG.length)}`),
+  links: Object.fromEntries(Array.from({ length: LEVELS }, (_, i) => [`${folder(i)}/${LONG}`, `../${folder(i + 1)}`])),
+  git: "none",
+});
+
+describe("quick-scan over folder links whose names are too long to open (GitLab#4106)", () => {
+  it("finishes and names what it could not read", async () => {
+    const repo = longLinks();
+    const outputs = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quick-long-links-out-")));
+    dirs.push(outputs);
+    const out = join(outputs, "quick.json");
+    const findingsOut = join(outputs, "raw.json");
+    await run([CLI, "--dir", repo, "--json", "--out", out, "--findings-out", findingsOut]);
+
+    const unread = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-UNREAD-00");
+    expect(unread?.evidence).toContain(`${folder(0)}/${LONG}`);
+    const m1 = (JSON.parse(readFileSync(out, "utf8")) as { scorecard: { dimensions: Row[] } }).scorecard.dimensions.find((row) => row.module === "M1")!;
+    expect(m1.scope).toContain("path(s) the audit could not read (c00/");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // The two passes over the copy that ended the run, here without the scanners they sit beside.
+  it("lists only what it can open under a root whose too-long names are already named, and throws elsewhere", () => {
+    const repo = longLinks();
+    expect(() => checkWebExtensionManifest(repo)).toThrow(/ENAMETOOLONG/);
+    expect(() => runViteConfigExplicitPass(repo)).toThrow(/ENAMETOOLONG/);
+    const restore = omitTooLongEntries(repo);
+    try {
+      expect(checkWebExtensionManifest(repo)).toEqual([]);
+      expect(runViteConfigExplicitPass(repo)).toEqual({ results: [], scanned: [] });
+      // A short name is still listed.
+      expect(readEntriesSafe(join(repo, "src")).entries.map((entry) => entry.name).sort()).toEqual(["main.ts", "other.ts"]);
+    } finally {
+      restore();
+    }
+    expect(() => checkWebExtensionManifest(repo)).toThrow(/ENAMETOOLONG/);
   });
 });

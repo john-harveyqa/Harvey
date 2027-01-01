@@ -521,6 +521,8 @@ export interface ScorecardInput {
   unwalkableSources?: readonly { path: string; reason: string }[];
   /** Paths the audit was not permitted to read, a directory with a trailing `/` (GitLab #2218). */
   unreadablePaths?: readonly string[];
+  /** Harvey's own words counting names too long to list, which `unreadablePaths` does not hold (GitLab #4165). */
+  countedUnreadable?: readonly string[];
   /** Entries the scan did not follow or open: a link out of the target, a loop, a FIFO or device (GitLab #2254, M1-ALIAS-00). */
   unfollowedPaths?: readonly string[];
   /** Files declined at admission because their path is outside the target-relative identity contract (GitLab #2254, M1-PATH-00). */
@@ -887,7 +889,8 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   if (input.unreadablePaths && input.unreadablePaths.length > 0) {
     const paths = input.unreadablePaths;
     const shown = paths.slice(0, 5).map(printedPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
-    const note = ` Not read by this row: ${paths.length} path(s) the audit could not read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
+    const counted = (input.countedUnreadable ?? []).map((words) => `, and ${words}`).join("");
+    const note = ` Not read by this row: ${paths.length} path(s) the audit could not read (${shown})${counted}; M1-UNREAD-00 names each path, and an absence of findings in them is not assessed.`;
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += note;
   }
   // GitLab #2254: the same for a path the scan never followed or opened, and one it declined at admission; before, only
