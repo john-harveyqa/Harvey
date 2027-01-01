@@ -149,7 +149,7 @@ export interface SourceInventoryScope {
    * Paths the caller has already found unreadable and will disclose (a directory with a trailing `/`): the loader
    * leaves these out instead of failing (GitLab #2152). Any other path it may not read still throws.
    */
-  disclosedUnreadable?: ReadonlySet<string>;
+  disclosedUnreadable?: Pick<ReadonlySet<string>, "has">;
   /**
    * Paths the audited tree has and this copy of it does not hold. A pnpm-workspace.yaml among them still stands between
    * a manifest and any file higher up (GitLab #3305).
