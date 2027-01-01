@@ -551,6 +551,25 @@ describe("run-audit grades M4 on trees whose gap rows passed the capture limit (
     expect(evidence("M5-00")).not.toContain("../");
   }, 150_000);
 
+  it("a link in a nested workspace to a sibling, and one to the broken root tsconfig.json: each path from the target", async () => {
+    const { repo } = tree();
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*", "packages/app/example"] }));
+    writeFileSync(join(repo, "tsconfig.json"), "{ nope");
+    for (const name of ["app", "app/example", "lib", "shared"]) {
+      const member = join(repo, "packages", name);
+      mkdirSync(join(member, "src"), { recursive: true });
+      writeFileSync(join(member, "package.json"), JSON.stringify({ name: name.replace("/", "-") }));
+      writeFileSync(join(member, "src", "index.ts"), "export const a = 1;\n");
+    }
+    symlinkSync("../../shared/src", join(repo, "packages", "app", "example", "shared"));
+    symlinkSync("../../tsconfig.json", join(repo, "packages", "lib", "tsconfig.json"));
+    const findings = await runCli(repo, [], undefined, undefined, 120_000);
+    const evidence = findings.find((finding) => finding.id === "M5-00")?.evidence ?? "";
+    expect(evidence).toContain("packages/app/example/shared: Source alias packages/app/example/shared resolves outside");
+    expect(evidence).toContain("packages/lib/tsconfig.json: Source alias packages/lib/tsconfig.json resolves outside");
+    expect(JSON.stringify(findings)).not.toContain(repo);
+  }, 150_000);
+
   // The list of the workspaces a gap covers is long enough on its own to pass the limit when it stands before every gap.
   it.skipIf(process.platform === "darwin")("one knip run over 200 workspaces of long control-character names, thirty links and 40 unparsable tsconfig.json: one list", async () => {
     const { root, repo } = tree();

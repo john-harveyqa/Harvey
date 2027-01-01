@@ -48,11 +48,12 @@ interface RawGap {
   cause: ClientText;
   /** Stands for names too long to open that have no gap of their own. */
   unlisted?: true;
-  /** The file the gap is about, as an absolute path: writing the gap for another directory leaves it as it is. */
+  /** The file the gap is about, absolute, a folder keeping its `/`: writing the gap for another directory leaves it. */
   file?: string;
 }
 
-const gapIdentities = new WeakMap<SourceInventoryGap, string>();
+const rawGaps = new WeakMap<SourceInventoryGap, RawGap>();
+const saidFromRoot = new WeakMap<SourceInventoryGap, SourceInventoryGap>();
 
 /**
  * GitLab#4210: which gap this is, whichever directory's inventory wrote it: one file read for many workspaces gives one
@@ -60,7 +61,13 @@ const gapIdentities = new WeakMap<SourceInventoryGap, string>();
  * is never printed.
  */
 export function sourceGapIdentity(gap: SourceInventoryGap): string | undefined {
-  return gapIdentities.get(gap);
+  const raw = rawGaps.get(gap);
+  return raw && JSON.stringify([raw.file, raw.cause]);
+}
+
+/** `gap` of a scoped inventory as a row about the folder that scope was taken from says it: its path and reason from there. */
+export function sourceGapFromRoot(gap: SourceInventoryGap): SourceInventoryGap {
+  return saidFromRoot.get(gap) ?? gap;
 }
 
 /** A link a walk stops at, because it leads out of the tree or back, at one of its names. */
@@ -2197,12 +2204,17 @@ function inventoryFrom(
   frame: ReportFrame,
   boundary: string,
   unread: readonly string[],
+  root?: { folder: string; frame: ReportFrame },
 ): ProductSourceInventory {
   // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
   // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
   const written = gaps.map((gap): SourceInventoryGap => {
     const said: SourceInventoryGap = { ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame), ...(gap.unlisted ? { unlisted: true as const } : {}) };
-    gapIdentities.set(said, JSON.stringify([gap.file, gap.cause]));
+    rawGaps.set(said, gap);
+    if (root && gap.file && !gap.unlisted) {
+      const path = `${posix(relative(root.folder, gap.file))}${gap.file.endsWith("/") ? "/" : ""}`;
+      saidFromRoot.set(said, { ...said, path, reason: renderClientText(gap.cause, root.frame) });
+    }
     return said;
   });
   const unresolvedConfigurations = [...new Map(written.map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
@@ -2266,7 +2278,7 @@ function buildProductSourceInventory(root: string, inheritedInputs: readonly str
   // A file read under one name is read under the others, so only one with a gap is tried under each.
   const withGaps = configured.sourceFiles.filter((file) => configurationGaps(root, [file], reads).length > 0);
   const gaps = configurationGaps(root, [...withGaps, ...configured.otherNames(withGaps)], reads);
-  const inventory = inventoryFrom(configured, uniqueGaps([...gaps, ...configured.gaps].map((gap) => ({ ...gap, file: under(root, gap.path) }))), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unread);
+  const inventory = inventoryFrom(configured, uniqueGaps([...gaps, ...configured.gaps].map((gap) => ({ ...gap, file: `${under(root, gap.path)}${gap.path.endsWith("/") ? "/" : ""}` }))), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unread);
   if (configured.unread.length > 0) {
     inventoryOrigins().get(inventory)!.asDeclared = () => buildProductSourceInventory(root, inheritedInputs, plans, boundary, [], true, untoldNames);
   }
@@ -2280,7 +2292,7 @@ export function productSourceInventoryForScope(
   rootInventory?: ProductSourceInventory,
 ): ProductSourceInventory {
   const plans: TypeScriptOutputPlans = new Map();
-  return inventoryForScope(root, scope, rootInventory ?? buildProductSourceInventory(root, [], plans), plans);
+  return inventoryForScope(root, scope, rootInventory ?? buildProductSourceInventory(root, [], plans), plans, false, true);
 }
 
 function inventoryForScope(
@@ -2289,6 +2301,8 @@ function inventoryForScope(
   rootInventory: ProductSourceInventory,
   plans: TypeScriptOutputPlans,
   asDeclared = false,
+  // The caller asked about `root`, not about `scope` alone, so each gap is also said from there (sourceGapFromRoot).
+  sayFromRoot = false,
 ): ProductSourceInventory {
   const absoluteRoot = resolve(root);
   const absoluteScope = resolve(scope);
@@ -2372,9 +2386,9 @@ function inventoryForScope(
   });
   // The member's own gaps and the root's are merged as causes, then written for the member (GitLab !335 335-R2-1, 335-R3-1).
   const inventory = inventoryFrom(answers, uniqueGaps([...built.gaps, ...rootGaps]), [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])],
-    reportFrame(absoluteScope, origin.boundary), origin.boundary, built.unread);
+    reportFrame(absoluteScope, origin.boundary), origin.boundary, built.unread, sayFromRoot ? { folder: absoluteRoot, frame: reportFrame(absoluteRoot, origin.boundary) } : undefined);
   if (origin.asDeclared || built.asDeclared) {
-    inventoryOrigins().get(inventory)!.asDeclared = () => inventoryForScope(root, scope, origin.asDeclared?.() ?? rootInventory, plans, true);
+    inventoryOrigins().get(inventory)!.asDeclared = () => inventoryForScope(root, scope, origin.asDeclared?.() ?? rootInventory, plans, true, sayFromRoot);
   }
   return inventory;
 }

@@ -38,7 +38,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
-import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, sourceGapIdentity, type ProductSourceInventory, withUnlistedNames } from "../source-inventory.js";
+import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, sourceGapFromRoot, sourceGapIdentity, type ProductSourceInventory, withUnlistedNames } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
@@ -1277,7 +1277,6 @@ function configurationConfirmed(root: string): boolean {
   }
   return confirmed;
 }
-const targetGaps = new Map(sourceInventory.unresolvedConfigurations.map((gap) => [sourceGapIdentity(gap), gap]));
 for (const run of knipRuns) {
   const label = rowScopes(run.covered.map(scopeLabel));
   // GitLab#4210: a count in one run's gaps is of that run alone, so the run's folder is part of which gap it is.
@@ -1292,9 +1291,9 @@ for (const run of knipRuns) {
   // counted, not named, because its path and reason belong to folders outside the audit target.
   const { named, elsewhere } = gapsInTarget(runInventory, run.stripPrefix);
   for (const gap of named) {
-    // A gap several runs are handed is one gap, said as the target's own inventory says it: a run writes paths from its own folder.
+    // A gap several runs are handed is one gap, said from the target folder: a run writes paths from its own folder.
     const identity = sourceGapIdentity(gap);
-    const [row] = sourceRowGaps([(!run.stripPrefix && identity && targetGaps.get(identity)) || gap]);
+    const [row] = sourceRowGaps([run.stripPrefix ? gap : sourceGapFromRoot(gap)]);
     for (const covered of run.covered) knipGaps.push({ ...row!, key: identity ?? `${runFolder}\0${row!.key}`, scope: scopeLabel(covered) });
   }
   if (elsewhere.length > 0) {
