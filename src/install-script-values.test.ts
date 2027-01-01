@@ -216,6 +216,10 @@ describe("a value whose receiver is not certain prints as on main", () => {
     ["a text for a shell that holds a variable, or words behind it", [`sh -c "mongo -p '${SLASH}' $DB"`, `su -c mongo ${W}`, `sh -c "git -C "a b" clone '${address(SLASH)}'"`]],
     ["a variable that the script names again, or whose value holds a blank or an operator", [`U="${address(SLASH, "postgres")}"; psql "$U"`, `DATABASE_URL="${address(OPERATOR, "postgres")}" node a.js`, `X_PWD=/${A}; $X_PWD`, `MYSQL_PWD=/${A}; echo "$MYSQL_PWD"`]],
     ["a script that no shell reads whole, or two shells read apart", [`echo 5" ; mongo ${W}`, `mongo -p $'${A}\\'${Z}/'`]],
+    ["a connection string with a blank for an unlisted command, which is not known to take it as data", [`node a.js "postgres://bob:${A} ${Z}@h.invalid/d"`]],
+    ["a connection string with a blank in a variable, which a program can read and run", [`DATABASE_URL="postgres://bob:${A} ${Z}@h.invalid/d" node a.js`, `export DATABASE_URL="postgres://bob:${A} ${Z}@h.invalid/d"`]],
+    ["a small-letter MYSQL_PWD value behind a slash, which reads as a path", ["MYSQL_PWD=/quartz/lime node a.js", "export MYSQL_PWD=/quartz/lime"]],
+    ["a query value over a line break for an unlisted command, which is not known to take it as data", [`node a.js "https://h.invalid/x?token=${A}\n${Z}"`]],
   ])("%s", (_name, scripts) => {
     for (const script of scripts) {
       expect.soft(printed(script), script).toBe(without(() => printed(script)));
