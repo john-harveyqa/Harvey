@@ -11,7 +11,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { buildHtml } from "../report-template/render.mjs";
-import { buildFixCommit, checkoutClientCommit, cloneClientRepository, gitNotInstalled, lazyFetchRefusal, OVERRIDES, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
+import { buildFixCommit, checkoutClientCommit, cloneClientRepository, gitNotInstalled, lazyFetchRefusal, overrideChannelRefusal, OVERRIDES, pushClientCommit, runClientGit, runClientGitAsync, storedObjectsGit } from "./client-git.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 import { executeFixDiff } from "./fix/execute.js";
 import { runGate } from "./fix/gate.js";
@@ -664,6 +664,32 @@ else {
         expect(() => runClientGit(root, ["status"])).toThrow(refusal);
       });
     }
+  });
+
+  // GitLab #4110: a safe.directory or core.excludesFile read that failed was taken as the key not being set, so git later
+  // refused the checkout for ownership, or listed what the operator ignores, with the cause lost.
+  it("refuses, saying how it failed, a safe.directory or excludes-file read that did not answer, and accepts an unset key", () => {
+    const real = (process.env.PATH ?? "").split(delimiter).map((dir) => join(dir, "git")).find((path) => existsSync(path))!;
+    const client = plantClient();
+    const standIn = (safe: string, excludes: string): string => {
+      const root = scratch();
+      writeFileSync(join(root, "git"), `#!/bin/sh\ncase "$*" in *"--get-all safe.directory") ${safe};; *"--get core.excludesFile") ${excludes};; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+      return `${root}${delimiter}${process.env.PATH ?? ""}`;
+    };
+    for (const [onRead, how] of [["exit 128", "git exited 128"], ["kill -9 $$", "SIGKILL"]] as const) {
+      for (const [safe, excludes, read] of [[onRead, "exit 1", "git config --get-all safe.directory"], ["exit 1", onRead, "git config --get core.excludesFile"]] as const) {
+        withEnv({ PATH: standIn(safe, excludes) }, () => {
+          const refusal = `client-git: the operator's own git configuration was not read (${read}: ${how})`;
+          expect(() => runClientGit(client.repo, ["status", "--porcelain"])).toThrow(refusal);
+          expect(() => cloneClientRepository(client.repo, join(client.outside, "clone"))).toThrow(refusal);
+          // A scanner's git takes neither setting, so the override channel is still shown.
+          expect(overrideChannelRefusal()).toBeUndefined();
+        });
+      }
+    }
+    withEnv({ PATH: standIn("exit 1", "exit 1") }, () => {
+      expect(runClientGit(client.repo, ["rev-parse", "HEAD"]).trim()).toMatch(/^[0-9a-f]{40}$/);
+    });
   });
 
   // 398-S1-4: a client core.worktree moved where status read and where checkout wrote.

@@ -1310,7 +1310,7 @@ function attemptRootScopedRun(rootSuite: { root: string; levels: number; reason:
   assertTreePristine(pristineRoot, "#1285");
   if (run.executionFailure) return { degradeReason: run.executionFailure, ...(run.portNotHeld ? { sandboxed: true as const } : {}) };
   // 431-R2-1: no finding comes of it either way; the reason says where the dry run ran.
-  if (run.dryRunFailure) return { degradeReason: `root-scoped Stryker's initial dry run failed in the copy of the workspace root Harvey staged for it: ${run.dryRunFailure}${run.sandboxed ? `. ${SANDBOXED_SUITE_NOTE}` : ""}`, ...(run.sandboxed ? { sandboxed: true as const } : {}) };
+  if (run.dryRunFailure !== undefined) return { degradeReason: `root-scoped Stryker's initial dry run failed in the copy of the workspace root Harvey staged for it: ${run.dryRunFailure}${run.sandboxed ? `. ${SANDBOXED_SUITE_NOTE}` : ""}`, ...(run.sandboxed ? { sandboxed: true as const } : {}) };
   if (run.ts7Crash) {
     return { degradeReason: `root-scoped Stryker crashed with the known Stryker/TypeScript-7 tsconfig-preprocessor incompatibility signature (#773: "parseConfigFileTextToJson is not a function") — a tooling gap, not a defect in the target` };
   }
@@ -2642,13 +2642,13 @@ if (reportPath) {
   if (run.executionFailure) degradeExit(run.executionFailure);
   // 431-R1-2: a dry run that failed inside the client-code sandbox may have failed because of the sandbox, so it is not
   // reported as the client's M8-03; M8 records that mutation testing was not assessed, and why.
-  if (run.dryRunFailure && run.sandboxed) {
+  if (run.dryRunFailure !== undefined && run.sandboxed) {
     emitAndExit({ moduleRecord: sandboxedDryRunModuleRecord(dryRunDetail(run.dryRunFailure), strykerNetwork()) }, `✗ Stryker's initial dry run failed inside Harvey's client-code sandbox: ${run.dryRunFailure}\nM8 coverage: partial (not assessed: the sandbox may have caused the failure; HARVEY_CLIENT_SANDBOX=unavailable reruns it without one).`);
   }
   // 431-R2-1: the dry run failed in the copy Harvey staged, with no sandbox. M8-03 is the suite's finding only once the
   // same dry run fails in the checkout itself, the way Stryker ran before staging (cwd: the target, its outputs still
   // redirected off the tree); a dry run that passes there was failed by Harvey's copy, and M8 is not assessed.
-  if (run.dryRunFailure) {
+  if (run.dryRunFailure !== undefined) {
     const staged = dryRunDetail(run.dryRunFailure);
     console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
     let confirmation: StrykerRunResult;
@@ -2663,7 +2663,7 @@ if (reportPath) {
     strykerExecution = confirmation.execution;
     assertTreePristine(pristine, "#1285");
     const cacheWrites = viteCacheWrites(cachesBefore, targetDir);
-    if (confirmation.dryRunFailure) {
+    if (confirmation.dryRunFailure !== undefined) {
       const confirmed = dryRunDetail(confirmation.dryRunFailure);
       const record = dryRunFailureModuleRecord(confirmed, detectedEnv);
       // GitLab #2521 (item 3): a suite whose dry run fails pays for it twice, each run bounded by Stryker's own dry-run
