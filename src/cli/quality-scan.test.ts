@@ -475,7 +475,8 @@ describe("run-audit grades M4 on trees whose gap rows passed the capture limit (
     graded(run);
     for (const id of ["M4-99", "M5-00"] as const) {
       expect(run.rows[id], id).toContain("10 more source alias(es) are not named here (30 in all)");
-      expect(run.rows[id], id).toContain("characters not shown");
+      // A name that is to be cut drops its terminal controls first, which leaves these names short.
+      expect(run.rows[id].length, id).toBeLessThan(100_000);
     }
     expect(run.report).toContain("10 more source alias(es) are not named here (30 in all)");
   }, 120_000);
@@ -490,6 +491,43 @@ describe("run-audit grades M4 on trees whose gap rows passed the capture limit (
     graded(run);
     for (const id of ["M4-99", "M5-00"] as const) expect(run.rows[id], id).toContain("5980 more unresolved source configuration gap(s) are not named here (6000 in all)");
     expect(run.report).toContain("5980 more unresolved source configuration gap(s) are not named here (6000 in all)");
+  }, 180_000);
+
+  // With no root knip configuration each workspace is its own run, and each names its paths from its own folder.
+  it("the same broken tsconfig.json in 25 workspaces, each its own knip run: as many gaps in M5-00 as in M4-99", async () => {
+    const { repo } = tree();
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*"] }));
+    for (let n = 0; n < 25; n++) {
+      const member = join(repo, "packages", `w${String(n).padStart(2, "0")}`);
+      mkdirSync(join(member, "broken"), { recursive: true });
+      writeFileSync(join(member, "package.json"), JSON.stringify({ name: `w${n}` }));
+      writeFileSync(join(member, "index.ts"), `export const a${n} = ${n};\n`);
+      writeFileSync(join(member, "broken", "tsconfig.json"), "{ nope");
+    }
+    const findings = await runCli(repo);
+    const evidence = (id: string): string => findings.find((finding) => finding.id === id)?.evidence ?? "";
+    expect(evidence("M4-99")).toContain("30 more unresolved source configuration gap(s) are not named here (50 in all)");
+    expect(evidence("M5-00")).toContain("30 more unresolved source configuration gap(s) are not named here (50 in all, across 25 workspace(s))");
+  }, 120_000);
+
+  // The list of the workspaces a gap covers is long enough on its own to pass the limit when it stands before every gap.
+  it.skipIf(process.platform === "darwin")("one knip run over 200 workspaces of long control-character names, thirty links and 40 unparsable tsconfig.json: one list", async () => {
+    const { root, repo } = tree();
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*"] }));
+    writeFileSync(join(repo, "knip.json"), JSON.stringify({ workspaces: { "packages/*": {} } }));
+    for (let n = 0; n < 200; n++) {
+      const member = join(repo, "packages", `w${String(n).padStart(3, "0")}${"\u0001".repeat(199)}`);
+      mkdirSync(member, { recursive: true });
+      writeFileSync(join(member, "package.json"), JSON.stringify({ name: `w${n}` }));
+      writeFileSync(join(member, "index.ts"), `export const a${n} = ${n};\n`);
+      if (n < 40) writeFileSync(join(member, "tsconfig.json"), "{ nope");
+    }
+    linkOut(root, join(repo, ...Array.from({ length: 4 }, () => "\u0001".repeat(243))));
+    const run = await audit(repo);
+    graded(run);
+    expect(run.rows["M5-00"]).toContain("(30 in all, across 201 workspace(s))");
+    expect(run.rows["M5-00"]).toContain("(80 in all, across 201 workspace(s))");
+    expect(run.rows["M5-00"].match(/and 181 more \(201 workspaces in all\)/g)).toHaveLength(1);
   }, 180_000);
 
   it("one knip run over 200 workspaces and thirty links: each gap once, every workspace incomplete", async () => {

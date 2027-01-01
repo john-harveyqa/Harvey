@@ -9,7 +9,7 @@ import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 import type { ProductSourceInventory, SourceInventoryGap } from "./source-inventory.js";
-import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { distinctPrinted, printedPath, redactedBeforeCut, redactedPath } from "./scan/evidence-label.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -905,7 +905,9 @@ export const ROW_TEXT_CHARS = 800;
  * a cut made before it could leave part of a credential-shaped or held name that no later pass recognises.
  */
 export function rowText(text: string, limit = ROW_TEXT_CHARS): string {
-  const masked = redactedPath(text);
+  const shown = redactedPath(text);
+  if (shown.length <= limit) return shown;
+  const masked = redactedBeforeCut(shown);
   if (masked.length <= limit) return masked;
   const half = limit / 2;
   // A character written as two code units is not split.
@@ -942,8 +944,9 @@ const GAP_KIND_TAILS: Readonly<Record<string, string>> = {
 };
 
 /**
- * GitLab#4210: the gaps as the entries of a row's reason. A gap that several workspaces share is written once, with the
- * workspaces it covers; each kind names its first ROW_PATHS_NAMED gaps and counts the rest.
+ * GitLab#4210: the gaps as the entries of a row's reason. A gap that several workspaces share is written once, each kind
+ * names its first ROW_PATHS_NAMED gaps and counts the rest, and the gaps the same workspaces share stand under one list of
+ * them: a list in front of each gap passed the capture limit on a tree of long workspace names.
  */
 export function gapEntries(gaps: readonly RowGap[]): string[] {
   const kinds = new Map<string, Map<string, { reason: string; scopes: Set<string> }>>();
@@ -955,18 +958,26 @@ export function gapEntries(gaps: readonly RowGap[]): string[] {
     if (!entry) held.set(key, (entry = { reason: gap.reason, scopes: new Set() }));
     if (gap.scope !== undefined) entry.scopes.add(gap.scope);
   }
-  const entries: string[] = [];
+  // The named gaps by the workspaces they cover, in the order each set was first met.
+  const covers = new Map<string, { scopes: string[]; reasons: string[] }>();
   const over: string[] = [];
   for (const [kind, held] of kinds) {
     const all = [...held.values()];
     for (const { reason, scopes } of all.slice(0, ROW_PATHS_NAMED)) {
-      entries.push(scopes.size > 0 ? `${rowScopes([...scopes])}: ${reason}` : reason);
+      const set = JSON.stringify([...scopes]);
+      let group = covers.get(set);
+      if (!group) covers.set(set, (group = { scopes: [...scopes], reasons: [] }));
+      group.reasons.push(reason);
     }
     if (all.length <= ROW_PATHS_NAMED) continue;
-    const covered = new Set(all.slice(ROW_PATHS_NAMED).flatMap(({ scopes }) => [...scopes]));
+    const covered = new Set(all.flatMap(({ scopes }) => [...scopes]));
     const across = covered.size > 1 ? `, across ${covered.size} workspace(s)` : "";
     over.push(`${all.length - ROW_PATHS_NAMED} more ${GAP_KIND_NAMES[kind] ?? `${kind} gap(s)`} are not named here (${all.length} in all${across}), so that this row stays short enough to read; ${GAP_KIND_TAILS[kind] ?? "what they cover is not assessed either"}`);
   }
+  // One workspace's name is short enough to stand in front of each of its gaps.
+  const entries = [...covers.values()].flatMap(({ scopes, reasons }) => scopes.length > 1
+    ? [`${rowScopes(scopes)}: ${reasons.join("; ")}`]
+    : reasons.map((reason) => scopes.length === 1 ? `${rowScopes(scopes)}: ${reason}` : reason));
   return [...entries, ...over];
 }
 

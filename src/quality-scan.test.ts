@@ -53,6 +53,7 @@ import {
 import { buildCoverageMatrix } from "./scan/calibration.js";
 import { cloneSourceIn, literalIgnoreGlobs, runJscpd } from "./scan/duplication.js";
 import { toSarif } from "./sarif.js";
+import { stripTerminalControls } from "./terminal-controls.js";
 import { buildHtml } from "../report-template/render.mjs";
 import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
 
@@ -3882,14 +3883,16 @@ describe("the gaps a quality-scan row names (GitLab#4210)", () => {
     const scopes = Array.from({ length: 200 }, (_, n) => `packages/w${n}`);
     const shared = scopes.flatMap((scope) => Array.from({ length: 30 }, (_, n) => ({ scope, kind: "source-alias", key: `l${n}`, reason: `l${n}: not assessed` })));
     const entries = gapEntries(shared);
-    expect(entries).toHaveLength(ROW_PATHS_NAMED + 1);
-    expect(entries[0]).toBe(`${scopes.slice(0, ROW_PATHS_NAMED).join(", ")}, and ${200 - ROW_PATHS_NAMED} more (200 workspaces in all): l0: not assessed`);
+    // The 20 named gaps cover the same workspaces, so their names are written once for all of them.
+    expect(entries).toHaveLength(2);
+    const list = `${scopes.slice(0, ROW_PATHS_NAMED).join(", ")}, and ${200 - ROW_PATHS_NAMED} more (200 workspaces in all)`;
+    expect(entries[0]).toBe(`${list}: ${Array.from({ length: ROW_PATHS_NAMED }, (_, n) => `l${n}: not assessed`).join("; ")}`);
     expect(entries.at(-1)).toContain("10 more source alias(es) are not named here (30 in all, across 200 workspace(s))");
     // One gap of each workspace's own stays its own entry, up to the bound.
     const own = gapEntries(scopes.map((scope) => ({ scope, kind: "knip-failure", reason: `${scope} stopped` })));
     expect(own).toHaveLength(ROW_PATHS_NAMED + 1);
     expect(own[0]).toBe("packages/w0: packages/w0 stopped");
-    expect(own.at(-1)).toContain("180 more knip-failure gap(s) are not named here (200 in all, across 180 workspace(s))");
+    expect(own.at(-1)).toContain("180 more knip-failure gap(s) are not named here (200 in all, across 200 workspace(s))");
   });
 
   it("keeps two gaps that print alike apart, so neither leaves the count", () => {
@@ -3910,20 +3913,37 @@ describe("the gaps a quality-scan row names (GitLab#4210)", () => {
     expect(rowText(`a${"\u{1F600}".repeat(200)}`, ROW_NAME_CHARS)).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
+  it("counts the workspaces of a kind over all of its gaps, the named ones included", () => {
+    const gaps = Array.from({ length: 25 }, (_, n) => ({ scope: `apps/a${n}`, kind: "excluded-workspace", key: `a${n}`, reason: "not assessed" }));
+    expect(gapEntries(gaps).at(-1)).toContain("5 more excluded-workspace gap(s) are not named here (25 in all, across 25 workspace(s))");
+  });
+
   // Cut first, the half of a credential left at the edge of the cut matches no rule and no held value.
   it.each(["head", "tail"] as const)("masks a credential-shaped and a held name before the cut at the %s can split them", (edge) => {
     const held = "Zq8vHeld4Value7Kd2mNx5Rt9Lp3Bw6";
-    vi.stubEnv("ACME_API_KEY", held);
+    const word = "quiet-harbor-meadow-lantern";
+    const shaped = `ghp_${"A1b2C3d4E5f6G7h8I9j0".repeat(2).slice(0, 36)}`;
+    // A terminal control inside a value hides it from a reading that does not drop controls first.
+    const broken = (value: string): string => `${value.slice(0, 6)}\u0001${value.slice(6)}`;
+    const cases = [
+      { written: shaped, value: shaped, env: held, names: 20 },
+      { written: held, value: held, env: held, names: 20 },
+      { written: broken(held), value: held, env: held, names: 20 },
+      { written: broken(shaped), value: shaped, env: held, names: 20 },
+      // A held word stays in a short name; a later pass hides it in one past 512 characters.
+      { written: word, value: word, env: word, names: 200 },
+    ];
     try {
-      for (const secret of [`ghp_${"A1b2C3d4E5f6G7h8I9j0".repeat(2).slice(0, 36)}`, held]) {
+      for (const { written, value, env, names } of cases) {
+        vi.stubEnv("ACME_API_KEY", env);
         const around = "x/".repeat(30);
         // The secret straddles the cut: 12 of its characters on one side of it.
         const pad = "y".repeat(ROW_NAME_CHARS / 2 - 12 - 1);
-        const name = edge === "head" ? `${pad}/${secret}/${around.repeat(20)}` : `${around.repeat(20)}/${secret}/${pad}`;
-        const printed = rowText(name, ROW_NAME_CHARS);
-        expect(printed).toContain("characters not shown");
-        expect(printed).not.toContain(secret.slice(0, 12));
-        expect(printed).not.toContain(secret.slice(-12));
+        const name = edge === "head" ? `${pad}/${written}/${around.repeat(names)}` : `${around.repeat(names)}/${written}/${pad}`;
+        const printed = stripTerminalControls(rowText(name, ROW_NAME_CHARS));
+        expect(printed, written).toContain("characters not shown");
+        expect(printed, written).not.toContain(value.slice(0, 11));
+        expect(printed, written).not.toContain(value.slice(-11));
       }
     } finally {
       vi.unstubAllEnvs();

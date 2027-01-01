@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { DIRECTORY_ENTRY_LIMIT, entryNamesUnder, readNamesBounded } from "../fs-walk.js";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
+import { heldRedactor, redactTerminalText } from "../terminal-controls.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
 import type { MaskedName } from "../findings.js";
 import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER } from "./target-path-identity.js";
@@ -129,6 +130,13 @@ export function redactedPath(path: string): string {
   const unnumbered = path.includes("[REDACTED]") ? path.replace(/~\d+(?=\/|$)/g, "") : path;
   const masked = redactSecrets(unnumbered, pathValues());
   return masked === unnumbered ? path : masked;
+}
+
+// GitLab#4210: the shared step for a text a row is about to cut short. run-audit's pass over a coverage reason drops
+// terminal controls, reads more shapes than redactedPath and hides a held word in a long name, and a value split by a cut
+// no longer matches any of them, so this pass comes first.
+export function redactedBeforeCut(text: string): string {
+  return redactTerminalText(text, heldRedactor(heldCredentials(), (value, held) => redactSecrets(value, held)));
 }
 
 // GitLab #2800: the shared step for a path a row prints percent-encoded. Masked before and after encoding: the encoder

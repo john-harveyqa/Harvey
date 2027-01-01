@@ -1279,6 +1279,9 @@ function configurationConfirmed(root: string): boolean {
 }
 for (const run of knipRuns) {
   const label = rowScopes(run.covered.map(scopeLabel));
+  // GitLab#4210: a path or a count in one run's gaps is said from that run's folder, so the folder is part of which gap it
+  // is: one broken `tsconfig.json` in each of many workspaces is as many gaps, and one run over them all names each once.
+  const runFolder = relative(targetDir, run.dir);
   // Descendants project the already-built target inventory; rediscovering their ancestor would
   // rebuild every TypeScript project once per member. An ancestor Knip graph still needs its own
   // full-root inventory to describe graph exclusions outside the requested subtree.
@@ -1289,11 +1292,11 @@ for (const run of knipRuns) {
   // counted, not named, because its path and reason belong to folders outside the audit target.
   const { named, elsewhere } = gapsInTarget(runInventory, run.stripPrefix);
   for (const gap of sourceRowGaps(named)) {
-    for (const covered of run.covered) knipGaps.push({ ...gap, scope: scopeLabel(covered) });
+    for (const covered of run.covered) knipGaps.push({ ...gap, key: `${runFolder}\0${gap.key}`, scope: scopeLabel(covered) });
   }
   if (elsewhere.length > 0) {
     const reason = `${elsewhere.length} source configuration(s) elsewhere in the repository knip runs from could not be resolved, so the dead-code result for this target may be incomplete`;
-    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "elsewhere", key: reason, reason: rowText(reason) });
+    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "elsewhere", key: `${runFolder}\0${reason}`, reason: rowText(reason) });
   }
   const targetRelativePath = (path: string): string => {
     if (run.stripPrefix) {
@@ -1322,10 +1325,10 @@ for (const run of knipRuns) {
     // 396-R1-2, 396-R2-1, GitLab #2490: results dropped (naming no file in the project, outside it or on the audit machine, or past the search limit) make the scope incomplete, never a clean zero; the reason says which.
     if (unverifiedResults.namingNoFile + unverifiedResults.outsideProject + unverifiedResults.overSearchLimit > 0) {
       const reason = droppedKnipResultsReason(unverifiedResults);
-      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "dropped-result", key: reason, reason: rowText(reason) });
+      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "dropped-result", key: `${runFolder}\0${reason}`, reason: rowText(reason) });
     }
     if (populationChange) {
-      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "population-change", key: populationChange, reason: rowText(populationChange) });
+      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "population-change", key: `${runFolder}\0${populationChange}`, reason: rowText(populationChange) });
     }
     const ownedByRun = (path: string): boolean => {
       if (run.stripPrefix && !path.startsWith(run.stripPrefix)) return false;
@@ -1388,7 +1391,7 @@ for (const run of knipRuns) {
       const observedDir = run.stripPrefix ? targetDir : run.dir;
       const observedInventory = run.stripPrefix ? sourceInventory : runInventory;
       const uncertainReason = knipEntryUncertainReason(report, countSourceFiles(observedDir, "", observedInventory), hasViteEntryMarkers(observedDir), isViteResolvable(observedDir));
-      if (uncertainReason) for (const covered of run.covered) knipUncertainScopes.push({ scope: scopeLabel(covered), kind: "uncertain-entry", key: uncertainReason, reason: rowText(uncertainReason) });
+      if (uncertainReason) for (const covered of run.covered) knipUncertainScopes.push({ scope: scopeLabel(covered), kind: "uncertain-entry", key: `${runFolder}\0${uncertainReason}`, reason: rowText(uncertainReason) });
     }
     report.files = report.files.map(targetRelativePath);
     for (const issue of report.issues) issue.file = targetRelativePath(issue.file);
@@ -1470,7 +1473,7 @@ for (const path of observedProductSources) {
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];
   const sentence = `${paths.length} product source file(s) were not assessed by Knip: ${reason}`;
-  if (paths.length > 0) knipGaps.push({ scope: dir, kind: "excluded-workspace", key: sentence, reason: rowText(sentence) });
+  if (paths.length > 0) knipGaps.push({ scope: dir, kind: "excluded-workspace", key: `${dir}\0${sentence}`, reason: rowText(sentence) });
 }
 const unexaminedRootPaths = scopes.includes(targetDir) ? [] : sourcePathsByScope.get("(repo root)") ?? [];
 if (unexaminedRootPaths.length > 0) {
