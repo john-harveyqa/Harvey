@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
-import { environmentSourcesRow, recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner } from "./dynamic-validate.js";
+import { environmentSourcesRow, recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, noteGivesWay, type StandUpRunner, withLeftovers } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { buildScopeLedger, prismaIdentityRows, prismaPathRows, type ScopeRow } from "./pentest/scope-ledger.js";
@@ -184,14 +184,14 @@ export function assessPrismaStandUp(layout: PrismaLayout): PrismaStandUpVerdict 
 export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
   // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908; installNote: 438-S6-1 (checkoutRootCopyNote), GitLab #4049
-  runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string };
+  runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string; leftovers?: string[]; sandboxNote?: string };
   pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[]; sourcesNotRead?: string }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786; sourcesNotRead: GitLab #2946, as the Supabase runner's
   credentialEnvironment?: StandUpRunner["credentialEnvironment"]; // GitLab #2082: as the Supabase runner's
 }
 
 // A Prisma schema that won't reproduce on a fresh Postgres is a real M2 finding (the app is not
 // reproducibly provisionable), captured with the failure — never swallowed as an environment gap.
-function prismaMigrateFinding(output: string): Finding {
+function prismaMigrateFinding(output: string, leftovers: readonly string[] = []): Finding {
   return mechanicalFinding({
     id: "M2-PRISMA-MIGRATE",
     title: "Prisma schema does not apply cleanly to a fresh Postgres database",
@@ -199,7 +199,7 @@ function prismaMigrateFinding(output: string): Finding {
     category: "Dynamic pen-test (M2)",
     taxonomy: "M2 — Provisioning / reproducibility",
     location: ".", // the Prisma path's audited tree is the folder itself (GitLab #2977)
-    evidence: `Applying the Prisma schema (\`prisma migrate deploy\`/\`db push\`) to a fresh Postgres failed:\n${output.slice(0, 500)}`,
+    evidence: `Applying the Prisma schema (\`prisma migrate deploy\`/\`db push\`) to a fresh Postgres failed:\n${withLeftovers(output.slice(0, 500), leftovers)}`,
     impact: "The schema is not reproducibly provisionable from its own migrations, so a from-scratch environment (CI, a new engineer, disaster recovery, or this pen-test) cannot be stood up. It also blocks dynamic app-route probing.",
     fix: "Make `prisma migrate deploy` (or `prisma db push`) apply cleanly to an empty database — resolve failed/ordering migrations, missing extensions, or environment-specific objects.",
     precisionTier: "high",
@@ -218,9 +218,9 @@ function prismaMigrateFinding(output: string): Finding {
 // that writes no pass now writes M2.not-assessed.json instead, and run-audit's M2 row carries it.
 // M2 `ran` derivation is UNCHANGED: the record is never a pass, so M2 stays Not assessed.
 export function runPrismaDynamicValidation(opts: Parameters<typeof prismaOutcome>[0]): DynamicValidationResult {
-  const result = prismaOutcome(opts);
+  const { sandboxNote, ...result } = prismaOutcome(opts);
   if (result.artifactPath) return result;
-  return { ...result, notAssessedPath: recordM2NotAssessed({ artifactsDir: opts.artifactsDir, targetDir: opts.targetDir, now: opts.now, path: "Prisma", reason: result.reason, credentialValues: standUpCredentials(opts.runner) }) };
+  return { ...result, notAssessedPath: recordM2NotAssessed({ artifactsDir: opts.artifactsDir, targetDir: opts.targetDir, now: opts.now, path: "Prisma", reason: result.reason, sandboxNote, credentialValues: standUpCredentials(opts.runner) }) };
 }
 
 function prismaOutcome(opts: {
@@ -229,7 +229,7 @@ function prismaOutcome(opts: {
   artifactsDir: string;
   now: () => string; // injected clock (ISO string) so the result is deterministic under test
   runner: PrismaStandUpRunner;
-}): DynamicValidationResult {
+}): DynamicValidationResult & { sandboxNote?: string } {
   const { targetDir, layout, artifactsDir, now, runner } = opts;
 
   const verdict = assessPrismaStandUp(layout);
@@ -239,9 +239,12 @@ function prismaOutcome(opts: {
   }
 
   const db = runner.standUpDb();
+  let { sandboxNote } = db;
+  const leftovers = [...(db.leftovers ?? [])];
   if (!db.ok) {
     if (db.migrationApplyFailed) {
-      const finding = prismaMigrateFinding(redactChildOutput(db.output, standUpCredentials(runner), (redacted) => relativizeChildOutput(redacted, targetDir)));
+      const quoted = (text: string): string => redactChildOutput(text, standUpCredentials(runner), (redacted) => relativizeChildOutput(redacted, targetDir));
+      const finding = prismaMigrateFinding(quoted(noteGivesWay(db.output, sandboxNote, (text) => quoted(text).length <= 500)), leftovers);
       const artifact = buildPassArtifact({
         module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
         summary: "Prisma schema did not apply cleanly to a fresh Postgres — recorded as an M2 finding",
@@ -249,14 +252,14 @@ function prismaOutcome(opts: {
       });
       return {
         ...base, coverage: "none", findings: [finding], artifactPath: writePassArtifact(artifactsDir, artifact),
-        reason: `Prisma schema failed to apply (recorded as an M2 finding, not skipped): ${db.output}`,
+        reason: withLeftovers(`Prisma schema failed to apply (recorded as an M2 finding, not skipped): ${db.output}`, leftovers),
         limitations: verdict.limitations,
       };
     }
     if (db.seedApplyFailed) {
-      return { ...base, coverage: "none", reason: `Harvey's two-tenant seed failed to apply (a harness/seed issue, not a client schema defect): ${db.output}`, limitations: verdict.limitations };
+      return { ...base, coverage: "none", sandboxNote, reason: withLeftovers(`Harvey's two-tenant seed failed to apply (a harness/seed issue, not a client schema defect): ${db.output}`, leftovers), limitations: verdict.limitations };
     }
-    return { ...base, coverage: "none", reason: `Postgres stand-up failed for ${targetDir}: ${db.output}`, limitations: verdict.limitations };
+    return { ...base, coverage: "none", sandboxNote, reason: withLeftovers(`Postgres stand-up failed for ${targetDir}: ${db.output}`, leftovers), limitations: verdict.limitations };
   }
 
   let coverage = verdict.coverage;
@@ -270,6 +273,8 @@ function prismaOutcome(opts: {
   if (coverage === "full") {
     const app = runner.runApp(targetDir);
     if (app.installNote) notes.push(app.installNote);
+    leftovers.push(...(app.leftovers ?? []));
+    sandboxNote = app.sandboxNote;
     if (!app.ok) {
       // No PostgREST fallback on a Prisma app — a failed boot means no dynamic surface probed. Honest.
       coverage = "none";
@@ -282,7 +287,7 @@ function prismaOutcome(opts: {
 
   const pt = runner.pentest(coverage);
   if (!pt.ok) {
-    return { ...base, coverage, reason: `app-route pen-test failed against the local stack: ${pt.output}`, limitations, notes };
+    return { ...base, coverage, reason: withLeftovers(`app-route pen-test failed against the local stack: ${pt.output}`, leftovers), limitations, notes };
   }
   notes.push(pt.output);
   const findings = [...pt.findings];
@@ -306,6 +311,7 @@ function prismaOutcome(opts: {
       coverage,
       // GitLab #1675 — every Supabase-path suite this path does not run gets its own row.
       rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? []), ...environmentSourcesRow(pt.sourcesNotRead)],
+      standUpNotes: leftovers,
       dataResidueProbed: false,
       driftPass: readDriftPassEvidence(artifactsDir, targetDir, Date.parse(now())),
     });
@@ -329,7 +335,7 @@ function prismaOutcome(opts: {
       ? `Prisma dynamic validation ran (app-route probing; RLS matrix not-applicable)`
       // The not-assessed record carries this string alone, so a skipped table is disclosed in it. It goes first: a long
       // reason is cut from the front (recordM2NotAssessed), which must not take the cause.
-      : `${seedSkips.map((skip) => `${skip}. `).join("")}Prisma DB stood up but no app-route surface was probed — ${notProbedReason}`,
-    limitations, notes, artifactPath, findings,
+      : withLeftovers(`${seedSkips.map((skip) => `${skip}. `).join("")}Prisma DB stood up but no app-route surface was probed — ${notProbedReason}`, leftovers),
+    limitations, notes, artifactPath, findings, sandboxNote,
   };
 }

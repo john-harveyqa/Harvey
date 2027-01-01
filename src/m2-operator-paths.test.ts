@@ -41,6 +41,23 @@ vi.mock("node:child_process", async (importOriginal) => ({
   execFileSync: vi.fn(),
   spawn: vi.fn(),
 }));
+// GitLab #4049 — the build, the Prisma CLI and the session mint start through ownedRunSync with its `suite` option; here that
+// is the same stub of execFileSync as every other child. The real runs are in src/client-step-leftovers.test.ts.
+vi.mock("./client-run-sync.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./client-run-sync.js")>();
+  const { execFileSync: stub } = await import("node:child_process");
+  const run = (file: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; suite?: object }): unknown => {
+    if (options.suite === undefined) return actual.ownedRunSync(file, args, options);
+    const ended = { signal: null, end: { state: "none" } };
+    try {
+      return { ...ended, status: 0, stdout: String(stub(file, args, { cwd: options.cwd, env: options.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })), stderr: "" };
+    } catch (error) {
+      const { stdout, stderr, message } = error as { stdout?: string; stderr?: string; message: string };
+      return { ...ended, status: 1, stdout: stdout ?? "", stderr: stderr || (stdout ? "" : message) };
+    }
+  };
+  return { ...actual, ownedRunSync: run };
+});
 vi.mock("./pentest/app-bind.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./pentest/app-bind.js")>(),
   readListeners: vi.fn(() => ({ ok: true, listeners: [] })),
