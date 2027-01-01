@@ -11,12 +11,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
-import { environmentSourcesRow, recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner } from "./dynamic-validate.js";
+import { environmentSourcesRow, recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner, disclosedSeedSkips, seedSkipSummary } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { buildScopeLedger, prismaIdentityRows, prismaPathRows, type ScopeRow } from "./pentest/scope-ledger.js";
+import { buildScopeLedger, prismaIdentityRows, prismaPathRows, seedSkipBlock, seedSkipSentence, type ScopeRow } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence } from "./scan/supabase-drift.js";
 import { relativizeChildOutput } from "./terminal-text.js";
+import type { SeedSkip } from "./pentest/two-tenant-seed.js";
 
 // The facts about a Prisma repo that decide whether — and how — we stand it up for M2.
 export interface PrismaLayout {
@@ -218,9 +219,9 @@ function prismaMigrateFinding(output: string): Finding {
 // that writes no pass now writes M2.not-assessed.json instead, and run-audit's M2 row carries it.
 // M2 `ran` derivation is UNCHANGED: the record is never a pass, so M2 stays Not assessed.
 export function runPrismaDynamicValidation(opts: Parameters<typeof prismaOutcome>[0]): DynamicValidationResult {
-  const result = prismaOutcome(opts);
+  const { seedSkips = [], ...result } = prismaOutcome(opts);
   if (result.artifactPath) return result;
-  return { ...result, notAssessedPath: recordM2NotAssessed({ artifactsDir: opts.artifactsDir, targetDir: opts.targetDir, now: opts.now, path: "Prisma", reason: result.reason, credentialValues: standUpCredentials(opts.runner) }) };
+  return { ...result, notAssessedPath: recordM2NotAssessed({ artifactsDir: opts.artifactsDir, targetDir: opts.targetDir, now: opts.now, path: "Prisma", reason: result.reason, credentialValues: standUpCredentials(opts.runner), skippedTables: seedSkipBlock(seedSkips) }) };
 }
 
 function prismaOutcome(opts: {
@@ -229,7 +230,7 @@ function prismaOutcome(opts: {
   artifactsDir: string;
   now: () => string; // injected clock (ISO string) so the result is deterministic under test
   runner: PrismaStandUpRunner;
-}): DynamicValidationResult {
+}): DynamicValidationResult & { seedSkips?: SeedSkip[] } {
   const { targetDir, layout, artifactsDir, now, runner } = opts;
 
   const verdict = assessPrismaStandUp(layout);
@@ -262,8 +263,8 @@ function prismaOutcome(opts: {
   let coverage = verdict.coverage;
   const limitations = [...verdict.limitations];
   const notes: string[] = [db.output];
-  const seedSkips = (db.seedSkips ?? []).map((s) => `seed: table "${s.table}" was SKIPPED — its INSERT violated ${s.constraint || "a constraint"} (${s.reason}); a generic two-tenant seed can't satisfy this table's bespoke invariant`);
-  limitations.push(...seedSkips);
+  const seedSkips = disclosedSeedSkips(db.seedSkips, standUpCredentials(runner), targetDir);
+  limitations.push(...seedSkips.map(seedSkipSentence));
   // GitLab #3953: why no app route was probed, held by name because other limitations follow it in the list.
   let notProbedReason = NO_RUNNABLE_APP;
 
@@ -282,7 +283,7 @@ function prismaOutcome(opts: {
 
   const pt = runner.pentest(coverage);
   if (!pt.ok) {
-    return { ...base, coverage, reason: `app-route pen-test failed against the local stack: ${pt.output}`, limitations, notes };
+    return { ...base, coverage, reason: `app-route pen-test failed against the local stack: ${pt.output}`, limitations, notes, seedSkips };
   }
   notes.push(pt.output);
   const findings = [...pt.findings];
@@ -304,6 +305,7 @@ function prismaOutcome(opts: {
       revision: db.revision ?? null,
       ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
       coverage,
+      seedSkips,
       // GitLab #1675 — every Supabase-path suite this path does not run gets its own row.
       rows: [...prismaIdentityRows(db.scopeRows ?? []), ...prismaPathRows(), ...(pt.scopeRows ?? []), ...environmentSourcesRow(pt.sourcesNotRead)],
       dataResidueProbed: false,
@@ -318,7 +320,7 @@ function prismaOutcome(opts: {
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
       // GitLab #2946 (388-R1-1): the pass summary is what the M2 row names, so the sentence is written into it.
-      summary: `Prisma dynamic validation (${coverage} coverage; RLS matrix not-applicable, app-route probing is the tenancy surface); ${findings.length} finding(s)${pt.sourcesNotRead ? `; ${pt.sourcesNotRead}` : ""}`,
+      summary: `Prisma dynamic validation (${coverage} coverage; RLS matrix not-applicable, app-route probing is the tenancy surface); ${findings.length} finding(s)${pt.sourcesNotRead ? `; ${pt.sourcesNotRead}` : ""}${seedSkips.length ? `; ${seedSkipSummary(seedSkips.length)}` : ""}`,
       findings,
     });
     artifactPath = writePassArtifact(artifactsDir, artifact);
@@ -327,9 +329,7 @@ function prismaOutcome(opts: {
     target: targetDir, standUp: true, coverage,
     reason: coverage === "full"
       ? `Prisma dynamic validation ran (app-route probing; RLS matrix not-applicable)`
-      // The not-assessed record carries this string alone, so a skipped table is disclosed in it. It goes first: a long
-      // reason is cut from the front (recordM2NotAssessed), which must not take the cause.
-      : `${seedSkips.map((skip) => `${skip}. `).join("")}Prisma DB stood up but no app-route surface was probed — ${notProbedReason}`,
-    limitations, notes, artifactPath, findings,
+      : `Prisma DB stood up but no app-route surface was probed — ${notProbedReason}`,
+    limitations, notes, artifactPath, findings, seedSkips,
   };
 }

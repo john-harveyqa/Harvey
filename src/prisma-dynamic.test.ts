@@ -301,19 +301,19 @@ describe("runPrismaDynamicValidation", () => {
 
   // GitLab #3953: the reason was the LAST limitation, so a skipped table stood where the missing start script belongs.
   const skip = (table: string) => ({ table, constraint: `${table}_check`, reason: "check_violation" });
-  const skipSentence = (table: string) => `seed: table "${table}" was SKIPPED — its INSERT violated ${table}_check (check_violation); a generic two-tenant seed can't satisfy this table's bespoke invariant`;
+  const skipSentence = (table: string) => `seed: table "${table}" was SKIPPED — its seed rows were refused on ${table}_check (check_violation); Harvey's generic two-tenant seed could not produce valid rows for this table, so its cross-tenant isolation was NOT probed`;
   const CAUSE = "Prisma DB stood up but no app-route surface was probed — no dev/build/start script";
 
   it.each([[["invoices"]], [["invoices", "members"]], [["members", "invoices"]], [Array.from({ length: 30 }, (_, i) => `table_${i}`)]])("with no runnable app the reason names the missing start script, whatever tables were skipped (%#, GitLab #3953)", (tables) => {
     const r = run(fakeRunner({ standUpDb: () => okDb({ seedSkips: tables.map(skip) }) }), migLayout({ scripts: {} }));
     expect(r.reason).toContain(CAUSE);
     expect(r.reason.endsWith("(the schema still reproduces on the local Postgres)")).toBe(true);
-    for (const table of tables) expect(r.reason).toContain(skipSentence(table));
+    for (const table of tables) expect(r.limitations).toContain(skipSentence(table));
     const record = JSON.parse(readFileSync(r.notAssessedPath!, "utf8")) as { reason: string };
-    // The record cuts a long reason from the front: the cause stays, and the cut is stated.
+    // The skipped tables follow the cause, outside the cut a long reason takes; past 20 the record states how many it leaves out.
     expect(record.reason).toContain("no dev/build/start script — the app can't be booted");
-    if (tables.length < 3) for (const table of tables) expect(record.reason).toContain(skipSentence(table));
-    else expect(record.reason).toMatch(/\[\d+ earlier characters elided\]/);
+    for (const table of tables.slice(0, 20)) expect(record.reason).toContain(skipSentence(table));
+    if (tables.length > 20) expect(record.reason).toContain(`${tables.length - 20} more skipped table(s) are not named here`);
   });
 
   it("keeps the reason for no runnable app and no skipped table as it was (GitLab #3953)", () => {
