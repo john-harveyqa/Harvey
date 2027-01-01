@@ -170,6 +170,22 @@ describe("a tool inside a module that never ends", () => {
     expect(existsSync(scratch)).toBe(false);
   });
 
+  // GitLab #4258: Harvey killed outright removes nothing, and TruffleHog no longer looks in the folder its clone was in.
+  it("a TruffleHog run removes the temporary folder an ended Harvey left, and keeps a running one's", () => {
+    const temporary = mkdtempSync(join(root, "tmp-"));
+    const ended = spawnSync(process.execPath, ["-e", "0"]).pid;
+    const left = join(temporary, `harvey-trufflehog-${ended}-abc123`);
+    const running = join(temporary, `harvey-trufflehog-${process.pid}-abc123`);
+    for (const folder of [left, running]) mkdirSync(join(folder, "clone"), { recursive: true });
+    const bin = tree({ trufflehog: "#!/bin/sh\nexit 0\n", gitleaks: "#!/bin/sh\nexit 1\n" });
+    for (const name of ["trufflehog", "gitleaks"]) chmodSync(join(bin, name), 0o755);
+    const target = tree({ "src/a.ts": "export const a = 1;\n" });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    vi.stubEnv("TMPDIR", temporary);
+    scanSecrets(target, target);
+    expect([existsSync(left), existsSync(running)]).toEqual([false, true]);
+  });
+
   it("TruffleHog and gitleaks are stopped and the secret scan says they did not complete", () => {
     vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "1");
     vi.stubEnv("PATH", `${standIns(["trufflehog", "gitleaks"])}:${process.env.PATH}`);

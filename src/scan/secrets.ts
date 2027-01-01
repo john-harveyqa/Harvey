@@ -37,6 +37,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import ts from "typescript";
 import { readWorkspaceYaml } from "../client-workspace-yaml.js";
 import { toolDeadlineMs } from "../child-deadline.js";
+import { ownedPrefix, sweepDeadOwnerCopies } from "../client-install.js";
 import { lazyFetchRefusal } from "../client-git.js";
 import { ownedRunSync, type SuiteRun } from "../client-run-sync.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
@@ -1145,13 +1146,17 @@ function classifyTruffleHogRun(r: SuiteRun): { results: TruffleHogResult[]; fail
   }
 }
 
+const TRUFFLEHOG_SCRATCH = "harvey-trufflehog-";
+
 // GitLab #2422: the git pass clones the client's repository, and the clone's upload-pack runs inside it, so TruffleHog
 // and every git it starts get a built environment with no HARVEY_* or engagement variable; the operator's proxy settings
 // are kept for its verification requests.
 // GitLab #4258: TruffleHog leads a process group of its own, so the git clone it starts ends with it, at the deadline
-// too, and its temporary folder, where that clone goes, is one Harvey made and removes.
+// too, and its temporary folder, where that clone goes, is one Harvey made and removes. Harvey killed together with the
+// runner removes nothing, so a run first removes the folders of owners that are gone.
 function runTruffleHogJson(args: string[]): { results: TruffleHogResult[]; failure?: string; started: boolean } {
-  const scratch = mkdtempSync(join(tmpdir(), "harvey-trufflehog-"));
+  sweepDeadOwnerCopies(tmpdir(), TRUFFLEHOG_SCRATCH, [""]);
+  const scratch = mkdtempSync(join(tmpdir(), ownedPrefix(TRUFFLEHOG_SCRATCH)));
   const run = ownedRunSync("trufflehog", args, { cwd: process.cwd(), env: scannerChildEnv({ network: true, git: false, tmpdir: scratch }), suite: {}, timeoutMs: toolDeadlineMs(60 * 60), removeAfter: scratch });
   const classified = classifyTruffleHogRun(run);
   // A completed run keeps its results; only the operator's machine is affected.
