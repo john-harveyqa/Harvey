@@ -23,13 +23,15 @@ afterEach(() => {
   for (const dir of temporaries.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-// The stub records each call and answers per STUB_MODE: ok, fail (exit 1 after partial output) or empty.
+// The stub records each call and answers per STUB_MODE: ok, fail (exit 1 after partial output), empty,
+// or stall (partial output, then no answer for longer than the test waits).
 const STUB_GLAB = `#!/bin/bash
 echo "token=$GITLAB_TOKEN $*" >> "$STUB_LOG"
 case "\${STUB_MODE:-ok}" in
   ok) echo "content of $*" ;;
   fail) echo "partial"; exit 1 ;;
   empty) exit 0 ;;
+  stall) echo "partial"; exec sleep 120 ;;
 esac
 `;
 
@@ -89,6 +91,25 @@ describe("cloud-user-skills session-start hook", () => {
     expect(readNamesSafe(join(home, ".claude", "commands-reference"))).toEqual([]);
     for (const [from] of FILES) expect(result.stderr).toContain(`could not fetch ${from}`);
     expect(result.stdout).toBe("");
+  });
+
+  // A connection that never answers must end inside the hook's own limit, through the same failure
+  // branch: killed with the hook instead, it left a temporary file and said nothing. No clock is read
+  // here: without the limit the stub's partial answer is kept as the file, which the rows below refuse.
+  it("gives up on a fetch that stalls, with no file left and a line per file", () => {
+    const { result, home, calls } = run({ CLAUDE_CODE_REMOTE: "true", STUB_MODE: "stall", CLOUD_USER_SKILLS_FETCH_SECONDS: "1" });
+    expect(result.status).toBe(0);
+    expect(calls).toHaveLength(2);
+    expect(readNamesSafe(join(home, ".claude", "skills", "issue-sweep"))).toEqual([]);
+    expect(readNamesSafe(join(home, ".claude", "commands-reference"))).toEqual([]);
+    for (const [from] of FILES) expect(result.stderr).toContain(`could not fetch ${from}`);
+    expect(result.stdout).toBe("");
+  });
+
+  it("keeps each request inside the hook's 60-second limit by default", () => {
+    const limit = /^limit="\$\{CLOUD_USER_SKILLS_FETCH_SECONDS:-(\d+)\}"$/m.exec(readFileSync(HOOK, "utf8"));
+    expect(limit).not.toBeNull();
+    expect(Number(limit![1]) * FILES.length).toBeLessThan(60);
   });
 
   it("keeps the copy already there when a later fetch fails", () => {
