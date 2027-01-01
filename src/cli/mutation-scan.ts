@@ -757,9 +757,10 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   const copy = join(workFolder, "source");
   mkdirSync(copy);
   const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readRegularFileText(cfgPath)) : undefined;
-  // GitLab #4259: a copy that would hold a folder link is never given to Stryker; the callers record the reason.
+  // GitLab #4259: a copy that would hold a folder link is never given to Stryker; the callers record the reason. With
+  // `inPlace` Stryker mutates in this copy and makes no sandbox of it, so the link stays and the run scores (597-R2-1).
   const folderLinks: string[] = [];
-  const noteFolderLink = (path: string): boolean => folderLinks.push(path) > 0;
+  const noteFolderLink = (path: string): boolean => config?.inPlace !== true && folderLinks.push(path) > 0;
   const refuseFolderLinks = (): void => {
     if (folderLinks.length) throw new SourceCopyError(folderLinkReason(folderLinks.sort()));
   };

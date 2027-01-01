@@ -948,6 +948,19 @@ describe("mutation-scan on a tree holding a folder link (GitLab #4259, child pro
     await notAssessed(tree({ "package.json": SINGLE, ...files }, links), named);
   }, 240_000);
 
+  // 597-R2-1: with `inPlace` Stryker makes no sandbox copy, so the link does no harm and stays in Harvey's copy. The
+  // suite's only way to the mutated source is through the link.
+  it.each([true, false])("reads the client's inPlace setting before refusing a link: %s", async (inPlace) => {
+    const config = { testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], mutate: ["src/core/grade.js"], inPlace };
+    const repo = tree({ "package.json": SINGLE, "src/core/grade.js": GRADE, "test/a.test.js": spec("../vendor/grade.js").replace("grade(1)", "grade(2)"), "stryker.config.json": JSON.stringify(config) }, { vendor: "src/core" });
+    if (!inPlace) return notAssessed(repo, "1: vendor");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary?.overall.mutationScore).toBe(100);
+  }, 240_000);
+
   // A process that may open everything (root) is stopped by setpriv with the override capabilities dropped.
   const REFUSED = ((): string[] | undefined => {
     const closed = mkdtempSync(join(tmpdir(), "harvey-m8-closed-"));
