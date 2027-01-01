@@ -327,8 +327,8 @@ const OTHER_TOOL_VERSIONS: Record<string, string> = {
   rust: "Rust", deno: "Deno", bun: "Bun", dotnet: ".NET", "dotnet-core": ".NET",
 };
 
-export const PIN_FILE = /^(composer\.json|package\.json|\.php-version|\.nvmrc|\.node-version|\.tool-versions|\.python-version|runtime\.txt|\.ruby-version|\.java-version|Dockerfile(\..+)?|.+\.dockerfile)$/i;
-export const EXCLUDED_SEGMENT = /^(node_modules|\.git|vendor|dist|build|\.next|coverage|out)$/;
+const PIN_FILE = /^(composer\.json|package\.json|\.php-version|\.nvmrc|\.node-version|\.tool-versions|\.python-version|runtime\.txt|\.ruby-version|\.java-version|Dockerfile(\..+)?|.+\.dockerfile)$/i;
+const EXCLUDED_SEGMENT = /^(node_modules|\.git|vendor|dist|build|\.next|coverage|out)$/;
 const MAX_PIN_FILE_BYTES = 1024 * 1024;
 
 /** Target-relative paths of every file that can carry a runtime pin; the producer's examined units. */

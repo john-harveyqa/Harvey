@@ -1,6 +1,6 @@
 // GitLab #3974: the source inventory keeps a folder named like build output when no configuration declares it as
 // output, so it may hold hand-written code; several M1 checks skip it by its name all the same. This row names the
-// folders and the checks. Each skip predicate is its owner's own (inBuildTree or the exported pattern), and
+// folders and the checks. Each skip predicate is its owner's own (inBuildTree, the exported pattern or selector), and
 // build-folder-skips.test.ts runs every structural M1 detector to hold the list of detector ids to what they read.
 
 import { extname } from "node:path";
@@ -13,7 +13,7 @@ import { distinctPrinted, printedPath } from "./evidence-label.js";
 import { EXCLUDED_DIR as INFRA_SKIPS, isInfrastructureFile } from "./infra-scope.js";
 import { EXCLUDED_DIR as LANGUAGE_SKIPS, UNANALYSED_LANGUAGES } from "./language-coverage.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { EXCLUDED_SEGMENT as RUNTIME_SKIPS, PIN_FILE } from "./runtime-version.js";
+import { runtimePinCandidates } from "./runtime-version.js";
 import { EXCLUDED_DIR as SFC_SKIPS, SFC_LANGUAGES } from "./sfc-coverage.js";
 import { SQL_SCOPE_EXCLUDED_DIR } from "./supabase-static.js";
 
@@ -71,7 +71,7 @@ const CHECKS: readonly SkippingChecks[] = [
     checks: "the static schema checks (row-level security, policies, definer functions), and M1-SQL-SCOPE-00 does not count them",
   },
   { row: "configuration", kind: "Compose files", from: "paths", accepts: (path) => isComposeFileName(nameOf(path)), skips: (segment) => COMPOSE_SKIPS.test(segment), checks: "compose-misconfiguration" },
-  { row: "configuration", kind: "runtime version pin files", from: "paths", accepts: (path) => PIN_FILE.test(nameOf(path)), skips: (segment) => RUNTIME_SKIPS.test(segment), checks: "runtime-interpreter-version" },
+  { row: "configuration", kind: "runtime version pin files", from: "paths", accepts: (path) => runtimePinCandidates([nameOf(path)]).length > 0, skips: (segment) => runtimePinCandidates([`${segment}/package.json`]).length === 0, checks: "runtime-interpreter-version" },
   {
     row: "configuration", kind: "infrastructure files", from: "paths", accepts: (path, context) => isInfrastructureFile(context, path), skips: (segment) => INFRA_SKIPS.test(segment),
     checks: "the infrastructure scope row (INFRA-SCOPE-00), which does not count them",

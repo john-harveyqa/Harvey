@@ -196,13 +196,14 @@ describe("authored source under dist/ is named in the report", () => {
       "packages/build/jobs/charge.ts": PAY,
       "build/db/policies.sql": "create table t (id int);\n",
       "coverage/docker-compose.yml": "services: {}\n",
+      "build/.nvmrc": "22\n",
     });
     const [source, configuration, ...more] = rows(result.findings);
     expect(more).toEqual([]);
     expect(source).toMatchObject({ id: "M1-BUILDDIR-00", severity: "Info", category: "Coverage", coverageClass: "core-not-run" });
     expect(configuration).toMatchObject({ id: "M1-BUILDDIR-CONFIG-00", coverageClass: "core-not-run" });
     for (const part of ["dist/", "packages/build/", "dist/pay.ts", "packages/build/jobs/charge.ts", "build/db/policies.sql", "bola-owner", "pg-idor", "webhook-signature", "prisma-tenant-scope"]) expect(source!.evidence).toContain(part);
-    for (const part of ["coverage/docker-compose.yml", "compose-misconfiguration"]) expect(configuration!.evidence).toContain(part);
+    for (const part of ["coverage/docker-compose.yml", "compose-misconfiguration", "build/.nvmrc", "runtime-interpreter-version"]) expect(configuration!.evidence).toContain(part);
 
     const document = assembleEngagementDocument([{ module: "M1", status: "ran", detail: "ran M1" }], { connected: false, dynamic: false, llm: false }, result.findings, meta);
     const html = buildHtml(document);
