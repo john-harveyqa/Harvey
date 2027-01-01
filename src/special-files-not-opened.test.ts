@@ -271,7 +271,7 @@ describe("a manifest Node reaches past a nearer one (GitLab #4000)", () => {
     plant(outer, { "member/package.json": manifest(), "member/stryker.config.json": config, "member/src/a.ts": sources["src/a.ts"], "member/src/a.test.ts": sources["src/a.test.ts"], "member/node_modules/@stryker-mutator/core/package.json": "{}" }, ["node_modules/@stryker-mutator/core/package.json"]);
     const output = scan("mutation-scan", target);
     const row = output.findings.find((finding) => finding.id === "M8-SPECIAL-00");
-    expect(row?.evidence).toContain("Outside the target: a folder over it, or a package the target links to, holds `node_modules/@stryker-mutator/core/package.json`");
+    expect(row?.evidence).toContain("Outside the target: a folder over it, a package the target links to, or a folder over that package, holds `node_modules/@stryker-mutator/core/package.json`");
     expect(row?.evidence).not.toContain("%20");
     expect(row?.evidence).not.toContain(outer);
     expect(row?.title).toContain("outside the target");

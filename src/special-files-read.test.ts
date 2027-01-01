@@ -4,7 +4,7 @@
 // a preload that logs every open of an entry that is not a regular file, blocking or not.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -669,6 +669,15 @@ describe("the readiness line for an entry outside the source (GitLab #4020)", ()
   });
 });
 
+/** Every package.json under `dir`, by real folders only (a link is not followed, so each file is listed once). */
+function packageJsons(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return packageJsons(path);
+    return entry.name === "package.json" ? [path] : [];
+  });
+}
+
 describe("a manifest in a linked package outside the target (GitLab #4041)", () => {
   it("is named without the outside package's folder names", () => {
     const outer = mkdtempSync(join(work, "out4041-"));
@@ -687,9 +696,15 @@ describe("a manifest in a linked package outside the target (GitLab #4041)", () 
     const run = step(["src/cli/mutation-scan.ts", join(outer, "member"), "--out", out]);
     expect(run.status, run.stderr.slice(-2000)).toBe(0);
     const row = (JSON.parse(readFileSync(out, "utf8")) as { findings: Row[] }).findings.find((finding) => finding.id === "M8-SPECIAL-00");
-    expect(row?.evidence).toContain("Outside the target: a folder over it, or a package the target links to, holds `package.json`");
-    expect(row?.evidence).toContain("in the folder over the target or the linked package that holds it");
+    expect(row?.evidence).toContain("Outside the target: a folder over it, a package the target links to, or a folder over that package, holds `package.json`");
+    expect(row?.evidence).toContain("This is wrong once every `package.json` in the linked package, and in every folder over the target or over the linked package that has one, is a regular file.");
     expect(row?.evidence).not.toContain("private-folder");
+    // The stated check, performed on the fixture: the row is wrong only once every package.json under the tree is a regular
+    // file, and the pipe the package holds (private-folder/package.json) is not one, so the row is not wrong.
+    const manifests = packageJsons(outer);
+    expect(manifests.length).toBeGreaterThan(1);
+    expect(statSync(join(outer, core, "private-folder/package.json")).isFile()).toBe(false);
+    expect(manifests.every((path) => statSync(path).isFile())).toBe(false);
     expect(row?.title).toBe("A package manifest outside the target is not a regular file, so it was not read");
   });
 });
