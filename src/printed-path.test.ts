@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHtml, conservationSection } from "../report-template/render.mjs";
 import { DISPOSITION_LABELS } from "../report-template/dispositions.mjs";
 import { PAGE_LABELS } from "../report-template/sections.mjs";
@@ -1631,6 +1631,61 @@ describe("a prior audit's name list, which the client holds", () => {
       }
     });
 
+    it.each([
+      ["a backslash-letter escape", `a\\n${held} b`],
+      ["a backslash-u escape", `svc\\u002f${held} b`],
+      ["a twice-encoded slash", `svc%252F${held} b`],
+      ["a three-times-encoded slash", `svc%25252F${held} b`],
+      ["more encodings than are walked back over", `svc%${"25".repeat(12)}2F${held} b`],
+    ])("refuses delivery of a row that gives it after %s", (_where, text) => {
+      expect(() => again(empty(), kept(), [named(text)])).toThrow(REFUSED);
+    });
+
+    it.each(["sql", "_v2.sql"])("delivers it where only a longer masked name ending %s holds it", (end) => {
+      const file = `${held}${end === "sql" ? ".sql" : end}`;
+      const at = tree({ [`db/${file}`]: "" });
+      const prior = { ...firstAudit(held, tree({ [`svc/${held}/keep`]: "", [`db/${file}`]: "" }), [named(`See svc/${held} and db/${file} now.`)]), findings: [] };
+      expect(prior.maskedNames?.map((entry) => entry.name)).toEqual([held, file].sort());
+      const document = again(prior, at, [named(`See db/${file} now.`)]);
+      expect(document.maskedNames?.map((entry) => entry.name)).toEqual([file]);
+      expect(buildHtml(document)).not.toContain(held);
+      expect(() => again(prior, at, [named(`See db/${file} in ${held} now.`)])).toThrow(REFUSED);
+    });
+
+    it("lets a longer name held for prior evidence excuse a prior row and no current one", () => {
+      const file = `${held}.sql`;
+      const first = firstAudit(held, tree({ [`svc/${held}/keep`]: "", [`db/${file}`]: "" }), [named(`See svc/${held} and db/${file} now.`)]);
+      const prior = { ...first, findings: [named(`See db/${file} now.`)] };
+      const gone = tree({ x: "" });
+      const document = again(prior, gone);
+      expect(document.maskedNames).toEqual([{ name: file, shown: expect.any(String), priorRowsOnly: true }]);
+      expect(buildHtml(document)).not.toContain(held);
+      expect(() => again({ ...prior, findings: [] }, gone, [named(`See db/${file} now.`)])).toThrow("Delivery refused");
+    });
+
+    it("prints nothing about the unused entry before it refuses", () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(() => again(empty(), kept(), [named(`The folder ${held} is served.`)])).toThrow(REFUSED);
+        expect(error.mock.calls.flat().join("\n")).not.toContain("were not used");
+        again(empty(), tree({ x: "" }));
+        expect(error.mock.calls.flat().join("\n")).toContain("were not used");
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    it("gets no residual inventory added where the document did not use the entry", () => {
+      const document = again(empty(), tree({ x: "" }));
+      const out = tree({ "in.json": JSON.stringify(document) });
+      const [command, ...args] = tsxArgs("residual-scope.ts", ["--target", tree({ [`db/${held}.sql`]: "" }), "--revision", META.commit, "--findings", join(out, "in.json"), "--out", join(out, "out.json")]);
+      const result = spawnSync(command!, args, { cwd: REPO, encoding: "utf8" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Residual inventory not added:");
+      expect(result.stderr).not.toContain(held);
+      expect(existsSync(join(out, "out.json"))).toBe(false);
+    });
+
     it("delivers ordinary prose as written, the word lower-cased or inside a longer word, and says the entry was not used", () => {
       const text = `The ${held.toLowerCase()}x and x${held} and ${held}9z tools are "${held}x suite".`;
       const document = again(empty(), tree({ x: "" }), [named(text)]);
@@ -1638,7 +1693,7 @@ describe("a prior audit's name list, which the client holds", () => {
       expect(document.findings.find((found) => found.id === "NEW-1")?.evidence).toBe(text);
       expect(buildHtml(document)).toContain(`and x${held} and ${held}9z tools`);
       const evidence = document.findings.find((found) => found.id === "M1-NAMES-01")!.evidence;
-      expect(evidence).toContain("Reason: 1 entries of the prior audit document's name list were not used, because the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret; this report's text holds none of those of 4 or more characters as a word, and a shorter one may print readable.");
+      expect(evidence).toContain("Reason: 1 entries of the prior audit document's name list were not used, because the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret; the check made when this report was assembled found none of those of 4 or more characters standing on its own outside a masked name, but such a name may still print readable inside a longer word or in text added to the document after assembly, and a shorter one may print readable anywhere.");
       expect(evidence).toContain("Falsifier: run again in a process holding the engagement credentials");
       expect(evidence).not.toContain("masked form");
       expect(evidence).not.toContain(held);

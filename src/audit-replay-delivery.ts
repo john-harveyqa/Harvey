@@ -105,7 +105,6 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
   const carried = priorMaskedNames(options.baseline?.prior.maskedNames, tree, [...cleaned.findings, ...(options.baseline?.prior.findings ?? [])]);
   const unlisted = nameListingDisclosure(tree);
   const untrusted = priorNamesDisclosure(carried);
-  if (untrusted) console.error(untrusted.evidence);
   const disclosed = [unlisted, untrusted].filter((row) => row !== undefined);
   const inputs: CapturedAudit = disclosed.length > 0
     ? { ...cleaned, findings: [...cleaned.findings, ...disclosed], findingsByModule: { ...cleaned.findingsByModule, M1: [...(cleaned.findingsByModule.M1 ?? []), ...disclosed] } }
@@ -137,6 +136,8 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
   // A carried prior row can name a folder the tree no longer holds, which only the prior document recorded.
   recordMaskedNames(doc, carried.names, carried.priorRowsOnly);
   refuseUnmaskedNames(doc, carried.unjudgedNames);
+  // After the refusal: the row's sentence is about a report that passed it.
+  if (untrusted) console.error(untrusted.evidence);
   options.check?.(doc);
   const { errors } = validateFindings(doc, options.validationContext);
   return { document: doc, inputs, conservation, comparison, withheld, errors };

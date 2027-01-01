@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { buildResidualScopeInventory } from "../residual-scope.js";
 import { admitStoredFindings, validateFindings, type FindingsDocument } from "../findings.js";
 import { priorMaskedNames, recordMaskedNames, treeSecretNames } from "../scan/evidence-label.js";
-import { nameListingDisclosure, priorNamesDisclosure } from "../scan/path-identity-coverage.js";
+import { holdsUnjudgedPriorNames, nameListingDisclosure, priorNamesDisclosure } from "../scan/path-identity-coverage.js";
 import { redactTerminalLine } from "../terminal-controls.js";
 
 try {
@@ -25,6 +25,8 @@ try {
     if (!validation.ok) throw new Error(`Supplied findings document is invalid: ${validation.errors.map((e) => redactTerminalLine(e)).join("; ")}`);
     if (findingsInput?.meta?.commit !== revision) throw new Error("Findings document revision does not match the requested residual target revision; retain separate evidence for different source states.");
   }
+  // GitLab#4202: the inventory adds file names, which nothing here can check against names the document does not hold.
+  if (holdsUnjudgedPriorNames((findingsInput?.findings ?? []) as never[])) throw new Error("Residual inventory not added: the findings document says that entries of a prior audit's name list were not used because each is under 4 characters or reads as ordinary words or numbers. The document does not record those names, so the file names this step adds are not checked against them and one could print readable. Run the re-audit again in a process holding the engagement credentials the prior run held, with the prior findings document unedited, and add the inventory to that document; or run this command without --findings for a separate inventory.");
   const vitalsPath = value("--vitals");
   const vitalsBytes = vitalsPath ? readFileSync(resolve(vitalsPath)) : undefined;
   const inventory = buildResidualScopeInventory(resolve(target), { revision, label: value("--label"), priorFindings: findingsInput?.findings as never[] | undefined, vitalsArtifact: vitalsBytes ? JSON.parse(vitalsBytes.toString("utf8")) : undefined, vitalsArtifactSha256: vitalsBytes ? createHash("sha256").update(vitalsBytes).digest("hex") : undefined });
