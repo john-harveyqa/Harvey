@@ -21,7 +21,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
-import { readEntriesSafe, readNamesSafe, WalkedFolders } from "../fs-walk.js";
+import { isDirectorySafe, readEntriesSafe, readNamesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
 import { classifyMigrationSql, type TableDataMapEntry } from "../../tools/pii-classify.mjs";
 import { definerReviewFindings } from "../definer-review.js";
 import type { Finding } from "../findings.js";
@@ -127,13 +127,13 @@ function readRlsSqlSources(target: SqlTarget): { file: string; raw: string }[] {
   const dir = target;
   const out: { file: string; raw: string }[] = [];
   const migrationsDir = join(dir, "supabase", "migrations");
-  if (existsSync(migrationsDir)) {
+  if (isDirectorySafe(migrationsDir)) {
     for (const file of readNamesSafe(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
       out.push({ file: relative(dir, join(migrationsDir, file)), raw: readFileSync(join(migrationsDir, file), "utf8") });
     }
   }
   const rootSchema = join(dir, "schema.sql");
-  if (existsSync(rootSchema)) out.push({ file: "schema.sql", raw: readFileSync(rootSchema, "utf8") });
+  if (statSafe(rootSchema)?.isFile()) out.push({ file: "schema.sql", raw: readFileSync(rootSchema, "utf8") });
   return out;
 }
 
@@ -1156,7 +1156,7 @@ const TABLE_HEADER = /^\s*\[/;
 // Parse supabase/config.toml for [functions.X] tables that set verify_jwt = false.
 export function checkEdgeFunctionVerifyJwt(dir: string): Finding[] {
   const configPath = join(dir, "supabase", "config.toml");
-  if (!existsSync(configPath)) return [];
+  if (!statSafe(configPath)?.isFile()) return [];
 
   const findings: Finding[] = [];
   let currentFn: string | undefined;
@@ -1198,7 +1198,7 @@ const ENABLE_CONFIRMATIONS_FALSE = /^\s*enable_confirmations\s*=\s*false\b/i;
 function readSupabaseConfig(target: SqlTarget): string | undefined {
   if (typeof target !== "string") return target.readAdmittedText("supabase/config.toml");
   const configPath = join(target, "supabase", "config.toml");
-  return existsSync(configPath) ? readFileSync(configPath, "utf8") : undefined;
+  return statSafe(configPath)?.isFile() ? readFileSync(configPath, "utf8") : undefined;
 }
 
 // #588 — the source-tier counterpart of the connected-tier checkAuthConfig (mailer_autoconfirm) in

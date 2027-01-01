@@ -22,9 +22,9 @@
 // exact fact (`high`); shape 2 depends on a repository setting this scan cannot read, so it asks
 // rather than asserts (`review`).
 
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { readNamesSafe } from "../fs-walk.js";
+import { isDirectorySafe, readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import type { AdmittedFiles, MechanicalScanContext } from "./mechanical-context.js";
@@ -60,7 +60,7 @@ export function admittedWorkflowPaths(context: AdmittedFiles): string[] {
 function workflowFiles(target: string | AdmittedFiles): string[] {
   if (typeof target !== "string") return admittedWorkflowPaths(target).map((path) => path.slice(".github/workflows/".length));
   const wf = join(target, ".github", "workflows");
-  if (!existsSync(wf)) return [];
+  if (!isDirectorySafe(wf)) return [];
   return readNamesSafe(wf).filter((f) => WORKFLOW_FILE.test(f)).sort();
 }
 

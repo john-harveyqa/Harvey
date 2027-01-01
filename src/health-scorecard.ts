@@ -525,6 +525,8 @@ export interface ScorecardInput {
   countedUnreadable?: readonly string[];
   /** Entries the scan did not follow or open: a link out of the target, a loop, a FIFO or device (GitLab #2254, M1-ALIAS-00). */
   unfollowedPaths?: readonly string[];
+  /** Fixed folder and file names holding the wrong kind of entry, so nothing was read there (GitLab #4142, M1-KIND-00). */
+  wrongKindPaths?: readonly string[];
   /** Files declined at admission because their path is outside the target-relative identity contract (GitLab #2254, M1-PATH-00). */
   unadmittedPaths?: readonly string[];
   /** GitLab#4155: the judged-secret names of the target tree, each with the form it prints in. */
@@ -535,6 +537,12 @@ export interface ScorecardInput {
 // nested for the tree walks. Each row's scope says which files it did not read, so a grade is never
 // read as covering them.
 const UNWALKABLE_ROW_MODULES = new Set(["M5", "M7", "M9"]);
+// GitLab #4142: which scorecard rows read each fixed location.
+function wrongKindModules(path: string): readonly string[] {
+  if (path.startsWith(".github")) return ["M11"];
+  if (path === "public" || path === "supabase/functions" || path === "supabase/config.toml") return ["M1"];
+  return ["M1", "M10"];
+}
 // The rows quick-scan fills from passes that read the target in place, not from the mechanical scan.
 const IN_PLACE_MODULES = new Set(["M4", "M5", "M7", "M8", "M9", "M10"]);
 function unwalkableScope(files: readonly { path: string; reason: string }[]): string {
@@ -908,6 +916,16 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     if (!paths || paths.length === 0) continue;
     const shown = paths.slice(0, 5).map(printedPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += sentence(paths.length, shown);
+  }
+
+  // GitLab #4142: on the rows each location feeds, and on the reason of one that assessed nothing, so that row never reads
+  // as "no such folder". M10's own not-assessed reason already names them (classifySchema).
+  for (const dimension of dimensions) {
+    const paths = (input.wrongKindPaths ?? []).filter((path) => wrongKindModules(path).includes(dimension.module));
+    if (paths.length === 0 || (dimension.module === "M10" && dimension.status === "not-assessed")) continue;
+    const note = ` Not read by this row: ${paths.join(", ")} ${paths.length === 1 ? "is not the kind of entry" : "are not the kind of entry"} the audit reads there (M1-KIND-00 names ${paths.length === 1 ? "it" : "them"}), so an absence of findings from ${paths.length === 1 ? "it" : "them"} is not assessed.`;
+    if (dimension.status === "not-assessed") dimension.reason = `${dimension.reason ?? ""}${note}`;
+    else dimension.scope += note;
   }
 
   const graded = dimensions.filter((d) => d.status === "graded");

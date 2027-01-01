@@ -53,7 +53,7 @@ import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-ou
 import { printedLocations, printedNames, printedPath, redactedPath, treeSecretNames } from "../scan/evidence-label.js";
 import { NAME_LISTING_ID, nameListingDisclosure } from "../scan/path-identity-coverage.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
-import { isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
+import { isDirectorySafe, isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize, readPopulation } from "../scan/codebase-size.js";
 import { egressFinding, egressSentences, egressSnapshot, resetEgress } from "../scan/egress.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
@@ -62,7 +62,7 @@ import type { MechanicalSourcePopulation } from "../scan/mechanical.js";
 import { runMechanicalScanOrDiscloseLoop } from "../scan/unstaged-scope.js";
 import { moduleOf } from "../coverage-notices.js";
 import { coveragePresentation } from "../coverage-presentation.mjs";
-import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
+import { checkUnassessedAliases, checkUnreadablePaths, checkWrongKindEntries, isConfigurationInput, wrongKindOnDisk } from "../scan/path-identity-coverage.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
 import { isPipelineFinding, pipelineWorkflowPopulation, type PipelineWorkflowPopulation } from "../pipeline-security.js";
@@ -219,6 +219,8 @@ function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refuse
     refused.push(pathLeavesTarget(dir, join(dir, "supabase")) ? "supabase" : "supabase/migrations");
     return { sql: "", refused, unreadable };
   }
+  // GitLab #4142: anything but a folder is not listed; classifySchema says so, and M1-KIND-00 names it.
+  if (!isDirectorySafe(migrations)) return { sql: "", refused, unreadable };
   const prefix = "supabase/migrations/";
   // GitLab #2618: readRecursiveSafe's walk, with one more check: a folder link out of the scanned tree is not descended
   // (the inventory names it in M1-ALIAS-00). The check is held to `dir`, the scanned tree, not to `supabase/migrations`.
@@ -333,7 +335,8 @@ export function classifySchema(dir: string, disclosed: Disclosed): { tables: num
     const bands = tableBands(dataMap as PiiDataMap);
     return { tables: bands.length, columns: bands.reduce((total, band) => total + band.columns, 0), tableBands: bands };
   }
-  const prismaPresent = existsSync(join(dir, "prisma", "schema.prisma"));
+  const wrongKind = wrongKindOnDisk(dir).filter((location) => /^(supabase($|\/migrations)|prisma)/.test(location));
+  const prismaPresent = existsSync(join(dir, "prisma", "schema.prisma")) && !wrongKind.includes("prisma/schema.prisma");
   const prismaText = prismaPresent ? readTargetText(dir, "prisma/schema.prisma", disclosed) : undefined;
   if (prismaText !== undefined) {
     const { dataMap } = classifyPrismaSchema(prismaText);
@@ -341,7 +344,7 @@ export function classifySchema(dir: string, disclosed: Disclosed): { tables: num
     return { tables: bands.length, columns: bands.reduce((total, band) => total + band.columns, 0), tableBands: bands };
   }
   if (prismaPresent) return { gap: "prisma/schema.prisma is present but the audit could not read it (the scan names it in M1-UNREAD-00 or M1-ALIAS-00), and no readable SQL migration was found under supabase/migrations, so there was no schema to classify." };
-  if (refused.length > 0 || unreadable.length > 0) {
+  if (refused.length > 0 || unreadable.length > 0 || wrongKind.length > 0) {
     // Each cause keeps its own words and its own row: a link out is M1-ALIAS-00's, an unreadable path M1-UNREAD-00's (GitLab #2961).
     const clause = (paths: string[], single: string, plural: string, row: string): string => {
       const one = paths.length === 1;
@@ -350,6 +353,7 @@ export function classifySchema(dir: string, disclosed: Disclosed): { tables: num
     const causes = [
       ...(refused.length > 0 ? [clause(refused, "is a link that leaves the scanned tree, so the audit did not follow it", "are links that leave the scanned tree, so the audit did not follow them", "M1-ALIAS-00")] : []),
       ...(unreadable.length > 0 ? [clause(unreadable, "is present but the audit could not read it", "are present but the audit could not read them", "M1-UNREAD-00")] : []),
+      ...(wrongKind.length > 0 ? [clause(wrongKind, "is not the kind of entry the audit reads there, so nothing was read from it", "are not the kind of entry the audit reads there, so nothing was read from them", "M1-KIND-00")] : []),
     ];
     return { gap: `${causes.join("; ")}, and no other readable SQL migration under supabase/migrations or prisma/schema.prisma was found, so there was no schema to classify.` };
   }
@@ -908,13 +912,17 @@ async function main(): Promise<void> {
     .map((gap) => ({ path: gap.path, reason: gap.reason }));
   const unfollowed = [...mechanical.unassessedAliases, ...inventoryAliases];
   const aliasRow = inventoryAliases.length > 0 ? checkUnassessedAliases(unfollowed) : [];
+  // GitLab #4142: read in place, so an entry the scope copy never held (untracked, a socket, an empty folder) is named too.
+  const wrongKind = wrongKindOnDisk(absDir);
+  const wrongKindRow = checkWrongKindEntries(wrongKind);
   const rawFindings = [
-    ...mechanical.findings.filter((f) => (unreadableRow.length === 0 || f.id !== "M1-UNREAD-00") && (aliasRow.length === 0 || f.id !== "M1-ALIAS-00")).map((f) => ({
+    ...mechanical.findings.filter((f) => (unreadableRow.length === 0 || f.id !== "M1-UNREAD-00") && (aliasRow.length === 0 || f.id !== "M1-ALIAS-00") && (wrongKindRow.length === 0 || f.id !== "M1-KIND-00")).map((f) => ({
       ...f,
       location: relativizeScanScope(f.location),
     })),
     ...unreadableRow,
     ...aliasRow,
+    ...wrongKindRow,
     egressFinding(dataSent),
     ...(unlisted ? [unlisted] : []),
   ];
@@ -1018,6 +1026,7 @@ async function main(): Promise<void> {
     ...(unreadablePaths.length > 0 ? { unreadablePaths: namedUnreadable } : {}),
     ...(countedNames.length > 0 ? { countedUnreadable: countedNames.map((gap) => gap.path) } : {}),
     ...(unfollowed.length > 0 ? { unfollowedPaths: unfollowed.map((alias) => alias.path).sort() } : {}),
+    ...(wrongKind.length > 0 ? { wrongKindPaths: wrongKind } : {}),
     ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
     maskedNames: listedTreeNames(treeNames),
   });

@@ -154,6 +154,7 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/manifest-osv.ts | DEP-OSVQ-00 | Known-vulnerable dependency — declared range not assessed": { sample: "DEP-OSVQ-00", not: DEPENDENCY },
   "src/scan/mechanical-dependency-registry.ts | SUP-SCOPE-01#<*> | Coverage — supply-chain check scope": { sample: "SUP-SCOPE-01#dependency-ioc", not: DEPENDENCY },
   "src/scan/mw-sole-authz.ts | M1-MWSOLE-SCOPE-00 | Coverage — sole-middleware authorization scope (recognized privileged reads only)": { sample: "M1-MWSOLE-SCOPE-00", not: "whether a caller is signed in, not which tenant's data it reaches" },
+  "src/scan/path-identity-coverage.ts | M1-KIND-00 | Coverage — fixed location holding the wrong kind of entry not assessed": { listed: ["M1-KIND-00"] },
   "src/scan/path-identity-coverage.ts | M1-PATH-00 | Coverage — file path outside the target-relative identity contract not assessed": { listed: ["M1-PATH-00"] },
   "src/scan/path-identity-coverage.ts | id | Coverage — directory wider than the per-directory enumeration bound not assessed": { listed: ["M1-WIDE-00", "M1-WIDE-STATIC-00"] },
   "src/scan/path-identity-coverage.ts | id | Coverage — file or directory the audit could not read not assessed": { listed: ["M1-UNREAD-00", "M1-UNREAD-STATIC-00"] },
