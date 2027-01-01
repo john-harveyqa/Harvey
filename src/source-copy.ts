@@ -138,7 +138,7 @@ export interface FolderLinkReplacement {
   maxEntries?: number;
 }
 
-export const FOLDER_LINK_ENTRY_LIMIT = 20_000;
+const FOLDER_LINK_ENTRY_LIMIT = 20_000;
 
 class HoldsMutatedSource extends Error {}
 
