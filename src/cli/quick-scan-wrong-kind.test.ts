@@ -12,7 +12,7 @@ import { checkEdgeFunctionVerifyJwt, checkMigrationRlsStatic, checkOpenSignupCon
 import { checkWorkflowPermissions } from "../scan/gha-permissions.js";
 import { checkPublicDirSensitive } from "../scan/semgrep.js";
 import { checkWrongKindEntries, wrongKindInPaths, wrongKindOnDisk } from "../scan/path-identity-coverage.js";
-import { CLI, createQuickScanTestHarness, QUICK_SCAN_TEST_TIMEOUT_MS } from "./quick-scan-test-support.js";
+import { CLI, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 import { classifySchema } from "./quick-scan.js";
 
 const { run, cleanup } = createQuickScanTestHarness();
@@ -120,7 +120,7 @@ describe("quick-scan on a target with the wrong kind of entry at a fixed locatio
     expect(dimensions.get("M10")!.reason).toContain("supabase/migrations is not the kind of entry the audit reads there");
     expect(dimensions.get("M11")!.status).toBe("indicator-only");
     expect(text(dimensions.get("M11"))).toContain(".github/actions is not the kind of entry");
-  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+  });
 
   it("does not report a file at supabase or .github as no migrations and no workflows alone", async () => {
     const { findings, dimensions } = await quickScan(target({ supabase: "x\n", ".github": "x\n" }));
@@ -128,10 +128,10 @@ describe("quick-scan on a target with the wrong kind of entry at a fixed locatio
     expect(dimensions.get("M10")!.reason).toContain("supabase is not the kind of entry the audit reads there");
     expect(dimensions.get("M11")!.status).toBe("not-assessed");
     expect(dimensions.get("M11")!.reason).toContain(".github is not the kind of entry the audit reads there");
-  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+  });
 
   it("writes no such row when the folders are folders", async () => {
     const { findings } = await quickScan(target({ "supabase/migrations/1.sql": "select 1;\n", "public/a.txt": "x", ".github/workflows/ci.yml": "on: push\njobs: {}\n" }));
     expect(kindRows(findings)).toEqual([]);
-  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+  });
 });
