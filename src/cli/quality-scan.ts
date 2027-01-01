@@ -49,7 +49,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
-import { printedPath, redactedPath } from "../scan/evidence-label.js";
+import { printedPath } from "../scan/evidence-label.js";
 import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { specialFileRow } from "../special-file-row.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
