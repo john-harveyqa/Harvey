@@ -54,10 +54,10 @@ function flags(args: string[], name: string): string[] {
 }
 
 // `rows` is every finding and baseline row of the document, the ones a category filter or the tier gate leaves unfiled too.
-function loadFindings(path: string): { findings: Finding[]; rows: Finding[] } {
+function loadFindings(path: string): { findings: Finding[]; rows: Finding[]; maskedNames: FindingsDocument["maskedNames"] } {
   const doc = JSON.parse(readFileSync(path, "utf8")) as Partial<FindingsDocument>;
   if (!Array.isArray(doc.findings)) throw new Error(`${path} has no findings[] array`);
-  return { findings: doc.findings, rows: documentRows<Finding>(doc.findings, doc.baseline) };
+  return { findings: doc.findings, rows: documentRows<Finding>(doc.findings, doc.baseline), maskedNames: doc.maskedNames };
 }
 
 // #747: optional JSON config supplying defaults; explicit flags win over it.
@@ -152,6 +152,7 @@ async function main(): Promise<void> {
   const categories = [...flags(args, "--category"), ...(cfg.categories ?? [])];
   const loaded = loadFindings(path);
   opts.documentRows = loaded.rows;
+  opts.maskedNames = loaded.maskedNames;
   let { findings } = loaded;
   if (categories.length) {
     const before = findings.length;

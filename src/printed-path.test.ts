@@ -7,6 +7,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml, conservationSection } from "../report-template/render.mjs";
+import { DISPOSITION_LABELS } from "../report-template/dispositions.mjs";
+import { PAGE_LABELS } from "../report-template/sections.mjs";
+import { COVERAGE_PRESENTATIONS } from "./coverage-presentation.mjs";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
@@ -14,16 +17,19 @@ import { emitMergeOrder } from "./fix/schedule.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
 import { discoverRoutes, routeDiscoveryNotRoutedFinding } from "./pentest/discovery.js";
 import { detectHookDepFindings } from "./detectors/hook-deps.js";
+import { detectTestIntentFindings } from "./detectors/test-intent.js";
 import { findingMarker, findingToTicket, planTickets } from "./trackers/findings-to-tickets.js";
 import { planWriteback } from "./trackers/verify-writeback.js";
 import { runGate } from "./fix/gate.js";
+import { entryNamesUnder, readNamesSafe } from "./fs-walk.js";
 import { detectExpressPoweredByFindings } from "./scan/express-powered-by.js";
-import { setDeclaredCredentials } from "./secret-redact.js";
+import { isOrdinaryHeld, setDeclaredCredentials } from "./secret-redact.js";
 import type { ModuleCoverage } from "./audit-coverage.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
+import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { render as renderQuickScan } from "./cli/quick-scan.js";
-import type { Finding, FindingsDocument } from "./findings.js";
+import { BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type CoverageRow, type Finding, type FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
 import { targetRelativeName } from "./pentest/target-links.js";
@@ -35,17 +41,31 @@ import { buildQuickScanReport } from "./quick-scan.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
 import { pdfProblems } from "./sample-report.js";
 import { toSarif } from "./sarif.js";
-import { distinctPrinted, printedList, printedLocations, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { distinctPrinted, printedList, printedLocations, printedNames, printedPath, redactedPath, survivingRecordedNames, treeSecretNames } from "./scan/evidence-label.js";
+import { reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
+import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
+import { assembleReadinessDelivery } from "./audit-readiness-delivery.js";
+import { discloseReadinessSetupFailure } from "./audit-readiness-run.js";
+import { discoverReadinessPlan } from "./audit-readiness.js";
+import { captureSourceSentinel } from "./disposable-target.js";
+import { isMaskedForm } from "./scan/target-path-identity.js";
+import { buildResidualScopeInventory } from "./residual-scope.js";
+import { loadSources } from "./detectors/load-sources.js";
+import { AST_ENGINES } from "./fix/rerun-engines.js";
+import { emitFixPrompt } from "./fix/interactive.js";
+import { prTitle, renderPrBody } from "./fix/result.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { runRegisteredConfigurationDetectors } from "./scan/mechanical-configuration-registry.js";
 import { resolveScanScope } from "./scan/scan-scope.js";
+import { checkComposeFiles } from "./scan/compose-config.js";
+import { stubSurvivalFindings } from "./stub-check.js";
 import { supabaseSigns } from "./scan/framework-detect.js";
 import { checkUnreadWorkflows, checkWorkflowPermissions } from "./scan/gha-permissions.js";
 import { gitHistoryInput } from "./scan/git-probe.js";
 import { checkInfrastructureScope } from "./scan/infra-scope.js";
 import { outwardLinkRefusal, outwardReferenceSentence } from "./scan/knip-sandbox.js";
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
-import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
+import { checkUnadmittedTargetPaths, nameListingDisclosure, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { withLeftOutDirectories } from "./scan/polyglot-quality.js";
 import { semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
@@ -920,5 +940,683 @@ describe.each(CLIENT_SHAPES)("two Supabase project folders holding %s", (_label,
     expect(new Set(tagged.map((row) => row.id)).size).toBe(2);
     for (const row of tagged) absent(row.id);
     absent(`${result.reason}\n${result.limitations.join("\n")}`);
+  });
+});
+
+// GitLab#4095: a name only a sentence mentions, which holds a space, or has neither a slash nor a listed extension. The run
+// that assembles the report knows the names its tree holds, and records on the document the ones it judges secret.
+const SENTENCE_SHAPES: readonly [string, string, string][] = [...CLIENT_SHAPES, ["a spaced equals assignment", `password = ${VALUE}`, VALUE]];
+const OFFLINE = { connected: false, dynamic: false, llm: false };
+type Assembly = Parameters<typeof assembleDeliveredDocument>;
+const assembled = (root: string, findings: Finding[], extra: Partial<Assembly[0]> = {}, options: Partial<Assembly[1]> = {}) =>
+  assembleDeliveredDocument({ recorded: [], env: OFFLINE, findings, findingsByModule: {}, meta: META, ...extra }, { treeRoots: [root], baselineRoot: root, ...options });
+const delivered = (root: string, findings: Finding[]): FindingsDocument => assembled(root, findings).document;
+const sentenceRow = (name: string, over: Partial<Finding> = {}): Finding =>
+  ({ id: "BARE-1", severity: "High", confidence: "Confirmed", category: "Security", title: `Folder ${name} is served`, location: "(repo-wide)", evidence: `The folder ${name} is served as written.`, impact: `Anyone reads ${name}.`, fix: `Rename ${name}.`, taxonomy: "t", status: "Open", value: 3, ease: 3, safety: 3, ...over }) as Finding;
+const sentences = (rows: readonly Finding[]) => rows.map(({ id, title, location, evidence, impact, fix }) => ({ id, title, location, evidence, impact, fix }));
+
+describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_label, name, secret) => {
+  // The page, its check and the planned tickets, all read from the one delivered document, whose sentences are the producer's.
+  function expectMasked(document: FindingsDocument, found: readonly Finding[], id: RegExp): void {
+    expect(sentences(document.findings).filter((row) => id.test(row.id))).toEqual(sentences(found).filter((row) => id.test(row.id)));
+    expect(JSON.stringify(document.findings)).toContain(name);
+    expect(document.maskedNames?.map((entry) => entry.name)).toContain(name);
+    expect(validateFindings(document).errors).toEqual([]);
+    const html = buildHtml(document);
+    expect(html).not.toContain(secret);
+    expect(html).toContain("REDACTED");
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    const tickets = planTickets(document.findings.filter((row) => id.test(row.id)), { paid: true, documentRows: document.findings, maskedNames: document.maskedNames }).tickets;
+    for (const ticket of tickets) {
+      expect(`${ticket.title}\n${ticket.body}`).not.toContain(secret);
+      expect(ticket.marker).toBe(findingMarker(ticket.finding, "harvey", {}));
+    }
+  }
+
+  it("is masked in COMPOSE-PARSE-00", () => {
+    const root = tree({ [`svc/${name}/docker-compose.yml`]: "services: [\n" });
+    const found = checkComposeFiles(new MechanicalScanContext(root));
+    expect(found.map((row) => row.id)).toContain("COMPOSE-PARSE-00");
+    expectMasked(delivered(root, found), found, /^COMPOSE-PARSE/);
+  });
+
+  it("is masked in the M8 happy-path-only row, its covering test list included", () => {
+    const files = [
+      { path: "src/auth.ts", text: "export const allow = (role: string) => role === 'admin';\n" },
+      { path: `tests/${name}/auth.test.ts`, text: "import { allow } from '../../src/auth';\nit('allows an admin', () => { expect(allow('admin')).toBe(true); });\n" },
+    ];
+    const root = tree(Object.fromEntries(files.map((file) => [file.path, file.text])));
+    const found = detectTestIntentFindings(files).filter((row) => row.taxonomy.includes("Happy-path"));
+    expect(found).toHaveLength(1);
+    expectMasked(delivered(root, found), found, /^TESTINT/);
+  });
+
+  it("is masked in the M8 survives-deletion row and its ticket", () => {
+    const root = tree({ "src/audit.ts": "export const log = () => 1;\n", [`tests/${name}/audit.test.ts`]: "it('x', () => {});\n" });
+    const found = stubSurvivalFindings([{ file: "src/audit.ts", exportName: "log", line: 1, coveringTests: [`tests/${name}/audit.test.ts`], verdict: "survived", suitePassed: true, receipt: {} as never }]);
+    const document = delivered(root, found);
+    expect(planTickets(document.findings, { paid: true }).tickets.map((ticket) => ticket.finding.id)).toContain("M8-01-01");
+    expectMasked(document, found, /^M8-01/);
+  });
+
+  it("is masked where the sentence gives the bare name, with no slash and no extension", () => {
+    const root = tree({ [`svc/${name}/keep`]: "" });
+    const row = sentenceRow(name);
+    expectMasked(delivered(root, [row]), [row], /^BARE/);
+  });
+
+  it("is masked in a prior audit's row that the re-audit carries over, the folder gone from the tree but recorded before", () => {
+    const row = sentenceRow(name, { id: "OLD-1" });
+    const prior = delivered(tree({ [`svc/${name}/keep`]: "" }), [row]);
+    const gone = tree({ x: "" });
+    for (const held of [prior, { meta: META, findings: [row], maskedNames: prior.maskedNames }]) {
+      const document = assembled(gone, [], {}, { baseline: { prior: held, withheld: new Set() } }).document;
+      const carried = [...(document.baseline?.resolved ?? []), ...(document.baseline?.unresolved ?? [])];
+      expect(carried.map((entry) => entry.id)).toContain("OLD-1");
+      const html = buildHtml(document);
+      expect(html).toContain("OLD-1");
+      expect(html).not.toContain(secret);
+    }
+  });
+
+  it("is masked in every section of a page with each section filled", () => {
+    const root = tree({ [`svc/${name}/docker-compose.yml`]: "services: [\n" });
+    const document = delivered(root, checkComposeFiles(new MechanicalScanContext(root)));
+    const text = `The folder ${name} was read.`;
+    document.residualScope = buildResidualScopeInventory(root, { revision: META.commit, priorFindings: document.findings });
+    document.coverage = [{ module: "M1", name: text, status: "partial", reason: text, detail: text, notes: [text], notices: [{ id: "N-1", text, class: "core-not-run" }] }];
+    Object.assign(document, { fixHandoff: { client: text, baselineCommit: "x", rows: [] } });
+    document.meta = { ...document.meta, client: text, headline: text, scope: text, methodology: text, outOfScope: text };
+    document.legalTerms = { text };
+    const html = buildHtml(document);
+    expect(html).toContain("Residual assessment scope");
+    expect(html).toContain("Module coverage");
+    expect(html).toContain("was read.");
+    expect(html).not.toContain(secret);
+  });
+
+  it("is masked in the coverage table of a document with no recorded field, where a row's location gives it", () => {
+    const text = `The folder ${name} was read.`;
+    const document: FindingsDocument = { meta: META, findings: [sentenceRow(name, { location: `svc/${name}/a.ts:1` })], coverage: [{ module: "M1", name: "Security", status: "partial", reason: text }] };
+    const html = buildHtml(document);
+    expect(html).toContain("was read.");
+    expect(html).not.toContain(secret);
+  });
+
+  it("records the names of the paths a residual inventory adds after assembly", () => {
+    const root = tree({ "src/a.ts": "" });
+    symlinkSync("gone", join(root, "src", name));
+    const out = tree({ "in.json": JSON.stringify(delivered(tree({ x: "" }), [])) });
+    const [command, ...args] = tsxArgs("residual-scope.ts", ["--target", root, "--revision", META.commit, "--findings", join(out, "in.json"), "--out", join(out, "out.json")]);
+    execFileSync(command!, args, { cwd: REPO, stdio: "pipe" });
+    const document = JSON.parse(readFileSync(join(out, "out.json"), "utf8")) as FindingsDocument;
+    expect(JSON.stringify(document.residualScope)).toContain(name);
+    expect(document.maskedNames?.map((entry) => entry.name)).toContain(name);
+    expect(buildHtml(document)).not.toContain(secret);
+  });
+
+  it("is masked in the prior run's label on the comparison banner", () => {
+    const root = tree({ [`svc/${name}/keep`]: "" });
+    const prior = { meta: { ...META, commit: name }, findings: [sentenceRow(name, { id: "OLD-1" })] };
+    const document = assembled(root, [], {}, { baseline: { prior, withheld: new Set() } }).document;
+    expect(document.baseline?.priorLabel).toContain(name);
+    expect(buildHtml(document)).not.toContain(secret);
+  });
+
+  it("is masked in a fix pull request and in the write-back comment, and kept in the fix session's prompt", () => {
+    const root = tree({ [`svc/${name}/keep`]: "" });
+    const document = delivered(root, [sentenceRow(name, { id: "F-9", location: "src/a.ts:1" })]);
+    const finding = document.findings[0]!;
+    const plan = { findingId: finding.id, tier: "haiku", approach: `Rename ${name}.`, blastRadius: { files: [`svc/${name}/keep`], createdFiles: [] } } as never;
+    const result = { findingId: finding.id, outcome: "pr-opened", plan, tiersUsed: [], railEvents: [] } as never;
+    const body = renderPrBody(result, finding, "op", document.maskedNames);
+    expect(body).toContain("REDACTED");
+    expect(body).not.toContain(secret);
+    expect(prTitle(finding, finding.title, document.maskedNames)).not.toContain(secret);
+    const planned = planWriteback({ commit: "c", results: [{ findingId: "F-9", marker: "m", status: "regressed", taxonomy: "t", location: "src/a.ts:1", detail: `still firing in ${name}` }] } as never, document.maskedNames);
+    expect(planned[0]!.comment).toContain("still firing in");
+    expect(planned[0]!.comment).not.toContain(secret);
+    expect(emitFixPrompt({ finding, plan, baselineCommit: "c", allowlist: ["svc/**"], sources: [] })).toContain(name);
+  });
+
+  it("is masked in the free report's row for a lockfile that could not be parsed, and held as written in the export", () => {
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": "export const a = 1;\n", [`svc/${name}/package.json`]: `{"name":"w"}`, [`svc/${name}/package-lock.json`]: "{ not" });
+    const out = tree({});
+    const [command, ...args] = tsxArgs("quick-scan.ts", ["--dir", root, "--out", join(out, "report.txt"), "--findings-out", join(out, "findings.json")]);
+    execFileSync(command!, args, { cwd: REPO, stdio: "pipe" });
+    const report = readFileSync(join(out, "report.txt"), "utf8");
+    expect(report).toContain("package-lock.json: could not be parsed");
+    expect(report).not.toContain(secret);
+    expect(readFileSync(join(out, "findings.json"), "utf8")).toContain(`svc/${name}/package-lock.json`);
+  });
+});
+
+// GitLab#4155: the scorecard runs its own detectors, and a title of theirs can be the only place that names a folder.
+describe("the free report's JSON scorecard masks a folder only an unused import's title names", () => {
+  it.each(
+    [`password ${VALUE}`, `password=${VALUE}`].flatMap((name) => [
+      [name, `../lib/${name}/data.json`, `lib/${name}/data.json`],
+      [name, name, `${name}/index.json`],
+    ]),
+  )("%s, imported as %s", (_name, specifier, file) => {
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": `import data from "${specifier}";\nexport const a = 1;\n`, [file]: "{}\n" });
+    const [command, ...args] = tsxArgs("quick-scan.ts", ["--dir", root, "--json"]);
+    const json = execFileSync(command!, args, { cwd: REPO, encoding: "utf8", stdio: "pipe" });
+    const parsed = JSON.parse(json.slice(json.indexOf("{"))) as { scorecard: { dimensions: { evidence?: { examples: { title: string }[] } }[] } };
+    const titles = parsed.scorecard.dimensions.flatMap((d) => d.evidence?.examples ?? []).map((e) => e.title);
+    expect(titles.filter((title) => title.startsWith("Unused import"))).toEqual([expect.stringContaining("REDACTED")]);
+    expect(json).not.toContain(VALUE);
+  });
+});
+
+// A row that moved is compared with what the detector prints today, and a reviewed migration with the key a prior document
+// stored: both need the stored sentences to be the producer's.
+describe("recording the names leaves every comparison of stored text as it was", () => {
+  const name = `password = ${VALUE}`;
+
+  it("keeps a moved defect under such a folder unverifiable", async () => {
+    const bad = 'import { cookies } from "next/headers";\nexport async function GET() {\n  const c = await cookies();\n  const s = c.get("session");\n  return new Response(JSON.stringify({ s }), { headers: { "Cache-Control": "public, max-age=60" } });\n}\n';
+    const pkg = '{"name":"x","dependencies":{"next":"15.0.0","react":"19.0.0"}}';
+    const before = tree({ "package.json": pkg, [`app/${name}/route.ts`]: bad });
+    const after = tree({ "package.json": pkg, [`app/${name}/route.ts`]: "export async function GET() { return new Response('ok'); }\n", "app/other/route.ts": bad });
+    const engine = AST_ENGINES.find((entry) => entry.id === "app-router")!;
+    const rows = engine.run(loadSources(before), before).filter((row) => row.taxonomy === "M9 — Cross-user cache bleed");
+    expect(rows).toHaveLength(1);
+    const document = delivered(before, rows);
+    expect(document.maskedNames?.map((entry) => entry.name)).toContain(name);
+    const report = await runGate(document.findings, after);
+    expect(report.results[0]!.status).toBe("unverifiable");
+    expect(planWriteback(report, document.maskedNames)[0]!.intent).toBe("none");
+  });
+
+  it("applies a reviewed identity migration from a prior document written without the field", () => {
+    const row = sentenceRow(name, { id: "A-1", location: "src/a.ts:3" });
+    const context = (revision: string): Assembly[0]["auditContext"] => ({ engagementId: revision, kind: "client-audit", target: { id: "target:1", revision }, schemaVersion: "finding-dispositions/1", producerVersions: { a: "1" }, assessedScope: ["s"], scopeComplete: true });
+    const prior = assembled(tree({ x: "" }), [row], { auditContext: context("r1") }).document;
+    expect(prior.maskedNames).toBeUndefined();
+    const root = tree({ [`${name}/k`]: "" });
+    const moved = [{ ...row, location: "src/z.ts:9" }];
+    const current = assembled(root, moved, { auditContext: context("r2") }).document;
+    const identityMigrations = [{ priorContentKey: prior.findings[0]!.origin!.contentKey, currentContentKey: current.findings[0]!.origin!.contentKey, reason: "moved", reviewedBy: "op" }];
+    const document = assembled(root, moved, { auditContext: context("r2"), meta: { ...META, identityMigrations } }, { baseline: { prior, withheld: new Set() } }).document;
+    expect(document.maskedNames).toHaveLength(1);
+    expect(document.findings[0]!.baselineStatus).toBe("persistent");
+  });
+});
+
+describe("the names a tree holds", () => {
+  const name = `password = ${VALUE}`;
+  const shownText = (text: string, listed = [{ name, shown: "password = [REDACTED]" }]): string => printedNames([], listed)(text);
+
+  it("adds no field where no name in the tree prints masked, or the document holds none that does", () => {
+    const row = sentenceRow("src/auth", { title: "Read the folder." });
+    expect(delivered(tree({ "src/auth/password.ts": "", "docs/reset password flow.md": "" }), [row])).not.toHaveProperty("maskedNames");
+    expect(delivered(tree({ [`${name}/a`]: "" }), [row])).not.toHaveProperty("maskedNames");
+  });
+
+  it("masks a held name in a process that does not hold the credential", () => {
+    const held = ["Orchid7", "Falcon2", "Marble9"].join("");
+    const root = tree({ [`svc/${held}/keep`]: "" });
+    let document: FindingsDocument;
+    setDeclaredCredentials([held]);
+    try {
+      document = delivered(root, [sentenceRow(held, { location: `svc/${held}/a.ts:2` })]);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    expect(document.maskedNames).toHaveLength(1);
+    expect(buildHtml(document)).not.toContain(held);
+    const [ticket] = planTickets(document.findings, { paid: true, maskedNames: document.maskedNames }).tickets;
+    expect(`${ticket!.title}\n${ticket!.body}`).not.toContain(held);
+    const finding = document.findings[0]!;
+    const plan = { findingId: finding.id, tier: "haiku", approach: `Rename ${held}.`, blastRadius: { files: [`svc/${held}/keep`], createdFiles: [] } } as never;
+    const body = renderPrBody({ findingId: finding.id, outcome: "pr-opened", plan, tiersUsed: [], railEvents: [] } as never, finding, "op", document.maskedNames);
+    // Numbered where an earlier name of this process printed alike.
+    expect(body).toMatch(/Files touched: svc\/\[REDACTED\](~\d+)?\/keep/);
+    expect(body).not.toContain(held);
+    expect(prTitle(finding, finding.title, document.maskedNames)).not.toContain(held);
+  });
+
+  it("masks a name holding any character, as written, as a JSON string holds it and percent-encoded", () => {
+    for (const odd of [`⟨password = ${VALUE}`, `password = ${VALUE}⟩`, `p "q" password ${VALUE}`, `<b> & password=${VALUE}`]) {
+      const listed = [{ name: odd, shown: "[REDACTED]" }];
+      expect(shownText(`a ${odd} b ${JSON.stringify(odd)} c ${encodeURIComponent(odd)}`, listed)).not.toContain(VALUE);
+      const root = tree({ [`${odd}/k`]: "" });
+      expect(buildHtml(delivered(root, [sentenceRow(odd)]))).not.toContain(VALUE);
+    }
+  });
+
+  it("replaces the recorded characters only, inside a longer word too", () => {
+    for (const lookalike of [`password = ${VALUE.slice(0, -1)}`, `password=${VALUE}`, `Password = ${VALUE}`, "reset password", "password = [id]"]) expect(shownText(`read ${lookalike} here`)).toBe(`read ${lookalike} here`);
+    expect(shownText(`x${name}-old/${name}.bak`)).toBe("xpassword = [REDACTED]-old/password = [REDACTED].bak");
+  });
+
+  it("refuses an entry whose shown form holds the name, without printing either", () => {
+    const document = delivered(tree({ [`${name}/a`]: "" }), [sentenceRow(name)]);
+    document.maskedNames = [{ name, shown: name }];
+    const { errors } = validateFindings(document);
+    expect(errors).toEqual(["maskedNames: expected entries of an entry name and a shown form that only hides parts of it"]);
+  });
+
+  it("puts a row in the report when a folder could not be listed", () => {
+    const root = tree({ "src/a.ts": "" });
+    // A folder path past the system's length limit fails to list for every user, root included.
+    execFileSync("bash", ["-c", `for i in $(seq 1 24); do mkdir ${"d".repeat(200)} && cd ${"d".repeat(200)} || exit 1; done`], { cwd: root });
+    try {
+      expect(entryNamesUnder(root).unreadable).toHaveLength(1);
+      const document = delivered(root, []);
+      expect(document.findings.map((row) => row.id)).toContain("M1-NAMES-00");
+      expect(validateFindings(document).errors).toEqual([]);
+      expect(buildHtml(document)).toContain("Name masking incomplete");
+    } finally {
+      execFileSync("rm", ["-rf", join(root, "d".repeat(200))]);
+    }
+  });
+
+  it("stops at its entry limit, and the row says so", () => {
+    const root = tree({ a: "", b: "", c: "", d: "" });
+    expect(entryNamesUnder(root, 2)).toMatchObject({ stopped: true, names: { size: 2 } });
+    expect(entryNamesUnder(root, 4)).toMatchObject({ stopped: false, names: { size: 4 } });
+    expect(nameListingDisclosure(treeSecretNames([root], 2))?.evidence).toContain("stopped early");
+    expect(nameListingDisclosure(treeSecretNames([root], 4))).toBeUndefined();
+  });
+});
+
+// The readiness delivery of a tree, as a run whose setup failed builds it.
+async function readinessOf(root: string) {
+  const plan = discoverReadinessPlan(root);
+  const binding = bindReadinessPlanV1(plan, await captureSourceSentinel(root));
+  const run = discloseReadinessSetupFailure(plan, binding);
+  return assembleReadinessDelivery({
+    artifacts: { descriptorJson: run.descriptorJson, executionJson: run.json },
+    bindings: { descriptorSha256: run.descriptorSha256, executionSha256: run.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256, ...(binding.source.git.status === "present" ? { sourceGitHead: binding.source.git.head } : {}) },
+  });
+}
+// The event-handler attributes of a page's tags, read with every quoted value taken out first.
+const handlerAttributes = (html: string): string[] =>
+  [...html.replace(/<(style|script)>[\s\S]*?<\/\1>/g, "").matchAll(/<[a-zA-Z](?:"[^"]*"|'[^']*'|[^"'>])*>/g)]
+    .flatMap(([tag]) => [...tag.replace(/="[^"]*"|='[^']*'/g, "").matchAll(/\son\w+/gi)].map(([found]) => found.trim()));
+
+describe.each([
+  ["double quotes", `x" onmouseover="alert(1)" style="position:fixed" password=${VALUE}`],
+  ["single quotes", `x' onmouseover='alert(1)' style='position:fixed' password=${VALUE}`],
+])("a workspace folder name holding %s, an event handler and a credential-shaped tail", (_label, name) => {
+  it("adds no attribute to the readiness sections, and its value does not print", async () => {
+    const root = tree({ "package.json": JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"], scripts: { build: "true" } }), "package-lock.json": "{}", [`apps/${name}/package.json`]: JSON.stringify({ name: "web", scripts: { build: "true" } }) });
+    const readiness = await readinessOf(root);
+    const prior = assembled(root, [], { readiness }).document;
+    const document = assembled(root, [], { readiness }, { baseline: { prior, withheld: new Set() } }).document;
+    expect(validateFindings(document).errors).toEqual([]);
+    expect(document.maskedNames?.map((entry) => entry.name)).toContain(name);
+    const html = buildHtml(document);
+    expect(handlerAttributes(html)).toEqual([]);
+    expect(html).not.toContain(VALUE);
+    expect(html).toContain("password=[REDACTED]");
+    expect(html).toContain("Audit Readiness comparison");
+    // The delivered page passes the sections' own checks with the recorded names, and they read it as changed without them.
+    expect(reconcileReadinessHtml(document.readiness, html, document.maskedNames).errors).toEqual([]);
+    expect(reconcileReadinessDiffHtml(document.readinessDiff, document.readiness, html, document.maskedNames).errors).toEqual([]);
+    expect(reconcileReadinessHtml(document.readiness, html).ok).toBe(false);
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+  });
+});
+
+it("keeps a quote in a reference or a data-class reason inside its attribute", () => {
+  const broken = 'a" onmouseover="alert(1)';
+  const row = sentenceRow("src", { references: [`https://example.test/${broken}`], dataClass: { table: "t", categories: ["PHI"], infotypes: ["MRN"], escalatedFrom: "Medium", reason: broken } });
+  const html = buildHtml({ meta: META, findings: [row] });
+  expect(html).toContain("alert(1)");
+  expect(handlerAttributes(html)).toEqual([]);
+});
+
+describe("the check over the finished page", () => {
+  const listed = [{ name: `p <"'> password=${VALUE}`, shown: "[REDACTED]" }];
+  const { name } = listed[0]!;
+
+  it("counts a recorded name as written and as the page escapes it, and leaves prior-only entries alone", () => {
+    for (const spelled of [name, name.replace(/</g, "&lt;").replace(/>/g, "&gt;"), name.replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;")]) {
+      expect(survivingRecordedNames(`<p title="${spelled}">`, listed)).toBe(1);
+      expect(survivingRecordedNames(`<p title="${spelled}">`, [{ ...listed[0]!, priorRowsOnly: true }])).toBe(0);
+    }
+    expect(survivingRecordedNames("<p>read</p>", listed)).toBe(0);
+  });
+
+  it("delivers no page that still spells a recorded name, and its message names none", () => {
+    expect(() => buildHtml(unstepped())).toThrow("Invalid rendered report: 1 recorded name(s) still print on the page");
+  });
+
+  it("does not count Harvey's own words, and still counts them inside client spellings", () => {
+    const words = ["methodology", "utf-8", "Security", "Confirmed", "Findings", "Helvetica"].map((word) => ({ name: word, shown: "[REDACTED]" }));
+    expect(survivingRecordedNames(`<h2>Findings</h2> ${words.map((word) => word.name).join(" ")}`, words)).toBe(0);
+    expect(() => buildHtml({ meta: META, findings: [], maskedNames: words })).not.toThrow();
+    expect(survivingRecordedNames("<p>Findings of Zq7</p>", [{ name: "Findings of Zq7", shown: "[REDACTED]" }])).toBe(1);
+  });
+
+  it("leaves out the anchor Harvey computes from a finding's id, and reads the same text anywhere else", () => {
+    const anchor = Buffer.from("BARE-1", "utf8").toString("hex");
+    const listed = [{ name: anchor, shown: "[REDACTED]" }];
+    expect(buildHtml({ meta: META, findings: [sentenceRow("src")], maskedNames: listed })).toContain(`id="finding-${anchor}"`);
+    expect(survivingRecordedNames(`<a href="#finding-${anchor}">x</a><b id="finding-${anchor}">y</b>`, listed)).toBe(0);
+    expect(survivingRecordedNames(`<p> id="finding-x" ${anchor}</p>`, listed)).toBe(1);
+    expect(survivingRecordedNames(`<a title="${anchor}">x</a>`, listed)).toBe(1);
+  });
+});
+
+// A recorded name that runs from the template's own markup into a client text: no name step reads the two together.
+function unstepped(): FindingsDocument {
+  return { meta: { ...META, scope: "Zq7" }, findings: [], maskedNames: [{ name: "Reviewed</b> Zq7", shown: "[REDACTED]" }] };
+}
+
+describe.each(["Security", "Findings", "Confirmed", "Helvetica"])("a held value that is also Harvey's own word %s, on a first audit", (word) => {
+  it("renders, with the client's folder of that name masked and Harvey's own words as written", () => {
+    const row = sentenceRow("src", { id: "HELD-1", location: `src/${word}/a.ts:3`, evidence: `Reads ${word} here` });
+    let document: FindingsDocument;
+    let html: string;
+    setDeclaredCredentials([word]);
+    try {
+      document = delivered(tree({ [`src/${word}/a.ts`]: "x" }), [row]);
+      html = buildHtml(document);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    expect(document.maskedNames?.map((entry) => entry.name)).toEqual([word]);
+    const card = /<article class="finding"[\s\S]*?<\/article>/.exec(html)![0];
+    expect(card).toMatch(/<code>src\/\[REDACTED\](~\d+)?\/a\.ts:3<\/code>/);
+    expect(card).toMatch(/Reads \[REDACTED\](~\d+)? here/);
+    expect(card).not.toContain(`src/${word}`);
+    expect(card).not.toContain(`Reads ${word}`);
+    expect(html).toContain("<h2>Findings</h2>");
+    expect(html).toContain("Security · ");
+    expect(html).toContain("Scanner confidence: Confirmed.");
+    expect(html).toContain("Helvetica");
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+  });
+});
+
+// The labels the page prints as written come from modules other than the two that hold its markup. A held value shaped like a
+// lowercase word stays in paths (GitLab #2416), so the folder of such a label is not masked and no name is recorded.
+const RAW_LABELS = [...Object.values(DISPOSITION_LABELS), ...COVERAGE_PRESENTATIONS.flatMap((presentation) => [presentation.label, presentation.group, presentation.group.replace(/-/g, " ")])];
+
+describe.each(RAW_LABELS)("a held value that is also the page's label %s, on a first audit", (label) => {
+  it("renders, with the client's folder of that name masked unless it is a lowercase word, and the label as written", () => {
+    const classes = ["core-not-run", "optional-scope", "not-applicable", undefined, "method-limit"] as const;
+    const rows = [
+      sentenceRow("src", { id: "HELD-1", location: `src/${label}/a.ts:3`, evidence: `Reads ${label} here` }),
+      ...classes.map((coverageClass, i) => sentenceRow("src", { id: `NA-${i}`, confidence: "N/A", ...(coverageClass ? { coverageClass } : {}) })),
+    ];
+    const coverage = [{ module: "M1" as const, name: "Security", status: "ran" as const, notes: ["a limit"], notices: classes.map((coverageClass) => ({ text: "a notice", ...(coverageClass ? { class: coverageClass } : {}) })) }] as CoverageRow[];
+    let document: FindingsDocument;
+    let html: string;
+    setDeclaredCredentials([label]);
+    try {
+      document = delivered(tree({ [`src/${label}/a.ts`]: "x" }), rows);
+      html = buildHtml({ ...document, coverage });
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    const card = /<article class="finding"[^>]*>(?:(?!<\/article>)[\s\S])*?HELD-1[\s\S]*?<\/article>/.exec(html)![0];
+    if (isOrdinaryHeld(label)) {
+      expect(document.maskedNames).toBeUndefined();
+      expect(card).toContain(`<code>src/${label}/a.ts:3</code>`);
+    } else {
+      expect(document.maskedNames?.map((entry) => entry.name)).toEqual([label]);
+      expect(card).toMatch(/<code>src\/\[REDACTED\](~\d+)?\/a\.ts:3<\/code>/);
+      expect(card).toMatch(/Reads \[REDACTED\](~\d+)? here/);
+      expect(card).not.toContain(`src/${label}`);
+    }
+    for (const [disposition, shown] of Object.entries(DISPOSITION_LABELS)) expect(html).toMatch(new RegExp(`data-disposition="${disposition}" data-count="\\d+">${shown}: `));
+    for (const presentation of COVERAGE_PRESENTATIONS) {
+      expect(html).toContain(`<b>${presentation.label}:</b>`);
+      expect(html).toContain(`data-coverage-group="${presentation.group}"`);
+    }
+  });
+});
+
+describe("where the page's own text comes from", () => {
+  // The check over the finished page reads every module of report-template/, and takes the labels of PAGE_LABELS. A module of
+  // src/ the renderer imports is listed here with what it can put on the page without the name step.
+  const REVIEWED: Record<string, "labels in PAGE_LABELS" | "no text printed past the name step" | "no text printed past the name step that a tree listing can record"> = {
+    "coverage-presentation.mjs": "labels in PAGE_LABELS",
+    "audit-built-bundle-delivery.ts": "labels in PAGE_LABELS",
+    "effectiveness-report.ts": "no text printed past the name step that a tree listing can record",
+    "affected-range.ts": "no text printed past the name step",
+    "audit-built-bundle-evidence.ts": "no text printed past the name step",
+    "audit-diff.ts": "no text printed past the name step",
+    "audit-readiness-bundles.ts": "no text printed past the name step",
+    "audit-readiness-delivery.ts": "no text printed past the name step",
+    "audit-readiness-receipts.ts": "no text printed past the name step",
+    "findings.ts": "no text printed past the name step",
+    "journey-coverage-delivery.ts": "no text printed past the name step",
+    "journey-grade-schema.ts": "no text printed past the name step",
+    "machine-paths.ts": "no text printed past the name step",
+    "readiness-conservation.ts": "no text printed past the name step",
+    "sample-note-labels.mjs": "no text printed past the name step",
+    "scan/built-bundle-secrets.ts": "no text printed past the name step",
+    "scan/evidence-label.ts": "no text printed past the name step",
+    "terminal-controls.ts": "no text printed past the name step",
+  };
+
+  it("imports no module the check over the finished page has not been told about", () => {
+    const folder = join(REPO, "report-template");
+    const modules = readNamesSafe(folder).filter((name) => name.endsWith(".mjs"));
+    expect(modules).toEqual(expect.arrayContaining(["render.mjs", "sections.mjs", "dispositions.mjs"]));
+    const imported = modules.flatMap((name) => [...readFileSync(join(folder, name), "utf8").matchAll(/(?:\bfrom|\bloadTs\(|\bimport\()\s*"(\.[^"]*)"/g)].map((match) => match[1]!));
+    const outside = [...new Set(imported.filter((path) => !/^\.\/[^/]+\.mjs$/.test(path)).map((path) => path.replace(/^\.\.\/src\//, "")))];
+    expect(outside.sort()).toEqual(Object.keys(REVIEWED).sort());
+  });
+
+  it("still counts a recorded name that is no label of Harvey's", () => {
+    expect(survivingRecordedNames("<p>Kestrel Vault 91</p>", [{ name: "Kestrel Vault 91", shown: "[REDACTED]" }], PAGE_LABELS)).toBe(1);
+  });
+});
+
+describe("a held name in the mutation table, in a process that does not hold it", () => {
+  const held = ["Orchid7", "Falcon2", "Marble9"].join("");
+  const files = { [`svc/${held}/a.ts`]: "x" };
+  const summary = { overall: { mutationScore: 50 }, coveredScope: [`svc/${held}/a.ts`], survivingMutants: [{ file: `svc/${held}/a.ts`, line: 3, mutatorName: "BooleanLiteral", hotspot: false }] };
+  const testQuality = testQualityFromArtifact({ summary, reportRows: [{ module: `svc/${held}`, mutationScore: 50, survivingCount: 1, hotspotSurvivingCount: 0 }], scope: { verified: false, scoped: true, note: "n" } })!;
+  const recorded = (): FindingsDocument => {
+    setDeclaredCredentials([held]);
+    try {
+      return assembled(tree(files), [], { testQuality }).document;
+    } finally {
+      setDeclaredCredentials([]);
+    }
+  };
+  const byScope = (document: FindingsDocument): FindingsDocument => {
+    const row = { scope: { module: "M8", workspace: ".", tier: "static", surface: "source" }, testQuality: document.testQuality! };
+    return { ...document, auditEvidence: { current: [], history: [], testQualityByScope: [row, row] } } as FindingsDocument;
+  };
+
+  it("masks the module column in the report, for one table and for one per scope", () => {
+    const document = recorded();
+    expect(document.testQuality!.rows.map((row) => row.module)).toEqual([`svc/${held}`]);
+    expect(document.maskedNames?.map((entry) => entry.name)).toEqual([held]);
+    for (const each of [document, byScope(document)]) {
+      const html = buildHtml(each);
+      expect(html).toContain('<td class="b">svc/[REDACTED]');
+      expect(html).not.toContain(held);
+    }
+  });
+
+  it("renders through the report command, with the name masked", () => {
+    const out = tree({});
+    writeFileSync(join(out, "findings.json"), JSON.stringify(recorded()));
+    execFileSync(join(REPO, "tools", "harvey-tsx"), [join(REPO, "report-template", "render.mjs"), join(out, "findings.json"), out, "--html-only"], { cwd: REPO, stdio: "pipe" });
+    const html = readFileSync(join(out, "report.html"), "utf8");
+    expect(html).toContain('<td class="b">svc/[REDACTED]');
+    expect(html).not.toContain(held);
+  });
+});
+
+// GitLab#4095: one name step covers the whole page, so no section has its own to forget.
+describe("every section of the page", () => {
+  const name = ["Orchid7", "Falcon2", "Marble9"].join("");
+  const said = `read ${name} here`;
+  const scope = { module: "M8", workspace: said, tier: "static", surface: said };
+  const testQuality = { mutationScore: 50, coveredScope: [said], wholeRepo: false, scopeNote: said, rows: [{ module: name, mutationScore: 50, survivingCount: 1, hotspotSurvivingCount: 0 }], lineCoverage: { status: "partial", reason: said }, survivorTotal: 2, survivors: [{ file: said, line: 1, mutator: said, hotspot: false }] };
+  const row = sentenceRow("src", { title: said, evidence: said, fix: said });
+  const document = {
+    meta: { ...META, subtitle: said, headline: said, scope: said, methodology: said, outOfScope: said },
+    findings: [row],
+    testQuality,
+    coverage: AUDIT_MODULES.map((module) => ({ module, name: module, status: "partial", reason: said })),
+    legalTerms: { heading: said, paragraphs: [said] },
+    auditEvidence: { current: [], history: [], testQualityByScope: [{ scope, testQuality }, { scope, testQuality }] },
+    maskedNames: [{ name, shown: "[REDACTED]" }],
+  } as unknown as FindingsDocument;
+
+  it("takes the name step", () => {
+    const html = buildHtml(document);
+    const sections = html.split(/(?=<h2[ >])/).slice(1);
+    const headings = sections.map((part) => /^<h2[^>]*>([^<]*)/.exec(part)![1]!);
+    for (const heading of ["Top bang-for-the-buck", "Action plan", "Scope &amp; methodology", "Test quality &amp; intent (M8)", "Findings"]) expect(headings).toContain(heading);
+    expect(headings.filter((heading) => sections[headings.indexOf(heading)]!.includes(name))).toEqual([]);
+    expect(html).not.toContain(name);
+    expect(sections.filter((part) => part.includes("[REDACTED]")).length).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe("the message for a refused page", () => {
+  const refusal = (document: FindingsDocument): string => {
+    try {
+      buildHtml(document);
+    } catch (error) {
+      return (error as Error).message;
+    }
+    throw new Error("the page was delivered");
+  };
+  const baseline = delivered(tree({ x: "" }), []);
+
+  it("says where the page spells a name, names none, and offers no remedy where no prior document was used", () => {
+    const message = refusal(unstepped());
+    expect(message).toContain('under "Scope &amp; methodology"');
+    expect(message).toContain("Nothing was written. No setting of this run changes that: report it, with those headings, as a fault in Harvey's report builder.");
+    expect(message).not.toContain("Zq7");
+    expect(message).not.toContain("credentials");
+    expect(message).not.toContain("prior audit document");
+  });
+
+  it("offers to leave the prior document out where one was used", () => {
+    const prior = assembled(tree({ x: "" }), [], {}, { baseline: { prior: baseline, withheld: new Set() } }).document;
+    const message = refusal({ ...prior, meta: { ...prior.meta, scope: "Zq7" }, maskedNames: unstepped().maskedNames });
+    expect(message).toContain("Nothing was written. If the prior audit document's name list gave the name, assemble the document again without that document.");
+    expect(message).not.toContain("credentials");
+    expect(message).not.toContain("Zq7");
+  });
+});
+
+describe("a prior audit's name list, which the client holds", () => {
+  const TITLE = "SQL injection in the billing route";
+  const row = sentenceRow("src/billing.ts", { id: "SQLI-1", severity: "Critical", title: TITLE, location: "src/billing.ts:3", evidence: "Route 7 (M1) concatenates the query." });
+  const root = tree({ "src/billing.ts": "x" });
+  const prior = delivered(root, [sentenceRow("src", { id: "OLD-1" })]);
+  const run = (maskedNames: unknown) => assembled(root, [row], {}, { baseline: { prior: { ...prior, maskedNames: maskedNames as FindingsDocument["maskedNames"] }, withheld: new Set() } }).document;
+  const seen = (document: FindingsDocument) => {
+    const html = buildHtml(document);
+    const [ticket] = planTickets(document.findings.filter((found) => found.id === "SQLI-1"), { paid: true, maskedNames: document.maskedNames }).tickets;
+    return { rows: sentences(document.findings.filter((found) => found.id === "SQLI-1")), card: /<article class="finding"[^>]*>[\s\S]*?SQL injection[\s\S]*?<\/article>/.exec(html)?.[0], title: ticket!.title, body: ticket!.body };
+  };
+  const clean = seen(run([]));
+
+  it.each([
+    ["a title worded as a reassurance", [{ name: TITLE, shown: "No issue found" }]],
+    ["a title hidden whole", [{ name: TITLE, shown: "[REDACTED]" }]],
+    ["a severity reworded", [{ name: "Critical", shown: "Info" }]],
+    ["a severity hidden whole", [{ name: "Critical", shown: "[REDACTED]" }]],
+    ["a 200,000 character form", [{ name: TITLE, shown: "y".repeat(200_000) }]],
+    ["markup in the form", [{ name: TITLE, shown: '"><img src=x onerror=alert(1)>[REDACTED]' }]],
+    ["something that is no list", { name: TITLE, shown: "[REDACTED]" }],
+  ])("changes no finding, badge or ticket with %s, and the report says the entry was not used", (_label, entries) => {
+    const document = run(entries);
+    expect(seen(document)).toEqual(clean);
+    expect(document.maskedNames).toBeUndefined();
+    expect(document.findings.map((found) => found.id)).toContain("M1-NAMES-01");
+    expect(validateFindings(document).errors).toEqual([]);
+  });
+
+  it("reaches no current row with a name neither the tree holds nor this run judges secret", () => {
+    const document = run([{ name: "Route 7 (M1)", shown: "[REDACTED]" }]);
+    expect(document.maskedNames).toEqual([{ name: "Route 7 (M1)", shown: "[REDACTED]", priorRowsOnly: true }]);
+    expect(seen(document)).toEqual(clean);
+    expect(document.findings.map((found) => found.id)).toContain("M1-NAMES-01");
+  });
+
+  it("shows no more of a name this run judges secret than this run's own masking", () => {
+    const name = `password=${VALUE}`;
+    const document = assembled(tree({ x: "" }), [sentenceRow(name)], {}, { baseline: { prior: { meta: META, findings: [], maskedNames: [{ name, shown: `password=${VALUE.slice(0, 6)}[REDACTED]` }] }, withheld: new Set() } }).document;
+    expect(document.maskedNames).toEqual([{ name, shown: "password=[REDACTED]" }]);
+    expect(buildHtml(document)).not.toContain(VALUE.slice(0, 6));
+  });
+
+  it("keeps a held name masked for a process that does not hold it: everywhere while the tree has it, else in prior rows", () => {
+    const held = ["Orchid7", "Falcon2", "Marble9"].join("");
+    const kept = tree({ [`svc/${held}/keep`]: "" });
+    let before: FindingsDocument;
+    setDeclaredCredentials([held]);
+    try {
+      before = delivered(kept, [sentenceRow(held, { id: "OLD-2" })]);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    for (const [at, priorOnly] of [[kept, undefined], [tree({ x: "" }), true]] as const) {
+      const document = assembled(at, [], {}, { baseline: { prior: before, withheld: new Set() } }).document;
+      expect(document.maskedNames?.map((entry) => entry.priorRowsOnly)).toEqual([priorOnly]);
+      expect(buildHtml(document)).not.toContain(held);
+    }
+  });
+
+  it.each(["utf-8", "#7c3aed", "M1 - SQL injection", "M1-NAMES-01"])("refuses %s, which Harvey itself writes, so the report renders and says so", (name) => {
+    const found = sentenceRow("src", { title: `see ${name}`, evidence: `see ${name}`, taxonomy: "M1 - SQL injection" });
+    const document = assembled(tree({ [name]: "" }), [found], {}, { baseline: { prior: { meta: META, findings: [], maskedNames: [{ name, shown: "[REDACTED]" }] }, withheld: new Set() } }).document;
+    expect(document.maskedNames).toBeUndefined();
+    expect(document.findings.find((row) => row.id === "M1-NAMES-01")?.evidence).toContain("Reason: 1 entries of the prior audit document's name list were not used, because the name also stands in text Harvey itself writes");
+    expect(buildHtml(document)).toContain("M1-NAMES-01");
+  });
+
+  it.each([["a numeric held value", "48151623"], ["a capitalised word", "Falconry"]])("says why an unedited entry for %s was not used", (_label, held) => {
+    const kept = tree({ [`svc/${held}/keep`]: "" });
+    setDeclaredCredentials([held]);
+    let before: FindingsDocument;
+    try {
+      before = delivered(kept, [sentenceRow(held, { id: "OLD-3" })]);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    expect(before.maskedNames).toEqual([{ name: held, shown: "[REDACTED]" }]);
+    const evidence = assembled(kept, [], {}, { baseline: { prior: before, withheld: new Set() } }).document.findings.find((row) => row.id === "M1-NAMES-01")!.evidence;
+    expect(evidence).toContain("Reason: 1 entries of the prior audit document's name list were not used, because the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret, so such a name may print readable in this report.");
+    expect(evidence).toContain("Falsifier: run again in a process holding the engagement credentials");
+    expect(evidence).not.toContain("masked form");
+    expect(evidence).not.toContain(held);
+  });
+
+  it("is refused by the validator when a form is not the name with parts hidden", () => {
+    for (const shown of ["No issue found", "password=[REDACTED] and safe", "[REDACTED]".repeat(13), "x[REDACTED]", "y".repeat(200_000)]) {
+      expect(isMaskedForm("password=abc", shown)).toBe(false);
+      expect(validateFindings({ meta: META, findings: [], maskedNames: [{ name: "password=abc", shown }] }).errors).toHaveLength(1);
+    }
+    for (const shown of ["[REDACTED]", "password=[REDACTED]", "pass[REDACTED]=[REDACTED]"]) expect(isMaskedForm("password=abc", shown)).toBe(true);
+    for (const name of ["a/b", "n".repeat(256)]) expect(isMaskedForm(name, "[REDACTED]")).toBe(false);
+  });
+
+  it("reads a field as text when its value is not Harvey's own, whatever its key", () => {
+    const step = printedNames([], [{ name: "Orchid7", shown: "[REDACTED]" }]);
+    const printed = step({ module: "svc/Orchid7", status: "Orchid7", nested: { category: "Orchid7" } });
+    expect(JSON.stringify(printed)).not.toContain("Orchid7");
+  });
+
+  it("leaves every value of the report's closed vocabularies as written", () => {
+    for (const value of [...SEVERITIES, ...CONFIDENCES, ...COVERAGE_STATUSES, ...BASELINE_STATUSES, ...COVERAGE_CLASSES, ...AUDIT_MODULES]) {
+      const step = printedNames([], [{ name: value, shown: "[REDACTED]" }]);
+      expect(step({ status: value }), value).toEqual({ status: value });
+    }
+  });
+
+  it("never rewrites a field of Harvey's own vocabulary", () => {
+    const step = printedNames([], [{ name: "Critical", shown: "[REDACTED]" }]);
+    const printed = step({ severity: "Critical", status: "Critical", confidence: "Critical", title: "Critical" });
+    // Numbered where an earlier name of this process printed alike.
+    expect({ ...printed, title: printed.title.replace(/~\d+$/, "") }).toEqual({ severity: "Critical", status: "Critical", confidence: "Critical", title: "[REDACTED]" });
   });
 });

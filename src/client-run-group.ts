@@ -7,7 +7,8 @@
 // nothing in the process table ties it to the run. leftoverNote says so.
 //
 // Owned here: M8's stub check, fix verification, and the runs src/client-run-sync.ts makes (the install into a run copy,
-// and M8's Stryker, line coverage, native vitest comparison and workspace commands).
+// M8's Stryker, line coverage, native vitest comparison and workspace commands, the build and command-line steps of
+// src/client-app-run.ts, and the next-auth session mint).
 // GitLab #4049 carries the sandboxed runs that are not.
 import type { ChildProcess } from "node:child_process";
 import { watchOwnedGroup } from "./owned-group-watch.js";

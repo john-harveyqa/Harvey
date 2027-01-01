@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
-import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivenessSection, esc, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
+import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivenessSection, esc, escAttr, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, PAGE_LABELS, printingNames, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, ledgerWithinBudget, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { withheldNotice, withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
@@ -123,7 +123,7 @@ function cweOwaspLine(f) {
 // carry no references, so the Fix line above stays the generic placeholder for those).
 function referencesLine(f) {
   if (!f.references?.length) return "";
-  const links = f.references.map((r) => `<a href="${esc(r)}">${esc(r)}</a>`).join(" · ");
+  const links = f.references.map((r) => `<a href="${escAttr(r)}">${esc(r)}</a>`).join(" · ");
   return `<div class="kv"><b>References</b> ${links}</div>`;
 }
 
@@ -188,7 +188,7 @@ function findingCard(f) {
       ${f.coverageClass === undefined ? "" : `<span class="badge" style="background:#475569">${esc(coveragePresentation(f.coverageClass).label)}</span>`}
       ${baselineBadge(f)}
       ${f.onHotspot ? `<span class="badge" style="background:#7c3aed" title="On an M3 churn×complexity hotspot — higher remediation priority">🔥 Hotspot${f.hotspotRank ? ` #${f.hotspotRank}` : ""}</span>` : ""}
-      ${f.dataClass?.escalatedFrom ? `<span class="badge" style="background:#be123c" title="${esc(f.dataClass.reason)}">↑ ${esc(f.dataClass.escalatedFrom)} · ${esc(f.dataClass.categories.join("/"))}</span>` : ""}
+      ${f.dataClass?.escalatedFrom ? `<span class="badge" style="background:#be123c" title="${escAttr(f.dataClass.reason)}">↑ ${esc(f.dataClass.escalatedFrom)} · ${esc(f.dataClass.categories.join("/"))}</span>` : ""}
     </div>
     <div class="finding-meta">${esc(f.category)} · ${esc(f.taxonomy)} · <code>${esc(f.location)}</code> · <span class="status">${esc(f.status)}</span>
       · <span class="vesc">V${f.value}·E${f.ease}·S${f.safety}</span></div>
@@ -300,7 +300,7 @@ function baselineBanner(baseline) {
   const d = c.denominators;
   const label = { "source-change": "Source changes", "same-source": "Same source revision", "same-run-checkpoint": "Same engagement checkpoint", "tool-change": "Producer or rule changes", "scope-change": "Assessed scope changes", incompatible: "Comparison not established" }[c.kind];
   return `<div class="progress">
-    <div class="progress-title" data-comparison-kind="${esc(c.kind)}">Comparison: ${esc(label)}${baseline.priorLabel ? ` (${esc(baseline.priorLabel)})` : ""}</div>
+    <div class="progress-title" data-comparison-kind="${escAttr(c.kind)}">Comparison: ${esc(label)}${baseline.priorLabel ? ` (${esc(baseline.priorLabel)})` : ""}</div>
     <div data-comparison-denominators>Prior population ${d.prior}; current population ${d.current}; matched evidence ${d.matched}. Comparable current defects/health findings ${d.comparableCurrent}; comparable prior ${d.comparablePrior}. Unresolved current ${d.unresolvedCurrent}; unresolved prior ${d.unresolvedPrior}.</div>
     ${c.limitations.map((reason) => `<div class="comparison-limit">${esc(reason)}</div>`).join("")}
     <div class="progress-stats">
@@ -337,7 +337,7 @@ function auditContextSection(context) {
   const observationRows = observations.map((row) => `<tr>
     <td>${esc(row.module)} / ${esc(row.instance)}</td><td>${esc(row.status)}</td><td>${row.unitsExamined}</td><td>${esc(row.scope)}${row.reason ? `<br><b>Reason:</b> ${esc(row.reason)}` : ""}</td>
   </tr>`).join("");
-  return `<section class="audit-context" data-audit-context="${esc(context.kind)}">
+  return `<section class="audit-context" data-audit-context="${escAttr(context.kind)}">
     <h2>Audit evidence context</h2>
     <div class="context-summary">
       <span class="context-status ${scopeClass}">${scopeStatus}</span>
@@ -399,10 +399,12 @@ export function printedLedger(ledger, findings, names = printedNames(findings)) 
     .reduce((parts, place) => parts.flatMap((part) => (part.done ? [part] : part.text.split(place).flatMap((piece, i) => [...(i ? [{ text: printedLocation(place), done: true }] : []), { text: piece }]))), [{ text }])
     .map((part) => (part.done ? part.text : redactedPath(part.text)))
     .join("");
+  // GitLab#4095: the recorded names leave the row and its places first, so the rule below never masks part of one.
+  const listed = names.listed ?? ((text) => text);
   const rows = ledger.rows.map((row) => {
     if (measured.has(row.id)) return names(row);
-    const places = [...(quoted.get(row.id) ?? [])].filter((place) => typeof place === "string" && printedLocation(place) !== place).sort((a, b) => b.length - a.length);
-    return names({ ...row, id: shown(row.id, places), reason: shown(row.reason, places) });
+    const places = [...(quoted.get(row.id) ?? [])].filter((place) => typeof place === "string").map(listed).filter((place) => printedLocation(place) !== place).sort((a, b) => b.length - a.length);
+    return names({ ...row, id: shown(listed(row.id), places), reason: shown(listed(row.reason), places) });
   });
   return { ...ledger, rows };
 }
@@ -601,7 +603,7 @@ function fixSection(h, findings) {
   if (!rows.length) return "";
   const delivered = rows.filter((r) => DELIVERABLE_FIX.has(r.status)).sort((a, b) => (a.mergeRank ?? 99) - (b.mergeRank ?? 99));
   const downgraded = rows.filter((r) => !DELIVERABLE_FIX.has(r.status));
-  const prCell = (r) => (r.prUrl ? `<a href="${esc(r.prUrl)}">${esc(r.prUrl)}</a>` : "—");
+  const prCell = (r) => (r.prUrl ? `<a href="${escAttr(r.prUrl)}">${esc(r.prUrl)}</a>` : "—");
   const findingCell = (r) => findings.has(r.findingId) ? findingLink(findings.get(r.findingId), r.findingId) : `${esc(r.findingId)} (details not in this report)`;
   const deliveredTable = delivered.length
     ? `<table class="cov"><tr><th>Merge #</th><th>Finding</th><th>Status</th><th>PR</th><th>Verification</th></tr>${delivered
@@ -632,12 +634,12 @@ function reportBuiltBundle(data, validationContext) {
 }
 
 /** Compare the actual normal cards with separately held original candidate observations. */
-export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [], baseline } = {}) {
+export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, html, { treeRoots = [], baseline, maskedNames } = {}) {
   const errors = [];
   const held = withholdReportMachinePaths({ findings, baseline }, { treeRoots }).document;
   const recorded = prepareFindings(held.findings);
   const associations = reconcileReadinessBuiltBundleFindingsV1(original, recorded, readiness);
-  const prepared = printedLocations(recorded, printedNames(documentRows(recorded, held.baseline)));
+  const prepared = printedLocations(recorded, printedNames(documentRows(recorded, held.baseline), maskedNames));
   const cardsByOpening = new Map();
   for (const match of html.matchAll(/(<article class="finding"[^>]*>)[\s\S]*?<\/article>/g)) {
     const cards = cardsByOpening.get(match[1]) ?? [];
@@ -672,13 +674,15 @@ export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, 
 
 // `publicSample` (GitLab #3003): the published sample report is read by people with no access to Harvey's tracker, so its
 // capped-table notes leave out the issue number. A client report keeps it.
-export function buildHtml(input, validationContext = {}, { publicSample = false, treeRoots = [] } = {}) {
+export function buildHtml(input, validationContext = {}, options = {}) {
+  return buildPage(input, validationContext, options).html;
+}
+
+// `meta` is the metadata as the page prints it, which the printed footer reads too.
+function buildPage(input, validationContext, { publicSample = false, treeRoots = [] }) {
   // GitLab #3416, #3536: everything below reads the document from this copy only.
-  const { document: data } = withholdReportMachinePaths(input, { treeRoots });
+  let { document: data } = withholdReportMachinePaths(input, { treeRoots });
   const builtBundle = reportBuiltBundle(data, validationContext);
-  const bundleHtml = builtBundleSection(builtBundle, data.readiness);
-  const readinessHtml = readinessSection(data.readiness);
-  const readinessComparisonHtml = readinessDiffSection(data.readinessDiff, data.readiness);
   const recorded = prepareFindings(data.findings);
   const bundleAssociations = reconcileReadinessBuiltBundleFindingsV1(builtBundle, recorded, data.readiness);
   const comparisonErrors = baselineIntegrityErrors(data.baseline, recorded);
@@ -688,8 +692,21 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   // GitLab #3970: locations are masked in one pass over every row printed, so two that mask alike print apart.
   const resolvedRows = data.baseline?.resolved ?? [];
   const rowsPrinted = documentRows(recorded, data.baseline);
-  const names = printedNames(rowsPrinted);
-  const printed = printedLocations(rowsPrinted, names);
+  const names = printedNames(rowsPrinted, data.maskedNames);
+  // GitLab#4095: prior rows also take the names held for prior evidence only.
+  const printed = printedLocations(rowsPrinted.map((row, i) => (i < recorded.length ? row : (names.prior?.(row) ?? row))), names);
+  const priorNames = data.maskedNames?.map(({ name, shown }) => ({ name, shown }));
+  const readinessComparisonHtml = printingNames(priorNames, () => readinessDiffSection(data.readinessDiff, data.readiness));
+  // GitLab#4095: the sections outside the finding rows print through the same name step.
+  for (const key of ["meta", "coverage", "residualScope", "auditContext", "testQuality", "auditEvidence", "legalTerms"]) {
+    const value = data[key];
+    const shown = value === undefined ? value : names(value);
+    if (shown !== value) data = { ...data, [key]: shown };
+  }
+  if (data.maskedNames && data.baseline) {
+    const { priorLabel, comparison } = data.baseline;
+    data = { ...data, baseline: { ...data.baseline, ...names.prior({ ...(priorLabel ? { priorLabel } : {}), ...(comparison ? { comparison } : {}) }) } };
+  }
   const bundleIds = new Set(bundleAssociations.map((association) => printed[association.findingIndex].id));
   const all = printed.slice(0, recorded.length).map((x) => ({ ...x, _bftb: bftb(x) }));
   const resolved = printed.slice(recorded.length, recorded.length + resolvedRows.length);
@@ -740,7 +757,9 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
     .map(([s, n]) => `<span class="leg"><i style="background:${SEV[s].c}"></i>${s} ${n}</span>`).join("");
 
   const m = data.meta;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+  // GitLab#4095: the whole page is written under the name step, so each section's escaper applies it and a new section has
+  // no wrapping of its own to forget. The comparison section alone takes the prior names too.
+  const html = printingNames(data.maskedNames, () => `<!doctype html><html><head><meta charset="utf-8"><style>
   :root{--ink:#0f172a;--muted:#64748b;--line:#e5e7eb;--accent:#2563eb}
   *{box-sizing:border-box}
   body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);font-size:12px;line-height:1.5}
@@ -908,8 +927,8 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
     ${data.coverage?.length ? limitationsSection(data.coverage) : ""}
     ${residualScopeSection(data.residualScope)}
     ${readinessComparisonHtml}
-    ${readinessHtml}
-    ${bundleHtml}
+    ${readinessSection(data.readiness)}
+    ${builtBundleSection(builtBundle, data.readiness)}
     ${conservationSection(printedLedger(data.conservation, recorded, names), { publicSample })}
     ${data.auditEvidence?.testQualityByScope?.length > 1
       ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(redactedPath(row.scope.workspace))} — ${esc(row.scope.tier)} / ${esc(printedList(row.scope.surface))}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
@@ -946,21 +965,34 @@ export function buildHtml(input, validationContext = {}, { publicSample = false,
   document.addEventListener('click', (event) => {
     if (event.target.closest('.finding-link')) setTimeout(revealFinding, 0);
   });
-  </script></body></html>`;
+  </script></body></html>`);
   assertFindingNavigation(html);
-  const readinessCheck = reconcileReadinessHtml(data.readiness, html);
+  const readinessCheck = reconcileReadinessHtml(data.readiness, html, data.maskedNames);
   if (!readinessCheck.ok) throw new Error(`Invalid rendered readiness: ${quoted(readinessCheck.errors)}`);
-  const readinessDiffCheck = reconcileReadinessDiffHtml(data.readinessDiff, data.readiness, html);
+  const readinessDiffCheck = reconcileReadinessDiffHtml(data.readinessDiff, data.readiness, html, data.maskedNames);
   if (!readinessDiffCheck.ok) throw new Error(`Invalid rendered readiness comparison: ${quoted(readinessDiffCheck.errors)}`);
-  const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html);
+  const bundleCheck = reconcileBuiltBundleHtml(builtBundle, data.readiness, html, data.maskedNames);
   if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${quoted(bundleCheck.errors)}`);
-  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html, { baseline: data.baseline });
+  const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html, { baseline: data.baseline, maskedNames: data.maskedNames });
   if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${quoted(candidateCheck.errors)}`);
-  const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html);
+  const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html, data.maskedNames);
   if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${quoted(journeyCheck.errors)}`);
-  const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html);
+  const effectivenessCheck = reconcileEffectivenessHtml(data.effectiveness, data.coverage, html, data.maskedNames);
   if (!effectivenessCheck.ok) throw new Error(`Invalid rendered effectiveness section: ${quoted(effectivenessCheck.errors)}`);
-  return html;
+  // Every text took the name step above. A name still spelled on the page is a text that step does not reach: no page is delivered.
+  const count = (part) => names.surviving(part, PAGE_LABELS);
+  const surviving = count(html);
+  if (surviving) throw new Error(`Invalid rendered report: ${surviving} recorded name(s) still print on the page, ${spellingSections(html, count)}. Nothing was written. ${data.baseline ? "If the prior audit document's name list gave the name, assemble the document again without that document." : "No setting of this run changes that: report it, with those headings, as a fault in Harvey's report builder."}`);
+  return { html, meta: data.meta };
+}
+
+// Where on a refused page the names stand, by section heading. A heading that itself spells one is left unsaid.
+function spellingSections(html, count) {
+  const found = html.split(/(?=<h2[ >])/).filter(count).map((part) => {
+    const heading = /^<h2[^>]*>([^<]*)<\/h2>/.exec(part)?.[1];
+    return heading && !count(heading) ? `"${heading}"` : "a part whose heading is not repeated here";
+  });
+  return `under ${[...new Set(found)].join(", ")}`;
 }
 
 function sevRank(f) {
@@ -977,12 +1009,12 @@ function canonicalPath(file) {
 }
 const isMain = Boolean(process.argv[1]) && canonicalPath(fileURLToPath(import.meta.url)) === canonicalPath(process.argv[1]);
 export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {}, publicSample = false, treeRoots = [] } = {}) {
-  const html = buildHtml(data, validationContext, { publicSample, treeRoots });
+  const { html, meta } = buildPage(data, validationContext, { publicSample, treeRoots });
   const { withheld } = withholdReportMachinePaths(data, { treeRoots });
   if (withheld.length) console.error(`WITHHELD from the report: ${withheldNotice(withheld)}`);
   if (htmlPath) fs.writeFileSync(htmlPath, html);
   if (!pdfPath && !screenshotPath) return;
-  await printHtml(html, { pdfPath, screenshotPath, footer: footerLabel(data.meta) });
+  await printHtml(html, { pdfPath, screenshotPath, footer: footerLabel(meta) });
 }
 
 /**
@@ -1024,7 +1056,7 @@ function evidenceSection(evidence) {
 
 export function residualScopeSection(inventory) {
   if (!inventory?.rows?.length) return "";
-  const rows = inventory.rows.map((row) => `<tr data-residual-scope-id="${esc(row.id)}"><td>${esc(row.domain)}</td><td>${esc(row.title)}<br><code>${esc(row.id)}</code>${row.sourceFindingIds?.length ? `<br>Source: ${row.sourceFindingIds.map(esc).join(", ")}` : ""}</td><td>${esc(row.status)}</td><td>${row.population.examined} examined / ${row.population.unresolved} unresolved${row.population.parseFailures?.length ? `<details><summary>${row.population.parseFailures.length} parse/discovery failure(s)</summary>${row.population.parseFailures.map(failure => `${esc(failure.file)}: ${esc(failure.reason)}`).join("<br>")}</details>` : ""}</td><td><b>Coverage:</b> ${esc(row.coverage)}<br><b>Reason:</b> ${esc(row.reason)}<br><b>Provenance:</b> ${esc(row.provenance)}<br><b>Falsifier:</b> ${esc(row.falsifier)}<br><b>Next:</b> ${esc(row.nextStep)}${row.owner ? `<br><b>Owner:</b> ${esc(row.owner)}` : ""}</td></tr>`).join("");
+  const rows = inventory.rows.map((row) => `<tr data-residual-scope-id="${escAttr(row.id)}"><td>${esc(row.domain)}</td><td>${esc(row.title)}<br><code>${esc(row.id)}</code>${row.sourceFindingIds?.length ? `<br>Source: ${row.sourceFindingIds.map(esc).join(", ")}` : ""}</td><td>${esc(row.status)}</td><td>${row.population.examined} examined / ${row.population.unresolved} unresolved${row.population.parseFailures?.length ? `<details><summary>${row.population.parseFailures.length} parse/discovery failure(s)</summary>${row.population.parseFailures.map(failure => `${esc(failure.file)}: ${esc(failure.reason)}`).join("<br>")}</details>` : ""}</td><td><b>Coverage:</b> ${esc(row.coverage)}<br><b>Reason:</b> ${esc(row.reason)}<br><b>Provenance:</b> ${esc(row.provenance)}<br><b>Falsifier:</b> ${esc(row.falsifier)}<br><b>Next:</b> ${esc(row.nextStep)}${row.owner ? `<br><b>Owner:</b> ${esc(row.owner)}` : ""}</td></tr>`).join("");
   return `<h2>Residual assessment scope</h2><div class="kv">Machine inventory schema ${inventory.schemaVersion}; ${inventory.summary.filesExamined} target file paths inventoried. ${inventory.summary.unresolved} unresolved population unit(s) remain distinct from confirmed defects.</div><table class="cov"><tr><th>Domain</th><th>Population</th><th>Disposition</th><th>Counts</th><th>Coverage, reason, provenance and next step</th></tr>${rows}</table>`;
 }
 

@@ -142,7 +142,7 @@ describe("each tool runs its body however its path is spelled", () => {
       writeFileSync(join(bin, name), "#!/bin/sh\nexit 97\n");
       chmodSync(join(bin, name), 0o755);
     }
-    const env = { PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: root, TMPDIR: root };
+    const env = { PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: root, TMPDIR: root, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" };
     // Both spellings at once: a tool that validates its registry before refusing takes most of the test budget alone.
     await Promise.all(([["own path", realpathSync(ROOT)], ["linked checkout", join(root, "checkout")]] as const).map(async ([spelling, checkout]) => {
       const work = mkdtempSync(join(root, "work-"));
