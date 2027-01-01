@@ -205,6 +205,19 @@ const ctx = (over: Partial<RunContext> = {}): RunContext => quickScanWritesRepor
 const probe = (module: AuditModule, outcome: ProbeOutcome): ModuleRunner => ({ module, producers: [], run: () => outcome });
 const allRan = (): ModuleRunner[] => AUDIT_MODULES.map((m) => probe(m, { status: "ran", detail: `ran ${m}` }));
 
+describe("a module that returns a very long finding list (GitLab#4138)", () => {
+  it("keeps every finding and completes the run", async () => {
+    const produced = Array.from({ length: 130_000 }, (_, index) => ({ id: `LONG-${index}` }) as Finding);
+    const runners = AUDIT_MODULES.map((m) => probe(m, { status: "ran", detail: `ran ${m}`, ...(m === "M1" ? { findings: produced } : {}) }));
+
+    const result = await runAudit(runners, ctx());
+
+    expect(result.failures).toEqual([]);
+    expect(result.findings.filter((finding) => finding.id.startsWith("LONG-"))).toHaveLength(produced.length);
+    expect(result.findingsByModule.M1?.filter((finding) => finding.id.startsWith("LONG-"))).toHaveLength(produced.length);
+  });
+});
+
 describe("assertRegistryComplete (#229 — a module with no runner is the skip itself)", () => {
   it("throws naming every module that has no runner", () => {
     const missingFive = allRan().filter((r) => r.module !== "M5");

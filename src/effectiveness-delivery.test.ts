@@ -4,9 +4,12 @@ import { readFileSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { ValidationWorker, type PendingValidation } from "./__fixtures__/effectiveness-delivery/validation-worker.mjs";
+import { CENSUS_SLICE_COUNT, censusCpuBound, enforceCensusCpuBound, type CensusBoundedRun } from "./cli/census-cpu-bound-test-support.js";
+import { ownGroupUntilExit } from "./cli/cpu-bound-child-test-support.js";
 import { serializeEffectivenessInventory } from "./effectiveness-registry.js";
 import { REQUIRED_RUNTIME_EDGE, type EffectivenessInventory } from "./effectiveness-schema.js";
 import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
+import { signalOwnedGroup } from "./process-group-signal.js";
 import { createProducerExecutionReceipt, extendProducerExecutionReceipt } from "./producer-execution-receipt.js";
 
 const REPO_ROOT = new URL("..", import.meta.url).pathname;
@@ -17,11 +20,8 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // Both census owners read ONE pin: two hand-kept copies drifted apart (#1406).
 const EXPECTED_INVENTORY_SHA = (JSON.parse(readFileSync(new URL("./__fixtures__/effectiveness-delivery/inventory-digest.json", import.meta.url), "utf8")) as { sha256: string }).sha256;
 const CENSUS_SLICE_MS = 10_000;
-// Route discovery is CPU-bound and emits its canonical JSON only when complete. At this
-// revision CI reached the old 80s bound and a complete child took 146s with concurrent
-// local gates. Retain bounded 10s yields and a 180s ceiling, paired with the
-// physical hung-child and failure controls below.
-const CENSUS_SLICE_COUNT = 18;
+// Route discovery is CPU-bound and emits its canonical JSON only when complete. The census child's
+// bounds are CPU bounds, shared with effectiveness-registry.test.ts (GitLab #1539, #1820).
 const COLD_DELIVERY_SLICE_COUNT = 8;
 
 type CensusRun = {
@@ -39,15 +39,18 @@ type CensusRun = {
   closedAt?: number;
   heartbeatTicks: number;
   heartbeatTicksAtClose?: number;
+  cpu?: CensusBoundedRun["cpu"];
 };
 
 function startDetectorCensus(command = "node", args = ["--import", "tsx", "src/cli/detector-census.ts", "--effectiveness-json"]): CensusRun {
   const startedAt = Date.now();
   const child = spawn(command, args, {
     cwd: REPO_ROOT,
+    detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let resolveClose!: () => void;
+  const untrack = ownGroupUntilExit(child.pid ?? 0);
   const run: CensusRun = {
     child,
     close: new Promise<void>((resolve) => { resolveClose = resolve; }),
@@ -69,7 +72,7 @@ function startDetectorCensus(command = "node", args = ["--import", "tsx", "src/c
   child.once("error", (error) => {
     run.error = error;
     if (child.pid === undefined) {
-      clearInterval(heartbeat);
+      clearInterval(heartbeat); untrack();
       run.closed = true;
       run.closedAt = Date.now();
       run.heartbeatTicksAtClose = run.heartbeatTicks;
@@ -77,7 +80,7 @@ function startDetectorCensus(command = "node", args = ["--import", "tsx", "src/c
     }
   });
   child.once("close", (code, signal) => {
-    clearInterval(heartbeat);
+    clearInterval(heartbeat); untrack();
     run.closed = true;
     run.code = code;
     run.signal = signal;
@@ -102,16 +105,17 @@ async function terminateAndReap(run: CensusRun): Promise<void> {
   if (run.closed) return;
   run.child.kill("SIGTERM");
   if (await waitForClose(run, 2_000)) return;
-  run.child.kill("SIGKILL");
+  // The group, not only the leader: a detached descendant would otherwise outlive it (#1831).
+  await signalOwnedGroup(run.child.pid ?? 0, "SIGKILL").catch(() => undefined);
   if (!(await waitForClose(run, 5_000))) {
     throw new Error(`failed to reap child process ${run.child.pid ?? "without-pid"}`);
   }
 }
 
-async function waitForCensusSlice(run: CensusRun): Promise<void> {
+async function waitForCensusSlice(run: CensusRun, sliceMs = CENSUS_SLICE_MS): Promise<void> {
   const startedAt = Date.now();
   const beforeTicks = run.heartbeatTicks;
-  await waitForClose(run, CENSUS_SLICE_MS);
+  await waitForClose(run, sliceMs);
   if (Date.now() - startedAt >= 1_000 && run.heartbeatTicks === beforeTicks) {
     throw new Error("parent event loop did not service a heartbeat while the census child ran");
   }
@@ -119,6 +123,7 @@ async function waitForCensusSlice(run: CensusRun): Promise<void> {
     await terminateAndReap(run);
     throw run.error;
   }
+  if (!run.closed) await enforceCensusCpuBound(run, "default detector-census", () => terminateAndReap(run));
   if (run.closed && (run.error !== undefined || run.code !== 0)) {
     throw new Error(`detector-census exited ${run.code ?? run.signal ?? "before-spawn"}: ${run.error?.message ?? run.stderr}`);
   }
@@ -150,7 +155,10 @@ let censusInventory: EffectivenessInventory | undefined;
 let validationWorker: ValidationWorker | undefined;
 let coldDelivery: PendingValidation | undefined;
 
-beforeAll(() => { censusRun = startDetectorCensus(); });
+beforeAll(() => {
+  censusRun = startDetectorCensus();
+  censusCpuBound(censusRun);
+});
 afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 afterAll(async () => {
   if (censusRun !== undefined) await terminateAndReap(censusRun);
@@ -197,6 +205,10 @@ describe("awaited detector-census integration", () => {
     if (censusRun === undefined) throw new Error("default detector-census child did not start");
     await assertCensusCompleted(censusRun, 0);
     expect(censusRun.heartbeatTicksAtClose).toBeGreaterThan(0);
+    // The real child must carry the CPU bound and have been sampled: the controls install their own,
+    // so deleting the beforeAll call would otherwise be silent (#1811's class).
+    expect(censusRun.cpu, "beforeAll must install censusCpuBound(censusRun)").toBeDefined();
+    if (censusRun.closedAt! - censusRun.startedAt > 2 * CENSUS_SLICE_MS) expect(censusRun.cpu!.meter.total).toBeGreaterThan(0);
     console.info(`default detector-census child ${censusRun.child.pid ?? "no-pid"} on ${process.version}: first byte ${censusRun.firstByteAt! - censusRun.startedAt}ms, exit ${censusRun.exitedAt! - censusRun.startedAt}ms, close ${censusRun.closedAt! - censusRun.startedAt}ms, ${censusRun.heartbeatTicksAtClose} parent heartbeat ticks`);
     const output = censusRun.stdout;
     const canonical = canonicalCensusOutput(censusRun);
@@ -231,6 +243,34 @@ describe("default census child failure controls", () => {
       await expect(assertCensusCompleted(run, 150)).rejects.toThrow(/exceeded 150ms remaining bounded window/);
       expect(run.closed).toBe(true);
       expect(run.signal).toBe("SIGKILL");
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  it.each([
+    ["kills a census child that gains no CPU, however short the wall time", "setInterval(() => {}, 1000)", 600_000, 1_500, /made no CPU progress for \d+ms \(stall bound 1500ms\)/],
+    ["kills a census child that spends its CPU budget", "for (;;) {}", 1_000, 90_000, /used its 1000ms CPU budget/],
+  ] as const)("%s", async (_name, script, budgetMs, stallMs, cause) => {
+    const run = startDetectorCensus(process.execPath, ["-e", script]);
+    censusCpuBound(run, budgetMs, stallMs);
+    try {
+      let failure: unknown;
+      for (let slice = 0; slice < 40 && failure === undefined; slice++) await waitForCensusSlice(run, 500).catch((error: unknown) => { failure = error; });
+      expect(String(failure)).toMatch(cause);
+      expect(run.closed).toBe(true);
+    } finally {
+      await terminateAndReap(run);
+    }
+  });
+
+  it("keeps a census child that is still working, past the stall window", async () => {
+    const run = startDetectorCensus(process.execPath, ["-e", "const end = process.cpuUsage().user + 3_000_000; while (process.cpuUsage().user < end) {}"]);
+    censusCpuBound(run, 600_000, 1_500);
+    try {
+      for (let slice = 0; slice < 60 && !run.closed; slice++) await waitForCensusSlice(run, 500);
+      expect(run.closed).toBe(true);
+      expect(run.code).toBe(0);
     } finally {
       await terminateAndReap(run);
     }
