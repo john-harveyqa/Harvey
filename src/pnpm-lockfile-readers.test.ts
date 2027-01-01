@@ -17,6 +17,7 @@ const REVIEWED: Record<string, string> = {
   "review-scope.ts#parseLockfile: parseAllDocuments(text, { uniqueKeys: true, merge: false })": "parses every document and rates a file that is not exactly one as not read",
   "sbom.ts#(module): parseYaml(resolvePnpmLockfileMerges(text))": "asks whether a lockfile is empty; a second document makes the parse throw, and the caller answers that it is not proven empty",
   "sbom.ts#pnpmLockfileDocuments: parseAllDocuments(plain)": "the splitter itself",
+  "sbom.ts#pnpmYaml: parseAllDocuments(text, { lineCounter: counter, schema: \"core\", resolveKnownTags: false })": "called by parsePnpmLock alone, with the splitter's two documents one at a time",
   "sbom.ts#pnpmRanges: parseYaml(text)": "called once, by parsePnpmLock, with the project document",
 };
 

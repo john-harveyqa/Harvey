@@ -10,7 +10,7 @@ import { CORPUS } from "./scan/calibration.js";
 import { buildEffectivenessInventory, effectivenessRegistryProjection, serializeEffectivenessInventory } from "./effectiveness-registry.js";
 import { ownGroupUntilExit } from "./cli/cpu-bound-child-test-support.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
-import { createCpuBoundJudge, GroupCpuMeter, type CpuBoundJudge, type CpuBoundKind } from "./process-group-cpu.js";
+import { CENSUS_SLICE_COUNT, censusCpuBound, enforceCensusCpuBound, type CensusBoundedRun } from "./cli/census-cpu-bound-test-support.js";
 import { ValidationWorker, type PendingValidation } from "./__fixtures__/effectiveness-delivery/validation-worker.mjs";
 import { SCORED_GATES, type ScoredGate } from "./scored-gates.js";
 import { discoverEffectivenessRouteGraph } from "./effectiveness-route-graph.js";
@@ -27,17 +27,8 @@ const REPO_ROOT = new URL("..", import.meta.url).pathname;
 // Both census owners read ONE pin: two hand-kept copies drifted apart (#1406).
 const EXPECTED_INVENTORY_SHA = (JSON.parse(readFileSync(new URL("./__fixtures__/effectiveness-delivery/inventory-digest.json", import.meta.url), "utf8")) as { sha256: string }).sha256;
 const CENSUS_SLICE_MS = 10_000;
-// Both input orders build and validate the complete source graph before emitting JSON.
-// GitLab #1539: the census child is CPU-bound, so a wall window measured the host, not the child.
-// MEASURED 2026-11-08 (darwin arm64, `time -l`, load 31-43): 291.6 s wall for 166 s user + 13 s sys,
-// while the hosted heavy runner took 60.2 s (job 17797552580) and 62.7 s (job 17828747519) to close.
-// So the wall window is only a ceiling (CENSUS_SLICE_COUNT slices of 10 s, each returning at once
-// once the child has closed), and the child is judged by the CPU it consumes: killed when it gains
-// none for CENSUS_CPU_STALL_MS (hung, not starved) or spends CENSUS_CPU_BUDGET_MS (broken, not slow;
-// 3.4x the loaded 179 s above). Each slice stays far under vitest's 60 s worker acknowledgement.
-const CENSUS_SLICE_COUNT = 90;
-const CENSUS_CPU_BUDGET_MS = 600_000;
-const CENSUS_CPU_STALL_MS = 90_000;
+// Both input orders build and validate the complete source graph before emitting JSON. The census
+// child's bounds are CPU bounds, shared with effectiveness-delivery.test.ts (GitLab #1539, #1820).
 const COLD_SOURCE_SLICE_COUNT = 8;
 const PARENT_INVENTORY_GETTER = ["get", "Effectiveness", "Inventory"].join("");
 
@@ -56,7 +47,7 @@ type ManagedChild = {
   closedAt?: number;
   heartbeatTicks: number;
   heartbeatTicksAtClose?: number;
-  cpu?: { meter: GroupCpuMeter; judge: CpuBoundJudge; bound: { kind: CpuBoundKind; cause: string } | undefined };
+  cpu?: CensusBoundedRun["cpu"];
 };
 
 function startManagedChild(command: string, args: readonly string[]): ManagedChild {
@@ -123,20 +114,6 @@ async function waitForClose(run: ManagedChild, ms: number): Promise<boolean> {
   }
 }
 
-// Detached so the child leads its own process group: GroupCpuMeter's default sampler reads /proc on
-// Linux (10 ms ticks) and `ps` on macOS, and `ps -o time=` alone prints whole seconds on Linux, which
-// made a 1.5 s stall window a wall-time bound in disguise (MEASURED in node:24.19.0-bookworm).
-function censusCpuBound(run: ManagedChild, budgetMs = CENSUS_CPU_BUDGET_MS, stallMs = CENSUS_CPU_STALL_MS, sample?: ConstructorParameters<typeof GroupCpuMeter>[1]): void {
-  const meter = new GroupCpuMeter(run.child.pid ?? 0, sample);
-  // The wall bound here is the slice count, so the judge has no ceiling of its own. Its decisions (a failed
-  // or empty sample is never a stall, the budget, the stall window) are the shared ones (GitLab #1684).
-  const cpu: NonNullable<ManagedChild["cpu"]> = { meter, bound: undefined, judge: createCpuBoundJudge({
-    limits: { budgetMs, stallMs, wallCeilingMs: Number.POSITIVE_INFINITY }, meter, live: () => cpu.bound === undefined,
-    onBound: (kind, cause) => { cpu.bound = { kind, cause }; },
-  }) };
-  run.cpu = cpu;
-}
-
 async function terminateAndReap(run: ManagedChild): Promise<void> {
   if (run.closed) return;
   run.child.kill("SIGTERM");
@@ -159,13 +136,7 @@ async function waitForCensusSlice(run: ManagedChild, sliceMs = CENSUS_SLICE_MS):
     await terminateAndReap(run);
     throw run.error;
   }
-  if (!run.closed && run.cpu !== undefined) {
-    await run.cpu.judge.tick();
-    if (run.cpu.bound !== undefined) {
-      await terminateAndReap(run);
-      throw new Error(`reversed detector-census ${run.cpu.bound.cause}: ${Date.now() - run.startedAt}ms elapsed, ${run.cpu.meter.total}ms CPU, ${run.stdout.length} stdout characters; stderr: ${run.stderr}`);
-    }
-  }
+  if (!run.closed) await enforceCensusCpuBound(run, "reversed detector-census", () => terminateAndReap(run));
   if (run.closed && (run.error !== undefined || run.code !== 0)) {
     throw new Error(`detector-census exited ${run.code ?? run.signal ?? "before-spawn"}: ${run.error?.message ?? run.stderr}`);
   }

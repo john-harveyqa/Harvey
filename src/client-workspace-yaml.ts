@@ -190,6 +190,23 @@ export function readWorkspaceYaml(text: string, wanted: readonly string[]): Work
   }
 }
 
+/**
+ * 563-S1-1: whether the aliases in a parsed pnpm lockfile's documents expand past the bounds a merge-key rewrite is
+ * held to. A walk that fails part-way has not measured them, so it answers true. It never throws.
+ */
+export function pnpmAliasesPastBounds(documents: readonly { contents: unknown }[]): boolean {
+  const spent: Spent = { values: 0, chars: 0 };
+  try {
+    for (const { contents } of documents) {
+      const { aliased, read } = resolver(contents as Node | null, () => new Refusal("syntax"), spent);
+      if (aliased) read({ value: contents as Node | null, aliased: false }, -1);
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 // Written as pnpm writes a lockfile, block style with `resolution` on one line, because some readers go line by line.
 function lockfileText(value: unknown): string {
   const document = new Document(value, { aliasDuplicateObjects: false });

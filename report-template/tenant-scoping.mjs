@@ -15,8 +15,9 @@
 import { coveragePresentation } from "../src/coverage-presentation.mjs";
 
 const step = (name, reason, notices = [], reportedBy = []) => {
-  // A structural detector that overflows on a deeply nested file writes a row under its own id (src/scan/walk-depth.ts).
-  const overflow = name.startsWith("structural-ast:") ? [`MECH-DEEP-NESTING-${name.slice("structural-ast:".length)}-00`] : [];
+  // A structural or configuration detector that overflows the call stack writes a row under its own id (src/scan/walk-depth.ts).
+  const detector = /^(?:structural-ast|configuration):(.+)$/.exec(name)?.[1];
+  const overflow = detector ? [`MECH-DEEP-NESTING-${detector}-00`] : [];
   return Object.freeze({ step: name, reason, notices: Object.freeze([...notices, ...overflow]), reportedBy: Object.freeze([...reportedBy]) });
 };
 

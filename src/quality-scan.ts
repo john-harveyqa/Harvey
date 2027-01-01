@@ -9,7 +9,7 @@ import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 import type { ProductSourceInventory, SourceInventoryGap } from "./source-inventory.js";
-import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
+import { distinctPrinted, printedPath, redactedBeforeCut, redactedPath } from "./scan/evidence-label.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -379,7 +379,7 @@ export function jscpdIgnoreScopeFinding(matches: JscpdGlobMatch[]): Finding | un
   const unnamedFiles = total - shown.reduce((sum, m) => sum + m.count, 0);
   const rest = unnamed > 0 ? `; and ${unnamed} more excluded path(s), covering ${unnamedFiles} file(s), are not named here, so that this row stays short enough to read (${withHits.length} paths in all; the ${shown.length} named cover the most files)` : "";
   // The glob, the example and the reason each repeat a folder or file name the client chose.
-  const summary = shown.map((m) => `\`${redactedPath(m.glob)}\`: ${m.count} file${m.count === 1 ? "" : "s"}${m.example ? ` (e.g. ${redactedPath(m.example)})` : ""}${m.reason ? ` — ${redactedPath(m.reason)}` : ""}`).join("; ");
+  const summary = shown.map((m) => `\`${rowText(m.glob, ROW_NAME_CHARS)}\`: ${m.count} file${m.count === 1 ? "" : "s"}${m.example ? ` (e.g. ${rowText(m.example, ROW_NAME_CHARS)})` : ""}${m.reason ? ` — ${rowText(m.reason)}` : ""}`).join("; ");
   return {
     // Same collision-avoidance reasoning as M4-SELF-00 above — outside jscpdToFindings' sequential
     // per-clone id space.
@@ -893,24 +893,106 @@ export function gapsInTarget(
   return { named: [...inside, ...linked.map((link) => ({ ...link, kind: "source-alias" as const }))], elsewhere: gaps.filter((gap) => !inside.includes(gap) && !reached.has(linkOf(gap) ?? "")) };
 }
 
-/** GitLab#4091: how many source aliases, or excluded paths, one row names. A tree can hold thousands of links. */
+/** GitLab#4091, GitLab#4210: how many gaps of one kind, excluded paths, or covered workspaces, one row names. */
 export const ROW_PATHS_NAMED = 20;
+/** GitLab#4210: how many characters of one name a row prints. */
+export const ROW_NAME_CHARS = 160;
+/** The same for one gap's sentence, which holds names: longer than any sentence Harvey writes around them. */
+export const ROW_TEXT_CHARS = 800;
 
 /**
- * The source inventory's gaps as the entries of a row's reason: every gap that is not a source alias, the first
- * ROW_PATHS_NAMED source aliases, and how many more of those there are.
+ * GitLab#4210: `text` with its middle replaced by a count when it is longer than `limit`. The masking is done first, here:
+ * a cut made before it could leave part of a credential-shaped or held name that no later pass recognises.
  */
-export function sourceGapEntries(gaps: readonly SourceInventoryGap[]): string[] {
-  const entries: string[] = [];
-  let aliases = 0;
+export function rowText(text: string, limit = ROW_TEXT_CHARS): string {
+  const shown = redactedPath(text);
+  if (shown.length <= limit) return shown;
+  const masked = redactedBeforeCut(shown);
+  if (masked.length <= limit) return masked;
+  const half = limit / 2;
+  // A character written as two code units is not split.
+  const head = masked.slice(0, half).replace(/[\uD800-\uDBFF]$/, "");
+  const tail = masked.slice(-half).replace(/^[\uDC00-\uDFFF]/, "");
+  return `${head}…[${masked.length - head.length - tail.length} characters not shown]…${tail}`;
+}
+
+/** Workspace labels as one row prints them: the first ROW_PATHS_NAMED, and how many more. */
+export function rowScopes(scopes: readonly string[]): string {
+  const named = scopes.slice(0, ROW_PATHS_NAMED).map((scope) => rowText(scope, ROW_NAME_CHARS)).join(", ");
+  return scopes.length > ROW_PATHS_NAMED ? `${named}, and ${scopes.length - ROW_PATHS_NAMED} more (${scopes.length} workspaces in all)` : named;
+}
+
+/** One gap as a row holds it: `reason` is already the printed text, and `key` tells two gaps that print alike apart. */
+export interface RowGap {
+  scope?: string;
+  kind: string;
+  reason: string;
+  key?: string;
+}
+
+const GAP_KIND_NAMES: Readonly<Record<string, string>> = {
+  "source-alias": "source alias(es)",
+  unreadable: "unreadable folder or file gap(s)",
+  configuration: "unresolved source configuration gap(s)",
+};
+
+// What is said of the gaps a row does not name, where "not assessed" would be the wrong word.
+const GAP_KIND_TAILS: Readonly<Record<string, string>> = {
+  "source-alias": "what they lead to is not assessed either",
+  "reduced-mode": "the workspaces they cover ran in the same reduced mode",
+  "uncertain-entry": "the results they cover are uncertain in the same way",
+};
+
+/**
+ * GitLab#4210: the gaps as the entries of a row's reason. A gap that several workspaces share is written once, each kind
+ * names its first ROW_PATHS_NAMED gaps and counts the rest, and the gaps the same workspaces share stand under one list of
+ * them: a list in front of each gap passed the capture limit on a tree of long workspace names.
+ */
+export function gapEntries(gaps: readonly RowGap[]): string[] {
+  const kinds = new Map<string, Map<string, { reason: string; scopes: Set<string> }>>();
   for (const gap of gaps) {
-    if (gap.kind === "source-alias" && ++aliases > ROW_PATHS_NAMED) continue;
-    entries.push(`${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`);
+    let held = kinds.get(gap.kind);
+    if (!held) kinds.set(gap.kind, (held = new Map()));
+    const key = gap.key ?? gap.reason;
+    let entry = held.get(key);
+    if (!entry) held.set(key, (entry = { reason: gap.reason, scopes: new Set() }));
+    if (gap.scope !== undefined) entry.scopes.add(gap.scope);
   }
-  if (aliases > ROW_PATHS_NAMED) {
-    entries.push(`${aliases - ROW_PATHS_NAMED} more source alias(es) are not named here (${aliases} in all), so that this row stays short enough to read; what they lead to is not assessed either`);
+  // The named gaps by the workspaces they cover, in the order each set was first met.
+  const covers = new Map<string, { scopes: string[]; reasons: string[] }>();
+  const over: string[] = [];
+  for (const [kind, held] of kinds) {
+    const all = [...held.values()];
+    for (const { reason, scopes } of all.slice(0, ROW_PATHS_NAMED)) {
+      const set = JSON.stringify([...scopes]);
+      let group = covers.get(set);
+      if (!group) covers.set(set, (group = { scopes: [...scopes], reasons: [] }));
+      group.reasons.push(reason);
+    }
+    if (all.length <= ROW_PATHS_NAMED) continue;
+    const covered = new Set(all.flatMap(({ scopes }) => [...scopes]));
+    const across = covered.size > 1 ? `, across ${covered.size} workspace(s)` : "";
+    over.push(`${all.length - ROW_PATHS_NAMED} more ${GAP_KIND_NAMES[kind] ?? `${kind} gap(s)`} are not named here (${all.length} in all${across}), so that this row stays short enough to read; ${GAP_KIND_TAILS[kind] ?? "what they cover is not assessed either"}`);
   }
-  return entries;
+  // One workspace's name is short enough to stand in front of each of its gaps.
+  const entries = [...covers.values()].flatMap(({ scopes, reasons }) => scopes.length > 1
+    ? [`${rowScopes(scopes)}: ${reasons.join("; ")}`]
+    : reasons.map((reason) => scopes.length === 1 ? `${rowScopes(scopes)}: ${reason}` : reason));
+  return [...entries, ...over];
+}
+
+/** The source inventory's gaps as row gaps, each name masked and then bounded. */
+export function sourceRowGaps(gaps: readonly SourceInventoryGap[]): RowGap[] {
+  return gaps.map((gap) => ({
+    kind: gap.kind ?? "configuration",
+    key: `${gap.path}\0${gap.reason}`,
+    reason: `${rowText(gap.path, ROW_NAME_CHARS)}: ${rowText(gap.reason)}`,
+  }));
+}
+
+/** The source inventory's gaps as the entries of a row's reason. */
+export function sourceGapEntries(gaps: readonly SourceInventoryGap[]): string[] {
+  return gapEntries(sourceRowGaps(gaps));
 }
 
 // #223/#505: knip throws (rather than reporting) when it can't resolve a target's config/plugin

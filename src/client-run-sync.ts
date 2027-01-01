@@ -7,6 +7,7 @@
 // preload in a folder the client can write would run there. Its environment is the constant below; the run's program,
 // arguments, folder and environment reach it as data on its standard input.
 import { spawnSync } from "node:child_process";
+import { existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { RunGroupEnd } from "./run-group-end.js";
 
@@ -21,6 +22,10 @@ export interface OwnedRunRequest {
   streamBytes: number;
   /** A run still going after this long is killed and reported as ETIMEDOUT. */
   timeoutMs?: number;
+  /** The run's output goes to Harvey's standard error as it is written, and none of it is kept. */
+  passOutput?: boolean;
+  /** A folder Harvey made for the run's temporary files, removed once its processes are ended. */
+  removeAfter?: string;
   /** A run with the `suite` option: the signal it is stopped with at `streamBytes`, and whether it gets the socket the runner holds as fd 3. */
   suite?: { stopSignal: "SIGTERM"; socket: boolean };
 }
@@ -50,6 +55,8 @@ export interface SuiteRun {
   stdout: string;
   stderr: string;
   end: RunGroupEnd;
+  /** The code of the failure to remove `removeAfter`; absent when it is gone. */
+  scratchLeft?: string;
 }
 
 interface RunPlace {
@@ -57,6 +64,13 @@ interface RunPlace {
   env: Record<string, string | undefined>;
   /** The run's deadline (GitLab #4031, src/child-deadline.ts); its whole process group ends with it. */
   timeoutMs?: number;
+  /**
+   * A folder Harvey made for this run's temporary files (GitLab #4258). The runner removes it after the run's processes
+   * are ended, also when Harvey is stopped or gone, and so does this function when the runner ended without a report.
+   */
+  removeAfter?: string;
+  /** For a run that takes long and whose output the operator watches: see OwnedRunRequest. */
+  passOutput?: boolean;
 }
 
 /**
@@ -73,20 +87,36 @@ export function ownedRunSync(file: string, args: readonly string[], options: Run
 export function ownedRunSync(file: string, args: readonly string[], options: RunPlace & { suite?: { socketFd?: number; streamBytes?: number } }): object {
   const { suite } = options;
   const streamBytes = suite === undefined ? STREAM_BYTES : suite.streamBytes ?? SUITE_STREAM_BYTES;
-  const request: OwnedRunRequest = { parent: process.pid, file, args: [...args], cwd: options.cwd, env: { ...options.env }, streamBytes, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(suite === undefined ? {} : { suite: { stopSignal: "SIGTERM", socket: suite.socketFd !== undefined } }) };
+  const request: OwnedRunRequest = { parent: process.pid, file, args: [...args], cwd: options.cwd, env: { ...options.env }, streamBytes, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.passOutput ? { passOutput: true } : {}), ...(options.removeAfter === undefined ? {} : { removeAfter: options.removeAfter }), ...(suite === undefined ? {} : { suite: { stopSignal: "SIGTERM", socket: suite.socketFd !== undefined } }) };
   // Two streams of `streamBytes` in base64, and room for the rest of the report.
   const runner = spawnSync(process.execPath, ["--import", "tsx", "src/client-run-sync-runner.ts"], { cwd: HARVEY, env: RUNNER_ENV, input: JSON.stringify(request), encoding: "utf8", stdio: ["pipe", "pipe", "inherit", ...(suite?.socketFd === undefined ? [] : [suite.socketFd])], maxBuffer: 3 * streamBytes });
+  const left = options.removeAfter === undefined ? undefined : removalFailure(options.removeAfter);
+  const kept = left === undefined ? {} : { scratchLeft: left };
   let report: OwnedRunReport;
   try {
     report = JSON.parse(runner.stdout) as OwnedRunReport;
   } catch {
     const code = (runner.error as NodeJS.ErrnoException | undefined)?.code ?? "no report from Harvey's runner";
     const end: RunGroupEnd = { state: "not-stopped", reason: "the process Harvey started the run through ended without a report" };
-    return suite === undefined ? { status: null, error: code, output: "", end } : { status: null, signal: null, errorCode: code, stdout: "", stderr: "", end };
+    return suite === undefined ? { status: null, error: code, output: "", end, ...kept } : { status: null, signal: null, errorCode: code, stdout: "", stderr: "", end, ...kept };
   }
   const text = (stream: string): string => Buffer.from(stream, "base64").toString("utf8");
-  if (suite !== undefined) return { status: report.status, signal: report.signal, ...(report.error === undefined ? {} : { errorCode: report.error }), stdout: text(report.stdout), stderr: text(report.stderr), end: report.end };
-  return { status: report.status, ...(report.error === undefined ? {} : { error: report.error }), output: `${text(report.stdout)}${text(report.stderr)}`, end: report.end };
+  if (suite !== undefined) return { status: report.status, signal: report.signal, ...(report.error === undefined ? {} : { errorCode: report.error }), stdout: text(report.stdout), stderr: text(report.stderr), end: report.end, ...kept };
+  return { status: report.status, ...(report.error === undefined ? {} : { error: report.error }), output: `${text(report.stdout)}${text(report.stderr)}`, end: report.end, ...kept };
+}
+
+/**
+ * Removes the folder a run was given, and says why it is still there. Never throws: a process the run left can still be
+ * writing in it, and the run's report is read whatever becomes of the folder. A writer can also make the folder again
+ * after it was removed, which counts as left.
+ */
+function removalFailure(folder: string): string | undefined {
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    return existsSync(folder) ? "made again" : undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? "error";
+  }
 }
 
 /** How `run` failed, for a reason that has no output of the run to quote; undefined when it ended with exit code 0. */

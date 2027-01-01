@@ -152,10 +152,11 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
   // mutation CLI cuts its environment again before it starts the suite, so it alone is granted the operator's passthrough
   // list (names only; review 380-R1-1); a command that runs the client's code directly is not. GitLab #2448: it is also
   // granted the operator's two sandbox levers, which the allowlist drops, so its own sandboxed children obey them, and
-  // (GitLab #2521 item 6) the operator's bound on what it reads of a file a child left, HARVEY_M8_CHILD_FILE_BYTE_LIMIT.
+  // (GitLab #2521 item 6) the operator's bound on what it reads of a file a child left, HARVEY_M8_CHILD_FILE_BYTE_LIMIT, and
+  // (GitLab #4258) the operator's tool deadline, which its install is held to.
   let result: SuiteRun;
   try {
-    result = ownedRunSync(launch.file, launch.args, { cwd, suite: {}, ...(timeoutMs === undefined ? {} : { timeoutMs }), env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...launch.env, ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH], HARVEY_CLIENT_SANDBOX: process.env.HARVEY_CLIENT_SANDBOX, HARVEY_CLIENT_SANDBOX_LOOPBACK: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK, HARVEY_M8_CHILD_FILE_BYTE_LIMIT: process.env.HARVEY_M8_CHILD_FILE_BYTE_LIMIT } : {}) }) });
+    result = ownedRunSync(launch.file, launch.args, { cwd, suite: {}, ...(timeoutMs === undefined ? {} : { timeoutMs }), env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...launch.env, ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH], HARVEY_CLIENT_SANDBOX: process.env.HARVEY_CLIENT_SANDBOX, HARVEY_CLIENT_SANDBOX_LOOPBACK: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK, HARVEY_M8_CHILD_FILE_BYTE_LIMIT: process.env.HARVEY_M8_CHILD_FILE_BYTE_LIMIT, HARVEY_TOOL_DEADLINE_SECONDS: process.env.HARVEY_TOOL_DEADLINE_SECONDS } : {}) }) });
   } finally {
     launch.cleanup();
   }
