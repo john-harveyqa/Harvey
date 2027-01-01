@@ -9,8 +9,9 @@ import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 const NAMED = 10;
 
 /**
- * `checks` names what therefore did not read them. `above` holds manifests found in folders over the target, each as a
- * path from its package folder on: they are not paths in the target, so they get a sentence and a check of their own.
+ * `checks` names what therefore did not read them. `above` holds manifests outside the target (in a folder over it, or in a
+ * package it links to from elsewhere), each named without its folder names (GitLab #4041): they are not paths in the
+ * target, so they get a sentence and a check of their own.
  */
 export function specialFileRow(paths: readonly string[], id: string, checks: string, held: readonly string[], above: readonly string[] = []): Finding | undefined {
   const evidenceLead = `These entries are not regular files (a FIFO, a socket or a device, or a link to one), so ${checks} did not read them:`;
@@ -28,7 +29,7 @@ export function specialFileRow(paths: readonly string[], id: string, checks: str
   }
   if (above.length) {
     const named = [...above].sort().slice(0, NAMED).map((path) => `\`${printedTreeName(path, held)}\``).join("; ");
-    sentences.push(`Above the target: a folder over it holds ${named} that is not a regular file, so ${checks} did not resolve that package. This is wrong once \`test -f\` succeeds on that path in every folder over the target that has it.`);
+    sentences.push(`Outside the target: a folder over it, or a package the target links to, holds ${named} that is not a regular file, so ${checks} did not resolve that package. This is wrong once \`test -f\` succeeds on that path in the folder over the target or the linked package that holds it.`);
   }
-  return { ...row, ...(paths.length ? {} : { title: "A package manifest above the target is not a regular file, so it was not read" }), evidence: sentences.join(" ") };
+  return { ...row, ...(paths.length ? {} : { title: "A package manifest outside the target is not a regular file, so it was not read" }), evidence: sentences.join(" ") };
 }

@@ -588,7 +588,7 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
   });
 });
 
-interface Row { id: string; evidence: string }
+interface Row { id: string; evidence: string; title?: string }
 
 /** detect-static, the step run-audit starts for the bundle tier. */
 function detectStatic(target: string): { rows: Row[]; opens: string } {
@@ -687,8 +687,10 @@ describe("a manifest in a linked package outside the target (GitLab #4041)", () 
     const run = step(["src/cli/mutation-scan.ts", join(outer, "member"), "--out", out]);
     expect(run.status, run.stderr.slice(-2000)).toBe(0);
     const row = (JSON.parse(readFileSync(out, "utf8")) as { findings: Row[] }).findings.find((finding) => finding.id === "M8-SPECIAL-00");
-    expect(row?.evidence).toContain("a folder over it holds `package.json`");
+    expect(row?.evidence).toContain("Outside the target: a folder over it, or a package the target links to, holds `package.json`");
+    expect(row?.evidence).toContain("in the folder over the target or the linked package that holds it");
     expect(row?.evidence).not.toContain("private-folder");
+    expect(row?.title).toBe("A package manifest outside the target is not a regular file, so it was not read");
   });
 });
 
