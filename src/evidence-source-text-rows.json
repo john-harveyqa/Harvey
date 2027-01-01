@@ -844,14 +844,6 @@
     ["src/sample-report.ts#sampleFindings <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"],
     ["src/sample-report.ts#webModel <- (module): file.read: readFileSync(path, \"utf8\") [wider walk]", "unread"]
   ],
-  "src/client-app-run.ts": [
-    ["src/audit-diff.ts#diffAgainstBaseline <- runClientStep: file.read: execFileSync(launch.file, launch.args, { cwd, env: clientChi [wider walk]", "unread"],
-    ["src/data-class-escalation.ts#dataClassJoinNotAssessed <- runClientStep: file.read: execFileSync(launch.file, launch.args, { cwd, env: clientChi", "unread"],
-    ["src/dynamic-validate.ts#appRouteNotRunFinding <- runClientStep: file.read: execFileSync(launch.file, launch.args, { cwd, env: clientChi [wider walk]", "unread"],
-    ["src/dynamic-validate.ts#clientSuiteFailureFinding <- runClientStep: file.read: execFileSync(launch.file, launch.args, { cwd, env: clientChi [wider walk]", "unread"],
-    ["src/dynamic-validate.ts#migrationApplyFinding <- runClientStep: file.read: execFileSync(launch.file, launch.args, { cwd, env: clientChi [wider walk]", "unread"],
-    ["src/prisma-dynamic.ts#prismaMigrateFinding <- runClientStep: file.read: execFileSync(launch.file, launch.args, { cwd, env: clientChi [wider walk]", "unread"]
-  ],
   "src/client-git.ts": [
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- operatorGit: file.read: execFileSync(GIT, [\"config\", \"--get\", \"core.hooksPath\"], { c", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- run: file.read: execFileSync(GIT, argv, { cwd: options.cwd ?? neutralCwd(), ", "unread"],
@@ -881,6 +873,11 @@
     ["src/vitals-history.ts#vitalsAvailabilityFinding <- run: file.read: execFileSync(GIT, argv, { cwd: options.cwd ?? neutralCwd(), ", "unread"]
   ],
   "src/client-run-sync.ts": [
+    ["src/dynamic-validate.ts#appRouteNotRunFinding <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
+    ["src/dynamic-validate.ts#clientSuiteFailureFinding <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
+    ["src/dynamic-validate.ts#migrationApplyFinding <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
+    ["src/pentest/prisma-standup.ts#xtenantScopeFinding <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
+    ["src/prisma-dynamic.ts#prismaMigrateFinding <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
     ["src/audit-diff.ts#diffAgainstBaseline <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
     ["src/audit-diff.ts#readinessComparisonUnits <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
     ["src/audit-diff.ts#readinessEvidence <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
@@ -2626,6 +2623,11 @@
     ["src/fix/detector-rerun.ts#side <- validateRestoredSemgrepPackArtifact: file.read: readFileSync(currentPath, \"utf8\") [wider walk]", "unread"]
   ],
   "src/corpus-package-manager.ts": [
+    ["src/dynamic-validate.ts#appRouteNotRunFinding <- observePackageManager: file.read: readFileSync(trace, \"utf8\") [wider walk]", "unread"],
+    ["src/dynamic-validate.ts#clientSuiteFailureFinding <- observePackageManager: file.read: readFileSync(trace, \"utf8\") [wider walk]", "unread"],
+    ["src/dynamic-validate.ts#migrationApplyFinding <- observePackageManager: file.read: readFileSync(trace, \"utf8\") [wider walk]", "unread"],
+    ["src/pentest/prisma-standup.ts#xtenantScopeFinding <- observePackageManager: file.read: readFileSync(trace, \"utf8\") [wider walk]", "unread"],
+    ["src/prisma-dynamic.ts#prismaMigrateFinding <- observePackageManager: file.read: readFileSync(trace, \"utf8\") [wider walk]", "unread"],
     ["src/audit-diff.ts#diffAgainstBaseline <- observePackageManager: file.read: readFileSync(trace, \"utf8\") [wider walk]", "unread"],
     ["src/audit-diff.ts#readinessComparisonUnits <- observePackageManager: file.read: readFileSync(trace, \"utf8\") [wider walk]", "unread"],
     ["src/audit-diff.ts#readinessEvidence <- observePackageManager: file.read: readFileSync(trace, \"utf8\") [wider walk]", "unread"],
