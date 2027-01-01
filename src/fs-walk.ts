@@ -706,6 +706,34 @@ interface NamedEntryWalk {
 }
 
 /**
+ * The name of every file, folder and link below `root`, read without following a link. `.git` and `node_modules` are named and not
+ * entered. A folder the process may not list is passed over (its own name is still given) and returned in `unreadable`, relative
+ * to `root`. Past `limit` entries the walk stops and says so (`stopped`). The caller reports both.
+ */
+export function entryNamesUnder(root: string, limit = NAMED_ENTRY_WALK_LIMIT): { names: Set<string>; stopped: boolean; unreadable: string[] } {
+  const names = new Set<string>();
+  const unreadable: string[] = [];
+  const pending = [root];
+  let visited = 0;
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      if (isUnreadablePathError(error)) unreadable.push(relative(root, dir) || ".");
+      else if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      continue;
+    }
+    for (const entry of entries) {
+      if (++visited > limit) return { names, stopped: true, unreadable };
+      names.add(entry.name);
+      if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules") pending.push(join(dir, entry.name));
+    }
+  }
+  return { names, stopped: false, unreadable };
+}
+
+/**
  * Every entry called one of `names` at or below `root`, of any kind and found without following a link (a link to a folder is not
  * entered). A name counts when it matches in any letter case, and again when lstat of the name in the folder finds an entry: the volume
  * decides which spellings are one name, and a spelling git reads as the repository on that volume (`.GIT` on a case-insensitive one) must

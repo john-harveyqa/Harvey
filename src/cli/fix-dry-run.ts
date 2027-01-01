@@ -8,6 +8,7 @@ import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
 import { admitStoredFindings, type FindingsDocument } from "../findings.js";
 import { intake, type EngagementManifest, type ScreenedFinding } from "../fix/pipeline.js";
+import { printedNames } from "../scan/evidence-label.js";
 import { redactTerminalLine } from "../terminal-controls.js";
 
 const [findingsPath, manifestPath] = process.argv.slice(2);
@@ -30,7 +31,7 @@ const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as EngagementMan
 const result = intake(doc, manifest);
 
 const line = (e: ScreenedFinding) =>
-  `  ${redactTerminalLine(e.finding.id)}  [${e.screen.tier}]  ${e.finding.severity}/${e.finding.category}  — ${redactTerminalLine(e.finding.title)}` +
+  `  ${redactTerminalLine(e.finding.id)}  [${e.screen.tier}]  ${e.finding.severity}/${e.finding.category}  — ${redactTerminalLine(printedNames([], doc.maskedNames)(e.finding.title))}` +
   (e.screen.reason ? `\n      ↳ ${redactTerminalLine(e.screen.reason)}` : "");
 
 console.log(`Fix dry-run — ${manifest.client} @ ${manifest.baselineCommit}`);

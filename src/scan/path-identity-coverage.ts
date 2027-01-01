@@ -17,6 +17,7 @@ import { distinctPrinted, printedPath } from "./evidence-label.js";
 import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
 import type { ContextAlias, LeftOutEntries } from "./mechanical-context.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
+import type { PriorNameRefusals } from "./evidence-label.js";
 
 const SHOWN = 10;
 
@@ -49,6 +50,72 @@ export function countLeftOut(context: LeftOutEntries, reader: { selects: (name: 
 export function leftOutCountNote(unread: number): string {
   if (unread === 0) return "";
   return ` These counts are of the files this run read: ${unread === 1 ? "1 path that holds or could lead to such source was not read and is" : `${unread} paths that hold or could lead to such source were not read and are`} in none of them (listed in ${LEFT_OUT_ROWS}), and M1 reads partial for that whatever the share here is.`;
+}
+
+export const NAME_LISTING_ID = "M1-NAMES-00";
+
+// GitLab#4095: the report masks a credential-shaped or held file or folder name from a listing of the audited tree. When that
+// listing was not complete, the client report says so: a name it did not reach can print where only a sentence gives it.
+export function nameListingDisclosure({ stopped, unreadable }: { stopped: boolean; unreadable: readonly string[] }): Finding | undefined {
+  if (!stopped && unreadable.length === 0) return undefined;
+  const folders = distinctPrinted(unreadable.slice(0, SHOWN), printedPath).join("; ");
+  const more = unreadable.length > SHOWN ? `; and ${unreadable.length - SHOWN} more` : "";
+  const reasons = [
+    ...(stopped ? ["the tree holds more entries than the listing reads, so it stopped early"] : []),
+    ...(unreadable.length > 0 ? [`the operating system refused a listing of ${unreadable.length} folder(s) (${folders}${more})`] : []),
+  ].join(", and ");
+  return {
+    id: NAME_LISTING_ID,
+    title: "Name masking incomplete: not every file and folder name of the audited tree was read",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — credential-shaped name masking incomplete",
+    coverageClass: "method-limit",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Reason: ${reasons}. Provenance: the name listing this run made of the audited tree. Falsifier: run again on a tree this process can list completely, within the listing's entry limit; this row is then absent.`,
+    impact: "A credential-shaped or held file or folder name among those not read can appear readable in this report where only a finding's sentence gives it.",
+    fix: "Give the audit process permission to list every folder, or exclude generated folders so the tree is within the limit, then run again. Until then, read the report's sentences for such names before sharing it.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  };
+}
+
+const PRIOR_NAMES_ID = "M1-NAMES-01";
+
+// GitLab#4095: a prior audit's name list is a file the client holds. The report says when an entry of it was refused, with
+// the rule that refused it, or was followed although this run does not judge the name secret. The row names no entry.
+export function priorNamesDisclosure({ refused, onPriorWord }: { refused: PriorNameRefusals; onPriorWord: number }): Finding | undefined {
+  const unused = (count: number, why: string): string[] => (count > 0 ? [`${count} entries of the prior audit document's name list were not used, because ${why}`] : []);
+  const readable = "so such a name may print readable in this report";
+  const reasons = [
+    ...unused(refused.malformed, "they are not a masked form of one file or folder name"),
+    ...unused(refused.unjudged, `the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret, ${readable}`),
+    ...unused(refused.ownText, `the name also stands in text Harvey itself writes in a report and this run does not judge it secret, ${readable}`),
+    ...(onPriorWord > 0 ? [`${onPriorWord} name(s) are masked on the prior audit document's word, which this run does not judge secret itself`] : []),
+  ].join("; ");
+  if (!reasons) return undefined;
+  return {
+    id: PRIOR_NAMES_ID,
+    title: "Name masking from the prior audit: not every entry rests on this run's own judgement",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — prior name list not wholly used",
+    coverageClass: "method-limit",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Reason: ${reasons}. Provenance: the name list of the prior findings document given to this run. Falsifier: run again in a process holding the engagement credentials the prior run held, with the prior document unedited; this row is then absent.`,
+    impact: "A name the prior audit masked may print readable here, or a name may be hidden that this run would have printed.",
+    fix: "Check that the prior findings document is the one Harvey delivered, and run again in a process holding the engagement credentials the prior run held.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  };
 }
 
 export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] {
