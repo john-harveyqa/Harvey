@@ -11,6 +11,7 @@ import {
   discoverMigrationDirs,
   discoverSchemaFiles,
   interpretClientSuiteRun,
+  noteGivesWay,
   type ClientSecuritySuite,
   type ProvisioningPlan,
   readRepoLayout,
@@ -377,6 +378,16 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     const r = run({ runner: runner({ runApp: () => ({ ok, output: ok ? "app booted" : "npm run build failed", installNote: note }) }) });
     expect(r.notes).toContain(note);
     expect(run().notes.some((line) => line.includes("--checkout-root"))).toBe(false);
+  });
+
+  it("shortens the sandbox note, then leaves it out, when the whole text does not fit", () => {
+    const note = "a fixed note. ".repeat(80).trimEnd();
+    const text = `it broke. ${note}) and then`;
+    const limited = (limit: number): string => noteGivesWay(text, note, (candidate) => candidate.length <= limit);
+    expect(limited(text.length)).toBe(text);
+    expect(limited(200)).toMatch(/^it broke\. This step ran inside Harvey's client-code sandbox, .* of its own\.\) and then$/);
+    expect(limited(30)).toBe("it broke.) and then");
+    expect(noteGivesWay(text, undefined, () => false)).toBe(text);
   });
 
   // GitLab #4049: the report is built from the written pass, so what a step that worked left running is looked for there.
