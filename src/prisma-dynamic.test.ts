@@ -325,7 +325,8 @@ describe("runPrismaDynamicValidation", () => {
     const record = JSON.parse(readFileSync(r.notAssessedPath!, "utf8")) as { reason: string };
     // The skipped tables follow the cause, outside the cut a long reason takes; past 20 the record states how many it leaves out.
     expect(record.reason).toContain("no dev/build/start script — the app can't be booted");
-    for (const table of tables.slice(0, 20)) expect(record.reason).toContain(skipSentence(table));
+    for (const table of tables.slice(0, 20)) expect(record.reason).toContain(skipSentence(table).replace(/^seed: /, ""));
+    expect(record.reason).not.toContain("seed: seed:");
     if (tables.length > 20) expect(record.reason).toContain(`${tables.length - 20} more skipped table(s) are not named here`);
   });
 

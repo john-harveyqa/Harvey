@@ -289,6 +289,11 @@ function prismaOutcome(opts: {
   const pt = runner.pentest(coverage);
   // A refill counts only where the cross-tenant probe ran over the rows (GitLab #4047).
   if (!pt.ok || !pt.xtenantExercised) seedSkips = seedSkips.map((s) => ({ ...s, refilled: false }));
+  else {
+    // A proven leak is delivered under the probe's own id; every other verdict under its scope row.
+    const reportedIn = pt.findings.some((f) => f.id === "M2-APP-XTENANT-BOLA") ? "M2-APP-XTENANT-BOLA" : "M2-APP-XTENANT-BOLA-SCOPE";
+    seedSkips = seedSkips.map((s) => (s.refilled ? { ...s, reportedIn } : s));
+  }
   limitations.splice(skipLinesAt, 0, ...seedSkips.map(seedSkipSentence));
   if (!pt.ok) {
     return { ...base, coverage, reason: withLeftovers(`app-route pen-test failed against the local stack: ${pt.output}`, leftovers), limitations, notes, seedSkips };

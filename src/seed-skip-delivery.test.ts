@@ -10,6 +10,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
+import { xtenantScopeFinding } from "./pentest/prisma-standup.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import type { M2Family, SurfaceOutcome } from "./m2-scope-receipt.js";
 import { appRouteDiscoveryRow, authAttackRow, supabaseSurfaceRows, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
@@ -28,8 +29,8 @@ const meta: ReportMeta = {
 const skip = (table: string): SeedSkip => ({ table, constraint: `${table}_check`, reason: "check_violation" });
 const sentence = (table: string) =>
   `seed: table "${table}" was SKIPPED — its seed rows were refused on ${table}_check (check_violation); Harvey's generic two-tenant seed could not produce valid rows for this table, so its cross-tenant isolation was NOT probed`;
-const refilled = (table: string) =>
-  `seed: table "${table}" was SKIPPED by Harvey's generic two-tenant seed — its seed rows were refused on ${table}_check (check_violation); the membership step then wrote its own rows to this table, and what was probed through them is reported in M2-APP-XTENANT-BOLA`;
+const refilled = (table: string, reportedIn: string) =>
+  `seed: table "${table}" was SKIPPED by Harvey's generic two-tenant seed — its seed rows were refused on ${table}_check (check_violation); the membership step then wrote its own rows to this table, and what was probed through them is reported in ${reportedIn}`;
 const many = (n: number) => Array.from({ length: n }, (_, i) => `table_${String(i).padStart(3, "0")}`);
 
 const dirs: string[] = [];
@@ -223,12 +224,21 @@ describe("a table the seed skipped reaches the rendered report (GitLab #4047)", 
     const seedSkips = [{ ...skip("TeamMember"), refilled: true }, skip("visits")];
     const run = prisma(seedSkips, { pentest: () => ({ ok: true, findings: [], output: "probed", xtenantExercised: true }) });
     const { html, written } = await everywhere(run, "M2.pass.json");
-    expect(html).toContain(refilled("TeamMember"));
+    expect(html).toContain(refilled("TeamMember", "M2-APP-XTENANT-BOLA-SCOPE"));
     expect(html).not.toContain(sentence("TeamMember"));
     expect(html).toContain(sentence("visits"));
     expect(html).toContain("[assessed in part] tables Harvey's two-tenant seed skipped (1)");
     expect(html).toContain("[not probed] tables Harvey's two-tenant seed skipped (1)");
     expect(JSON.parse(written).summary).toContain("1 table(s) skipped by the two-tenant seed and NOT probed");
+  });
+
+  it("the filled table's sentence names the leak finding when the probe proved one", async () => {
+    // Any finding the report's format accepts, under the leak's id.
+    const leak: Finding = { ...xtenantScopeFinding("team A's session read team B's rows", "http://127.0.0.1:3000", "method-limit"), id: "M2-APP-XTENANT-BOLA" };
+    const run = prisma([{ ...skip("TeamMember"), refilled: true }], { pentest: () => ({ ok: true, findings: [leak], output: "probed", xtenantExercised: true }) });
+    const { html } = await everywhere(run, "M2.pass.json");
+    expect(html).toContain(refilled("TeamMember", "M2-APP-XTENANT-BOLA"));
+    expect(html).not.toContain(refilled("TeamMember", "M2-APP-XTENANT-BOLA-SCOPE"));
   });
 
   it("a filled table the cross-tenant probe did not run over keeps the not-probed sentence", async () => {
