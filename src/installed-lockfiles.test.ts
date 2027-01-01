@@ -214,6 +214,7 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/cli/test-deps.test.ts": { calls: 2, none: NOT_A_MANAGER },
   "src/cli/validate-free-recall.ts": { calls: 2, none: HARVEY_CLI },
   "src/client-app-run.test.ts": { calls: 8, none: TEMPORARY },
+  "src/child-deadline.test.ts": { calls: 1, none: AS_DATA },
   "src/client-install.test.ts": { calls: 8, none: `${TEMPORARY}; and ${NOT_A_MANAGER}` },
   "src/client-run-sync.test.ts": { calls: 1, none: TEMPORARY },
   "src/client-sandbox.test.ts": { calls: 6, none: TEMPORARY },
