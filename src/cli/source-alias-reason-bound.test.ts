@@ -78,8 +78,34 @@ describe("reasons over many links that leave the target are bounded (GitLab#4211
     const ran = await probeExec("tools/harvey-tsx", ["src/cli/mutation-scan.ts", target, "--plan"], { cwd: REPO_ROOT });
     expect(ran.ok).toBe(true);
     const note = (JSON.parse(ran.output) as { moduleRecord: { note: string } }).moduleRecord.note;
-    expect(note).toContain("10 more unfollowed source link(s) are not named here (30 in all)");
+    expect(note).toContain("10 more link(s) that lead out of the target are not named here (30 in all)");
     expect(new Set(note.match(/Source alias escapes target: \.pnpm-store\/l\d+\.ts/g)).size).toBe(20);
+  });
+
+  it("the workspace plan counts second names for folders in the target apart, and still names a broken link", async () => {
+    const { target } = linkedTree(0, "links");
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", workspaces: ["apps/*"] }));
+    for (const app of ["one", "two"]) {
+      mkdirSync(join(target, "apps", app), { recursive: true });
+      writeFileSync(join(target, "apps", app, "package.json"), JSON.stringify({ name: app }));
+    }
+    mkdirSync(join(target, "zlinks"));
+    for (let n = 0; n < 30; n++) {
+      mkdirSync(join(target, "lib", `d${n}`), { recursive: true });
+      writeFileSync(join(target, "lib", `d${n}`, "f.ts"), `export const v${n} = ${n};\n`);
+      symlinkSync(join("..", "lib", `d${n}`), join(target, "zlinks", `z${n}`));
+    }
+    mkdirSync(join(target, "zz"));
+    symlinkSync("absent", join(target, "zz", "broken1"));
+    const ran = await probeExec("tools/harvey-tsx", ["src/cli/mutation-scan.ts", target, "--plan"], { cwd: REPO_ROOT });
+    expect(ran.ok).toBe(true);
+    const output = JSON.parse(ran.output) as { moduleRecord: { note: string }; mutationWorkspacePlan: { files: { path: string }[] } };
+    expect(output.mutationWorkspacePlan.files.filter((file) => /^lib\/d\d+\/f\.ts$/.test(file.path))).toHaveLength(30);
+    const note = output.moduleRecord.note;
+    expect(note).not.toContain("is not assessed either");
+    expect(note).toContain("10 more second name(s) for folders in the target are not named here (30 in all)");
+    expect(new Set(note.match(/Unresolved source directory alias: zlinks\/z\d+/g)).size).toBe(20);
+    expect(note).toContain("Unresolved source link: zz/broken1");
   });
 
   it("the audit context's limitations name 20 aliases and reach the rendered report", () => {

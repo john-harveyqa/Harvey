@@ -79,16 +79,17 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const files: MutationWorkspacePlan["files"] = [];
   const specialFiles: string[] = [];
   const visited = new Set<string>();
-  let linkGaps = 0;
-  const linkGap = (line: string): void => { if (++linkGaps <= ROW_PATHS_NAMED) gaps.push(line); };
+  // Each kind has its own places and closing sentence: a folder reached by a second name is in the target, not left unassessed.
+  const links = { outside: 0, broken: 0, second: 0 };
+  const linkGap = (kind: keyof typeof links, line: string): void => { if (++links[kind] <= ROW_PATHS_NAMED) gaps.push(line); };
   const walk = (directory: string): void => {
     let physical: string;
     try { physical = realpathSync.native(directory); } catch { gaps.push(`Unreadable source directory: ${projectPath(posix(relative(root, directory)))}`); return; }
-    if (!within(root, physical) || visited.has(physical)) { linkGap(`Unresolved source directory alias: ${projectPath(posix(relative(root, directory)))}`); return; }
+    if (!within(root, physical) || visited.has(physical)) { linkGap(within(root, physical) ? "second" : "outside", `Unresolved source directory alias: ${projectPath(posix(relative(root, directory)))}`); return; }
     visited.add(physical);
     let entries: ReturnType<typeof readEntriesSafe>;
     try { entries = readEntriesSafe(directory); } catch { gaps.push(`Unreadable source directory: ${projectPath(posix(relative(root, directory)))}`); return; }
-    for (const name of entries.dangling) linkGap(`Unresolved source link: ${projectPath(posix(relative(root, join(directory, name))))}`);
+    for (const name of entries.dangling) linkGap("broken", `Unresolved source link: ${projectPath(posix(relative(root, join(directory, name))))}`);
     for (const entry of entries.entries) {
       const path = posix(relative(root, entry.path));
       if (path.split("/").some(part => part === "node_modules" || part === ".git")) continue;
@@ -99,7 +100,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
             specialFiles.push(path);
             continue;
           }
-          if (!within(root, realpathSync.native(entry.path))) { linkGap(`Source alias escapes target: ${projectPath(path)}`); continue; }
+          if (!within(root, realpathSync.native(entry.path))) { linkGap("outside", `Source alias escapes target: ${projectPath(path)}`); continue; }
           const excluded = sourceInventory.exclusionsFor(path).map(row => row.reason).join("; ");
           files.push({ path, sha256: createHash("sha256").update(readAnySizeRegularFileBytes(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
         } catch { gaps.push(`Unreadable source input: ${projectPath(path)}`); }
@@ -107,7 +108,8 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     }
   };
   walk(root);
-  gaps.push(...unnamedEntries(linkGaps, "unfollowed source link(s)"));
+  gaps.push(...unnamedEntries(links.outside, "link(s) that lead out of the target"), ...unnamedEntries(links.broken, "broken source link(s)"));
+  if (links.second > ROW_PATHS_NAMED) gaps.push(`${links.second - ROW_PATHS_NAMED} more second name(s) for folders in the target are not named here (${links.second} in all); the walk had already reached each of those folders under another name`);
   // One sentence for all of them, with no file name: M8-SPECIAL-00 names them, redacted and capped (GitLab #4000).
   if (specialFiles.length) gaps.push(`Not assessed: ${specialFiles.length} entr${specialFiles.length === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not read by the workspace planner (M8-SPECIAL-00 names them)`);
   files.sort((a, b) => a.path.localeCompare(b.path));
