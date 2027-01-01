@@ -232,7 +232,7 @@ export function checkUnreadablePaths(entries: readonly string[], id = "M1-UNREAD
   const directories = paths.some((path) => path.endsWith("/"));
   return [{
     id,
-    title: `${directories
+    title: paths.length === 0 ? "Names too long to open, none of them listed, not assessed" : `${directories
       ? `${paths.length} ${paths.length === 1 ? "path" : "files or directories"}`
       : `${paths.length} file${paths.length === 1 ? "" : "s"}`} the audit could not read${andCounted} not assessed`,
     severity: "Info",
@@ -243,7 +243,9 @@ export function checkUnreadablePaths(entries: readonly string[], id = "M1-UNREAD
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.${alsoCounted}`,
+    evidence: paths.length === 0
+      ? `Harvey scans a scratch copy of the target. Names in this target are longer than the system allows, and none of them is listed here.${alsoCounted}`
+      : `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.${alsoCounted}`,
     impact: words?.impact ?? "No M1-M11 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it could not list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
     fix: words?.fix ?? "Grant the audit read access to these paths (for example `chmod u+r`), or shorten a path that is longer than the system allows, then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,

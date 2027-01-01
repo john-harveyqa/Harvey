@@ -12,7 +12,7 @@ import type { Finding } from "../findings.js";
 import type { SecretVerificationTier } from "./secrets.js";
 import { auditedFolderSpellings, resolveAuditedFolder, WITHHELD_LOCATION } from "./common.js";
 import { assertOsvExecution, type OsvAssessment, type OsvExecutionReceipt, type OsvScanResult } from "./dependencies.js";
-import { omitTooLongEntries } from "../fs-walk.js";
+import { omitTooLongFolders } from "../fs-walk.js";
 import { resolveScanScope } from "./scan-scope.js";
 import type { TenancyOverride } from "./supabase-static.js";
 import type { DependencyMap } from "./supply-chain.js";
@@ -206,8 +206,9 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // GitLab#3276: searched in the audited folder, which the M1 coverage probe also searches; the copy leaves things out.
     ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unfollowedLinks, unreadablePaths, wideDirectories, unreadConfigurations, supabaseSigns: supabaseSigns(dir), targetSearchGaps: treeSearchGaps(dir) });
     const context = ownedContext;
-    // Only from here on: the context above has named every entry of the copy that is too long to open (GitLab #4106).
-    restoreListings = omitTooLongEntries(scanDir);
+    // Only from here on: the context above has named each folder of the copy that is too long to open, and folders are all
+    // this leaves out of later listings (GitLab #4106).
+    restoreListings = omitTooLongFolders(scanDir);
     const population = (paths: readonly string[]) => {
       const canonical = [...new Set(paths.map((path) => path.split(sep).join("/")))].sort();
       return { files: canonical.length, pathsSha256: createHash("sha256").update(JSON.stringify(canonical)).digest("hex") };

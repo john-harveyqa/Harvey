@@ -416,22 +416,19 @@ export function isDirectorySafe(path: string): boolean {
   return statSafe(path)?.isDirectory() ?? false;
 }
 
-const tooLongOmittedUnder = new Set<string>();
+const tooLongFoldersOmittedUnder = new Set<string>();
 
 /**
- * Leave out of every later listing below `root` each entry whose own path is longer than the system allows, so a walk does not
- * step into such a folder (GitLab #4106: a scope copy's folder links spell such paths). Only for a caller that has
- * already named every such entry: the listing no longer says they are there. Returns the undo.
+ * Leave out of every later listing below `root` each folder whose own path the system refuses for its length, so a walk does
+ * not step into it (GitLab #4106: a scope copy's folder links spell such paths). Files and links stay listed: a check that
+ * judges a name alone still reports them. Only for a caller that has already named every such folder, since the listing no
+ * longer says they are there. Returns the undo.
  */
-export function omitTooLongEntries(root: string): () => void {
+export function omitTooLongFolders(root: string): () => void {
   const spellings = [root, realOrSelfPath(root)];
-  for (const spelling of spellings) tooLongOmittedUnder.add(spelling);
-  return () => { for (const spelling of spellings) tooLongOmittedUnder.delete(spelling); };
+  for (const spelling of spellings) tooLongFoldersOmittedUnder.add(spelling);
+  return () => { for (const spelling of spellings) tooLongFoldersOmittedUnder.delete(spelling); };
 }
-
-// 1024 bytes is macOS's limit with its terminator, the shortest Harvey runs on, so a shorter path costs no extra call.
-const isOmittedTooLong = (dir: string, path: string): boolean => Buffer.byteLength(path) >= 1024
-  && [...tooLongOmittedUnder].some((root) => dir === root || dir.startsWith(`${root}${sep}`)) && pathIsTooLong(path);
 
 // Default-safe by construction: unresolvable links land in `dangling`, not `entries`, so a caller
 // has nothing to remember before `readFileSync`. `dangling` carries those names out rather
@@ -443,11 +440,15 @@ const isOmittedTooLong = (dir: string, path: string): boolean => Buffer.byteLeng
 export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
+  const omitting = [...tooLongFoldersOmittedUnder].some((root) => dir === root || dir.startsWith(`${root}${sep}`));
   for (const e of listEntries(dir, undecodable)) {
     const path = join(dir, e.name);
-    if (isOmittedTooLong(dir, path)) continue;
     if (!e.isSymbolicLink()) {
-      entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
+      const isDirectory = e.isDirectory();
+      // The system is asked for every folder: macOS counts what a link says it leads to with the rest of the name, so it
+      // refuses paths far shorter than its limit.
+      if (omitting && isDirectory && pathIsTooLong(path)) continue;
+      entries.push({ name: e.name, path, isDirectory });
       continue;
     }
     let st: Stats | undefined;

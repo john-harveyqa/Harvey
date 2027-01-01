@@ -70,4 +70,11 @@ describe("checkUnreadablePaths with counted names", () => {
     expect(row!.title).toBe("1 file the audit could not read not assessed");
     expect(row!.evidence).toContain("(127000%20more%20names");
   });
+
+  // 557-R1-2: the inventory can stop looking before it lists one name, and the counted entry then stands alone.
+  it("names no path where the counted entry is the only one", () => {
+    const [row] = checkUnreadablePaths([words], undefined, undefined, counted);
+    expect(row!.title).toBe("Names too long to open, none of them listed, not assessed");
+    expect(row!.evidence).toBe(`Harvey scans a scratch copy of the target. Names in this target are longer than the system allows, and none of them is listed here. Also not read: ${words}: links give folders names too long to open.`);
+  });
 });
