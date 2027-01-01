@@ -407,7 +407,7 @@ repository's GitHub settings (default token permissions, approval of runs from o
 protection) are not read, and the report says so. GitLab CI and other pipeline systems are not read. A
 repository with no workflow file is recorded as not assessed. Dependency checks are M1. A job whose files do
 not settle whose code it runs (a reusable workflow outside the repository, a third-party action, a ref
-computed at run time) is listed in one not-assessed row, `CI-GHA-OUTSIDER-00`, and M11 then reads partial. The
+computed at run time), or that lies past the bound on the steps and text one run reads, is listed in one not-assessed row, `CI-GHA-OUTSIDER-00`, and M11 then reads partial. The
 joined finding does not read jobs started by other events, or code fetched by `curl`, the archive download API
 or a `github-script` step, and it lists a personal or app access token as a secret, not as write access; the
 report says so.

@@ -333,6 +333,28 @@ jobs:
     expect(unresolved!.evidence).toContain("the job runs the action `acme/act@[REDACTED]`");
   });
 
+  // The checkout `path` is printed as written: resolving it or normalising it first took away what the masking reads.
+  const LETTERS = "Qwertzuiopasdfgh";
+  it.each([
+    ["a credential in a URL", `https://deploy:${VALUE}@example.com//work`, VALUE],
+    ["a value substituted from a credential-named env key", "work/${{ env.DB_PASSWORD }}", LETTERS],
+  ])("keeps %s out of a finding about a checkout folder", (_label, path, secret) => {
+    const [chain] = rows({
+      ".github/workflows/w.yml": `on: issue_comment
+permissions: { contents: write }
+env: { DB_PASSWORD: ${LETTERS} }
+jobs:
+  build:
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "refs/pull/\${{ github.event.issue.number }}/merge", path: "${path}" }
+      - run: npm test
+`,
+    });
+    expect(chain!.evidence).toContain("the separate folder");
+    expect(chain!.evidence).not.toContain(secret);
+  });
+
   it("keeps two files and two jobs that mask alike apart", () => {
     const found = rows({
       [`.github/workflows/${TOKEN}.yml`]: chainWorkflow(TOKEN),

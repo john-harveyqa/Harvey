@@ -2,7 +2,8 @@
 // to write, so the size, the nesting and the nodes an alias expands to are all bounded, and a file past a bound is
 // returned as a reason instead of a partial tree.
 
-import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type Node as YamlNode } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, visit, type Document, type Node as YamlNode } from "yaml";
+import { firstRepeatedKey, ORDERED_MAP } from "./compose-config.js";
 
 export interface WorkflowValue {
   line: number;
@@ -11,7 +12,7 @@ export interface WorkflowValue {
   map?: Map<string, WorkflowValue>;
   items?: WorkflowValue[];
   text?: string;
-  /** Whether the text is a `|` or `>` block, whose first line is the one after `line`. */
+  /** Whether the text is a `|` block, whose lines are the file's, from the one after `line`. A `>` block folds them. */
   block?: boolean;
 }
 
@@ -21,17 +22,33 @@ const MAX_DEPTH = 64;
 
 class PastBound extends Error {}
 
+/** What each alias names: the last anchor of that name written before it. Read in one walk, not one per alias. */
+function aliasTargets(doc: Document): ReadonlyMap<unknown, unknown> {
+  const anchors = new Map<string, unknown>();
+  const targets = new Map<unknown, unknown>();
+  visit(doc, {
+    Node: (_key, node) => {
+      if (isAlias(node)) targets.set(node, anchors.get(node.source));
+      else if (node.anchor) anchors.set(node.anchor, node);
+    },
+  });
+  return targets;
+}
+
 export function parseWorkflowYaml(text: string): WorkflowValue | { problem: string } {
   if (text.length > MAX_WORKFLOW_BYTES) return { problem: `larger than ${MAX_WORKFLOW_BYTES} bytes` };
   try {
     const counter = new LineCounter();
-    const doc = parseDocument(text, { lineCounter: counter, prettyErrors: false });
-    if (doc.errors.length > 0) return { problem: `a YAML syntax error at line ${counter.linePos(doc.errors[0]!.pos[0]).line}` };
+    // The library's own repeated-key check compares each key with every earlier one (GitLab #3147), so it is off.
+    const doc = parseDocument(text, { lineCounter: counter, prettyErrors: false, uniqueKeys: false, customTags: (tags) => [ORDERED_MAP, ...tags] });
+    const wrongAt = [...doc.errors.slice(0, 1).map((error) => error.pos[0]), firstRepeatedKey(doc)].filter((at) => at !== undefined);
+    if (wrongAt.length > 0) return { problem: `a YAML syntax error at line ${counter.linePos(Math.min(...wrongAt)).line}` };
+    const targets = aliasTargets(doc);
     let nodes = 0;
     const lineOf = (node: unknown): number => counter.linePos((node as YamlNode | null)?.range?.[0] ?? 0).line;
     const convert = (node: unknown, depth: number): WorkflowValue => {
       if (++nodes > MAX_NODES || depth > MAX_DEPTH) throw new PastBound();
-      if (isAlias(node)) return convert(node.resolve(doc), depth + 1);
+      if (isAlias(node)) return convert(targets.get(node), depth + 1);
       const line = lineOf(node);
       const at = { line, keyLine: line };
       if (isMap(node)) {
@@ -45,7 +62,7 @@ export function parseWorkflowYaml(text: string): WorkflowValue | { problem: stri
       }
       if (isSeq(node)) return { ...at, items: node.items.map((item) => convert(item, depth + 1)) };
       if (!isScalar(node) || node.value === null) return at;
-      return { ...at, text: String(node.value), block: node.type === "BLOCK_LITERAL" || node.type === "BLOCK_FOLDED" };
+      return { ...at, text: String(node.value), block: node.type === "BLOCK_LITERAL" };
     };
     return convert(doc.contents, 0);
   } catch (error) {

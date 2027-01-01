@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Alias, parseDocument } from "yaml";
 import type { Finding } from "../findings.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { assessOutsiderChains, checkOutsiderChain, linkOutsiderChains, OUTSIDER_CHAIN_CLASS } from "./gha-outsider-chain.js";
@@ -12,6 +13,11 @@ import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
 import { parseSemgrepFindings } from "./semgrep.js";
+
+vi.mock("yaml", async (original) => {
+  const real = await original<typeof import("yaml")>();
+  return { ...real, parseDocument: vi.fn(real.parseDocument) };
+});
 
 vi.mock("./evidence-label.js", async (original) => {
   const real = await original<typeof import("./evidence-label.js")>();
@@ -454,5 +460,221 @@ describe("the bound on a quoted value", () => {
     const [row] = checkOutsiderChain(workflow(`on: issue_comment\npermissions: { contents: write }\njobs:\n  a:\n    steps:\n      - uses: acme/${"a".repeat(10_000)}\n`));
     expect(row!.evidence).toContain("`acme/aaaa");
     expect(Math.max(...vi.mocked(redactedPath).mock.calls.map(([text]) => text.length))).toBe(4000);
+  });
+});
+
+const pr = (on: string, body: string): string => `on: ${on}
+permissions: { contents: write }
+jobs:
+  build:
+${body}`;
+const checkoutThen = (ref: string, rest = "      - run: make\n", extra = ""): string => `    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${ref}", allow-unsafe-pr-checkout: true${extra} }
+${rest}`;
+const COMMENT_REF = "refs/pull/${{ github.event.issue.number }}/merge";
+
+describe("payload keys an event really sends (GitLab #3500 review 0-R1-1)", () => {
+  it.each([
+    ["[labeled]", "github.event.label.name == 'safe to test'", ["event-policy", "team-member-action", "condition"]],
+    ["[opened, labeled]", "github.event.label.name == 'safe to test'", ["event-policy", "team-member-action", "condition"]],
+    ["[review_requested]", "github.event.requested_team.name == 'ci'", ["event-policy", "team-member-action", "condition"]],
+    ["[assigned]", "github.event.assignee.login == 'bot'", ["event-policy", "team-member-action", "condition"]],
+    ["[edited]", "github.event.changes.base.ref.from == 'main'", ["event-policy", "condition"]],
+    ["[opened]", "github.event.somethingnew == 'x'", ["event-policy", "condition"]],
+  ])("with types %s, `%s` on the job or the step is left open", (types, condition, open) => {
+    const on = `{ pull_request_target: { types: ${types} } }`;
+    const onJob = pr(on, `    if: ${JSON.stringify(condition)}\n${checkoutThen(HEAD_SHA)}`);
+    const onStep = pr(on, `    steps:\n      - uses: actions/checkout@v4\n        if: ${JSON.stringify(condition)}\n        with: { ref: "${HEAD_SHA}", allow-unsafe-pr-checkout: true }\n      - run: make\n`);
+    for (const text of [onJob, onStep]) expect(deciders(workflow(text))).toEqual([open]);
+  });
+
+  it("reads a key that only another activity sends as empty", () => {
+    expect(checkOutsiderChain(workflow(pr("{ pull_request_target: { types: [opened] } }", `    if: github.event.label.name == 'x'\n${checkoutThen(HEAD_SHA)}`)))).toEqual([]);
+  });
+
+  it.each(["github.event.after", "github.event.before"])("reads %s on synchronize as the contributor's commit", (name) => {
+    expect(deciders(workflow(pr("{ pull_request_target: { types: [synchronize] } }", checkoutThen(`\${{ ${name} }}`))))).toEqual([["event-policy"]]);
+    expect(checkOutsiderChain(workflow(pr("{ pull_request_target: { types: [opened] } }", checkoutThen(`\${{ ${name} }}`))))).toEqual([]);
+  });
+});
+
+describe("a repository's bare name (GitLab #3500 review 0-R1-2)", () => {
+  const gated = (condition: string): string => workflow(pr("pull_request_target", `    if: ${JSON.stringify(condition)}\n${checkoutThen(HEAD_SHA)}`));
+  it.each([
+    "github.event.pull_request.head.repo.name == github.event.repository.name",
+    "github.event.pull_request.head.repo.name == 'app'",
+    "github.event.repository.name == github.event.pull_request.head.repo.name",
+    "github.event.pull_request.head.repo.name != github.event.repository.name",
+    "contains(github.event.pull_request.head.repo.name, 'app')",
+  ])("%s does not stop an outsider", (condition) => expect(deciders(gated(condition))).toEqual([["event-policy"]]));
+  it.each([
+    "github.event.pull_request.head.repo.owner.login == github.repository_owner",
+    "github.event.pull_request.head.repo.id == github.repository_id",
+    "github.event.pull_request.head.repo.owner.login == 'acme'",
+  ])("%s does", (condition) => expect(checkOutsiderChain(gated(condition))).toEqual([]));
+});
+
+describe("a repository written as plain text (GitLab #3500 review 0-R1-3)", () => {
+  const named = (ref: string): string => workflow(pr("pull_request_target", checkoutThen(ref, undefined, ", repository: acme/app")));
+  it.each([HEAD_SHA, "refs/pull/${{ github.event.number }}/merge"])("with ref %s is open on whether it is this one", (ref) => {
+    expect(deciders(named(ref))).toEqual([["event-policy", "named-repository"]]);
+  });
+  it("counts a computed ref as undecided", () => {
+    expect(assessOutsiderChains(named("${{ steps.x.outputs.sha }}"))).toMatchObject({ findings: [], unresolved: [{ kind: "checkout-ref" }] });
+  });
+  it.each(["main", "${{ github.head_ref }}"])("stays silent on the branch %s", (ref) => {
+    const { findings, unresolved } = assessOutsiderChains(named(ref));
+    expect([findings, unresolved]).toEqual([[], []]);
+  });
+});
+
+describe("whether a later command runs the fetched files (GitLab #3500 review 0-R1-4)", () => {
+  const checkout = (rest: string): string => workflow(pr("issue_comment", checkoutThen(COMMENT_REF, rest)));
+  const script = (steps: string): string => workflow(pr("issue_comment", `    steps:\n${steps}`));
+  const conditional = "      - if: steps.x.outputs.ok == 'true'\n        run: make\n";
+
+  it.each([
+    ["echo done", "      - run: echo done\n", ["code-execution"]],
+    ["a gh comment", "      - run: gh pr comment 1 --body ok\n", ["code-execution"]],
+    ["a conditional build", conditional, ["condition"]],
+    ["a conditional build and an unconditional one", `${conditional}      - run: make\n`, []],
+  ])("after actions/checkout, %s is open on %j", (_name, rest, open) => {
+    expect(deciders(checkout(rest))).toEqual([open]);
+  });
+
+  it.each([
+    ["a conditional build", `      - run: gh pr checkout 1\n${conditional}`, ["condition"]],
+    ["a conditional checkout of the fetched commit", "      - run: git fetch origin refs/pull/${{ github.event.issue.number }}/head\n      - if: steps.x.outputs.ok == 'true'\n        run: git checkout FETCH_HEAD\n      - run: make\n", ["condition"]],
+    ["a checkout and a build", "      - run: git fetch origin refs/pull/${{ github.event.issue.number }}/head\n      - run: git checkout FETCH_HEAD\n      - run: make\n", []],
+  ])("after a script fetch, %s is open on %j", (_name, steps, open) => {
+    expect(deciders(script(steps))).toEqual([open]);
+  });
+});
+
+describe("the access check of a job the chain needs (GitLab #3500 review 0-R1-5)", () => {
+  const needing = (gate: string, extra: Record<string, string> = {}): string => workflow(`on: issue_comment
+permissions: { contents: write }
+jobs:
+  authorize:
+${gate}
+  build:
+    needs: authorize
+${checkoutThen(COMMENT_REF)}`, extra);
+  const reusable = (job: string): Record<string, string> => ({ ".github/workflows/auth.yml": `on: workflow_call\njobs:\n  check:\n${job}\n` });
+  const LOCAL = "    uses: ./.github/workflows/auth.yml";
+  const ACTION = "    steps:\n      - uses: actions-cool/check-user-permission@v2";
+
+  it("is read inside a local reusable workflow", () => {
+    expect(deciders(needing(LOCAL, reusable(ACTION)))).toEqual([["access-check"]]);
+  });
+  it("is open when the reusable workflow is not read", () => {
+    const root = needing("    uses: acme/ci/.github/workflows/auth.yml@v1");
+    expect(deciders(root)).toEqual([["access-check"]]);
+    expect(assessOutsiderChains(root).unresolved).toMatchObject([{ kind: "reusable-workflow", job: "authorize" }]);
+  });
+  it("applies the called job's own condition", () => {
+    const members = "    if: github.event.comment.author_association == 'MEMBER'\n    steps: [{ run: echo ok }]";
+    expect(checkOutsiderChain(needing(LOCAL, reusable(members)))).toEqual([]);
+  });
+  it("knows the organisation members endpoint", () => {
+    expect(deciders(needing("    steps:\n      - run: gh api orgs/acme/members/${{ github.actor }}"))).toEqual([["access-check"]]);
+  });
+  it("is open when the step bound cut the needed job's steps", () => {
+    const filler = `    steps:\n${"      - run: echo ok\n".repeat(20_001)}`;
+    expect(deciders(workflow(`on: issue_comment
+permissions: { contents: write }
+jobs:
+  build:
+    needs: authorize
+${checkoutThen(COMMENT_REF)}  authorize:
+${filler}`))).toEqual([["access-check"]]);
+  });
+
+  it("is firm when the needed job checks nothing", () => {
+    expect(deciders(needing(LOCAL, reusable("    steps: [{ run: echo ok }]")))).toEqual([[]]);
+  });
+});
+
+describe("an unread reusable workflow no outsider can start (GitLab #3500 review 0-R1-6)", () => {
+  const calling = (condition: string): string => workflow(pr("pull_request_target", `    if: ${condition}\n    uses: acme/ci/.github/workflows/b.yml@v1\n`));
+  it("is not counted", () => {
+    expect(assessOutsiderChains(calling("github.event.pull_request.head.repo.full_name == github.repository")).unresolved).toEqual([]);
+    expect(assessOutsiderChains(calling("github.event.pull_request.head.repo.full_name != github.repository")).unresolved).toMatchObject([{ kind: "reusable-workflow" }]);
+  });
+});
+
+describe("the line of a command in a block scalar (GitLab #3500 review 0-R1-7)", () => {
+  const block = (style: string): string => workflow(pr("issue_comment", `    steps:\n      - run: ${style}\n          echo a\n          b\n\n          gh pr checkout 1\n\n          make\n`));
+  it("is the file's line in a literal block and the run key's in a folded one", () => {
+    expect(checkOutsiderChain(block("|"))[0]!.location).toBe(".github/workflows/w.yml:10");
+    expect(checkOutsiderChain(block(">"))[0]!.location).toBe(".github/workflows/w.yml:6");
+  });
+});
+
+// GitLab #3500 review 0-S1-1: the audited project writes these files, so no shape of one may hold the scan.
+describe("the bounds on the work a workflow file can ask for", () => {
+  const bounded = (root: string) => assessOutsiderChains(root).unresolved.filter(({ reason }) => reason.includes("bound"));
+
+  it("reads a long run of git -C options without backtracking over it", () => {
+    const started = performance.now();
+    checkOutsiderChain(workflow(pr("issue_comment", `    steps:\n      - run: git ${"-C ".repeat(38)}x\n`)));
+    // Exponential before: about fifteen seconds at 38 words, doubling with each one or two more.
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("leaves the repeated-key check of the library off, and still refuses a repeated key", () => {
+    vi.mocked(parseDocument).mockClear();
+    const { unresolved } = assessOutsiderChains(workflow("on: issue_comment\non: push\n"));
+    expect(vi.mocked(parseDocument).mock.calls.map(([, options]) => options?.uniqueKeys)).toEqual([false]);
+    expect(unresolved).toMatchObject([{ kind: "workflow-not-read", reason: "the workflow file was not read: a YAML syntax error at line 2" }]);
+    expect(assessOutsiderChains(workflow("x: !!omap [ {a: 1}, {a: 2} ]\n")).unresolved).toMatchObject([{ kind: "workflow-not-read" }]);
+  });
+
+  it("finds what aliases name in one walk of the document", () => {
+    const resolve = vi.spyOn(Alias.prototype, "resolve");
+    const { findings } = assessOutsiderChains(workflow(`on: issue_comment\npermissions: { contents: write }\nx: &make make\nlist: [${"*make,".repeat(2000)}]\njobs:\n  a:\n    steps:\n      - run: gh pr checkout 1\n      - run: *make\n`));
+    expect(findings).toHaveLength(1);
+    expect(resolve).not.toHaveBeenCalled();
+    resolve.mockRestore();
+  });
+
+  const repeated = (script: string, times: number, env = ""): string => workflow(`on: issue_comment
+permissions: { contents: write }
+${env}jobs:
+  a:
+    steps:
+      - run: &s |
+${script}
+${"      - run: *s\n".repeat(times)}`, { ".github/workflows/x.yml": "on: issue_comment\npermissions: { contents: write }\njobs: { b: { steps: [{ run: gh pr checkout 1 && make }] } }\n" });
+
+  it("counts one script repeated across steps, and names every file left unjudged", () => {
+    const script = "          echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(1000);
+    expect(bounded(repeated(script, 400)).map(({ location }) => location)).toEqual([".github/workflows/w.yml", ".github/workflows/x.yml"]);
+    expect(bounded(repeated(script, 10))).toEqual([]);
+  });
+
+  it("counts what substitution writes in, across commands", () => {
+    const env = `env: { A: ${"a".repeat(1000)} }\n`;
+    const script = `          ${"$A;".repeat(12_000)}`;
+    expect(bounded(repeated(script, 0, env))).not.toEqual([]);
+  });
+
+  it("counts reusable workflows that call one another many times over", () => {
+    const calls = (file: string): string => `jobs:\n${Array.from({ length: 30 }, (_, index) => `  j${index}: { uses: ./.github/workflows/${file} }\n`).join("")}`;
+    const root = workflow(`on: issue_comment\npermissions: { contents: write }\n${calls("b.yml")}`, {
+      ".github/workflows/b.yml": `on: workflow_call\n${calls("c.yml")}`,
+      ".github/workflows/c.yml": `on: workflow_call\n${calls("d.yml")}`,
+      ".github/workflows/d.yml": "on: workflow_call\njobs: { e: { steps: [{ run: gh pr checkout 1 && make }] } }\n",
+    });
+    const assessment = assessOutsiderChains(root);
+    expect(assessment.findings.length).toBeLessThanOrEqual(2000);
+    expect(assessment.unresolved.map(({ reason }) => reason)).toContainEqual(expect.stringContaining("bound"));
+  });
+
+  it("joins a long run of continued lines once", () => {
+    const started = performance.now();
+    checkOutsiderChain(workflow(pr("issue_comment", `    steps:\n      - run: |\n${"          a \\\n".repeat(60_000)}          b\n`)));
+    expect(performance.now() - started).toBeLessThan(5000);
   });
 });

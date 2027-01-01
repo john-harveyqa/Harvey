@@ -138,7 +138,7 @@ function resolveDocument(doc: Document, file: string, lines: LineCounter, budget
 
 // Where a mapping repeats a key, by the comparison the yaml library's own uniqueKeys check makes. That check compares each
 // key with every earlier one (GitLab #3147: about 22 s for one 1 MB file of 80,000 keys); this reads each key once.
-function firstRepeatedKey(doc: Document): number | undefined {
+export function firstRepeatedKey(doc: Document): number | undefined {
   let first: number | undefined;
   const stack: unknown[] = [doc.contents];
   while (stack.length > 0) {
@@ -163,7 +163,7 @@ function firstRepeatedKey(doc: Document): number | undefined {
 // The library's own `!!omap` compares its keys the same way (15 s for 70,000), so an ordered map is kept as the sequence
 // it is written as, and what the library refuses in one is still an error: an item of several pairs, and a repeated key,
 // where an item that is no mapping is its own key and an empty mapping has the key null.
-const ORDERED_MAP: CollectionTag = {
+export const ORDERED_MAP: CollectionTag = {
   tag: "tag:yaml.org,2002:omap",
   collection: "seq",
   resolve: (value, onError) => {

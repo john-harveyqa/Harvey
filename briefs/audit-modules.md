@@ -309,8 +309,11 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   approval setting for fork pull requests or the workflow it follows, and a job with no `permissions:` block on the
   default token permission: each is review tier and names what decides it. An `actions/checkout` release that refuses
   a fork's code on those two triggers breaks the chain unless the step sets `allow-unsafe-pr-checkout: true`.
+  It is also review tier when no later command certainly runs the fetched files, when an `if:` condition or an access
+  check of the job or of a job it needs is not settled, and when the checkout names its repository as plain text.
 - **What the joined finding does not resolve:** a workflow file not read in full, a reusable workflow that was not
-  read, a third-party action, a ref the files do not settle, and an artifact of another run are counted with file
+  read, a third-party action, a ref the files do not settle, an artifact of another run, and a job past the bound
+  on the steps and text one run reads are counted with file
   and line in `CI-GHA-OUTSIDER-00`, which makes M11 partial. Shapes it has no reading of (another event, code
   fetched without `actions/checkout`, git or `gh pr checkout`, a personal or app token as the write credential;
   GitLab #3523) are stated on the module's row.
