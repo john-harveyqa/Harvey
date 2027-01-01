@@ -1409,7 +1409,9 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
       expect(printed).not.toContain(token);
       expect(printed).not.toContain("harvey-push-");
     }
-    expect(failure.message).toMatch(/^git push failed \(exit 128\): fatal: /);
+    // GitLab #4160: the URL git quotes is the client's `.git/config` text.
+    expect(failure.message).toMatch(/^git push failed \(exit 128\): fatal: unable to access '\[withheld\]': /);
+    expect(failure.message).not.toContain("acme/app");
     expect(client.ran().filter((line) => line !== "operator-credential")).toEqual([]);
   });
 
@@ -1515,6 +1517,33 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
       expect(read).not.toContain(body);
     }
   });
+
+  // GitLab #4207: a push stopped at its deadline left `git-remote-https`, which a killed git does not take with it,
+  // running until the remote closed the connection.
+  it("ends the transport helper of a push it stops at its deadline, and says the remote may still take the branch", async () => {
+    const root = scratch();
+    const server = join(root, "stalled.cjs");
+    // Takes the connection and never answers, so the TLS handshake and everything after it wait.
+    writeFileSync(server, `require("node:net").createServer(() => {}).listen(0, "127.0.0.1", function () { console.log(this.address().port); });\n`);
+    const child = spawn(process.execPath, [server], { stdio: ["ignore", "pipe", "ignore"] });
+    let port = "";
+    const ofThisPush = (): string[] => execFileSync("ps", ["-A", "-ww", "-o", "stat=,args="], { encoding: "utf8" }).split("\n").filter((line) => !line.trimStart().startsWith("Z") && line.includes(`127.0.0.1:${port}/`));
+    try {
+      port = await new Promise<string>((done, fail) => {
+        child.stdout.once("data", (chunk: Buffer) => done(chunk.toString().trim()));
+        child.once("exit", () => fail(new Error("the stalled test server exited")));
+      });
+      const client = pushClient(() => `https://127.0.0.1:${port}/acme/app.git`, { ssh: false });
+      const fix = fixOf(client);
+      const attempt = (): unknown => withEnv({ ...client.operator, HARVEY_GIT_DEADLINE_SECONDS: "5" }, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix));
+      expect(attempt).toThrow(`client-git: \`git push\` did not finish within 5 s, so Harvey stopped git. The transfer may still complete (a program git started, such as ssh, can still be sending, and the remote may already hold the data): before pushing again, look on the remote itself for the branch harvey/fix/F-2413 at commit ${fix.commit}`);
+      // A killed process can be listed for a moment.
+      for (let waited = 0; ofThisPush().length > 0 && waited < 50; waited++) await new Promise((done) => setTimeout(done, 100));
+      expect(ofThisPush()).toEqual([]);
+    } finally {
+      child.kill();
+    }
+  }, 60_000);
 
   it("starts gh outside the checkout, naming the repository with GH_REPO, with no HARVEY_* variable", () => {
     const client = plantClient();

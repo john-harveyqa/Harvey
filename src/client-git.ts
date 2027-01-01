@@ -45,7 +45,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { isSpecialFile, readByteEntriesSafe, readRegularFileText, statSafe } from "./fs-walk.js";
-import { gitRefusalSummary } from "./scan/git-refusal.js";
+import { gitRefusalSummary, withoutClientText } from "./scan/git-refusal.js";
 import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { REMOVED_BY_LINE, redactTerminalLine, redactTerminalText } from "./terminal-controls.js";
 
@@ -512,10 +512,18 @@ function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes:
 function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }): Error {
   const first = failure.stderr.trim() || failure.note || "git failed without a diagnostic";
   const exit = failure.status === undefined || failure.status === null ? failure.signal ?? "no status" : failure.status;
-  const summary = (label === "push" ? pushSummary(failure.stderr, repo) : undefined) ?? gitRefusalSummary(first, repo);
+  const printable = withoutClientText(failure.stderr, fixedText(repo));
+  const summary = (label === "push" ? pushSummary(failure.stderr, repo) : undefined) ?? gitRefusalSummary(printable || first, repo);
   const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${summary}`), { code: failure.status ?? failure.signal });
   if (typeof failure.status === "number") Object.assign(error, { status: failure.status });
-  return Object.defineProperties(error, { stderr: { value: failure.stderr, enumerable: false }, stdout: { value: failure.stdout, enumerable: false } });
+  // `printable` is what a caller may print of git's stderr (gitProbeRefusal); `stderr` is for classifying only.
+  return Object.defineProperties(error, { stderr: { value: failure.stderr, enumerable: false }, stdout: { value: failure.stdout, enumerable: false }, printable: { value: printable, enumerable: false } });
+}
+
+/** What git's message may name beside its own words: the repository, and the entries of its Git directory Harvey knows by a fixed name. */
+function fixedText(repo: string): ReadonlySet<string> {
+  const names = [".git", ...Object.keys(RETURNS).map((entry) => `.git/${entry}`)];
+  return new Set(["/dev/null", ...names, ...[repo, real(repo)].flatMap((root) => [root, ...names.map((name) => join(root, name))])]);
 }
 
 // 461-R1-1, 461-R2-1: a failed push says why across several lines, and which one holds the reason depends on the failure
@@ -527,10 +535,13 @@ function refusal(repo: string, label: string, failure: { status?: number | strin
 // credential or local path prints), joined on one line. Past PUSH_SUMMARY_LIMIT characters the ` ! ` status lines are
 // kept and the rest is cut from the end, which says so.
 const PUSH_SUMMARY_LIMIT = 600;
+// To the last quote that ends the line or that git's `: ` follows, so the apostrophe of a later "Couldn't" is not it.
+const QUOTED_URL = /'[A-Za-z][A-Za-z0-9+.-]*:\/\/.*'(?=: |$)/;
 function pushSummary(stderr: string, repo: string): string | undefined {
   const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
   const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
-  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(line, repo)));
+  // GitLab #4160: a URL git quotes in a push error is the client's `.git/config` text; the reason after it stays.
+  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(line.replace(QUOTED_URL, "'[withheld]'"), repo)));
   // The summary of a line redacts it by itself, so each line is given to it as git wrote it.
   return redactTerminalText(stderr, { redact: (text) => text, read: redacted }, { removes: REMOVED_BY_LINE, within: redacted, rewrite: summary, cut: pushExcerpt }) || undefined;
 }
@@ -683,8 +694,42 @@ function isGitMarker(marker: string): boolean {
 const namedPath = (text: string): string => text.replace(/[\r\n]+$/, "").split("\0")[0]!;
 
 /**
+ * GitLab #4160: whether git dies on `path`: a name too long for the file system, or more symbolic links than git
+ * follows (it refuses the 34th; MEASURED on git 2.43.0). git's own message then quotes the path, which the client wrote.
+ * Each step is one lstat, a name too long ends the walk, and so does the 34th link.
+ */
+function gitDiesOn(path: string): boolean {
+  const pending = path.split(sep).reverse();
+  let at = "";
+  let links = 0;
+  try {
+    while (pending.length > 0) {
+      const step = pending.pop()!;
+      if (step === "" || step === ".") continue;
+      if (step === "..") {
+        at = at.slice(0, Math.max(0, at.lastIndexOf(sep)));
+        continue;
+      }
+      const next = `${at}${sep}${step}`;
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = next;
+        continue;
+      }
+      if (++links > 33) return true;
+      const target = readlinkSync(next);
+      if (isAbsolute(target)) at = "";
+      pending.push(...target.split(sep).reverse());
+    }
+  } catch (error) {
+    // Any other failure (a missing entry, a permission) is git's to report.
+    return (error as { code?: unknown }).code === "ENAMETOOLONG";
+  }
+  return false;
+}
+
+/**
  * What is wrong with the first entry of `folder`'s Git metadata that `command` may not be started beside: a FIFO, socket or
- * device, or a check that failed. The entry is named from the audited folder, and no filesystem error's message is repeated,
+ * device, a check that failed, or a `commondir` that names a path git dies on. The entry is named from the audited folder, and no filesystem error's message is repeated,
  * since it quotes a path the client wrote.
  */
 function specialGitMetadata(folder: string, command: readonly string[]): string | undefined {
@@ -710,16 +755,23 @@ function specialGitMetadata(folder: string, command: readonly string[]): string 
   const marker = join(checkout, ".git");
   let gitDir = marker;
   let common: string | undefined;
+  let unopened = false;
   try {
     if (statSafe(marker)?.isFile()) {
       const pointer = readRegularFileText(marker);
       if (!pointer.startsWith("gitdir: ")) return undefined;
       gitDir = resolve(checkout, namedPath(pointer.slice("gitdir: ".length)));
     }
-    if (statSafe(join(gitDir, "commondir"))?.isFile()) common = resolve(gitDir, namedPath(readRegularFileText(join(gitDir, "commondir"))));
+    if (statSafe(join(gitDir, "commondir"))?.isFile()) {
+      const named = namedPath(readRegularFileText(join(gitDir, "commondir")));
+      common = resolve(gitDir, named);
+      // Not `common`: resolve() drops a `x/..` that git walks.
+      unopened = gitDiesOn(isAbsolute(named) ? named : `${gitDir}${sep}${named}`);
+    }
   } catch {
     // git's own read of it gives the answer.
   }
+  if (unopened) return `${gitDir === marker ? ".git/commondir" : "commondir in the Git directory that .git names"} names a path git does not open (too long, or through too many symbolic links)`;
   for (const dir of new Set([gitDir, common ?? gitDir])) {
     const first = firstIn(dir);
     if (first !== undefined) return `${dir === marker ? `.git/${first.entry}` : `${first.entry} in the Git directory that .git names`} ${first.found}`;
@@ -1456,12 +1508,12 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
  * Kills the processes whose arguments hold `mark`, and what they started: an upload-pack run as a program of its own does
  * not repeat its parent's settings. A table that is not read is said, never thrown: the refusal follows.
  */
-function endMarked(mark: string): void {
+function endMarked(mark: string, unseen: string): void {
   let table: string;
   try {
     table = execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=,ppid=,args="], { env: { LC_ALL: "C" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 16 * 1024 * 1024 });
   } catch {
-    process.stderr.write("client-git: the process table was not read, so the clone's upload-pack may still be running\n");
+    process.stderr.write(`client-git: the process table was not read, so ${unseen} may still be running\n`);
     return;
   }
   const rows = table.split("\n").flatMap((line) => {
@@ -1506,7 +1558,7 @@ export function cloneClientRepository(source: string, destination: string, optio
     execFileSync(GIT, cloneArgv(gitDir, destination, flags, UPLOAD_PACK.replace(/^git /, `git -c ${mark} `)), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
   } catch (error) {
     if ((error as { code?: unknown }).code === "ETIMEDOUT") {
-      endMarked(mark);
+      endMarked(mark, "the clone's upload-pack");
       throw deadlineError("clone", timeout);
     }
     throw summarized(error, gitDir, "clone");
@@ -1601,8 +1653,6 @@ const OPERATOR_TRANSPORT = [
 const OPERATOR_GH = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "GH_PROMPT_DISABLED"] as const;
 /** Command-line settings of the push: they rank above the operator's own configuration. */
 const PUSH_CONFIG = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always"];
-/** The remote the push names in Harvey's clone; its URL is set in the push's environment. */
-const PUSH_REMOTE = "harvey-fix";
 
 const operatorEnv = (names: readonly string[], grants: Record<string, string | undefined> = {}): Record<string, string> =>
   clientChildEnv(process.env, { ...Object.fromEntries(names.map((name) => [name, process.env[name]])), ...grants });
@@ -1666,17 +1716,24 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
     cloneClientRepository(repo, clone, { shared: true, checkout: false });
     const commit = buildFixCommit(clone, { ...recipe, baseline });
     if (commit !== fixCommit) throw new Error(`client-git: the fix commit rebuilt from the baseline and the verified diff is ${commit}, not the verified ${fixCommit} (the baseline, the operator's git identity or the diff changed since verification); Harvey pushes only the commit it verified`);
+    // GitLab #4207: an http(s) transport helper outlives a killed git (MEASURED on git 2.43.0 against a stalled server). Its
+    // arguments repeat the remote's name and none of git's -c settings, so the name is what marks this push's processes.
+    const remote = `harvey-fix-${randomUUID()}`;
     // The URL can hold a credential the client wrote into it, so it travels in the environment, never in the argv.
-    const env = { ...operatorEnv(OPERATOR_TRANSPORT), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `remote.${PUSH_REMOTE}.url`, GIT_CONFIG_VALUE_0: url };
+    const env = { ...operatorEnv(OPERATOR_TRANSPORT), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `remote.${remote}.url`, GIT_CONFIG_VALUE_0: url };
     // GitLab #2504 (433-S1-1): git hides a URL's user and password in its push error but prints its query, which a client
     // can fill with a token, and the error names this temporary clone. The error is summarised as every other launcher
     // error is (refusal), so neither reaches the operator's terminal through an uncaught throw.
     const timeout = deadlineMs();
     try {
-      execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", PUSH_REMOTE, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
+      execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", remote, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
     } catch (error) {
       // Not deadlineError: a push waits on the network or a credential prompt, and the remote may have taken the branch.
-      if ((error as { code?: unknown }).code === "ETIMEDOUT") throw new Error(`client-git: \`git push\` did not finish within ${timeout / 1000} s, so Harvey stopped it; check the remote for the branch before pushing again`);
+      if ((error as { code?: unknown }).code === "ETIMEDOUT") {
+        endMarked(remote, "the push's transport helper");
+        // ssh is git's own child and carries no mark, so the message never says the transfer stopped.
+        throw new Error(`client-git: \`git push\` did not finish within ${timeout / 1000} s, so Harvey stopped git. The transfer may still complete (a program git started, such as ssh, can still be sending, and the remote may already hold the data): before pushing again, look on the remote itself for the branch ${branch} at commit ${commit}`);
+      }
       throw summarized(error, clone, "push");
     }
   } finally {

@@ -181,3 +181,38 @@ function rewriteBarePaths(line: string): string {
   }
   return out + line.slice(at);
 }
+
+// GitLab #4160: git quotes what a client wrote under `.git` (a configuration value, the path a `commondir` or `.git` file
+// names, a link's or ref's name) inside its own message. Everything from the first quote, path or labelled value on the
+// line is that text, except what `known` names (the audited folder and the fixed entries of its `.git`, which the caller lists), and what is
+// kept after it: git's own reason, and the configuration key the refused value belongs to. A value can hold quotes and
+// line ends, so only the first line is read, and a quoted part runs to the last quote of its kind.
+const KEY_TAIL = / for '[A-Za-z]+\.[A-Za-z]+'(?: in file \.git\/config)?(?:: (?:invalid unit|out of range))?$/;
+// A quote that no letter precedes (not the apostrophe of "couldn't"), unless it is a key git names after "for "; a word
+// holding a slash; or what git prints bare after a label and a colon that is not the severity's ("invalid color value:
+// <value>"), and after "unknown date format ". MEASURED on git 2.43.0 by setting every key of `git help
+// --config-for-completion` to a marker. Each alternative starts only where it can end, so a line is read a fixed number
+// of times.
+const CLIENT_TEXT_START = /(?<!for )(?<![A-Za-z])['"`]|(?<![A-Za-z])['"`](?![A-Za-z]+\.[A-Za-z]+['"`])|(?<!\S)[^\s'"`/\\]*[/\\]|(?<=\S: |unknown date format )(?<!^(?:fatal|error|warning|hint): )(?=[^\s'"`])/;
+const AFTER_QUOTE = " does not appear to be a git repository";
+
+export function withoutClientText(stderr: string, known: ReadonlySet<string>): string {
+  const line = stderr.split("\n").map((each) => each.trim()).find(Boolean) ?? "";
+  const colon = line.lastIndexOf(": ");
+  const tail = KEY_TAIL.exec(line)?.[0] ?? (colon >= 0 && isGitReason(line, colon + 2) ? line.slice(colon) : "");
+  const body = line.slice(0, line.length - tail.length);
+  // The severity's own text holds neither.
+  const start = CLIENT_TEXT_START.exec(body);
+  if (!start) return line;
+  const head = body.slice(0, start.index);
+  const quote = body[start.index]!;
+  if (!`'"\``.includes(quote)) {
+    const bare = body.slice(start.index);
+    return known.has(bare) ? line : `${head}${/[/\\]/.test(bare) ? "(local path)" : "[withheld]"}${tail}`;
+  }
+  const close = body.lastIndexOf(quote);
+  const closed = close > start.index;
+  const after = closed ? body.slice(close + 1) : "";
+  if (known.has(body.slice(start.index + 1, closed ? close : body.length)) && (after === "" || after === AFTER_QUOTE)) return line;
+  return `${head}'[withheld]'${after === AFTER_QUOTE ? after : ""}${tail}`;
+}

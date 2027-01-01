@@ -1,12 +1,15 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { runClientGit, runClientGitAsync } from "./client-git.js";
-import { gitProbeRefusal } from "./scan/git-probe.js";
+import type { VitalsReport } from "./hotspot-scan.js";
+import { gitProbeRefusal, gitRefusalOf } from "./scan/git-probe.js";
+import { withoutClientText } from "./scan/git-refusal.js";
+import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./vitals-history.js";
 
 // GitLab #2494: git echoes a client's own configuration value in its refusal ("bad numeric config value '<value>' for
 // 'index.threads'"), and Node puts a failed child's whole stderr in the thrown error's message and its fields. A scan CLI
@@ -72,11 +75,13 @@ describe("the error runClientGit throws prints no part of git's stderr (GitLab #
     // The callers that classify a failure by git's text still get it.
     expect(String((thrown as { stderr: unknown }).stderr)).toContain("fatal: ");
     expect(Object.keys(thrown as object)).not.toContain("stderr");
-    expect(gitProbeRefusal(thrown)).toContain("fatal: ");
+    // GitLab #4160: a caller that prints git's refusal gets its first line alone, with the client's text taken out.
+    expect(gitProbeRefusal(thrown)).toMatch(/^(?:fatal|error): /);
     expect((thrown as Error).message).toMatch(/^git (?:rev-parse|ls-files|config) failed \(exit 128\): (?:fatal|error): /);
   });
 
-  // GitLab #2495: a quoted value of several words with a short first word printed whole through the summary.
+  // GitLab #2495: a quoted value of several words with a short first word printed whole through the summary. GitLab
+  // #4160: the quoted value is the client's, so none of it prints now.
   it("runClientGit, a quoted credential of several words in a boolean git rejects", () => {
     const dir = plantedRepo(scratch(), "core.bare", `password="ab Qz7 ${CREDENTIAL}"`);
     let thrown: unknown;
@@ -87,7 +92,7 @@ describe("the error runClientGit throws prints no part of git's stderr (GitLab #
       hidden(text, dir);
       expect(text).not.toContain("Qz7");
     }
-    expect((thrown as Error).message).toMatch(/^git (?:rev-parse|config) failed \(exit 128\): fatal: bad boolean config value 'password="\[REDACTED\]"'/);
+    expect((thrown as Error).message).toMatch(/^git (?:rev-parse|config) failed \(exit 128\): fatal: bad boolean config value '\[withheld\]' for 'core\.bare'$/);
   });
 
   it("runClientGitAsync, a command after the launcher's read", async () => {
@@ -108,6 +113,90 @@ describe("the error runClientGit throws prints no part of git's stderr (GitLab #
     const refusal = gitProbeRefusal(thrown);
     expect(refusal === undefined || /not a git repository/.test(refusal)).toBe(true);
     expect((thrown as { status?: number }).status).toBe(128);
+  });
+});
+
+// GitLab #4160: git's message about a path it does not open quotes the path, and a `commondir` is the client's text.
+describe("a git refusal prints nothing a client wrote under .git (GitLab #4160)", () => {
+  const MARKER = "Zq4160Marker";
+  const repository = (arrange: (gitDir: string) => void): string => {
+    const dir = join(scratch(), "repo");
+    execFileSync("git", ["init", "-q", dir]);
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "one"], { cwd: dir });
+    arrange(join(dir, ".git"));
+    return dir;
+  };
+  /** `length` links in `.git`, each to the one before it, with a commondir that goes through the last. */
+  const chain = (length: number) => (gitDir: string): void => {
+    mkdirSync(join(gitDir, MARKER));
+    for (let at = 1; at <= length; at++) symlinkSync(at === 1 ? MARKER : `${MARKER}${at - 1}`, join(gitDir, `${MARKER}${at}`));
+    writeFileSync(join(gitDir, "commondir"), `${MARKER}${length}/..\n`);
+  };
+  const LAYOUTS = {
+    "an over-long commondir": (gitDir: string) => writeFileSync(join(gitDir, "commondir"), `${MARKER.repeat(534)}\n`),
+    "a commondir through a link that names itself": (gitDir: string) => {
+      symlinkSync(`${MARKER}Loop`, join(gitDir, `${MARKER}Loop`));
+      writeFileSync(join(gitDir, "commondir"), `${MARKER}Loop/x\n`);
+    },
+    "a commondir through one link more than git follows": chain(34),
+  } as const;
+  const raw = (dir: string): string => {
+    try {
+      execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+    } catch (error) {
+      return String((error as { stderr: unknown }).stderr);
+    }
+    return "";
+  };
+
+  it.each(Object.entries(LAYOUTS))("%s: the error, SEC-TH-GH-00's reason and M3-AVAILABILITY-00 name the entry and none of its text", (_layout, arrange) => {
+    const dir = repository(arrange);
+    expect(raw(dir), "git itself quotes the client's text").toContain(MARKER);
+    let thrown: unknown;
+    try { runClientGit(dir, ["rev-parse", "--show-toplevel"]); } catch (error) { thrown = error; }
+    const prepared = prepareVitalsRun({ targetDir: dir, toolVersion: "0.2.0", cacheRoot: join(scratch(), "cache") });
+    let row: string;
+    try {
+      row = vitalsAvailabilityFinding(vitalsAvailability({} as VitalsReport, prepared.binding)).evidence;
+    } finally {
+      prepared.cleanup();
+    }
+    for (const text of [(thrown as Error).message, inspect(thrown, { depth: 6 }), gitRefusalOf(dir) ?? "", row]) {
+      expect(text).not.toContain(MARKER);
+      expect(text).toContain(".git/commondir names a path git does not open");
+    }
+  });
+
+  it("still reads a commondir through as many links as git follows", () => {
+    const dir = repository(chain(33));
+    expect(raw(dir)).toBe("");
+    expect(runClientGit(dir, ["rev-parse", "--is-inside-work-tree"]).trim()).toBe("true");
+  });
+
+  // The other layer, for a message no check reaches before git does: what git printed for the layouts above, and its
+  // other places for a client's text.
+  it.each(Object.entries(LAYOUTS))("withholds the quoted or printed path in git's own message for %s", (_layout, arrange) => {
+    const dir = repository(arrange);
+    const printed = withoutClientText(raw(dir), new Set([dir]));
+    expect(printed).not.toContain(MARKER);
+    expect(printed).toMatch(/^fatal: (?:Invalid path|More than 32 nested symlinks on path) '\[withheld\]'$/);
+  });
+
+  it.each([
+    ["a quoted value that holds quotes and a line end", `fatal: bad boolean config value 'a' Zq4160Marker 'b\nZq4160Marker' for 'core.bare'`, "fatal: bad boolean config value '[withheld]'"],
+    ["a value shaped like a key", `fatal: bad boolean config value 'a.b' Zq4160Marker' for 'core.bare'`, "fatal: bad boolean config value '[withheld]' for 'core.bare'"],
+    ["the key the value belongs to", "fatal: bad numeric config value 'Zq4160Marker' for 'index.threads': invalid unit", "fatal: bad numeric config value '[withheld]' for 'index.threads': invalid unit"],
+    ["a key named first", "error: invalid value for 'extensions.objectformat': 'Zq4160Marker'", "error: invalid value for 'extensions.objectformat': '[withheld]'"],
+    ["a path printed bare, with git's reason", "fatal: failed to read /elsewhere/Zq4160Marker: Permission denied", "fatal: failed to read (local path): Permission denied"],
+    ["a ref's name", "fatal: bad object refs/heads/Zq4160Marker", "fatal: bad object (local path)"],
+    ["a fixed entry of the repository", "fatal: failed to read /repo/.git/commondir: Too many levels of symbolic links", "fatal: failed to read /repo/.git/commondir: Too many levels of symbolic links"],
+    ["the repository itself", "fatal: detected dubious ownership in repository at '/repo'", "fatal: detected dubious ownership in repository at '/repo'"],
+    ["an apostrophe of git's own", "fatal: couldn't find the index", "fatal: couldn't find the index"],
+    ["a value printed bare after a label", "error: invalid color value: Zq4160Marker two", "error: invalid color value: [withheld]"],
+    ["a value printed bare after the key", "error: malformed value for push.default: Zq4160Marker", "error: malformed value for push.default: [withheld]"],
+    ["a date format", "fatal: unknown date format Zq4160Marker", "fatal: unknown date format [withheld]"],
+  ])("%s", (_what, stderr, printed) => {
+    expect(withoutClientText(stderr, new Set(["/repo", "/repo/.git/commondir"]))).toBe(printed);
   });
 });
 

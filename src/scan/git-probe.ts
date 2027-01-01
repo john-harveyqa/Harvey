@@ -8,11 +8,12 @@ import { gitRefusalSummary } from "./git-refusal.js";
 // ownership, a corrupt .git, a permissions error) is git REFUSING to answer, and reading that as
 // "not a repository" silently changes what is scanned (GitLab #1663).
 export function gitProbeRefusal(error: unknown): string | undefined {
-  const failure = error as { status?: number | null; code?: string; stderr?: string | Buffer; message?: string };
+  const failure = error as { status?: number | null; code?: string; stderr?: string | Buffer; printable?: string; message?: string };
   if (failure.code === "ENOENT") return undefined;
   const stderr = String(failure.stderr ?? "").trim();
   if (failure.status === 128 && stderr.startsWith("fatal: not a git repository")) return undefined;
-  return stderr || failure.message || "git failed without a diagnostic";
+  // GitLab #4160: of a launcher child's stderr, only what the launcher judged printable.
+  return failure.printable || stderr || failure.message || "git failed without a diagnostic";
 }
 
 // The refusal text for `dir` when git refuses to answer, else undefined (a repository root, or an
