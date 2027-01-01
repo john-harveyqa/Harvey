@@ -1,0 +1,39 @@
+# PLANTED BUG (the outsider-chain kinds): anyone can start this workflow by commenting "/preview" on their
+# pull request, and it then builds the pull request's own code with the repository's credentials in reach.
+# Deliberately vulnerable. It sits inside the sample app, so it is audited with the app and runs nowhere:
+# GitHub reads workflows only from the root of a repository.
+name: outsider-comment
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  # A write-scoped job token and a publishing secret, in the job that runs the contributor's code.
+  publish-preview:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/preview')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/merge
+      - run: npm ci && npm publish --tag preview
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # The token is read-only here, but the deployment secret is still in reach of the contributor's code.
+  smoke-test:
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/preview')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: refs/pull/${{ github.event.issue.number }}/merge
+      - run: npm ci && npm test
+        env:
+          PREVIEW_DEPLOY_TOKEN: ${{ secrets.PREVIEW_DEPLOY_TOKEN }}

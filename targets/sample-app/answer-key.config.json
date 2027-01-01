@@ -202,6 +202,16 @@
    "kind": "M1|tax:Coverage — infrastructure as code checked; live infrastructure not probed",
    "where": "repository level (no file)",
    "reason": "INFRA-SCOPE-00: 3 Compose files were checked for container and orchestration misconfiguration (what they hold is reported with the other M1 findings). Live infrastructure (the hosts, clusters and cloud accounts these files describe or deploy to) is not probed by this audit. The run writes it as an Info method note, not a defect, at the repository level. The recorded run predates the Compose check, so the key lists it here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: a source-tier run of this tree writes it.]"
+  },
+  {
+   "kind": "M1|tax:GitHub Actions job gives an outside pull request write access",
+   "where": ".github/workflows/outsider-comment.yml:24",
+   "reason": "The publish-preview job starts on a pull request comment, checks out the pull request's code, and holds `contents: write` beside a publishing secret. outsider-comment.yml was planted for it (operator's say, 2026-12-30). The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2027-01-01: checkOutsiderChain (src/scan/gha-outsider-chain.ts) over targets/sample-app reports it at this line, high tier.]"
+  },
+  {
+   "kind": "M1|tax:GitHub Actions job runs an outside pull request with secrets in reach",
+   "where": ".github/workflows/outsider-comment.yml:36",
+   "reason": "The smoke-test job starts on a pull request comment and runs the pull request's code with a read-only token and a deployment secret in reach. outsider-comment.yml was planted for it (operator's say, 2026-12-30). The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2027-01-01: checkOutsiderChain (src/scan/gha-outsider-chain.ts) over targets/sample-app reports it at this line, high tier.]"
   }
  ],
  "notPlanted": [
@@ -265,14 +275,7 @@
     "M1|tax:GitHub Actions workflow declares no token permissions",
     "M1|tax:GitHub Actions workflow grants write-all token permissions"
    ],
-   "reason": "A workflow file under a .github folder is a path the sample app's builders may not edit in this repository without the operator's say; open question for the operator."
-  },
-  {
-   "match": [
-    "M1|tax:GitHub Actions job gives an outside pull request write access",
-    "M1|tax:GitHub Actions job runs an outside pull request with secrets in reach"
-   ],
-   "reason": "The app's preview workflow fetches the pull request's head with actions/checkout@v4 and does not set allow-unsafe-pr-checkout, and current releases of that action refuse a fork's code on pull_request_target without it, so the joined finding does not form there. Planting one means editing a workflow file under a .github folder, a path the sample app's builders may not edit in this repository without the operator's say; open question for the operator. [MEASURED 2026-12-29: checkOutsiderChain (src/scan/gha-outsider-chain.ts) over targets/sample-app read 1 workflow file and 1 job and wrote no row]"
+   "reason": "Every workflow the app plants declares its token permissions, so the first kind has no instance; the second is planted and produced, by preview.yml. The operator's say of 2026-12-30 for a workflow under the app's .github folder covered the outsider-chain detector only."
   },
   {
    "match": [
