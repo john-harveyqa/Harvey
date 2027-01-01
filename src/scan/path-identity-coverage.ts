@@ -213,8 +213,14 @@ function unreadableConsequence(path: string): string | undefined {
 // `id` keeps the row unique per producer, as detectUnwalkableSourceFindings does: the mechanical scan writes
 // M1-UNREAD-00 and detect-static, which builds its own scope copy, writes M1-UNREAD-STATIC-00 (GitLab #2152).
 // `words` lets a producer that reads the target in place (quality-scan, GitLab #2499) say so instead of describing a copy.
-export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string; fix?: string }): Finding[] {
-  if (paths.length === 0) return [];
+// `counted` holds the entries of `paths` that are not paths but Harvey's own words counting names it does not list, each
+// with its reason (GitLab #4165): they are printed as written and are not counted as paths.
+export function checkUnreadablePaths(entries: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string; fix?: string }, counted: readonly { path: string; reason: string }[] = []): Finding[] {
+  if (entries.length === 0) return [];
+  const notPaths = counted.filter((entry) => entries.includes(entry.path));
+  const paths = entries.filter((path) => !notPaths.some((entry) => entry.path === path));
+  const alsoCounted = notPaths.map((entry) => ` Also not read: ${entry.path}: ${entry.reason}.`).join("");
+  const andCounted = notPaths.length > 0 ? ", and more names counted that are not listed" : "";
   const sorted = [...paths].sort().slice(0, SHOWN);
   // GitLab #4084: two names that mask alike are still two entries.
   const shown = distinctPrinted(sorted, printedPath);
@@ -226,9 +232,9 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
   const directories = paths.some((path) => path.endsWith("/"));
   return [{
     id,
-    title: directories
-      ? `${paths.length} ${paths.length === 1 ? "path" : "files or directories"} the audit could not read not assessed`
-      : `${paths.length} file${paths.length === 1 ? "" : "s"} the audit could not read not assessed`,
+    title: paths.length === 0 ? "Names too long to open, none of them listed, not assessed" : `${directories
+      ? `${paths.length} ${paths.length === 1 ? "path" : "files or directories"}`
+      : `${paths.length} file${paths.length === 1 ? "" : "s"}`} the audit could not read${andCounted} not assessed`,
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
@@ -237,7 +243,9 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.`,
+    evidence: paths.length === 0
+      ? `Harvey scans a scratch copy of the target. Names in this target are longer than the system allows, and none of them is listed here.${alsoCounted}`
+      : `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.${alsoCounted}`,
     impact: words?.impact ?? "No M1-M11 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it could not list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
     fix: words?.fix ?? "Grant the audit read access to these paths (for example `chmod u+r`), or shorten a path that is longer than the system allows, then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,
