@@ -278,6 +278,19 @@ describe("test-deps tracer and the environment of a child", () => {
     expect(paths).not.toContain("behind-own-env.json");
   });
 
+  // GitLab #4151: production code starts Harvey's own CLIs with tsx under an env it builds (the corpus quality scan), so
+  // no test can hand the tracer on. tsx takes it as an argument, as node does.
+  it("traces a tsx child that has its own env, through its arguments, and leaves that env exact", () => {
+    const tsx = JSON.stringify(join(repo, "node_modules/.bin/tsx"));
+    const show = "require('node:fs').readFileSync(require('node:path').resolve('behind-tsx.json')); console.log(JSON.stringify(Object.keys(process.env).filter((n) => ['MARK', 'NODE_OPTIONS'].includes(n))))";
+    const { seen, paths } = traced([
+      start,
+      `process.stdout.write(cp.execFileSync(${tsx}, ['child.cjs'], { encoding: 'utf8', env: built }));`,
+    ].join("\n"), { "child.cjs": show, "behind-tsx.json": "{}" });
+    expect(paths).toContain("behind-tsx.json");
+    expect(seen).toEqual(["MARK"]);
+  });
+
   // Inside a vitest worker, where the setup file of the traced run loads the tracer: the planted case (a test asserting
   // its child's exact environment passes under the tracer) beside what keeps the edges (a copy of process.env).
   it("in a traced vitest worker, leaves a built env exact and traces the Node process behind a copy of process.env", () => {
