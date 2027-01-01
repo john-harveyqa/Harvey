@@ -26,7 +26,8 @@ const { esc } = await import("../../report-template/sections.mjs");
 const { runMechanicalScanDetailed } = await import("./mechanical.js");
 const { MechanicalScanContext } = await import("./mechanical-context.js");
 const { MECHANICAL_DETECTORS } = await import("./mechanical-detector-registry.js");
-const { BUILD_FOLDER_CONFIG_ROW_ID, BUILD_FOLDER_SOURCE_ROW_ID, checkBuildNamedFolders, NAME_SELECTOR_DETECTOR, SOURCE_VIEW_DETECTORS } = await import("./build-folder-scope.js");
+const { inReachabilityExcludedTree } = await import("./build-output.js");
+const { BUILD_FOLDER_CONFIG_ROW_ID, BUILD_FOLDER_GENERATED_ROW_ID, BUILD_FOLDER_SOURCE_ROW_ID, checkBuildNamedFolders, NAME_SELECTOR_DETECTOR, SOURCE_VIEW_DETECTORS } = await import("./build-folder-scope.js");
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const made: string[] = [];
@@ -43,12 +44,16 @@ function tree(files: Record<string, string>): string {
 }
 
 // Every place in first-party code that names `dist`, `build` or `coverage` in a shape a folder skip takes: an entry of
-// an array or set, a comparison, a `case`, a membership or prefix test, a path glob, a regular expression alternative,
-// or a call of the shared helpers. A new one fails until it is added below with what it does.
+// an array or set, a comparison, a `case`, a membership or prefix test, a path glob, a regular expression alternative
+// or path segment, a call of the shared helpers, or an import of another module's skip list or tree walk. A new one of
+// these shapes fails until it is added below with what it does. Not recognised: a name between character classes or
+// word boundaries, and a name used as an object key.
 const FOLDER = /^(dist|build|coverage)$/;
-const IN_REGEX = /(?:^|[(|]|\/|\^)(?:dist|build|coverage)(?=[)|]|\\?\/)/;
+const IN_REGEX = /(?:^|[(|)]|\/|\^)(?:dist|build|coverage)(?=[()|$]|\\?\/)/;
 const GLOB = /(^|\/|\{|,)(dist|build|coverage)(\/\*|\/$|\}|,)/;
 const HELPERS = new Set(["inBuildTree", "inReachabilityExcludedTree"]);
+// Other modules' folder skips: a new check that imports one leaves the same folders out.
+const SHARED_SKIPS = new Set(["EXCLUDED_DIR", "SQL_SCOPE_EXCLUDED_DIR", "walkSourceFiles"]);
 
 function declaredName(node: ts.Node): string {
   for (let at: ts.Node | undefined = node; at; at = at.parent) {
@@ -60,6 +65,7 @@ function declaredName(node: ts.Node): string {
 
 function namesFolder(node: ts.Node): boolean {
   if (ts.isRegularExpressionLiteral(node)) return IN_REGEX.test(node.text);
+  if (ts.isImportSpecifier(node)) return SHARED_SKIPS.has((node.propertyName ?? node.name).text);
   if (ts.isIdentifier(node)) return HELPERS.has(node.text) && !ts.isImportSpecifier(node.parent) && !ts.isFunctionDeclaration(node.parent) && !ts.isVariableDeclaration(node.parent);
   if (!ts.isStringLiteralLike(node)) return false;
   if (!FOLDER.test(node.text)) return node.text.length < 60 && !/\s/.test(node.text) && GLOB.test(node.text);
@@ -114,6 +120,7 @@ const REVIEWED: Record<string, "rowed" | "other" | "not-a-skip"> = {
   "src/pentest/report.ts#NON_SECRET_CODE": "not-a-skip",
   "src/recorded-reasons.ts#SKIP_DIR": "other",
   "src/residual-scope.ts#EXCLUDED_DIR": "other",
+  "src/scan/build-folder-scope.ts#(module)": "rowed",
   "src/scan/build-folder-scope.ts#BUILD_NAMES": "rowed",
   "src/scan/build-folder-scope.ts#CHECKS": "rowed",
   "src/scan/build-output.ts#BUILD_TREE_SEGMENTS": "rowed",
@@ -126,10 +133,13 @@ const REVIEWED: Record<string, "rowed" | "other" | "not-a-skip"> = {
   "src/scan/dep-review-queue.ts#BUILD_PATH": "not-a-skip",
   "src/scan/dep-review-queue.ts#dependencyReviewQueueFinding": "not-a-skip",
   "src/scan/duplication.ts#TOOL_COPY_GLOBS": "other",
+  // Imports the loader's list, which holds no build-output name.
+  "src/scan/ext-coverage.ts#(module)": "not-a-skip",
   "src/scan/infra-scope.ts#EXCLUDED_DIR": "rowed",
   "src/scan/language-coverage.ts#EXCLUDED_DIR": "rowed",
   "src/scan/mechanical-context.ts#(module)": "rowed",
   "src/scan/mechanical-normalization-registry.ts#runNormalizationEngine": "rowed",
+  "src/scan/prisma-app-perf.ts#(module)": "other",
   "src/scan/prisma-app-perf.ts#MANIFEST_SKIP_DIRS": "other",
   "src/scan/route-tree-evidence.ts#BUILD_OUTPUT": "not-a-skip",
   "src/scan/runtime-version.ts#EXCLUDED_SEGMENT": "rowed",
@@ -157,26 +167,65 @@ describe("every folder skip by a build-output name is listed", () => {
     ["a regular expression", `const OUT = /^(node_modules|coverage)$/;`, "OUT"],
     ["a glob", `const IGNORE = "**/dist/**";`, "IGNORE"],
     ["the shared helper", `function pick(p: string) { return !inBuildTree(p); }`, "pick"],
+    ["a path segment in a regular expression", `const OUT = /(^|\\/)dist\\//;`, "OUT"],
+    ["a last segment in a regular expression", `const OUT = /(^|\\/)build$/;`, "OUT"],
+    ["a segment closed by a group", `const OUT = /(^|\\/)coverage(\\/|$)/;`, "OUT"],
+    ["another module's skip list", `import { EXCLUDED_DIR as SKIPS } from "./x.js";`, "(module)"],
+    ["another module's tree walk", `import { walkSourceFiles } from "./common.js";`, "(module)"],
   ])("recognises %s", (_label, code, name) => {
     expect(folderNamings("src/new.ts", code)).toEqual([`src/new.ts#${name}`]);
   });
 
+  const structural = MECHANICAL_DETECTORS.filter((entry) => entry.module === "M1");
+  const selectedBy = (files: Record<string, string>) => {
+    const context = new MechanicalScanContext(tree(files));
+    return { context, selected: structural.map((definition) => ({ id: definition.id, paths: definition.applicableFiles.select(context).map((file) => file.path) })) };
+  };
+  const PLAIN = "export function f(x: string) { return x; }\n";
+
   // Each structural M1 detector is asked for its files over a target that holds the same code under src/, dist/ and out/.
   it("holds the row's detector list to the files every structural M1 detector selects", () => {
     const shapes = ["pages/api/a.ts", "jobs/b.ts", "app/api/c/route.ts", "lib/d.ts", "lib/e.mts"];
-    const context = new MechanicalScanContext(tree(Object.fromEntries(["src", "dist", "out"].flatMap((folder) => shapes.map((shape) => [`${folder}/${shape}`, "export function f(x: string) { return x; }\n"])))));
-    const skipped = { dist: [] as string[], out: [] as string[] };
+    const { selected } = selectedBy(Object.fromEntries(["src", "dist", "out", "Dist"].flatMap((folder) => shapes.map((shape) => [`${folder}/${shape}`, PLAIN]))));
+    const skipped = { dist: [] as string[], out: [] as string[], Dist: [] as string[] };
     const selectsNothing: string[] = [];
-    for (const definition of MECHANICAL_DETECTORS.filter((entry) => entry.module === "M1")) {
-      const selected = definition.applicableFiles.select(context).map((file) => file.path);
-      const under = (folder: string): boolean => selected.some((path) => path.startsWith(`${folder}/`));
-      if (!under("src")) { selectsNothing.push(definition.id); continue; }
-      for (const folder of ["dist", "out"] as const) if (!under(folder)) skipped[folder].push(definition.id);
+    for (const { id, paths } of selected) {
+      const under = (folder: string): boolean => paths.some((path) => path.startsWith(`${folder}/`));
+      if (!under("src")) { selectsNothing.push(id); continue; }
+      for (const folder of ["dist", "out", "Dist"] as const) if (!under(folder)) skipped[folder].push(id);
     }
     expect(skipped.dist.sort()).toEqual([...SOURCE_VIEW_DETECTORS, NAME_SELECTOR_DETECTOR].sort());
     expect(skipped.out).toEqual([NAME_SELECTOR_DETECTOR]);
+    expect(skipped.Dist).toEqual([NAME_SELECTOR_DETECTOR]);
     // It selects only files too deeply nested to walk, and takes them from every folder.
     expect(selectsNothing).toEqual(["unwalkable-source-disclosure"]);
+  });
+
+  // One file per tree, so a path printed by the row cannot be another shape's. Whatever a check reads under src/ and not
+  // under the build-named folder has to be named, with the check.
+  const LONG = `// ${"x".repeat(1200)}\n${PLAIN}`;
+  const TWINS: [string, string, "counted" | "generated"][] = [
+    ["lib/plain.ts", PLAIN, "counted"],
+    ["lib/long.ts", LONG, "generated"],
+    ["lib/bundle.min.js", "export const a = 1;\n", "generated"],
+    ["lib/c.test.ts", PLAIN, "counted"],
+    ["lib/d.stories.tsx", PLAIN, "counted"],
+    ["__mocks__/e.ts", PLAIN, "counted"],
+    ["__fixtures__/f.ts", PLAIN, "counted"],
+  ];
+  it.each(["dist", "build", "coverage", "out", "Build", "Dist"])("names every path a check skips under %s/, whatever its shape", (folder) => {
+    for (const [shape, text, kind] of TWINS) {
+      const path = `${folder}/${shape}`;
+      const { context, selected } = selectedBy({ [`src/${shape}`]: text, [path]: text });
+      // path-scope-disclosure examines no code: it counts the other checks' file lists.
+      const skippers = selected.filter(({ id, paths }) => id !== "path-scope-disclosure" && paths.includes(`src/${shape}`) && !paths.includes(path)).map(({ id }) => id);
+      if (inReachabilityExcludedTree(path)) skippers.push("dependency-vulnerability reachability ranking");
+      const written = checkBuildNamedFolders(context);
+      if (skippers.length === 0) { expect([path, written]).toEqual([path, []]); continue; }
+      const evidence = written.map((finding) => finding.evidence).join(" ");
+      expect([path, evidence.includes(path), skippers.filter((id) => !evidence.includes(id))]).toEqual([path, true, []]);
+      expect([path, written.map((finding) => finding.id)]).toEqual([path, [kind === "generated" ? BUILD_FOLDER_GENERATED_ROW_ID : BUILD_FOLDER_SOURCE_ROW_ID]]);
+    }
   });
 });
 
@@ -185,6 +234,7 @@ const meta: ReportMeta = {
   tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
 };
 
+const BUNDLE = `var a=1;${"a=a+1;".repeat(2000)}\n`;
 const PAY = "export async function pay(req: any, db: any) { return db.invoice.findUnique({ where: { id: req.query.id } }); }\n";
 const rows = (findings: readonly Finding[]): Finding[] => findings.filter((finding) => finding.id === BUILD_FOLDER_SOURCE_ROW_ID || finding.id === BUILD_FOLDER_CONFIG_ROW_ID);
 const scan = async (files: Record<string, string>) => runMechanicalScanDetailed({ dir: tree(files), skipNetworkChecks: true });
@@ -222,10 +272,47 @@ describe("authored source under dist/ is named in the report", () => {
     expect(await cover({ "src/a.ts": "export const a = 1;\n", "dist/pay.ts": PAY })).not.toBe("Verified — tenants isolated");
   });
 
+  // Generated-looking files are named, in a row of their own class, and leave the tenant-isolation claim as it was.
+  it("names a dist/ that holds only a minified bundle without moving the tenant-isolation claim", async () => {
+    const all = (await scan({ "src/a.ts": "export const a = 1;\n", "dist/assets/app.min.js": BUNDLE })).findings;
+    const generated = all.filter((finding) => finding.id === BUILD_FOLDER_GENERATED_ROW_ID);
+    expect(generated).toMatchObject([{ coverageClass: "optional-scope" }]);
+    expect(rows(all)).toEqual([]);
+    for (const part of ["dist/", "dist/assets/app.min.js", "Review by hand", "prisma-tenant-scope"]) expect(`${generated[0]!.evidence} ${generated[0]!.fix}`).toContain(part);
+    const cover = assembleEngagementDocument(AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: "ran" })), { connected: true, dynamic: true, llm: true }, generated, { ...meta, tenantIsolation: "Verified — tenants isolated" });
+    expect(cover.meta.tenantIsolation).toBe("Verified — tenants isolated");
+    const html = buildHtml(cover);
+    expect(html).toContain(esc(generated[0]!.evidence));
+  });
+
+  it("names generated-looking files in the counted row when it is written anyway, outside its share", async () => {
+    const [row] = rows((await scan({ "src/a.ts": "export const a = 1;\n", "dist/pay.ts": PAY, "dist/assets/app.min.js": BUNDLE })).findings);
+    expect(row!.title).toContain("1 source file in");
+    expect(row!.evidence).toContain("look generated");
+    expect(row!.evidence).toContain("dist/assets/app.min.js");
+    expect(row!.evidence).toContain("1 of the 2 source files");
+  });
+
+  // The inventory keeps a folder that IS declared when the declaration cannot be applied; the row may not deny it.
+  it.each([
+    ["emission is disabled", { compilerOptions: { outDir: "dist", noEmit: true }, include: ["src"] }],
+    ["the output overlaps compiler inputs", { compilerOptions: { outDir: "dist" }, include: ["src", "dist"], exclude: ["node_modules"] }],
+  ])("says a declaration may not have been applied when %s", async (_label, tsconfig) => {
+    const [row] = rows((await scan({ "tsconfig.json": JSON.stringify(tsconfig), "src/a.ts": PAY, "dist/pay.ts": PAY })).findings);
+    expect(row!.evidence).toContain("or a declaration did not apply to them");
+    expect(row!.evidence).not.toContain("No configuration this audit read declares");
+    expect(row!.fix).toContain("declare it in a way the audit can apply");
+  });
+
+  it("says which folders in the impact, which a free scorecard prints alone", async () => {
+    const [row] = rows((await scan({ "src/a.ts": "export const a = 1;\n", "dist/pay.ts": PAY })).findings);
+    expect(row!.impact).toContain("here dist/");
+    expect(`${row!.title} ${row!.impact}`).not.toMatch(/these folders|the named checks/);
+  });
+
   it.each([
     ["a tree with no such folder", { "src/pay.ts": PAY }],
     ["a dist/ that tsconfig declares as output", { "tsconfig.json": JSON.stringify({ compilerOptions: { outDir: "dist", rootDir: "src" }, include: ["src"] }), "src/pay.ts": PAY, "dist/pay.js": "export const pay = 1;\n" }],
-    ["a dist/ that holds only a minified bundle", { "src/pay.ts": PAY, "dist/assets/app.min.js": `var a=1;${"a=a+1;".repeat(2000)}\n` }],
   ])("writes no row for %s", async (_label, files: Record<string, string>) => {
     expect(rows((await scan(files)).findings)).toEqual([]);
   });
