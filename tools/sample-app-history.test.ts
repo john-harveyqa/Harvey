@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -302,16 +303,51 @@ describe("the AI-authored high-churn row the fixture is built to give", () => {
     expect(readAiAuthorshipHistory(out)).toMatchObject({ outcome: "read", complete: true, ...EXPECTED, files: EXPECTED_FILES });
   });
 
-  // The whole chain with the real Vitals plugin: skipped where it is not installed (the hosted runner), run locally. The child
-  // gets a minimal environment (the search path and the home directory the plugin is found under, no inherited secret), its
-  // output is discarded, and the history ends on the run's own date or BUILT_DAYS_AGO before it, because Vitals counts its 90-day
-  // window from the real clock.
+  // GitLab#3142: the whole chain on the app's own history. The hosted runner has no Vitals plugin, so it feeds the CLI a recorded
+  // plugin report (tools/sample-app-vitals-capture.json); where the plugin is installed the live run must still produce that report.
+  // The history ends on the run's own date or BUILT_DAYS_AGO before it, because Vitals counts its 90-day window from the real clock.
+  // The CLI child gets a minimal environment (the search path and a home directory, no inherited secret) and its output is discarded.
+  const CAPTURE = join(REPO_ROOT, "tools", "sample-app-vitals-capture.json");
+  const REFRESH = "refresh the recorded report on a machine with the Vitals plugin: pnpm test:file tools/sample-app-history.test.ts -u";
   const vitalsInstalled = existsSync(join(homedir(), ".claude", "plugins", "marketplaces", "vitals", "scripts", "vitals_cli.py"));
-  const pinned = (builtDaysAgo: number) => () => {
-    const { out } = materializeSampleHistory({ out: join(temp("a"), "o"), end: todayUtc(builtDaysAgo) });
+
+  type M3 = { overallHealth: number; hotspots: Array<{ file_path: string; risk_score: number; health: number; churn_label: string; changes: number; complexity_score: number }>; findings: Array<{ id: string; title: string; evidence: string }> };
+  const hotspotScan = (history: string, home: string, ...extra: string[]): M3 => {
     const artifact = join(temp("m3"), "m3.json");
-    execFileSync(join(REPO_ROOT, "tools", "harvey-tsx"), [join(REPO_ROOT, "src", "cli", "hotspot-scan.ts"), out, "--out", artifact, "--history-cache", temp("cache")], { cwd: REPO_ROOT, stdio: "ignore", env: { PATH: process.env.PATH ?? "", HOME: homedir() } });
-    const m3 = JSON.parse(readFileSync(artifact, "utf8")) as { overallHealth: number; hotspots: Array<{ file_path: string; risk_score: number; health: number; churn_label: string; changes: number; complexity_score: number }>; findings: Array<{ id: string; title: string; evidence: string }> };
+    execFileSync(join(REPO_ROOT, "tools", "harvey-tsx"), [join(REPO_ROOT, "src", "cli", "hotspot-scan.ts"), history, "--out", artifact, ...extra], { cwd: REPO_ROOT, stdio: "ignore", env: { PATH: process.env.PATH ?? "", HOME: home } });
+    return JSON.parse(readFileSync(artifact, "utf8")) as M3;
+  };
+
+  /**
+   * What of a generated history the plugin's report depends on: each commit's author, age and line counts for the files changed more
+   * than once (only those are scored or coupled), those files' contents, and the list of tracked files. Dates and commit ids are left out.
+   */
+  const historyFingerprint = (history: string, end: string): string => {
+    const commits = git(history, "log", "--no-renames", "--numstat", "--date=short", "--format=%x01%aN%x00%ad").split("\x01").slice(1).map((block) => {
+      const [header = "", ...rows] = block.split("\n").filter((line) => line !== "");
+      const [author, date = ""] = header.split("\0");
+      return { author, daysBeforeEnd: (Date.parse(end) - Date.parse(date)) / DAY, rows: rows.map((row) => row.split("\t")) };
+    });
+    const changes = new Map<string, number>();
+    for (const { rows } of commits) for (const [, , path = ""] of rows) changes.set(path, (changes.get(path) ?? 0) + 1);
+    const repeated = (path: string): boolean => (changes.get(path) ?? 0) > 1;
+    const tracked = git(history, "ls-tree", "-r", "HEAD").trim().split("\n").map((line) => {
+      const [meta = "", path = ""] = line.split("\t");
+      return repeated(path) || path.endsWith(".gitattributes") ? `${path} ${meta}` : path;
+    });
+    const log = commits.map((c) => [c.author, c.daysBeforeEnd, c.rows.filter(([, , path = ""]) => repeated(path))]);
+    return createHash("sha256").update(JSON.stringify({ log, tracked })).digest("hex");
+  };
+
+  /** The plugin's report with its two build-date-dependent fields made relative (`last_change`) or removed (`repo_age_days`). Harvey reads neither. */
+  const recordable = (report: RecordedReport, end: string): RecordedReport => {
+    for (const { churn_data } of report.hotspots) churn_data.last_change = `end-${(Date.parse(end) - Date.parse(churn_data.last_change.slice(0, 10))) / DAY}d`;
+    delete report.repo_info.repo_age_days;
+    return report;
+  };
+  type RecordedReport = { hotspots: Array<{ churn_data: { last_change: string } }>; repo_info: { repo_age_days?: number } };
+
+  const expectPinnedSample = (m3: M3): void => {
     expect(m3.hotspots.map((h) => [h.file_path, h.risk_score, h.health, h.churn_label, h.changes, h.complexity_score])).toEqual([
       ["lib/reports/monthly.ts", 63.4, 5.2, "MED", 6, 58],
       ["lib/reports/weekly.ts", 63.4, 5.2, "MED", 6, 58],
@@ -335,6 +371,40 @@ describe("the AI-authored high-churn row the fixture is built to give", () => {
     expect(m3.findings.find((f) => f.id === "M3-AIAUTHOR-00")?.title).toBe("M3 AI authorship: 8 of 26 examined commit(s) carry AI attribution");
     expect(m3.findings).toHaveLength(10);
   };
-  it.skipIf(!vitalsInstalled)("pins the sample's M3 result on the app's own history built for today: the hotspot table, overall health and its margin, coupling, knowledge risk and the AI row", pinned(0));
-  it.skipIf(!vitalsInstalled)("pins the same result for a history built 45 days ago", pinned(BUILT_DAYS_AGO));
+
+  it("fingerprints a history the same for any end date and after an edit to a file changed once, and differently after an edit to a file changed more than once or a new file", () => {
+    const fingerprint = (extra: Record<string, string>, end = END): string => historyFingerprint(materializeSampleHistory({ source: sourceRepo(extra), out: join(temp("a"), "o"), end }).out, end);
+    const base = fingerprint({});
+    expect(fingerprint({}, "2028-02-29")).toBe(base);
+    expect(fingerprint({ "README.md": "# Another stand-in\n" })).toBe(base);
+    expect(fingerprint({ "lib/util/web.ts": "a\nb\nc\nd\ne\nf\ng\n" })).not.toBe(base);
+    expect(fingerprint({ "lib/util/new.ts": "export {};\n" })).not.toBe(base);
+  });
+
+  for (const builtDaysAgo of [0, BUILT_DAYS_AGO]) {
+    const when = builtDaysAgo === 0 ? "today" : `${builtDaysAgo} days ago`;
+
+    it(`pins the sample's M3 result from the recorded plugin report, history built ${when}: the hotspot table, overall health and its margin, coupling, knowledge risk and the AI row`, () => {
+      const end = todayUtc(builtDaysAgo);
+      const { out } = materializeSampleHistory({ out: join(temp("a"), "o"), end });
+      const capture = JSON.parse(readFileSync(CAPTURE, "utf8")) as { history: string; report: RecordedReport };
+      expect(historyFingerprint(out, end), `the generated history is no longer the one the report was recorded from; ${REFRESH}`).toBe(capture.history);
+      const report = join(temp("report"), "vitals.json");
+      writeFileSync(report, JSON.stringify(capture.report));
+      expectPinnedSample(hotspotScan(out, temp("home"), "--report", report));
+    });
+
+    it.skipIf(!vitalsInstalled)(`gets the same result from the installed plugin, and the report it writes is still the recorded one, history built ${when}`, async () => {
+      const end = todayUtc(builtDaysAgo);
+      const { out } = materializeSampleHistory({ out: join(temp("a"), "o"), end });
+      const population = join(temp("raw"), "population.json");
+      expectPinnedSample(hotspotScan(out, homedir(), "--history-cache", temp("cache"), "--raw-out", population));
+      const { toolVersion, report } = JSON.parse(readFileSync(population, "utf8")) as { toolVersion: string; report: RecordedReport };
+      const recorded = { vitals: toolVersion, history: historyFingerprint(out, end), report: recordable(report, end) };
+      // vitest replaces an assertion message on a snapshot mismatch, so the refresh command is added around it.
+      await expect(`${JSON.stringify(recorded, null, 2)}\n`).toMatchFileSnapshot(CAPTURE).catch((cause: unknown) => {
+        throw new Error(`the plugin's report differs from the recorded one; ${REFRESH}`, { cause });
+      });
+    });
+  }
 });
