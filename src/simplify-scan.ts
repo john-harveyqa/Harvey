@@ -132,14 +132,19 @@ export const packetDigest = (packet: string | Buffer): string => createHash("sha
 
 const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
 
-// GitLab #4086: the dependencies a package.json declares, whatever the order, layout or other fields. One that does not
-// parse is compared as text.
+// Marks the digest of the text of a manifest that is not valid JSON: what it declares is not known.
+const UNPARSED = "unparsed:";
+const DECLARATION = new RegExp(`^(${UNPARSED})?[0-9a-f]{64}$`);
+
+// GitLab #4086: the dependencies a package.json declares, whatever the order, layout or other fields. An empty file
+// declares none.
 export function declarationDigest(text: string): string {
+  const body = text.replace(/^\uFEFF/, "");
   try {
-    const manifest = JSON.parse(text.replace(/^\uFEFF/, "")) as Record<string, unknown> | null;
+    const manifest = (body.trim() ? JSON.parse(body) : {}) as Record<string, unknown> | null;
     return packetDigest(JSON.stringify(DEPENDENCY_SECTIONS.map((section) => Object.entries(Object(manifest?.[section]) as object).sort(([a], [b]) => (a < b ? -1 : 1)))));
   } catch {
-    return packetDigest(`not parsed\n${text}`);
+    return `${UNPARSED}${packetDigest(text)}`;
   }
 }
 
@@ -166,7 +171,7 @@ function completeContents(value: unknown, files: readonly string[], packaged: nu
 
 function digestMap(value: unknown): Record<string, string> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  return Object.entries(value).every(([path, digest]) => DIGEST.test(path) && typeof digest === "string" && DIGEST.test(digest)) ? (value as Record<string, string>) : undefined;
+  return Object.entries(value).every(([path, digest]) => DIGEST.test(path) && typeof digest === "string" && DECLARATION.test(digest)) ? (value as Record<string, string>) : undefined;
 }
 
 function parsePopulation(value: unknown, scope: PacketScope | undefined): PacketPopulation | undefined {
@@ -186,16 +191,19 @@ export interface PacketContents {
   // GitLab #4093: the source files a packet built now would take, whether or not git lists them. `files` also holds
   // the names it would leave out.
   taken: string[];
+  // GitLab #4262: the names in `files` that are links that could not be resolved, so the row words them as such.
+  unresolved: string[];
   // GitLab #4086: each package.json there now with its declarationDigest; null is one that was not read.
   declarations: [string, string | null][];
 }
 
 export function parsePacketContents(value: unknown): PacketContents | undefined {
-  const { files, unlisted, taken, declarations } = (value ?? {}) as { files?: unknown; unlisted?: unknown; taken?: unknown; declarations?: unknown };
+  const { files, unlisted, taken, unresolved, declarations } = (value ?? {}) as { files?: unknown; unlisted?: unknown; taken?: unknown; unresolved?: unknown; declarations?: unknown };
   const folders = parseUnreadableList(unlisted);
   const source = parseUnreadableList(taken);
+  const links = parseUnreadableList(unresolved);
   const pairs = (list: unknown): list is [string, string | null][] => Array.isArray(list) && list.every((entry) => Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === null || typeof entry[1] === "string"));
-  return pairs(files) && pairs(declarations) && folders && source ? { files, unlisted: folders, taken: source, declarations } : undefined;
+  return pairs(files) && pairs(declarations) && folders && source && links ? { files, unlisted: folders, taken: source, unresolved: links, declarations } : undefined;
 }
 
 // GitLab #4006: of the files a recorded packet held, those whose text differs now, and those not read now.
@@ -212,37 +220,51 @@ export function heldContentChanges(now: PacketContents, held: Readonly<Record<st
   return { changed, unread };
 }
 
-// GitLab #4086: the manifests of one recorded packet against those there now. `added` declare dependencies and were neither
-// held nor named as left out. `gone` is the path digests of held ones that declared some and are not found: the record
-// keeps no names.
-export function heldManifestChanges(now: PacketContents, left: PacketOmissions & { population: PacketPopulation }): { changed: string[]; added: string[]; unread: string[]; gone: string[] } {
+// GitLab #4086: the manifests of one recorded packet against those there now. `changed`, `added` and `gone` rest on two
+// readable declarations; the `unparsed` lists are the same three where a text was not valid JSON. `added` were neither held
+// nor named as left out, and `unread` were held. The `gone` lists are path digests: the record keeps no names.
+interface ManifestChanges {
+  changed: string[];
+  added: string[];
+  gone: string[];
+  unparsedChanged: string[];
+  unparsedAdded: string[];
+  unparsedGone: string[];
+  unread: string[];
+}
+
+export function heldManifestChanges(now: PacketContents, left: PacketOmissions & { population: PacketPopulation }): ManifestChanges {
   const held = left.population.declared ?? {};
-  const changed: string[] = [];
-  const unread: string[] = [];
-  const fresh: string[] = [];
+  const out: ManifestChanges = { changed: [], added: [], gone: [], unparsedChanged: [], unparsedAdded: [], unparsedGone: [], unread: [] };
+  const added: string[] = [];
+  const unparsedAdded: string[] = [];
   const seen = new Set<string>();
-  const unheldUnread: string[] = [];
   for (const [path, digest] of now.declarations) {
     const key = packetDigest(path);
     seen.add(key);
+    // One that was not held and is not read now is named with the other names a packet built now would leave out.
     if (!Object.hasOwn(held, key)) {
-      if (digest === null) unheldUnread.push(path);
-      else if (digest !== NOTHING_DECLARED) fresh.push(path);
-    } else if (digest === null) unread.push(path);
-    else if (digest !== held[key]) changed.push(path);
+      if (digest?.startsWith(UNPARSED)) unparsedAdded.push(path);
+      else if (digest !== null && digest !== NOTHING_DECLARED) added.push(path);
+    } else if (digest === null) out.unread.push(path);
+    else if (digest !== held[key]) (digest.startsWith(UNPARSED) || held[key]!.startsWith(UNPARSED) ? out.unparsedChanged : out.changed).push(path);
   }
   // A manifest the walk could not take at all (a link out of the target, a named pipe) is only among the names not read.
   for (const [path, digest] of now.files) {
     const key = packetDigest(path);
     if (digest !== null || seen.has(key) || !Object.hasOwn(held, key)) continue;
     seen.add(key);
-    unread.push(path);
+    out.unread.push(path);
   }
   // One the record already names as left out is not reported again.
   const heldKeys = new Set(Object.keys(held));
-  const notNamed = (paths: string[]): string[] => neitherHeldNorNamed(paths, heldKeys, left);
-  const gone = Object.entries(held).filter(([key, digest]) => digest !== NOTHING_DECLARED && !seen.has(key)).map(([key]) => key);
-  return { changed, added: notNamed(fresh), unread: [...unread, ...notNamed(unheldUnread)], gone };
+  out.added = neitherHeldNorNamed(added, heldKeys, left);
+  out.unparsedAdded = neitherHeldNorNamed(unparsedAdded, heldKeys, left);
+  for (const [key, digest] of Object.entries(held)) {
+    if (seen.has(key) || digest === NOTHING_DECLARED) continue;
+    (digest.startsWith(UNPARSED) ? out.unparsedGone : out.gone).push(key);
+  }
+  return out;
 }
 
 // GitLab #3998: the examined paths the packet neither held nor named. A name ending in / covers what is beneath it. One

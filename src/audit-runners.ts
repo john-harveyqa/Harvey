@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
@@ -44,7 +44,7 @@ import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulatio
 import { printedPath, redactedPath, runPrinted } from "./scan/evidence-label.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { heldContentChanges, heldManifestChanges, notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parsePacketContents, type PacketContents, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
+import { heldContentChanges, heldManifestChanges, notRegularFileFinding, outsideTargetLinkFinding, packetDigest, PACKET_FILE_RULE, parsePacketContents, type PacketContents, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
@@ -2070,23 +2070,37 @@ function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[
     ? ` Not assessed: the M6 indicator layer examined ${unheld.length} source file${unheld.length === 1 ? "" : "s"} (${namedPaths(unheld)}) that the review packet behind a recorded M6 verdict neither held nor listed as left out, so ${unheld.length === 1 ? "it was" : "they were"} not put before those reviewers. ${REBUILD_PACKET}`
     : "";
   const taken = now && "taken" in now ? now.taken : [];
-  const named = new Set(unheld);
-  const unseen = [...new Set(current.flatMap((lists) => unheldByPacket(taken, lists)))].filter((path) => !named.has(path));
   // GitLab #4239: a name with no digest now is one the audit may not open, which a packet built now leaves out rather than takes.
+  // GitLab #4262: and not every such name is among `taken`: one in a build-named folder, or a link that leads nowhere.
   const unopened = new Set(now && "files" in now ? now.files.flatMap(([path, digest]) => (digest === null ? [path] : [])) : []);
-  const notOpened = unseen.filter((path) => unopened.has(path));
-  const takable = unseen.filter((path) => !unopened.has(path));
+  const unresolved = new Set(now && "unresolved" in now ? now.unresolved : []);
+  const named = new Set(unheld);
+  // GitLab #4086: a package.json a record held is not one of the unheld names: contentGaps says what is known of it.
+  const heldManifests = new Set(current.flatMap((lists) => Object.keys(lists.population.declared ?? {})));
+  const unseen = [...new Set(current.flatMap((lists) => unheldByPacket([...new Set([...taken, ...unopened])], lists)))].filter((path) => !named.has(path) && !heldManifests.has(packetDigest(path)));
+  const links = unseen.filter((path) => unresolved.has(path));
+  // A package.json is no source file, so it is not counted as one. These are the ones no record says it held.
+  const manifests = unseen.filter((path) => !unresolved.has(path) && basename(path) === "package.json");
+  const sources = unseen.filter((path) => !unresolved.has(path) && basename(path) !== "package.json");
+  const notOpened = sources.filter((path) => unopened.has(path));
+  const takable = sources.filter((path) => !unopened.has(path));
   const untaken = takable.length
     ? ` Not assessed: ${takable.length} source file${takable.length === 1 ? "" : "s"} (${namedPaths(takable)}) that a review packet built now would take ${takable.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, so ${takable.length === 1 ? "it was" : "they were"} not put before those reviewers. ${REBUILD_PACKET}`
     : "";
   const unopenedNote = notOpened.length
-    ? ` Not assessed: ${notOpened.length} source file${notOpened.length === 1 ? "" : "s"} (${namedPaths(notOpened)}) ${notOpened.length === 1 ? "is" : "are"} in the target now but ${notOpened.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, and ${notOpened.length === 1 ? "it is" : "they are"} not readable as source files (a link out of the target, a named pipe, or a file that could not be read), so a packet built now would leave ${notOpened.length === 1 ? "it" : "them"} out and the reviewers did not judge ${notOpened.length === 1 ? "it" : "them"}. ${REBUILD_PACKET}`
+    ? ` Not assessed: ${notOpened.length} source file${notOpened.length === 1 ? "" : "s"} (${namedPaths(notOpened)}) ${notOpened.length === 1 ? "is" : "are"} in the target now but ${notOpened.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, and ${notOpened.length === 1 ? "it is not readable as a source file" : "they are not readable as source files"} (a link out of the target, a named pipe, or a file that could not be read), so a packet built now would leave ${notOpened.length === 1 ? "it" : "them"} out and the reviewers did not judge ${notOpened.length === 1 ? "it" : "them"}. ${REBUILD_PACKET}`
+    : "";
+  const linksNote = links.length
+    ? ` Not assessed: ${links.length} symbolic link${links.length === 1 ? "" : "s"} (${namedPaths(links)}) in the target now could not be resolved and ${links.length === 1 ? "is" : "are"} not listed as left out by the review packet behind a recorded M6 verdict, so a packet built now would not read ${links.length === 1 ? "it" : "them"}. ${REBUILD_PACKET}`
+    : "";
+  const manifestsNote = manifests.length
+    ? ` Not assessed: ${manifests.length} package.json file${manifests.length === 1 ? "" : "s"} (${namedPaths(manifests)}) in the target now cannot be read and ${manifests.length === 1 ? "is" : "are"} not listed as left out by the review packet behind a recorded M6 verdict, so a packet built now would not hold ${manifests.length === 1 ? "it" : "them"} and whether the reviewers saw what ${manifests.length === 1 ? "it holds" : "they hold"} is not known. ${REBUILD_PACKET}`
     : "";
   const unlisted = current.length && examined === undefined
     ? " Not assessed: the M6 indicator layer gave no readable list of the files it examined, so whether a recorded verdict's review packet held each of them is not known."
     : "";
   const contents = contentGaps(recorded, current, now);
-  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + untaken + unopenedNote + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || unseen.length > 0 || contents.changed > 0 };
+  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + untaken + unopenedNote + linksNote + manifestsNote + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || sources.length + links.length > 0 || contents.changed > 0 };
 }
 
 function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current: readonly (PacketOmissions & { population: PacketPopulation })[], now: PacketContents | { failed: string } | undefined): { reason: string; changed: number } {
@@ -2104,6 +2118,9 @@ function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current
     const added = [...new Set(compared.flatMap((one) => one.added))];
     const unread = [...new Set(compared.flatMap((one) => one.unread))];
     const gone = new Set(compared.flatMap((one) => one.gone)).size;
+    const unparsedChanged = [...new Set(compared.flatMap((one) => one.unparsedChanged))];
+    const unparsedAdded = [...new Set(compared.flatMap((one) => one.unparsedAdded))];
+    const unparsedGone = new Set(compared.flatMap((one) => one.unparsedGone)).size;
     const noun = (count: number): string => `${count} package.json manifest${count === 1 ? "" : "s"}`;
     const rewritten = changed.length
       ? ` Not assessed: ${noun(changed.length)} (${namedPaths(changed)}) that the review packet behind a recorded M6 verdict held ${changed.length === 1 ? "declares" : "declare"} different dependencies now, so the reviewers judged "already in the dependency tree" claims against an earlier list. ${REBUILD_PACKET}`
@@ -2114,10 +2131,19 @@ function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current
     const missing = gone
       ? ` Not assessed: ${noun(gone)} that declared dependencies in the review packet behind a recorded M6 verdict ${gone === 1 ? "is" : "are"} not found where ${gone === 1 ? "it was" : "they were"} (removed, moved, or beneath a folder the audit did not list), so the reviewers may have judged against dependencies the target no longer declares. The record keeps no file names. ${REBUILD_PACKET}`
       : "";
+    const textChanged = unparsedChanged.length
+      ? ` Not assessed: ${noun(unparsedChanged.length)} (${namedPaths(unparsedChanged)}) that the review packet behind a recorded M6 verdict held ${unparsedChanged.length === 1 ? "has" : "have"} different text now, and the text was not valid JSON then or is not now, so whether the dependencies declared there differ is not known. ${REBUILD_PACKET}`
+      : "";
+    const unheldText = unparsedAdded.length
+      ? ` Not assessed: ${noun(unparsedAdded.length)} (${namedPaths(unparsedAdded)}) that ${unparsedAdded.length === 1 ? "is" : "are"} not valid JSON ${unparsedAdded.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, so whether ${unparsedAdded.length === 1 ? "it declares" : "they declare"} dependencies is not known. ${REBUILD_PACKET}`
+      : "";
+    const missingText = unparsedGone
+      ? ` Not assessed: ${noun(unparsedGone)} that ${unparsedGone === 1 ? "was" : "were"} not valid JSON in the review packet behind a recorded M6 verdict ${unparsedGone === 1 ? "is" : "are"} not found where ${unparsedGone === 1 ? "it was" : "they were"}, so whether dependencies the reviewers judged against are gone is not known. The record keeps no file names. ${REBUILD_PACKET}`
+      : "";
     const notRead = unread.length
       ? ` Not assessed: ${noun(unread.length)} (${namedPaths(unread)}) could not be read now, so whether the dependencies declared there differ from what a recorded M6 verdict's reviewers judged against is not known.`
       : "";
-    return undeclared + rewritten + unheld + missing + notRead;
+    return undeclared + rewritten + unheld + missing + textChanged + unheldText + missingText + notRead;
   };
   const unrecorded = current.some((lists) => !lists.population.contents)
     ? ` Not assessed: a recorded M6 verdict does not record the content of the files its review packet held, so whether they have changed since the reviewers read them is not known. ${REBUILD_PACKET}`
