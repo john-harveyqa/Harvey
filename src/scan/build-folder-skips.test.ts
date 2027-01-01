@@ -201,8 +201,8 @@ describe("every folder skip by a build-output name is listed", () => {
     expect(selectsNothing).toEqual(["unwalkable-source-disclosure"]);
   });
 
-  // One file per tree, so a path printed by the row cannot be another shape's. Whatever a check reads under src/ and not
-  // under the build-named folder has to be named, with the check.
+  // One file per tree, so a path printed by the row is that shape's. Whatever a check reads under src/ and not under
+  // the build-named folder has to be named, with the check.
   const LONG = `// ${"x".repeat(1200)}\n${PLAIN}`;
   const TWINS: [string, string, "counted" | "generated"][] = [
     ["lib/plain.ts", PLAIN, "counted"],
@@ -293,7 +293,7 @@ describe("authored source under dist/ is named in the report", () => {
     expect(row!.evidence).toContain("1 of the 2 source files");
   });
 
-  // The inventory keeps a folder that IS declared when the declaration cannot be applied; the row may not deny it.
+  // The inventory keeps a folder that IS declared when it does not apply the declaration; the row has to allow for it.
   it.each([
     ["emission is disabled", { compilerOptions: { outDir: "dist", noEmit: true }, include: ["src"] }],
     ["the output overlaps compiler inputs", { compilerOptions: { outDir: "dist" }, include: ["src", "dist"], exclude: ["node_modules"] }],
