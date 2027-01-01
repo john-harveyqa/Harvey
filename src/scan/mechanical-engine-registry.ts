@@ -621,7 +621,7 @@ export function validateMechanicalOrchestrationSource(source: string, registry: 
     "...secrets.findings",
     "...dependencyFindings",
     "...semgrepPhase.findings",
-    "...configuration.findings",
+    "...configuration.findings.slice(at, at + 10_000)",
     "...supplyFindings",
     "...structural.findings",
   ]);

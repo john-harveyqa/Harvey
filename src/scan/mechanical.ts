@@ -375,7 +375,8 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
         scope: { unitsExamined: allUnits, description: "architecture, migration/configuration, unsupported-language, infrastructure, and workflow-permission surfaces" },
       };
     });
-    findings.push(...configuration.findings);
+    // GitLab #4138: in slices, because a spread of a very long list overflows the stack.
+    for (let at = 0; at < configuration.findings.length; at += 10_000) findings.push(...configuration.findings.slice(at, at + 10_000));
 
     // premise, not the symptom: these names are not registry packages, so the registry cannot
     // #1351 — the resolved-tree half checkInstallScripts cannot see (a dependency's OWN install

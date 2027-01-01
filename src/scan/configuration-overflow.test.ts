@@ -16,11 +16,13 @@ import { MechanicalScanContext } from "./mechanical-context.js";
 import { runMechanicalScanDetailed } from "./mechanical.js";
 import { CI_PIPELINE_CATEGORY } from "./semgrep.js";
 
-// Each named function throws in place of its work; every other one runs for real.
-const broken = vi.hoisted(() => ({ throws: new Map<string, () => never>() }));
+// Each named function throws in place of its work, or returns its rows many times over; every other one runs for real.
+const broken = vi.hoisted(() => ({ throws: new Map<string, () => never>(), repeats: new Map<string, number>() }));
 const breakable = vi.hoisted(() => <A extends unknown[], R>(name: string, real: (...args: A) => R) => (...args: A): R => {
   broken.throws.get(name)?.();
-  return real(...args);
+  const result = real(...args);
+  const times = broken.repeats.get(name);
+  return times === undefined ? result : Array.from({ length: times }, () => (result as unknown[])[0]) as R;
 });
 
 vi.mock("./supabase-static.js", async (importOriginal) => {
@@ -56,6 +58,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   broken.throws.clear();
+  broken.repeats.clear();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -108,6 +111,17 @@ describe("a call-stack overflow in a configuration detector (GitLab #4138)", () 
     expect(free.dimensions.find((row) => row.module === "M11")).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("The workflow-permissions check stopped") });
     expect(conservationLedger(scan.findings, document.findings).ok).toBe(true);
     expect(renderFidelityBreaches(document, html)).toEqual([]);
+  });
+
+  // Far past the number of arguments one call can take on the default stack.
+  it("keeps every row of a detector that returns a very long list, and reads it as run", async () => {
+    const rows = 140_000;
+    broken.repeats.set("checkMigrationRlsStatic", rows);
+    const scan = await runMechanicalScanDetailed({ dir, skipNetworkChecks: true });
+
+    expect(scan.detectors.find((record) => record.detector === "migration-rls-static")).toMatchObject({ status: "ran", findings: rows });
+    expect(scan.findings.filter((finding) => finding.taxonomy === "Migration table without RLS (static)")).toHaveLength(rows);
+    expect(scan.findings.filter((finding) => finding.id === rowId("migration-rls-static"))).toEqual([]);
   });
 
   it.each([

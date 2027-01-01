@@ -174,7 +174,8 @@ export function runRegisteredConfigurationDetectors(input: Omit<ConfigurationInp
       if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
       const emitted = scoped(() => detector.invoke(full));
       assertProducerTaxonomyOwnership(detector, emitted);
-      findings.push(...emitted);
+      // One at a time: spreading a very long result into push overflows the stack and would discard a finished detector's rows.
+      for (const finding of emitted) findings.push(finding);
       records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities, findings: emitted.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));
     } catch (error) {
       // GitLab #4138: a call-stack overflow costs this detector only; any other error ends the scan.
