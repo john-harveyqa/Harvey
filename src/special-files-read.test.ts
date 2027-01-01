@@ -690,3 +690,172 @@ describe("a manifest in a linked package outside the target (GitLab #4041)", () 
     expect(row?.evidence).not.toContain("private-folder");
   });
 });
+
+// GitLab #4089: names no list covers, so the proof is the deadline every git child has. Each row is a command that git
+// 2.43.0 never returned from, plain, beside that pipe.
+const DEADLINE = `process.env.HARVEY_GIT_DEADLINE_SECONDS = "3";`;
+const NOT_ASSESSED = (command: string) => new RegExp(`\`git ${command}\` reads is not assessed`);
+
+/** What each of `calls` (JavaScript expressions over the launcher) returned or threw, run over `repo` with a 3 s deadline. */
+function outcomes(calls: string[], setup = ""): string[] {
+  return evaluate<string[]>(`
+    import { cloneClientRepository, runClientGit, runClientGitAsync, storedObjectsGit } from "./src/client-git.ts";
+    ${DEADLINE}
+    ${setup}
+    const out = [];
+    for (const call of [${calls.map((call) => `() => ${call}`).join(", ")}]) {
+      try { out.push("returned " + JSON.stringify(await call())); } catch (error) { out.push(error.message); }
+    }
+    send(out);
+  `).result;
+}
+
+const git = (repo: string, args: string[]): string => `runClientGit(${JSON.stringify(repo)}, ${JSON.stringify(args)})`;
+
+/** A folder to put first on PATH, whose git never ends `subcommand` and holds its pipes open; the calls it held are lines of `held`. */
+function neverEnding(subcommand: string): { path: string; held: string } {
+  const bin = mkdtempSync(join(work, "bin-"));
+  const held = join(bin, "held");
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8", timeout: 10_000 }).trim();
+  writeFileSync(held, "");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" ${subcommand} "*) echo held >>"${held}"; sleep 60 & wait;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  return { path: `process.env.PATH = ${JSON.stringify(bin)} + ":" + process.env.PATH;`, held };
+}
+
+const committed = (): string => {
+  const root = mkdtempSync(join(work, "dl-"));
+  history(root);
+  return root;
+};
+
+const looseRefPipe = (): string => {
+  const root = committed();
+  plantPipe(join(root, ".git"), execFileSync("git", ["-C", root, "symbolic-ref", "HEAD"], { encoding: "utf8", timeout: 10_000 }).trim());
+  return root;
+};
+
+describe("a git child that never ends is stopped and reported (GitLab #4089)", () => {
+  it.each<[string, () => string, string[][]]>([
+    ["a loose ref", looseRefPipe, [["rev-parse", "HEAD"], ["status", "--porcelain"], ["log", "-1", "--format=%H"]]],
+    ["the work tree's .gitignore", () => { const root = committed(); plantPipe(root, ".gitignore"); return root; }, [["status", "--porcelain"], ["ls-files", "--others", "--exclude-standard"]]],
+    ["the work tree's .gitattributes", () => { const root = committed(); plantPipe(root, ".gitattributes"); return root; }, [["status", "--porcelain"], ["log", "--numstat"]]],
+    ["a nested .git/HEAD", () => tree({}, ["sub/.git/HEAD"], [], committed()), [["status", "--porcelain"], ["ls-files", "--others", "--exclude-standard"]]],
+  ])("each command git waits on beside a pipe at %s is refused by name, and the listing beside it still answers", (_title, make, commands) => {
+    const repo = make();
+    const [listed, ...refused] = outcomes([git(repo, ["ls-files", "-z"]), ...commands.map((args) => git(repo, args))]);
+    expect(listed).toContain("src/b.ts");
+    commands.forEach((args, at) => expect(refused[at]).toMatch(NOT_ASSESSED(args[0]!)));
+  }, 60_000);
+
+  it("names the command that was asked for when git waits while Harvey prepares it: a configured include, and a common folder named through a link", () => {
+    const included = committed();
+    tree({}, ["piped"], [], included);
+    execFileSync("git", ["-C", included, "config", "include.path", join(included, "piped")], { timeout: 10_000 });
+    const linked = committed();
+    mkdirSync(join(linked, "deep/er"), { recursive: true });
+    mkdirSync(join(linked, "deep/meta"));
+    for (const name of ["objects", "refs", "config"]) renameSync(join(linked, ".git", name), join(linked, "deep/meta", name));
+    symlinkSync("../deep/er", join(linked, ".git/lnk"));
+    writeFileSync(join(linked, ".git/commondir"), "lnk/../meta\n");
+    plantPipe(join(linked, "deep/meta"), "packed-refs");
+    const [configured, through] = outcomes([git(included, ["rev-parse", "HEAD"]), git(linked, ["rev-parse", "HEAD"])]);
+    expect(configured).toContain("`git config` did not finish within 3 s while preparing `git rev-parse`");
+    expect(configured).toMatch(NOT_ASSESSED("rev-parse"));
+    expect(through).toMatch(NOT_ASSESSED("rev-parse"));
+  }, 60_000);
+
+  it("stops the asynchronous, stored-object and clone paths too, and a clone leaves no upload-pack behind", () => {
+    const repo = looseRefPipe();
+    const copy = join(mkdtempSync(join(work, "copy-")), "clone");
+    const [async, stored, cloned] = outcomes([
+      `runClientGitAsync(${JSON.stringify(repo)}, ["status", "--porcelain"])`,
+      `storedObjectsGit(${JSON.stringify(repo)})(["rev-parse", "HEAD"])`,
+      `cloneClientRepository(${JSON.stringify(repo)}, ${JSON.stringify(copy)})`,
+    ]);
+    expect(async).toMatch(NOT_ASSESSED("status"));
+    expect(stored).toMatch(NOT_ASSESSED("rev-parse"));
+    expect(cloned).toMatch(NOT_ASSESSED("clone"));
+    // `step` has killed its own process group by now, which the clone's own group is outside.
+    const processes = execFileSync("ps", ["-A", "-o", "args="], { encoding: "utf8", timeout: 10_000 });
+    expect(processes.split("\n").filter((line) => line.includes("upload-pack") && line.includes(repo))).toEqual([]);
+  }, 60_000);
+
+  it("reports a child that holds its pipes open, synchronously and not, and does not wait a second time for the same command", () => {
+    const repo = committed();
+    const stand = neverEnding("ls-files");
+    const [first, again, async] = outcomes([git(repo, ["ls-files", "-z"]), git(repo, ["ls-files", "-z"]), `runClientGitAsync(${JSON.stringify(repo)}, ["ls-files", "--stage"])`], stand.path);
+    expect(first).toMatch(NOT_ASSESSED("ls-files"));
+    expect(again).toMatch(NOT_ASSESSED("ls-files"));
+    expect(async).toMatch(NOT_ASSESSED("ls-files"));
+    expect(readFileSync(stand.held, "utf8").split("\n").filter(Boolean)).toHaveLength(2);
+  }, 60_000);
+
+  it("refuses a deadline that is not a whole number of seconds rather than running without one", () => {
+    const repo = committed();
+    const [message] = outcomes([git(repo, ["rev-parse", "HEAD"])], `process.env.HARVEY_GIT_DEADLINE_SECONDS = "0";`);
+    expect(message).toContain("HARVEY_GIT_DEADLINE_SECONDS is not a whole number of seconds");
+  }, 60_000);
+
+  it("reads no linked worktree's registration that is a pipe, which git itself does not open", () => {
+    const main = committed();
+    const linked = join(mkdtempSync(join(work, "wt-")), "wt");
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", linked], { timeout: 10_000 });
+    plantPipe(join(main, ".git/worktrees/wt"), "gitdir");
+    const [message] = outcomes([`runClientGit(${JSON.stringify(join(linked, "src"))}, ["ls-files"], { repository: "work-tree-inventory" })`]);
+    expect(message).toMatch(/^client-git: /);
+    expect(message).not.toContain("did not finish");
+  }, 60_000);
+});
+
+// The acceptance is what the client reads: each step that catches a git failure says the read did not happen.
+describe("a step whose git child passed its deadline says what was not read (GitLab #4089)", () => {
+  it("the history probe, the revision, the AI-authorship read and the scan scope carry the reason", () => {
+    const ref = looseRefPipe();
+    const listing = committed();
+    const stand = neverEnding("ls-files");
+    const { result } = evaluate<{ revision: string; history: string; scope: string }>(`
+      import { readAiAuthorshipHistory } from "./src/ai-authorship-history.ts";
+      import { readTargetRevision } from "./src/pentest/live-standup.ts";
+      import { resolveScanScope } from "./src/scan/scan-scope.ts";
+      ${DEADLINE}
+      const revision = readTargetRevision(${JSON.stringify(ref)}).revisionRefusal;
+      const history = JSON.stringify(readAiAuthorshipHistory(${JSON.stringify(ref)}));
+      ${stand.path}
+      const scope = resolveScanScope(${JSON.stringify(listing)});
+      send({ revision, history, scope: scope.gitRefusal });
+      scope.cleanup();
+    `);
+    expect(result.revision).toMatch(NOT_ASSESSED("rev-parse"));
+    expect(result.history).toContain("not-read");
+    expect(result.history).toContain("git did not finish within the audit's time limit");
+    expect(result.scope).toMatch(NOT_ASSESSED("ls-files"));
+  }, 60_000);
+
+  it("M3 ends naming a status that never ended, not calling the tree dirty", () => {
+    const repo = committed();
+    const stand = neverEnding("status");
+    const { result } = evaluate<string>(`
+      import { prepareVitalsRun } from "./src/vitals-history.ts";
+      ${DEADLINE}
+      ${stand.path}
+      try { prepareVitalsRun({ targetDir: ${JSON.stringify(repo)}, cacheRoot: ${JSON.stringify(mkdtempSync(join(work, "cache-")))}, toolVersion: "0.2.0" }).cleanup(); send("prepared"); } catch (error) { send(error.message); }
+    `);
+    expect(result).toMatch(NOT_ASSESSED("status"));
+  }, 60_000);
+
+  it("M3's availability row fails knowledge risk with the reason when the authorship log never ends", () => {
+    const repo = committed();
+    const stand = neverEnding("log");
+    const { result } = evaluate<{ evidence: string }>(`
+      import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./src/vitals-history.ts";
+      ${DEADLINE}
+      ${stand.path}
+      const prepared = prepareVitalsRun({ targetDir: ${JSON.stringify(repo)}, cacheRoot: ${JSON.stringify(mkdtempSync(join(work, "cache-")))}, toolVersion: "0.2.0" });
+      const report = { file_health: { "src/b.ts": {} } };
+      const measured = prepared.measurePopulations(report);
+      send(vitalsAvailabilityFinding(vitalsAvailability(report, prepared.binding, false, measured)));
+      prepared.cleanup();
+    `);
+    expect(result.evidence).toMatch(/Knowledge risk: failed; 0 unit\(s\) examined; client-git: `git log` did not finish/i);
+  }, 60_000);
+});
