@@ -132,7 +132,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUncheckedModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
-import { copyFilteredSourceTree, type FolderLinkReplacement, SourceCopyError } from "../source-copy.js";
+import { copyFilteredSourceTree, type FolderLinkLeftOut, type FolderLinkReplacement, SourceCopyError } from "../source-copy.js";
 import { DescendantTree } from "../process-tree.js";
 import { type Leftover, leftoversNote, ownRunGroup } from "../client-run-group.js";
 import { ownedRunSync, type SuiteRun } from "../client-run-sync.js";
@@ -306,11 +306,11 @@ const linksNotMirrored = new Set<string>();
 // GitLab #3386: the tsconfigs stageStrykerSource left as they are, target-relative, named the same way.
 const tsconfigsNotRewritten = new Set<string>();
 // GitLab #4259: the folder links left out of the copy Stryker runs from, each with why.
-const folderLinksLeftOut = new Map<string, string>();
+const folderLinksLeftOut = new Map<string, FolderLinkLeftOut>();
 function withCopyGaps<T extends Record<string, unknown>>(output: T): T {
   const links = [...linksNotMirrored].sort();
   const tsconfigs = [...tsconfigsNotRewritten].sort();
-  const folders = [...folderLinksLeftOut].sort().map(([path, reason]) => ({ path, reason }));
+  const folders = [...folderLinksLeftOut].sort().map(([path, why]) => ({ path, why }));
   const notes = [
     ...(folders.length ? [folderLinksLeftOutNote(folders)] : []),
     ...(links.length ? [linksNotMirroredNote(links)] : []),
@@ -765,9 +765,9 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   const folderLinks: FolderLinkReplacement = {
     applies: () => true,
     mutates: strykerMutates(dir, config),
-    leftOut: (path, reason) => {
-      folderLinksLeftOut.set(path, reason);
-      console.error(`⚠ M8: ${folderLinksLeftOutNote([{ path, reason }])}`);
+    leftOut: (path, why) => {
+      folderLinksLeftOut.set(path, why);
+      console.error(`⚠ M8: ${folderLinksLeftOutNote([{ path, why }])}`);
     },
   };
   if (copyInstall) {

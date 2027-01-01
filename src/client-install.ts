@@ -419,7 +419,7 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
   const folderLinks: FolderLinkReplacement | undefined = appFolderLinks && {
     applies: (path) => path.startsWith(prefix) && appFolderLinks.applies(path.slice(prefix.length)),
     mutates: (path) => path.startsWith(prefix) && appFolderLinks.mutates(path.slice(prefix.length)),
-    leftOut: (path, reason) => appFolderLinks.leftOut(path.slice(prefix.length), reason),
+    leftOut: (path, why) => appFolderLinks.leftOut(path.slice(prefix.length), why),
   };
   try {
     copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path), undefined, undefined, undefined, undefined, folderLinks);

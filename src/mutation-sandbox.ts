@@ -437,8 +437,8 @@ export function strykerMutates(root: string, config: Record<string, unknown> | u
 }
 
 /** GitLab #4259: the folder links the copy Stryker ran in does not hold, named from the folder Stryker ran in. */
-export function folderLinksLeftOutNote(links: readonly { path: string; reason: string }[]): string {
-  const named = links.slice(0, 5).map(({ path, reason }) => `${printedPath(path)} (${reason})`).join(", ");
+export function folderLinksLeftOutNote(links: readonly { path: string; why: string }[]): string {
+  const named = links.slice(0, 5).map(({ path, why }) => `${printedPath(path)} (${why === "mutated" ? "it leads to source the run mutates, and a second copy of that source would not be mutated" : "the folder links hold more files than Harvey copies in their place"})`).join(", ");
   return `Stryker cannot copy a folder link, and the copy it ran in does not hold ${links.length === 1 ? "this one" : "these"}, so a test that imports through ${links.length === 1 ? "it" : "them"} cannot load there: ${named}${links.length > 5 ? `, and ${links.length - 5} more` : ""}.`;
 }
 

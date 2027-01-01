@@ -344,7 +344,7 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
 function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: ReturnType<typeof manifestUnder>[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   let notMirrored: string[] = [];
-  let foldersLeftOut: { path: string; reason: string }[] = [];
+  let foldersLeftOut: { path: string; why: string }[] = [];
   const leftovers: Leftover[] = [];
   const stop = (state: State, reason: string): WorkspaceResult => {
     // A nested record's own note may already say this (GitLab #4259).
@@ -442,7 +442,8 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     result.receipts.push(run.receipt);
     result.artifactPath = artifactPath;
     const artifact = parseJson(artifactPath); result.artifact = artifact;
-    foldersLeftOut = (artifact?.folderLinksLeftOut as typeof foldersLeftOut | undefined) ?? [];
+    // Each path is printed through printedPath in the note, and `why` only picks a fixed sentence.
+    foldersLeftOut = (artifact as { folderLinksLeftOut?: typeof foldersLeftOut } | undefined)?.folderLinksLeftOut ?? [];
     // Order matters (1b77714ae): an interrupted measurement is never a specific state. The workspace
     // child's own receipt is judged first, and the specific states below read only the upstream
     // Stryker receipt of a child that itself completed.

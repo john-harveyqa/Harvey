@@ -839,7 +839,8 @@ describe("strykerMutates", () => {
   });
 
   it("names at most five left-out links", () => {
-    const note = folderLinksLeftOutNote(["a", "b", "c", "d", "e", "f", "g"].map((path) => ({ path, reason: "why" })));
-    expect(note).toContain("a (why), b (why), c (why), d (why), e (why), and 2 more.");
+    const note = folderLinksLeftOutNote(["a", "b", "c", "d", "e", "f", "g"].map((path) => ({ path, why: "bound" })));
+    const why = "(the folder links hold more files than Harvey copies in their place)";
+    expect(note).toContain(`d ${why}, e ${why}, and 2 more.`);
   });
 });

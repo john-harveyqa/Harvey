@@ -123,6 +123,8 @@ function boundedEntries(dir: string, limit: number): { name: string; path: strin
  * GitLab #4259: for a copy that a program walks without following folder links (Stryker 9.6.1 copies one as a file and stops
  * with EISDIR), each folder link `applies` accepts is a real copy of what it names, under the same selector and link rules.
  */
+export type FolderLinkLeftOut = "mutated" | "bound";
+
 export interface FolderLinkReplacement {
   applies(path: string): boolean;
   /**
@@ -130,7 +132,8 @@ export interface FolderLinkReplacement {
    * would look untested. A link that holds one is left out instead and named to `leftOut`.
    */
   mutates(path: string): boolean;
-  leftOut(path: string, reason: string): void;
+  /** A code, not a sentence: it is read back from an artifact, and no text read from one is printed (GitLab #3333). */
+  leftOut(path: string, why: FolderLinkLeftOut): void;
   /** Entries listed over all links before the copy is refused: links to folders that hold links multiply. */
   maxEntries?: number;
 }
@@ -317,9 +320,8 @@ export function copyFilteredSourceTree(
     if (stat.isDirectory()) {
       if (ancestors.has(real)) throw loopRefusal(path, [path]);
       const tooMany = (): SourceCopyError => {
-        const reason = `the folder links of this tree hold more than ${entryLimit} files and folders, the bound on copying them`;
-        folderLinks!.leftOut(replacing!, reason);
-        return new SourceCopyError(`Cannot replace the folder link ${printedPath(replacing!)} with a copy: ${reason}`);
+        folderLinks!.leftOut(replacing!, "bound");
+        return new SourceCopyError(`Cannot replace the folder link ${printedPath(replacing!)} with a copy: the folder links of this tree hold more than ${entryLimit} files and folders, the bound on copying them`);
       };
       // Checked before the listing too, so a spent bound lists nothing more.
       if (replacing !== undefined && listedForLinks > entryLimit) throw tooMany();
@@ -357,7 +359,7 @@ export function copyFilteredSourceTree(
       } catch (error) {
         if (!(error instanceof HoldsMutatedSource)) throw error;
         rmSync(join(dest, link.path), { recursive: true, force: true });
-        folderLinks.leftOut(link.path, "it leads to source the run mutates, and a second copy of that source would not be mutated");
+        folderLinks.leftOut(link.path, "mutated");
       }
       continue;
     }
