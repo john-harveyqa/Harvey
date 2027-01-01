@@ -165,6 +165,7 @@ import {
   invalidManifestModuleRecord,
   envSourceLabel,
   folderAbove,
+  boundedSourceGaps,
   projectPath,
   projectPaths,
   projectText,
@@ -644,7 +645,8 @@ function walkRelPaths(root: string, includeContextExcluded = false, inventory = 
   const paths: string[] = [];
   const aliasGaps = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias");
   if (aliasGaps.length) {
-    const reason = aliasGaps.map((gap) => projectText(gap.reason)).join("; ");
+    const { named, unnamed } = boundedSourceGaps(aliasGaps);
+    const reason = [...named.map((gap) => projectText(gap.reason)), ...unnamed].join("; ");
     const sourceScope = {
       status: "not-assessed", reason,
       provenance: "Canonical source-alias boundaries in the selected target inventory",
@@ -2801,6 +2803,7 @@ const excludedReasons = Object.fromEntries(configuredSourcePopulation.flatMap((p
   const reasons = scopeInventory.exclusionsFor(path).map((exclusion) => exclusion.reason);
   return reasons.length > 0 ? [[path, reasons.join("; ")]] : [];
 }));
+const scopeGaps = boundedSourceGaps(scopeInventory.unresolvedConfigurations);
 const stagedPaths = mutationInvocationRoot === undefined
   ? undefined
   : new Set(configuredSourcePopulation.filter((path) => existsSync(join(mutationInvocationRoot, ...path.split("/")))));
@@ -2812,7 +2815,7 @@ const scope = {
     {
       excludedReasons,
       stagedPaths,
-      inventoryGaps: scopeInventory.unresolvedConfigurations.map((gap) => `${projectPath(gap.path)}: ${projectText(gap.reason)}`),
+      inventoryGaps: [...scopeGaps.named.map((gap) => `${projectPath(gap.path)}: ${projectText(gap.reason)}`), ...scopeGaps.unnamed],
     },
   ),
   ...(strykerInstrumentedFileCount === undefined ? {} : { instrumentedFileCount: strykerInstrumentedFileCount }),

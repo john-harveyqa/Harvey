@@ -292,9 +292,12 @@ describe("heavy PR impact planner", () => {
       expect(group.total).toBe(3);
     }
     expect(matrix.include.flatMap((group) => group.gates).sort()).toEqual(registry.gates.map((gate) => gate.id).sort());
-    // Each gate goes to the lightest lane, so the lanes end within the weight of the heaviest gate of one another.
-    const lanes = matrix.include.map((group) => group.estimatedSeconds);
-    expect(Math.max(...lanes) - Math.min(...lanes)).toBeLessThanOrEqual(Math.max(...registry.gates.map((gate) => gate.weightSeconds)));
+    // Gates are placed heaviest first on the lightest lane, so a lane without its lightest gate is no heavier than any lane.
+    const lightestLane = Math.min(...matrix.include.map((group) => group.estimatedSeconds));
+    for (const group of matrix.include.filter((entry) => entry.gates.length > 0)) {
+      const lastGate = Math.min(...registry.gates.filter((gate) => group.gates.includes(gate.id)).map((gate) => gate.weightSeconds));
+      expect(group.estimatedSeconds - lastGate, `shard ${group.shard}`).toBeLessThanOrEqual(lightestLane);
+    }
   });
 
   it("uses one runner for one selected workload and refuses an empty matrix", () => {
@@ -484,24 +487,30 @@ describe("heavy PR impact planner", () => {
   it("records a cause for every failed file run and names every job killed at the job limit", () => {
     const evidence = registry.weightProvenance.workloadEvidence!;
     expect(runRecordProblems(registry, HEAVY_CLI_JOB.limitSeconds)).toEqual([]);
-    // run-audit's 1123.767 s run in job 18283673920 is left out of the weights because it failed; the record says why.
-    const runAudit = evidence.excludedSamples!.failedRuns.find((run) => run.jobId === 18283673920)!;
-    expect(runAudit.cause.kind).toBe("child-process-timeout");
-    expect(evidence.killedJobs!.map((job) => job.jobId)).toEqual([18421576598, 18421576599, 18448556533, 18479195163]);
+    // GitLab #2702: the current window holds twelve failed file runs and no job killed at the limit.
+    expect(evidence.excludedSamples!.failedRuns).toHaveLength(12);
+    expect(evidence.killedJobs).toEqual([]);
   });
 
   it("fails when a failed run loses its cause or its entry, or a job-limit kill is not named", () => {
+    // The committed window has no job killed at the limit, so one is planted to hold that half of the record.
+    const withKill = structuredClone(registry);
+    const planted = withKill.weightProvenance.workloadEvidence!;
+    planted.killedJobs = [{ jobId: 999000111, pipelineId: 2, ref: "main", shard: 1, startedAt: "2026-01-01T00:00:00Z", durationSeconds: HEAVY_CLI_JOB.limitSeconds + 5, failureReason: "job_execution_timeout", timings: "none" }];
+    planted.population = { ...planted.population!, jobs: planted.population!.jobs + 1, killedAtJobLimit: 1 };
+    planted.method += " Killed: job 999000111.";
+    expect(runRecordProblems(withKill, HEAVY_CLI_JOB.limitSeconds)).toEqual([]);
     const mutate = (change: (candidate: typeof registry) => void): string[] => {
-      const candidate = structuredClone(registry);
+      const candidate = structuredClone(withKill);
       change(candidate);
       return runRecordProblems(candidate, HEAVY_CLI_JOB.limitSeconds);
     };
     const evidence = (candidate: typeof registry) => candidate.weightProvenance.workloadEvidence!;
     expect(mutate((c) => { delete (evidence(c).excludedSamples!.failedRuns[0] as { cause?: unknown }).cause; })).toEqual([expect.stringMatching(/has no cause kind/)]);
     expect(mutate((c) => { evidence(c).excludedSamples!.failedRuns[0]!.cause.detail = " "; })).toEqual([expect.stringMatching(/no detail/)]);
-    expect(mutate((c) => { evidence(c).excludedSamples!.failedRuns.pop(); })).toEqual([expect.stringMatching(/17 failed file runs are recorded but population counts 18/)]);
-    expect(mutate((c) => { evidence(c).killedJobs!.pop(); })).toEqual([expect.stringMatching(/3 jobs are named as killed/), expect.stringMatching(/is not 69 with timings plus 3 killed/)]);
-    expect(mutate((c) => { evidence(c).method = evidence(c).method.replaceAll("18421576599", "<job>"); })).toEqual([expect.stringMatching(/killed job 18421576599 is not named in workloadEvidence.method/)]);
+    expect(mutate((c) => { evidence(c).excludedSamples!.failedRuns.pop(); })).toEqual([expect.stringMatching(/11 failed file runs are recorded but population counts 12/)]);
+    expect(mutate((c) => { evidence(c).killedJobs!.pop(); })).toEqual([expect.stringMatching(/0 jobs are named as killed/), expect.stringMatching(/is not 70 with timings plus 0 killed/)]);
+    expect(mutate((c) => { evidence(c).method = evidence(c).method.replaceAll("999000111", "<job>"); })).toEqual([expect.stringMatching(/killed job 999000111 is not named in workloadEvidence.method/)]);
     expect(mutate((c) => { evidence(c).killedJobs![0]!.failureReason = "script_failure"; })).toEqual([expect.stringMatching(/not recorded as a job-limit kill/)]);
     const run = evidence(registry).excludedSamples!.failedRuns[0]!;
     expect(mutate((c) => { c.weightProvenance.workloads[0] = { ...c.weightProvenance.workloads[0]!, jobId: run.jobId, observedSeconds: run.seconds }; })).toEqual([expect.stringMatching(/is a weight receipt/)]);
@@ -657,8 +666,7 @@ describe("GitLab heavy:cli shard contract", () => {
 
   it("records the fixed job overhead from hosted jobs of every shard", () => {
     const measured = registry.weightProvenance.jobs.filter((entry) => entry.overheadSeconds !== undefined);
-    // Every shard runs the same setup, so a shard added after the last hosted run reuses the others' measurement.
-    expect([...new Set(measured.map((entry) => entry.shard))].sort()).toEqual(shards.slice(0, 4).map((_, index) => index + 1));
+    expect([...new Set(measured.map((entry) => entry.shard))].sort()).toEqual(shards.map((_, index) => index + 1));
     for (const entry of measured) {
       expect(entry.overheadSeconds, `job ${entry.id}`).toBeGreaterThan(0);
       expect(entry.overheadSeconds).toBe(entry.wallSeconds - entry.suiteSeconds);
