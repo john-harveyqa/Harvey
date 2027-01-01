@@ -5,12 +5,17 @@ import { execFileSync } from "node:child_process";
 
 const OWN_ENV = { PATH: "/usr/bin:/bin", LC_ALL: "C" };
 
-/** The start time of a live process, or undefined when no process has that pid. */
+/**
+ * The start time of a running process, or undefined when no process has that pid or the one that has it has ended.
+ * An ended process stays listed, with its start time, until its parent reaps it. GitLab#4231: a cloud session
+ * container's PID 1 reaps an orphan late, so a process Harvey had ended was still listed when the call returned.
+ */
 function startOf(pid: number): string | undefined {
   if (!Number.isSafeInteger(pid) || pid <= 1) return undefined;
   try {
-    const text = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: OWN_ENV }).trim();
-    return text === "" ? undefined : text;
+    const row = execFileSync("/bin/ps", ["-o", "stat=,lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: OWN_ENV }).trim();
+    const [, state, started] = /^(\S+)\s+(.+)$/.exec(row) ?? [];
+    return state?.startsWith("Z") ? undefined : started;
   } catch {
     return undefined;
   }
