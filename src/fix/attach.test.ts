@@ -267,3 +267,58 @@ describe("no client credential reaches the suggested fix", () => {
     expect(findingToTicket(once, { paid: true }).body).not.toContain("On a hotspot.");
   });
 });
+
+// GitLab #4051: the redaction also hides code beside a credential word. Every value here is made up.
+describe("a patch whose only hidden text holds no credential is attached", () => {
+  const FAKE = "made-up-fake-password";
+  const SHAPES = [
+    `const password = formData.get("password");`,
+    "function check(secret: string): boolean {",
+    "  headers: { Authorization: `Bearer ${token}` },",
+  ];
+  const patch = (...body: string[]): string => ["--- a/app/route.ts", "+++ b/app/route.ts", "@@ -1,3 +1,3 @@", ...body, "-const a = 1;", "+const a = 2;", ""].join("\n");
+  const attach = (diff: string) => attachSuggestedFix(proposal({ diff }), { paid: true });
+
+  it.each(SHAPES.flatMap((line) => [[" ", line], ["-", line], ["+", line]]))("attaches a patch with the '%s' line %s", (column, line) => {
+    const diff = patch(column + line);
+    const out = attach(diff);
+    expect(out.attached).toBe(true);
+    expect(out.finding.suggestedFix?.diff).toBe(diff);
+    expect(findingToTicket(out.finding, { paid: true }).body).toContain(column + line);
+  });
+
+  it.each([["in order", SHAPES], ["reversed", [...SHAPES].reverse()]])("attaches one patch holding all three shapes, %s, with CRLF too", (_order, lines) => {
+    const body = [...lines.map((l) => ` ${l}`), ...lines.map((l) => `-${l}`), ...lines.map((l) => `+${l}`)];
+    expect(attach(patch(...body)).attached).toBe(true);
+    expect(attach(patch(...body.map((l) => `${l}\r`))).attached).toBe(true);
+  });
+
+  it.each([
+    ["a fallback value after the field read", [`+const password = formData.get("password") ?? "${FAKE}";`]],
+    ["a fallback value on the next line", [`+const password = formData.get("password")`, `+  || "${FAKE}";`]],
+    ["a value passed as the field name", [`+const password = vault.get("${FAKE}");`]],
+    ["a parameter default", [`+function check(secret: string = "${FAKE}"): boolean {`]],
+    ["a literal Bearer value", [`+  headers: { Authorization: \`Bearer ${FAKE}\` },`]],
+    ["a value after the interpolation", [`+  headers: { Authorization: \`Bearer \${token}${FAKE}\` },`]],
+    ["a value joined to the header", [`+  headers: { Authorization: \`Bearer \${token}\` + "${FAKE}" },`]],
+    ["a credential on another line", [`+${SHAPES[0]}`, `+const apiKey = "${FAKE}";`]],
+    ["a credential under its label", [`+${SHAPES[2]}`, "+const password =", `+  "${FAKE}";`]],
+    ["a shape split by a terminal control", [`+const password = formData.get("pass\x1b[0mword");`]],
+    ["a shape on a line over the length read", [`+${SHAPES[0]}${" ".repeat(200)}`]],
+  ])("still withholds %s", (_what, lines) => {
+    const out = attach(patch(...lines));
+    expect(out.attached).toBe(false);
+    expect(out.reason).toBe(FIX_WITHHELD_NOTE);
+  });
+
+  it("still withholds a held value written where a shape has a name", () => {
+    vi.stubEnv("MADE_UP_SERVICE_TOKEN", "madeupheldvalue");
+    try {
+      for (const line of [`+const password = madeupheldvalue.get("password");`, "+  headers: { Authorization: `Bearer ${madeupheldvalue}` },"]) {
+        expect(attach(patch(line)).attached).toBe(false);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

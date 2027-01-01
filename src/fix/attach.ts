@@ -26,7 +26,7 @@
 // checkable rather than merely intended.
 
 import type { Confidence, Finding, Severity } from "../findings.js";
-import { heldCredentials, redactSecrets } from "../secret-redact.js";
+import { heldCredentials, redactConfiguredSecrets, redactSecrets, replacedSpans } from "../secret-redact.js";
 import { heldRedactor, NOTHING_REMOVED, redactTerminalLine, redactTerminalText } from "../terminal-controls.js";
 import { FIX_WITHHELD_NOTE } from "../trackers/fix-diff.js";
 import { redactClientText } from "./result.js";
@@ -71,8 +71,39 @@ export function verificationSentence(evidence: VerificationEvidence): string {
   return `${parts.join("; ")}.${tail}`;
 }
 
+// GitLab #4051: the shared redaction also hides code beside a credential word. A hidden run is excused only when it lies
+// inside the marked part of a line that is wholly one of these three shapes, none of which has room for a value: a fixed
+// field name read from a request, a parameter typed with a primitive, a Bearer header built from a variable. Anything
+// else on the line, or a statement that does not end on it, keeps the patch withheld.
+const FIELD = "(?:password|currentPassword|newPassword|oldPassword|confirmPassword|secret|token|apiKey)";
+const NAME = "[A-Za-z_]{1,40}";
+const TYPED = `${NAME}\\??\\s*:\\s*(?:string|number|boolean|unknown)(?:\\[\\])?`;
+const LINE_LIMIT = 200;
+const NO_SECRET_LINES: RegExp[] = [
+  new RegExp(`^\\s*(?:export )?(?:const|let|var) ${NAME} = (?:await )?(?<hidden>(?:${NAME}\\.){0,3}get\\()(["'])${FIELD}\\2\\)(?: as string)?;\\s*$`, "d"),
+  new RegExp(`^\\s*(?:export )?(?:async )?function ${NAME}\\((?<hidden>${TYPED}(?:, ?${TYPED}){0,5}\\)(?:: ?(?:Promise<)?(?:string|number|boolean|void)>?)?) ?\\{\\s*$`, "d"),
+  new RegExp(`^\\s*(?:headers: ?\\{ ?)?["']?Authorization["']?: ?\`Bearer (?<hidden>\\$\\{${NAME}(?:\\.${NAME}){0,3}\\}\`[}\\]),;]*)[ }\\]),;]*\\r?$`, "d"),
+];
+
+// The ranges of `text` a hidden run may lie in. `columns` is set for the patch as written, whose lines start with +, - or a space.
+function noSecretRanges(text: string, columns: boolean): { from: number; to: number }[] {
+  const ranges: { from: number; to: number }[] = [];
+  let at = 0;
+  for (const line of text.split("\n")) {
+    const skip = columns && /^[ +-]/.test(line) ? 1 : 0;
+    if (line.length <= LINE_LIMIT) {
+      for (const shape of NO_SECRET_LINES) {
+        const hidden = shape.exec(line.slice(skip))?.indices?.groups?.hidden;
+        if (hidden) ranges.push({ from: at + skip + hidden[0], to: at + skip + hidden[1] });
+      }
+    }
+    at += line.length + 1;
+  }
+  return ranges;
+}
+
 // GitLab #3846: nothing is removed from the text first, so any difference is a character the redaction hid. Each side of the hunks is read without its +/-/space column too, where a value on the line after its label
-// is hidden. Three reads whatever the number of hunks.
+// is hidden. A held value is never excused. Six reads whatever the number of hunks.
 function redactionWouldChange(diff: string): boolean {
   const side = (column: "-" | "+"): string =>
     diff
@@ -81,8 +112,17 @@ function redactionWouldChange(diff: string): boolean {
       .map((line) => (line.startsWith(" ") || line.startsWith(column) ? line.slice(1) : line.startsWith("-") || line.startsWith("+") ? undefined : ""))
       .filter((line) => line !== undefined)
       .join("\n");
-  const redactor = heldRedactor(heldCredentials(), redactSecrets);
-  return [diff, side("-"), side("+")].some((text) => redactTerminalText(text, redactor, { removes: NOTHING_REMOVED }) !== text);
+  const held = heldCredentials();
+  const holds = heldRedactor(held, redactConfiguredSecrets);
+  const redactor = heldRedactor(held, redactSecrets);
+  const read = (text: string, reading: typeof redactor): string => redactTerminalText(text, reading, { removes: NOTHING_REMOVED });
+  return [diff, side("-"), side("+")].some((text, i) => {
+    if (read(text, holds) !== text) return true;
+    const spans = replacedSpans(text, read(text, redactor));
+    if (spans?.length === 0) return false;
+    const excused = noSecretRanges(text, i === 0);
+    return !spans || !spans.every((span) => excused.some((range) => span.from >= range.from && span.to <= range.to));
+  });
 }
 
 export function attachSuggestedFix(input: AttachInput, opts: AttachOptions): AttachOutcome {
