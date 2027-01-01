@@ -44,13 +44,20 @@ http://localhost:54323.
 
 ### The Next.js app is not run from this folder
 
+The RLS bugs (#1–#3) are exercised directly against PostgREST / the DB and need no app.
+
+The database is the local one that `supabase start` brings up, with the Supabase CLI's standard
+local login:
+
+```
+postgresql://postgres:postgres@127.0.0.1:54322/postgres
+```
+
 This target is a static scan corpus and is not stood up as an app (operator ruling 2026-11-18,
 GitLab #995). Its `package.json` depends on fixtures no registry resolves, so `npm install` fails
 here. The API-route bugs (#4 and up) are exercised on the runnable twin,
 `targets/calibration-runnable`, whose `pages/api`, `lib` and `supabase/migrations` are byte-for-byte
 copies of this folder's; its README says how to run it and what has been run on it.
-
-The RLS bugs (#1–#3) are exercised directly against PostgREST / the DB and need no app.
 
 ## Seeded logins (local only)
 
