@@ -124,30 +124,27 @@ function cached<K, V>(map: { get(key: K): V | undefined; set(key: K, value: V): 
   return value;
 }
 
-/** The credential patterns, which cost far more than the text they read is long. */
-interface Masker {
-  mask(text: string): string;
-}
-
-/** Each distinct text is masked once, however many links, jobs and events print it. */
-function masker(spend: (units: number) => unknown): Masker {
-  const done = new Map<string, string>();
-  return {
-    mask: (text) => cached(done, text, () => {
-      spend(text.length);
-      return redactedPath(text);
-    }),
-  };
+// The credential patterns cost far more than the text they read is long, and one job's links are printed for every fetch
+// and event, so a run masks each distinct text once and charges it to its bound. The record holds only what
+// `redactedPath` returned. It is a record and not a `Map` because the source-text walk (GitLab #1959) reads a map's keys
+// as values it can give back.
+function masked(by: Tree | undefined, text: string): string {
+  if (!by) return redactedPath(text);
+  if (by.masks[text] === undefined) {
+    by.spend(text.length);
+    by.masks[text] = redactedPath(text);
+  }
+  return by.masks[text]!;
 }
 
 // Masked before the 80-character cut, so the cut never leaves part of a secret. The input is cut first: a workflow can
 // repeat a megabyte value in every job by alias, and the credential patterns read all they are given.
 const MAX_QUOTED_INPUT = 4000;
-const quote = (by: Masker, text: string): string => `\`${by.mask(text.slice(0, MAX_QUOTED_INPUT).replace(/[\s`]+/g, " ").trim()).slice(0, 80)}\``;
+const quote = (by: Tree | undefined, text: string): string => `\`${masked(by, text.slice(0, MAX_QUOTED_INPUT).replace(/[\s`]+/g, " ").trim()).slice(0, 80)}\``;
 const fileOf = (location: string): string => location.replace(/:\d+$/, "");
 const lineOf = (location: string): number => Number(/:(\d+)$/.exec(location)?.[1] ?? 0);
 /** `file` or `file:line` as a row prints it: the file is masked alone, so a mask never takes the line number with it. */
-const place = (by: Masker, location: string): string => `${by.mask(fileOf(location))}${lineOf(location) > 0 ? `:${lineOf(location)}` : ""}`;
+const place = (by: Tree | undefined, location: string): string => `${masked(by, fileOf(location))}${lineOf(location) > 0 ? `:${lineOf(location)}` : ""}`;
 /** The first ten and how many more there are; `total` is given when only the first ten were printed. */
 const listed = (names: readonly string[], total = names.length): string => (total > 10 ? `${names.slice(0, 10).join(", ")} and ${total - 10} more` : names.join(", "));
 const scalars = (value: WorkflowValue | undefined): string[] =>
@@ -166,8 +163,9 @@ const DEFAULTS = new WeakMap<ValueMap, ReadonlyMap<string, string>>();
 const inputDefaults = (inputs: WorkflowValue | undefined): ReadonlyMap<string, string> =>
   cached(DEFAULTS, inputs?.map ?? NO_VALUES, () => new Map([...(inputs?.map ?? NO_VALUES)].flatMap(([name, entry]) => scalars(entry.map?.get("default")).map((text) => [name, text] as [string, string]))));
 
-class Tree implements Masker {
-  readonly mask = masker((units) => this.spend(units)).mask;
+class Tree {
+  /** With no prototype: the keys are the audited project's text. */
+  readonly masks = Object.create(null) as Record<string, string | undefined>;
   readonly unresolved: UnresolvedPipelineUse[] = [];
   readonly #noted = new Set<string>();
   readonly #cache = new Map<string, WorkflowValue | { problem: string } | undefined>();
@@ -339,7 +337,7 @@ const anyNamesActor = (tree: Tree, value: WorkflowValue | undefined): boolean =>
 function jobRuns(tree: Tree, file: string, root: ValueMap, caller?: JobRun, depth = 0): JobRun[] {
   const jobs = root.get("jobs")?.map ?? NO_VALUES;
   const workflowEnv = root.get("env");
-  if (jobs.size > MAX_JOBS) tree.note("workflow-not-read", file, () => ({ location: tree.mask(file), reason: `only the first ${MAX_JOBS} of the workflow's ${jobs.size} jobs were read` }));
+  if (jobs.size > MAX_JOBS) tree.note("workflow-not-read", file, () => ({ location: masked(tree, file), reason: `only the first ${MAX_JOBS} of the workflow's ${jobs.size} jobs were read` }));
   return jobList(jobs).flatMap(([id, value]): JobRun[] => {
     const job = value.map;
     if (!job || !tree.spend(WORK_PER_JOB_RUN)) return [];
@@ -807,7 +805,7 @@ function takesBaseAgain(verb: string, args: string): boolean {
   return refs.length === 1 && BASE_AGAIN.test(refs[0]!) && (verb !== "reset" || words.includes("--hard"));
 }
 
-const baseAgain = (by: Masker, at: string): OpenLink => ({ decider: "code-execution", baseAgain: true, at, reason: `whether the commands after ${place(by, at)} run the contributor's files, because the base repository's own branch is checked out again there` });
+const baseAgain = (by: Tree, at: string): OpenLink => ({ decider: "code-execution", baseAgain: true, at, reason: `whether the commands after ${place(by, at)} run the contributor's files, because the base repository's own branch is checked out again there` });
 
 /** Whether an actions/checkout step puts the base repository's own branch back over the whole workspace. */
 function checksOutBaseAgain(tree: Tree, step: Step, event: OutsiderEvent): boolean {
@@ -821,7 +819,7 @@ const UNDECIDED_REF: Record<"branch" | "unknown", string> = {
   branch: "names the contributor's branch without the contributor's repository, so which repository the branch is read from decides whose code it is",
   unknown: "takes the ref from a value computed while the workflow runs",
 };
-const nothingRuns = (by: Masker, at: string): OpenLink => ({ decider: "code-execution", at, reason: `whether anything after the checkout at ${place(by, at)} runs the contributor's files, because no later command of the job is one this check knows to run them` });
+const nothingRuns = (by: Tree, at: string): OpenLink => ({ decider: "code-execution", at, reason: `whether anything after the checkout at ${place(by, at)} runs the contributor's files, because no later command of the job is one this check knows to run them` });
 
 /** The open links on the way to a command that runs files; undefined when none does. The way with the fewest wins. */
 type Route = readonly OpenLink[] | undefined;
@@ -925,7 +923,7 @@ function refusesForks(version: string): boolean | undefined {
 }
 
 /** Whether actions/checkout itself lets a fork's code through in this step. */
-function guardPassage(by: Masker, uses: string, optIn: string, event: OutsiderEvent, at: string): Passage {
+function guardPassage(by: Tree, uses: string, optIn: string, event: OutsiderEvent, at: string): Passage {
   if (event.trigger === "issue_comment" || optIn.trim().toLowerCase() === "true") return [];
   const refuses = refusesForks(uses.slice(uses.indexOf("@") + 1));
   if (optIn.includes("${{") && refuses !== false) return [{ decider: "checkout-version", at, reason: `the value of \`allow-unsafe-pr-checkout\` on the step at ${place(by, at)}, which is computed while the workflow runs` }];
@@ -1136,7 +1134,7 @@ const TRIGGER_TEXT: Record<OutsiderTrigger, string> = {
 // The scopes that change what the repository holds, publishes or deploys, or that sign in to a cloud account.
 const RELEASE_SCOPES = new Set(["write-all", "contents", "packages", "actions", "deployments", "pages", "id-token", "attestations", "artifact-metadata"]);
 
-function chainFinding(by: Masker, id: string, run: JobRun, chain: Chain, secrets: readonly [string, string][]): Finding {
+function chainFinding(by: Tree, id: string, run: JobRun, chain: Chain, secrets: readonly [string, string][]): Finding {
   const { event, fetch, open } = chain;
   const writes = run.token.writes;
   const secretsOnly = readOnly(run);
@@ -1148,7 +1146,7 @@ function chainFinding(by: Masker, id: string, run: JobRun, chain: Chain, secrets
   for (const [name, at] of secrets.slice(0, 10)) named.push(`${name === EVERY_SECRET ? EVERY_SECRET : quote(by, name)} (${place(by, at)})`);
   // The default-permission sentence is this file's own, and the credential patterns would read "token permission" in it.
   const undecided: string[] = [];
-  for (const link of open) undecided.push(link.decider === "default-token-permission" ? DEFAULT_TOKEN_REASON : by.mask(link.reason));
+  for (const link of open) undecided.push(link.decider === "default-token-permission" ? DEFAULT_TOKEN_REASON : masked(by, link.reason));
   const idToken = writes?.find(({ scope }) => scope === "id-token" || scope === "write-all");
   const token = secretsOnly
     ? "The job's GITHUB_TOKEN has no write permission, so this finding is about the secrets, not about write access to the repository."
@@ -1164,7 +1162,7 @@ function chainFinding(by: Masker, id: string, run: JobRun, chain: Chain, secrets
     taxonomy: secretsOnly ? OUTSIDER_CHAIN_CLASS.secretsTaxonomy : OUTSIDER_CHAIN_CLASS.writeTaxonomy,
     location: place(by, fetch.at),
     evidence: [
-      `These links meet in one job. (1) Trigger: \`${by.mask(event.trigger)}\` (${place(by, event.at)}): ${TRIGGER_TEXT[event.trigger]}, and it runs with this repository's own token and secrets. (2) Checkout: \`${by.mask(fetch.what)}\` (${place(by, fetch.at)}) fetches the contributor's code. ${token}`,
+      `These links meet in one job. (1) Trigger: \`${masked(by, event.trigger)}\` (${place(by, event.at)}): ${TRIGGER_TEXT[event.trigger]}, and it runs with this repository's own token and secrets. (2) Checkout: \`${masked(by, fetch.what)}\` (${place(by, fetch.at)}) fetches the contributor's code. ${token}`,
       secrets.length > 0 ? `Secrets in the job, whatever its token may do: ${listed(named, secrets.length)}.` : "The job names no other secret.",
       idToken ? `It holds \`id-token: write\` (${place(by, idToken.at)}${idToken.scope === "write-all" ? ", through write-all" : ""}), which lets it sign in to any cloud account or package registry that trusts this repository.` : "",
       firm ? "" : `Not decided by the workflow files: ${undecided.join("; ")}. Confirm this before treating the finding as an exposure.`,
@@ -1182,7 +1180,7 @@ export function assessOutsiderChains(target: string | AdmittedFiles): OutsiderCh
     const parsed = tree.file(file);
     const root = tree.mapping(file);
     if (!root) {
-      tree.note("workflow-not-read", file, () => ({ location: tree.mask(file), reason: `the workflow file was not read: ${parsed && "problem" in parsed ? parsed.problem : "it is not a YAML mapping"}` }));
+      tree.note("workflow-not-read", file, () => ({ location: masked(tree, file), reason: `the workflow file was not read: ${parsed && "problem" in parsed ? parsed.problem : "it is not a YAML mapping"}` }));
       continue;
     }
     const jobCount = root.get("jobs")?.map?.size ?? 0;
@@ -1208,7 +1206,7 @@ export function assessOutsiderChains(target: string | AdmittedFiles): OutsiderCh
         return judged && !tree.spent && tree.spend(judged.open.reduce((sum, { reason }) => sum + reason.length, 0)) ? [judged] : [];
       }).sort((a, b) => a.open.length - b.open.length)[0];
       if (!chain) continue;
-      const findingId = `CI-GHA-OUTSIDER-${readOnly(run) ? "SECRETS" : "CHAIN"}-${tree.mask(posix.basename(file))}-${tree.mask(run.name.slice(0, MAX_QUOTED_INPUT)).slice(0, MAX_ID_JOB).replace(/[^\w.-]/g, "_")}`;
+      const findingId = `CI-GHA-OUTSIDER-${readOnly(run) ? "SECRETS" : "CHAIN"}-${masked(tree, posix.basename(file))}-${masked(tree, run.name.slice(0, MAX_QUOTED_INPUT)).slice(0, MAX_ID_JOB).replace(/[^\w.-]/g, "_")}`;
       result.findings.push(chainFinding(tree, findingId, run, chain, [...secrets]));
       result.chains.push({
         findingId,
@@ -1221,10 +1219,10 @@ export function assessOutsiderChains(target: string | AdmittedFiles): OutsiderCh
       });
     }
     if (tree.spent) {
-      tree.note("workflow-not-read", file, () => ({ location: tree.mask(file), reason: "not every job was judged: this check reached its bound on the script text, job lists and jobs it reads in one run" }));
+      tree.note("workflow-not-read", file, () => ({ location: masked(tree, file), reason: "not every job was judged: this check reached its bound on the script text, job lists and jobs it reads in one run" }));
     }
     if (tree.stepBudget < 0) {
-      tree.note("workflow-not-read", file, () => ({ location: tree.mask(file), reason: `not every step was read: the bound of ${MAX_EXPANDED_STEPS} steps was reached` }));
+      tree.note("workflow-not-read", file, () => ({ location: masked(tree, file), reason: `not every step was read: the bound of ${MAX_EXPANDED_STEPS} steps was reached` }));
       tree.stepBudget = 0;
     }
   }
@@ -1250,13 +1248,12 @@ const NAMED_PLACES = 20;
  */
 function unresolvedRow({ unresolved, workflowsExamined }: OutsiderChainAssessment): Finding[] {
   if (unresolved.length === 0) return [];
-  const by = masker(() => undefined);
   const counts = Object.entries(UNRESOLVED_TEXT).flatMap(([kind, text]) => {
     const count = unresolved.filter((entry) => entry.kind === kind).length;
     return count > 0 ? [`${count} ${text}`] : [];
   });
   const places: string[] = [];
-  for (const { location, job, reason } of unresolved.slice(0, NAMED_PLACES)) places.push(`${place(by, location)}${job === undefined ? "" : ` (job ${quote(by, job)})`}: ${by.mask(reason)}`);
+  for (const { location, job, reason } of unresolved.slice(0, NAMED_PLACES)) places.push(`${place(undefined, location)}${job === undefined ? "" : ` (job ${quote(undefined, job)})`}: ${masked(undefined, reason)}`);
   const more = unresolved.length - places.length;
   return [mechanicalFinding({
     id: "CI-GHA-OUTSIDER-00",
@@ -1288,14 +1285,13 @@ const CHECKOUT_RULE = /(?:^|\.)pull-request-target-code-checkout$/;
  * describe one exposure. It runs over the composed findings, so it never names a row the report does not hold.
  */
 export function linkOutsiderChains(findings: readonly Finding[]): Finding[] {
-  const by = masker(() => undefined);
   const pipeline = findings.filter(({ category }) => category === OUTSIDER_CHAIN_CLASS.category);
   const tokenRows = pipeline.filter(({ taxonomy }) => taxonomy === WRITE_ALL_TAXONOMY || taxonomy === NO_PERMISSIONS_TAXONOMY);
   // Semgrep's rows by the file a chain would print, so each is masked once and not once for every chain.
   const checkoutRows = new Map<string, Finding[]>();
   for (const row of pipeline) {
     if (!CHECKOUT_RULE.test(row.taxonomy)) continue;
-    const file = by.mask(fileOf(row.location));
+    const file = masked(undefined, fileOf(row.location));
     const rows = checkoutRows.get(file);
     if (rows) rows.push(row);
     else checkoutRows.set(file, [row]);
@@ -1312,8 +1308,8 @@ export function linkOutsiderChains(findings: readonly Finding[]): Finding[] {
     const near = checkoutRows.get(fileOf(chain.location))?.find(({ location }) => lineOf(location) <= lineOf(chain.location));
     const checkout = near ? [near] : [];
     const parts: string[] = [];
-    for (const { id, location } of token) parts.push(`${by.mask(id)} (the token's permission, ${place(by, location)})`);
-    for (const { id, location } of checkout) parts.push(`${by.mask(id)} (the checkout, ${place(by, location)})`);
+    for (const { id, location } of token) parts.push(`${masked(undefined, id)} (the token's permission, ${place(undefined, location)})`);
+    for (const { id, location } of checkout) parts.push(`${masked(undefined, id)} (the checkout, ${place(undefined, location)})`);
     if (parts.length === 0) return chain;
     // Appended to the chain's own text: only the cited ids and places are new, and they are printed above.
     const linked = { ...chain };

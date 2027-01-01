@@ -171,13 +171,13 @@ describe("the rows that report one link of a chain on their own", () => {
     expect(rows["CI-GHA-OUTSIDER-CHAIN-x.yml-a"]).toMatch(/^Also reported as a row of its own: CI-GHA-WRITE-ALL-x\.yml /);
   });
 
-  it("masks a path Semgrep's rows share once, however many rows and chains there are", () => {
+  it("masks the path of each of Semgrep's rows once, however many chains there are", () => {
     const jobs = Array.from({ length: 20 }, (_, index) => job(`j${index}`, "{ contents: write }")).join("");
     const chains = checkOutsiderChain(workflow(`on: pull_request_target\njobs:\n${jobs}`));
     const others = Array.from({ length: 30 }, (_, index) => ({ ...checkoutRow(".github/workflows/other.yml", index + 1), id: `SEM-${index}` }));
     vi.mocked(redactedPath).mockClear();
     linkOutsiderChains([...chains, ...others]);
-    expect(vi.mocked(redactedPath).mock.calls.filter(([text]) => text === ".github/workflows/other.yml")).toHaveLength(1);
+    expect(vi.mocked(redactedPath).mock.calls.filter(([text]) => text === ".github/workflows/other.yml")).toHaveLength(30);
   });
 
   it("says nothing when no other row reports a link", () => {
@@ -1197,5 +1197,19 @@ ${many(20, (index) => `  j${index}: { steps: *s }\n`)}`);
     const findings = checkOutsiderChain(root);
     expect(findings).toHaveLength(20);
     expect(vi.mocked(redactedPath).mock.calls.length).toBeLessThan(600);
+  });
+});
+
+describe("a text masked once stays masked wherever it is printed again", () => {
+  it("in every job and event, whatever the text is", () => {
+    const token = `ghp_${"a1B2c3D4e5F6".repeat(3)}`;
+    const ids = [token, "__proto__", "constructor", "toString"];
+    const root = workflow(`on: [issue_comment, pull_request_target]
+permissions: { contents: write }
+jobs:
+${ids.map((id) => `  ${id}: { steps: [{ run: gh pr checkout 1 && make, env: { A: "\${{ secrets.${id} }}" } }] }\n`).join("")}`);
+    const printed = JSON.stringify(checkOutsiderChain(root));
+    expect(printed).not.toContain(token);
+    for (const id of ids.slice(1)) expect(printed).toContain(`in job \`${id}\``);
   });
 });
