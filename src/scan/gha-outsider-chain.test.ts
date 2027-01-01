@@ -8,6 +8,7 @@ import type { Finding } from "../findings.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { assessOutsiderChains, checkOutsiderChain, linkOutsiderChains, OUTSIDER_CHAIN_CLASS } from "./gha-outsider-chain.js";
 import { checkWorkflowPermissions } from "./gha-permissions.js";
+import { sourceOf } from "./gha-expression.js";
 import { shellStatements } from "./gha-shell.js";
 import { redactedPath } from "./evidence-label.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
@@ -170,13 +171,13 @@ describe("the rows that report one link of a chain on their own", () => {
     expect(rows["CI-GHA-OUTSIDER-CHAIN-x.yml-a"]).toMatch(/^Also reported as a row of its own: CI-GHA-WRITE-ALL-x\.yml /);
   });
 
-  it("masks the path of each of Semgrep's rows once, however many chains there are", () => {
+  it("masks a path Semgrep's rows share once, however many rows and chains there are", () => {
     const jobs = Array.from({ length: 20 }, (_, index) => job(`j${index}`, "{ contents: write }")).join("");
     const chains = checkOutsiderChain(workflow(`on: pull_request_target\njobs:\n${jobs}`));
     const others = Array.from({ length: 30 }, (_, index) => ({ ...checkoutRow(".github/workflows/other.yml", index + 1), id: `SEM-${index}` }));
     vi.mocked(redactedPath).mockClear();
     linkOutsiderChains([...chains, ...others]);
-    expect(vi.mocked(redactedPath).mock.calls.filter(([text]) => text === ".github/workflows/other.yml")).toHaveLength(30);
+    expect(vi.mocked(redactedPath).mock.calls.filter(([text]) => text === ".github/workflows/other.yml")).toHaveLength(1);
   });
 
   it("says nothing when no other row reports a link", () => {
@@ -689,7 +690,7 @@ ${"      - run: *s\n".repeat(times)}`, { ".github/workflows/x.yml": "on: issue_c
     const findings = checkOutsiderChain(workflow(`on: issue_comment\npermissions: { ${scopes} }\njobs:\n${jobs}`));
     expect(findings).toHaveLength(20);
     expect(findings[0]!.evidence).toContain("and 90 more");
-    expect(vi.mocked(redactedPath).mock.calls.filter(([text]) => /^s\d+: write$/.test(text))).toHaveLength(200);
+    expect(vi.mocked(redactedPath).mock.calls.filter(([text]) => /^s\d+: write$/.test(text))).toHaveLength(10);
   });
 
   it("does not build a collection key's text again for each alias", () => {
@@ -1038,5 +1039,163 @@ jobs:
   ])("counts a secret named in an expression %s", (_name, value, line) => {
     const [finding] = checkOutsiderChain(secret(value));
     expect(finding!.evidence).toContain(`\`NPM_TOKEN\` (.github/workflows/w.yml:${line})`);
+  });
+});
+
+describe("the access check is looked for up to a command, not a step (GitLab #3500 review 0-R3-1)", () => {
+  const job = (steps: string, head = ""): string => workflow(pr("issue_comment", `${head}    steps:\n${steps}`));
+  const script = (run: string, more = ""): string => `      - run: |\n${run.split("\n").map((line) => `          ${line}\n`).join("")}${more}`;
+  const checkout = `      - uses: actions/checkout@v4\n        with: { ref: "${COMMENT_REF}" }\n`;
+  const LOOKUP = "gh api orgs/acme/members/$WHO --silent";
+  const ACTOR = "${{ github.actor }}";
+
+  it.each([
+    ["a membership lookup", `${LOOKUP}\nmake`],
+    ["a lookup piped to grep", "gh api repos/o/r/collaborators/$WHO/permission | grep admin\nmake"],
+    ["the actor piped to grep", `echo ${ACTOR} | grep -E '^alice$'\nmake`],
+    ["a lookup whose address is set on its own line", 'URL=repos/o/r/collaborators/$WHO/permission\ngh api "$URL"\nmake'],
+    ["the actor set on its own line", `WHO=${ACTOR}\ngrep -x "$WHO" .github/maintainers\nmake`],
+  ])("reads %s in the script that builds", (_name, run) => {
+    expect(deciders(job(checkout + script(run)))).toEqual([["access-check"]]);
+    expect(deciders(job(script(`gh pr checkout 1\n${run}`)))).toEqual([["access-check"]]);
+    expect(deciders(job(script("gh pr checkout 1") + script(run)))).toEqual([["access-check"]]);
+  });
+
+  it("names the lookup beside the condition it puts on a build of its own line", () => {
+    expect(deciders(job(checkout + script(`${LOOKUP} && make`)))).toEqual([["access-check", "condition"]]);
+  });
+
+  it.each([
+    ["an unread action in a later step", script("gh pr checkout 1\nmake", "      - uses: peter-evans/create-or-update-comment@v4\n")],
+    ["an exit in a later step", script("gh pr checkout 1\nmake") + script("exit 1")],
+    ["a lookup after the build in one script", checkout + script(`make\n${LOOKUP}`)],
+    ["an exit after the build in one script", checkout + script("make\nexit 1")],
+    ["the actor given to a command after the build", checkout + script(`ls\nmake\ngrep -x ${ACTOR} .github/maintainers`)],
+    ["a comment naming a lookup above the build", checkout + script("# no permission-check here\nmake")],
+    ["a lookup after the build of a one-script fetch", script(`gh pr checkout 1\nmake\n${LOOKUP}`)],
+  ])("does not look past the build: %s", (_name, steps) => {
+    expect(deciders(job(steps))).toEqual([[]]);
+  });
+
+  it("does not take the fetch itself for a check when the job is given who started the run", () => {
+    expect(deciders(job(script("gh pr checkout 1") + script("make"), `    env: { WHO: "${ACTOR}" }\n`))).toEqual([[]]);
+    expect(deciders(job(script("gh pr checkout 1\nmake"), `    env: { WHO: "${ACTOR}" }\n`))).toEqual([[]]);
+  });
+
+  it("goes on past a build that runs before the fetched commit is checked out", () => {
+    const fetch = "git fetch origin refs/pull/${{ github.event.issue.number }}/head";
+    const steps = script(`${fetch}\nmake`) + script(LOOKUP) + script("git checkout FETCH_HEAD\nmake");
+    expect(deciders(job(steps))).toEqual([["access-check"]]);
+    expect(deciders(job(script(`${fetch}\nmake`) + script("git checkout FETCH_HEAD\nmake") + script(LOOKUP)))).toEqual([[]]);
+  });
+});
+
+describe("the base branch checked out again ahead of the build (GitLab #3500 review 3)", () => {
+  const job = (steps: string): string => workflow(pr("issue_comment", `    steps:\n${steps}`));
+  const script = (run: string): string => `      - run: |\n${run.split("\n").map((line) => `          ${line}\n`).join("")}`;
+  const checkout = (inputs = `{ ref: "${COMMENT_REF}" }`): string => `      - uses: actions/checkout@v4\n        with: ${inputs}\n`;
+  const plain = "      - uses: actions/checkout@v4\n";
+
+  it.each([
+    ["a second actions/checkout", checkout() + plain + script("make")],
+    ["one that names the base commit", checkout() + checkout('{ ref: "${{ github.sha }}" }') + script("make")],
+    ["one under a condition", checkout() + `      - uses: actions/checkout@v4\n        if: vars.BASE == 'true'\n` + script("make")],
+    ["git checkout", checkout() + script("git checkout origin/main\nmake")],
+    ["git switch to the base commit", checkout() + script("git switch --detach ${{ github.event.pull_request.base.sha }}\nmake")],
+    ["git reset", script("gh pr checkout 1\ngit reset --hard origin/master\nmake")],
+    ["git checkout of the local default branch", script("gh pr checkout 1\ngit checkout main\nmake")],
+    ["a git fetch was checked out and then replaced", script("git fetch origin pull/1/head\ngit checkout FETCH_HEAD\ngit checkout origin/main\nmake")],
+  ])("leaves the chain open after %s", (_name, steps) => {
+    const root = job(steps);
+    expect(deciders(root)).toEqual([["code-execution"]]);
+    expect(checkOutsiderChain(root)[0]!.evidence).toContain("checked out again");
+  });
+
+  it("says so once, however often the base is checked out", () => {
+    const root = job(checkout() + script(`${"git checkout origin/main\n".repeat(500)}make`) + plain + script("make"));
+    expect(deciders(root)).toEqual([["code-execution"]]);
+  });
+
+  it.each([
+    ["the build comes first", checkout() + script("make") + plain],
+    ["one path is taken from the base", checkout() + script("git checkout origin/main -- package.json\nmake")],
+    ["the second checkout goes to its own folder", checkout() + checkout("{ path: base }") + script("make")],
+    ["the second checkout keeps the files that are there", checkout() + checkout("{ clean: false }") + script("make")],
+    ["the contributor's code is in a folder of its own", checkout(`{ ref: "${COMMENT_REF}", path: pr }`) + plain + script("cd pr && make")],
+    ["the contributor's code is checked out after it", plain + checkout() + script("make")],
+    ["the contributor's code is checked out again", checkout() + plain + script("make") + checkout() + script("make")],
+    ["the fetched commit is merged back over the base", script("git fetch origin pull/1/head\ngit checkout main\ngit merge FETCH_HEAD\nmake")],
+  ])("stays firm when %s", (_name, steps) => {
+    expect(deciders(job(steps))).toEqual([[]]);
+  });
+});
+
+describe("the working directory a job or workflow sets by default (GitLab #3500 review 3)", () => {
+  const defaults = (directory: string): string => `defaults: { run: { working-directory: ${directory} } }\n`;
+  const checkout = `      - uses: actions/checkout@v4\n        with: { ref: "${COMMENT_REF}" }\n`;
+  const steps = `    steps:\n${checkout}      - run: make\n`;
+
+  it("leaves a build outside the checkout open", () => {
+    expect(deciders(workflow(pr("issue_comment", `    ${defaults("/opt")}${steps}`)))).toEqual([["condition"]]);
+    expect(deciders(workflow(defaults("/opt") + pr("issue_comment", steps)))).toEqual([["condition"]]);
+  });
+
+  it("stays firm inside the checkout, and where the step names its own directory", () => {
+    expect(deciders(workflow(pr("issue_comment", `    ${defaults("app")}${steps}`)))).toEqual([[]]);
+    expect(deciders(workflow(defaults("/opt") + pr("issue_comment", `    ${defaults("app")}${steps}`)))).toEqual([[]]);
+    expect(deciders(workflow(pr("issue_comment", `    ${defaults("/opt")}${steps}        working-directory: .\n`)))).toEqual([[]]);
+  });
+});
+
+describe("the time a hostile script takes to read (GitLab #3500 review 0-S3-1)", () => {
+  const within = (limit: number, work: () => void): void => {
+    const start = performance.now();
+    work();
+    expect(performance.now() - start).toBeLessThan(limit);
+  };
+
+  it("reads a long word that is almost grep's quiet option once", () => {
+    within(1000, () => expect(shellStatements(`grep -${"q".repeat(120_000)}1 x`)[0]!.stops).toBe(false));
+  });
+
+  it.each(["grep -q a b", "grep -xqF a b", "grep --quiet a b"])("still reads `%s` as a command that ends the script on no match", (command) => {
+    expect(shellStatements(command)[0]!.stops).toBe(true);
+  });
+
+  it("reads a ref of unclosed expressions without reading to its end from each", () => {
+    const event = { trigger: "issue_comment", action: "created" } as const;
+    const ref = "${{".repeat(1300);
+    within(1000, () => {
+      for (let index = 0; index < 1000; index += 1) expect(sourceOf(ref, event)).toBe("base");
+    });
+  });
+
+  it("splits a pull refspec that ends in a line separator once", () => {
+    const run = `git fetch origin pull/\${{ ${"/head:".repeat(40_000)}\u2028 }}`;
+    const root = workflow(`on: issue_comment\npermissions: { contents: write }\njobs:\n  a:\n    steps:\n      - run: ${JSON.stringify(run)}\n`);
+    within(2000, () => assessOutsiderChains(root));
+  });
+});
+
+describe("masking is done once for each text, not for each fetch, event and job (GitLab #3500 review 0-S1-1)", () => {
+  const types = "[opened, synchronize, reopened, edited, closed, labeled, unlabeled, assigned, unassigned, milestoned, locked, review_requested]";
+  const many = (count: number, line: (index: number) => string): string => Array.from({ length: count }, (_, index) => line(index)).join("");
+  const shared = (steps: string): string => workflow(`on:
+  issue_comment: { types: [created, edited, deleted] }
+  pull_request_target: { types: ${types} }
+permissions: { contents: write }
+x: &s
+${steps}jobs:
+${many(20, (index) => `  j${index}: { steps: *s }\n`)}`);
+
+  it.each([
+    ["fetch lines of one script", `  - run: |\n${many(50, () => "      git fetch origin pull/1/head\n")}`],
+    ["actions/checkout steps", many(50, () => "  - { uses: actions/checkout@main, with: { ref: refs/pull/1/merge, repository: a/b, path: q } }\n")],
+  ])("for fifty %s", (_name, steps) => {
+    const root = shared(steps);
+    vi.mocked(redactedPath).mockClear();
+    const findings = checkOutsiderChain(root);
+    expect(findings).toHaveLength(20);
+    expect(vi.mocked(redactedPath).mock.calls.length).toBeLessThan(600);
   });
 });

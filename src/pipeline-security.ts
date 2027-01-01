@@ -149,7 +149,7 @@ export const PIPELINE_SCOPE =
 export const PIPELINE_CHAIN_LIMITS =
   "The check that joins an outsider's event, the contributor's code and write access or secrets in one job reads jobs started by pull_request_target, workflow_run or issue_comment, and code fetched by actions/checkout, git or gh pr checkout. " +
   "It does not read a job started by another event an outsider can cause (such as issues or discussion_comment) or code fetched another way (curl, the archive download API, a github-script step), and it lists a personal or app access token as a secret, not as write access. " +
-  "It reads a run: script as a POSIX shell script, reports a chain as review-level unless a command it knows runs the fetched files outside any shell condition, and does not look for an access check inside a package script or make target.";
+  "It reads a run: script as a POSIX shell script, reports a chain as review-level unless a command it knows runs the fetched files outside any shell condition, does not check a known tool pointed at another directory (make -C), and does not look for an access check inside a package script or make target.";
 
 export const PIPELINE_NO_WORKFLOWS =
   "No GitHub Actions workflow file was found directly inside .github/workflows (the folder is absent, or holds no .yml or .yaml file the scan admitted), " +

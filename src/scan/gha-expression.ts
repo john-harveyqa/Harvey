@@ -278,11 +278,23 @@ function sourceOfExpr(expr: Expr, event: OutsiderEvent): RefSource {
   return condition === "no" ? "empty" : condition === "unknown" ? "unknown" : sourceOfExpr(expr.right, event);
 }
 
+/** The inside of each `${{ }}` of a text. A pattern would read to the end again from every `${{` with no `}}` after it. */
+function expressionBodies(text: string): string[] {
+  const bodies: string[] = [];
+  for (let from = text.indexOf("${{"); from >= 0; ) {
+    const end = text.indexOf("}}", from + 3);
+    if (end < 0) break;
+    bodies.push(text.slice(from + 3, end));
+    from = text.indexOf("${{", end + 2);
+  }
+  return bodies;
+}
+
 /** Whose code the text of a `ref:` or `repository:` names for this event. */
 export function sourceOf(text: string, event: OutsiderEvent): RefSource {
   if (text.trim() === "") return "empty";
   if (text.length > MAX_EXPRESSION_LENGTH) return "unknown";
-  const parts = [...text.matchAll(/\$\{\{((?:(?!\}\}).)*)\}\}/gs)].map((match) => parse(match[1]!));
+  const parts = expressionBodies(text).map(parse);
   if (PULL_REF.test(text.trim()) && !WHOLE_EXPRESSION.test(text)) return pullRefSource(parts, event);
   const sources = parts.map((expr) => (expr ? sourceOfExpr(expr, event) : "unknown"));
   if (WHOLE_EXPRESSION.test(text)) return sources[0]!;

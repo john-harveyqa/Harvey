@@ -318,9 +318,15 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   build` and `compose build`), a test runner, an interpreter given a file, a path such as `./x`, or a step that uses
   a local action. Every other command leaves that link open. So does a command the shell may not reach: one under an
   `if`, `case`, loop, function or heredoc, after `||`, after `&&` behind a command that may fail, after a bare test
-  or an `exit`, or outside the checkout. A `run:` script is read as a POSIX shell script, whatever `shell:` says.
-- **An access check the files may not show:** the chain is review tier when a step of a job it needs, or a step of
-  its own job before the first command sure to run the files, names a permission or membership lookup or the
+  or an `exit`, or outside the checkout (by the step's `working-directory`, its job's or workflow's
+  `defaults.run.working-directory`, or a `cd`). A known tool pointed at another directory (`make -C /opt/x`) is not
+  checked. The chain is also review tier where the base repository's branch is checked out again ahead of the
+  command (a later `actions/checkout` of it over the same folder, or `git checkout`, `switch` or `reset --hard` to
+  `main`, `master`, the default or base branch or the base commit). A `run:` script is read as a POSIX shell script,
+  whatever `shell:` says.
+- **An access check the files may not show:** the chain is review tier when a step of a job it needs, or a command
+  of its own job ahead of the first command sure to run the fetched files (in the same script or an earlier step;
+  what comes after that command is not read for a check), names a permission or membership lookup or the
   author's association, or may be a check whose code is not read: an action outside `actions/` and `github/` (or
   `github/command`) other than a short list of setup actions, a local action that is not composite or is nested past
   four levels, a repository script run by name, a script that can end the job on purpose (`exit`, `false`, a bare

@@ -268,7 +268,8 @@ export function leavesCheckout(path: string): boolean {
 function gates(words: readonly string[]): boolean {
   const [name = "", first = ""] = words.map(unquoted);
   if (name === "[" || name === "[[" || name === "test") return true;
-  if (name === "grep") return words.some((word) => /^(-[a-zA-Z]*q[a-zA-Z]*|--quiet)$/.test(word));
+  // One pattern with the `q` inside it would retry from every `q` of a long word that ends in something else.
+  if (name === "grep") return words.some((word) => word === "--quiet" || (/^-[a-zA-Z]+$/.test(word) && word.includes("q")));
   return name === "git" && first === "diff" && words.some((word) => word === "--quiet" || word === "--exit-code");
 }
 
