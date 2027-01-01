@@ -24,7 +24,8 @@ export function needsAuthzReview(fn: DefinerFunction): boolean {
 // A body that names auth.uid() and still gets a row says so, or a reader who sees the name in the quoted body takes
 // the row for a mistake.
 function reviewReason(fn: DefinerFunction): string {
-  const { mentionsCaller, why } = checkTemplates(fn);
+  const { mentionsCaller, why, tooLong } = checkTemplates(fn);
+  if (tooLong) return `Body holds a write or grant keyword, and no check on the caller is confirmed: ${why}`;
   if (!mentionsCaller && !CALLER_AUTH.test(fn.body)) return "Body performs a privileged write/grant with no auth.uid()/auth.jwt() check on the caller before it runs";
   return `Body performs a privileged write/grant and names auth.uid()/auth.jwt(), but no recognised check limits it to an authorized caller (${why})`;
 }

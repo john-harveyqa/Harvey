@@ -845,6 +845,51 @@ $$;`,
     });
   });
 
+  // GitLab #1245: each of these changes a row the caller does not own, and each once read as the caller's own row.
+  const definer = (args: string, body: string, name = "f", returns = "void") =>
+    `create or replace function public.${name}(${args}) returns ${returns} language plpgsql security definer set search_path = public as $$\n${body}\n$$;`;
+  const own = "UPDATE public.profiles SET role = 'admin' WHERE id = auth.uid()";
+  const rowsFor = (sql: string) => checkMigrationDefinerAuthz(writeMigrations({ "0001_secdef.sql": sql }));
+
+  it.each([
+    ["a role guard that names no tenant", definer("p_tenant_id uuid", "BEGIN IF NOT EXISTS (SELECT 1 FROM public.members WHERE user_id = auth.uid() AND role = 'admin') THEN RAISE EXCEPTION 'no'; END IF; UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id; END")],
+    ["a field of a composite parameter", definer("profiles members, p_id uuid", "BEGIN UPDATE public.profiles SET role = 'admin' WHERE id = p_id AND profiles.user_id = auth.uid(); END")],
+    ["a column of RETURNS TABLE", definer("p_id uuid", "BEGIN SELECT p.id INTO owner_ref FROM public.profiles p WHERE p.id = auth.uid(); UPDATE public.profiles SET role = 'admin' WHERE id = p_id AND owner_ref = auth.uid(); END", "f", "table(owner_ref uuid)")],
+    ["a column of RETURNS TABLE behind a comment", definer("p_id uuid", "BEGIN SELECT p.id INTO owner_ref FROM public.profiles p WHERE p.id = auth.uid(); UPDATE public.profiles SET role = 'admin' WHERE id = p_id AND owner_ref = auth.uid(); END", "f", "/* of the caller */ table (owner_ref uuid)")],
+    ["the function's own name as a qualifier", definer("p_user uuid", "BEGIN UPDATE public.profiles SET role = 'admin' WHERE profiles.p_user = auth.uid(); END", "profiles")],
+    ["a bracket in a dollar-quoted default", definer("p_a text default $d$)$d$, p_who uuid default null", "BEGIN UPDATE public.profiles SET role = 'admin' WHERE p_who = auth.uid(); END")],
+    ["a carriage return that ends a line comment", definer("", `BEGIN ${own} -- own row\r OR true\n; END`)],
+    ["a second write after a carriage return", definer("", `BEGIN ${own}; -- own row\r UPDATE public.profiles SET role = 'admin';\n END`)],
+    ["dashes inside a block comment", definer("", `BEGIN ${own} /* -- */ OR true /* \n */; END`)],
+    ["an apostrophe inside a block comment", definer("", `BEGIN /* don't */ ${own} AND note <> 'x--' OR note <> '\n'; END`)],
+    ["an apostrophe in a comment before the function", `/* don't */\n${definer("", `BEGIN ${own} AND note <> 'x--' OR note <> '\n'; END`)}`],
+    ["a quoted set_config", definer("p_id uuid", `BEGIN PERFORM "set_config"('request.uid', p_id::text, true); ${own}; END`)],
+    ["a set_config spelled in escapes", definer("p_id uuid", `BEGIN PERFORM U&"set\\005Fconfig"('request.uid', p_id::text, true); ${own}; END`)],
+    ["a setting changed by a statement built at run time", definer("p_id uuid", `BEGIN EXECUTE format('set local request.uid = %L', p_id); ${own}; END`)],
+  ])("reviews %s", (_, sql) => {
+    expect(rowsFor(sql)).toHaveLength(1);
+  });
+
+  it.each([
+    ["the plain own-row write", definer("p_id uuid", `BEGIN ${own}; END`)],
+    ["a banner comment with dashes before it", definer("", `/* a -- b */\nBEGIN ${own}; END`)],
+    ["a guard that names the tenant", definer("p_tenant_id uuid", "BEGIN IF NOT EXISTS (SELECT 1 FROM public.members WHERE user_id = auth.uid() AND role = 'admin' AND tenant_id = p_tenant_id) THEN RAISE EXCEPTION 'no'; END IF; UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id; END")],
+  ])("stays silent on %s", (_, sql) => {
+    expect(rowsFor(sql)).toEqual([]);
+  });
+
+  // The stripped body still names the caller nowhere, so reading the raw body in its place would drop the row.
+  it("keeps the row of a lock-only body whose comment names the caller", () => {
+    expect(rowsFor(definer("p_id uuid", "BEGIN PERFORM 1 FROM public.jobs WHERE id = p_id FOR UPDATE; -- no auth.uid() check yet\n END"))).toHaveLength(1);
+  });
+
+  // GitLab #1245: every token of a body is held at once, and a large enough one ended the process with no findings file.
+  it("reports a body over the length limit without reading it", () => {
+    const found = rowsFor(definer("", `${own};${".".repeat(2_000_000)}`));
+    expect(found).toHaveLength(1);
+    expect(found[0]!.evidence).toContain("the body is longer than 1,000,000 characters and was not read");
+  });
+
   it("does not end the registered scan on a body nested 8,000 deep, and reports it", () => {
     const dir = writeMigrations({ "0001_secdef.sql": promoteToAdmin.replace("= target_user_id", `= ${"lower(".repeat(8_000)}target_user_id${")".repeat(8_000)} and auth.uid() is not null`) });
     const context = new MechanicalScanContext(dir);

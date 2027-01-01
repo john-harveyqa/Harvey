@@ -5,7 +5,9 @@
 //   R1  own-row read    SELECT … FROM t WHERE col = auth.uid() [AND …]
 //   R2  own-row test    SELECT EXISTS (R1)
 //   G1  role guard      IF [auth.uid() IS NULL OR] NOT EXISTS (R1 with a role condition) THEN RAISE EXCEPTION …; END IF;
-//                       before everything else the body does
+//                       before everything else the body does. Where the rest of the body uses a tenant it is given (a
+//                       parameter named like one), the WHERE must also compare a column with it: a role held in one
+//                       tenant says nothing of another.
 //
 // Each pattern also holds for a visitor, whose auth.uid() is NULL: `col = NULL` matches no row, so T1 writes nothing,
 // R1 returns nothing and G1 raises. Each pass over the characters, tokens and statements is left to right and nothing
@@ -21,10 +23,14 @@ interface TemplateCheck {
   unprovenWrite: boolean;
   /** Why a write is unproved, for the review row. Empty when none is. */
   why: string;
+  /** The body is over the length limit, and none of it was read. */
+  tooLong?: true;
 }
 
 interface TemplateInput {
   body: string;
+  /** The body before the feed changed its comments. Read here in place of `body`. */
+  rawBody?: string;
   argNames: string[];
   /** The parameter list could not be read whole, so a parameter may look like a column. */
   argNamesUnsure?: boolean;
@@ -61,6 +67,10 @@ const NOT_A_CALL = words("in exists and or not select where values row any all s
 const SAFE_CALLS = words("now clock_timestamp statement_timestamp transaction_timestamp date_trunc timezone gen_random_uuid uuid_generate_v4 coalesce nullif greatest least lower upper trim btrim ltrim rtrim length substring replace concat round floor ceil abs count sum min max avg bool_and bool_or array_agg array_append array_remove json_agg jsonb_agg row_to_json to_json to_jsonb json_build_object jsonb_build_object jsonb_set numeric decimal varchar char character varying timestamp timestamptz time interval");
 const BEFORE_A_VALUE = words("and or not where on when then else if elsif return select set by having");
 const ARG_MODES = words("in out inout variadic");
+/** A parameter that picks the tenant acted on. Matched anywhere in the name: one match too many costs a review only. */
+const TENANT_PARAM = /tenant|org|team|workspace|account/i;
+/** Every token is held at once, many times the size of the text, so a long enough body ends the whole scan. */
+export const MAX_BODY_LENGTH = 1_000_000;
 
 /** SQL text kept in a string (EXECUTE, dblink_exec, cron.schedule): a write statement, not the word 'UPDATE' of TG_OP. */
 function stringWrites(text: string): boolean {
@@ -307,13 +317,21 @@ function tableRef(st: Tok[], i: number): { table: string; next: number } | null 
 /** `col`, or `t.col` with `t` the statement's table. */
 function column(atom: Tok[], table: string, vars: Variables): boolean {
   if (atom.length === 1) return isColumnName(atom[0], vars);
-  return atom.length === 3 && isName(atom[0]) && atom[0]!.v === table && is(atom[1], ".") && isName(atom[2]);
+  // A qualifier can be a composite parameter or record, and the function's own name qualifies its parameters.
+  return atom.length === 3 && isColumnName(atom[0], vars) && atom[0]!.v === table && is(atom[1], ".") && isColumnName(atom[2], vars);
 }
 
 /** `col = CALLER` or `CALLER = col`. */
 function comparesCaller(atom: Tok[], table: string, vars: Variables): boolean {
   if (atom.at(-1)?.k === "caller" && is(atom.at(-2), "=")) return column(atom.slice(0, -2), table, vars);
   return atom[0]?.k === "caller" && is(atom[1], "=") && column(atom.slice(2), table, vars);
+}
+
+/** `col = name` or `name = col`, for the parameter `name`. */
+function comparesParam(atom: Tok[], name: string, table: string, vars: Variables): boolean {
+  const named = (t: Tok | undefined) => t?.k === "id" && t.v === name;
+  if (named(atom.at(-1)) && is(atom.at(-2), "=")) return column(atom.slice(0, -2), table, vars);
+  return named(atom[0]) && is(atom[1], "=") && column(atom.slice(2), table, vars);
 }
 
 /** `col = 'literal'`, `col = true`, a bare `col`, or `col IN ('a', 'b')`. */
@@ -325,8 +343,11 @@ function namesRole(atom: Tok[], table: string, vars: Variables): boolean {
     && atom.slice(at + 2, -1).every((t, k) => (k % 2 === 0 ? t.k === "str" : is(t, ",")));
 }
 
-/** A WHERE that is a plain AND list with the caller's own rows as one member, and for a guard a role as another. */
-function ownRows(where: Tok[], table: string, vars: Variables, wantsRole: boolean): boolean {
+/** A guard also needs a role, and a comparison with each tenant the body goes on to use. */
+interface GuardNeeds { tenants: string[] }
+
+/** A WHERE that is a plain AND list with the caller's own rows as one member, and what a guard needs as others. */
+function ownRows(where: Tok[], table: string, vars: Variables, guard?: GuardNeeds): boolean {
   const atoms: Tok[][] = [];
   let depth = 0;
   let start = 0;
@@ -341,7 +362,10 @@ function ownRows(where: Tok[], table: string, vars: Variables, wantsRole: boolea
     }
   }
   atoms.push(where.slice(start));
-  return atoms.some((a) => comparesCaller(a, table, vars)) && (!wantsRole || atoms.some((a) => !comparesCaller(a, table, vars) && namesRole(a, table, vars)));
+  if (!atoms.some((a) => comparesCaller(a, table, vars))) return false;
+  if (!guard) return true;
+  return atoms.some((a) => !comparesCaller(a, table, vars) && namesRole(a, table, vars))
+    && guard.tenants.every((name) => atoms.some((a) => comparesParam(a, name, table, vars)));
 }
 
 /** T1, from the write keyword to the end of the statement. */
@@ -360,11 +384,11 @@ function ownRowWrite(st: Tok[], at: number, vars: Variables): boolean {
   const where = update ? topLevel(write, ref.next, WHERE) : ref.next;
   if (where < 0) return false;
   const returning = topLevel(write, where + 1, RETURNING);
-  return ownRows(write.slice(where + 1, returning < 0 ? write.length : returning), ref.table, vars, false);
+  return ownRows(write.slice(where + 1, returning < 0 ? write.length : returning), ref.table, vars);
 }
 
 /** R1 over exactly these tokens. Under EXISTS, `underExists`, the row count is the answer. */
-function ownRowSelect(st: Tok[], vars: Variables, underExists: boolean, wantsRole = false): boolean {
+function ownRowSelect(st: Tok[], vars: Variables, underExists: boolean, guard?: GuardNeeds): boolean {
   if (!is(st[0], "select") || hasWord(st, 1, R1_DENY) || !callsOnlySafeFunctions(st)) return false;
   const from = topLevel(st, 1, FROM);
   if (from < 0 || (underExists && st.slice(0, from).some((t) => is(t, "(")))) return false;
@@ -375,7 +399,7 @@ function ownRowSelect(st: Tok[], vars: Variables, underExists: boolean, wantsRol
     if (!TAIL.has(st[tail]!.v) || hasWord(st, tail, TAIL_DENY)) return false;
     if (underExists && (!EXISTS_TAIL.has(st[tail]!.v) || st.slice(tail).some((t) => is(t, "(")))) return false;
   }
-  return ownRows(st.slice(ref.next + 1, tail < 0 ? st.length : tail), ref.table, vars, wantsRole);
+  return ownRows(st.slice(ref.next + 1, tail < 0 ? st.length : tail), ref.table, vars, guard);
 }
 
 /** R1 or R2 as a whole statement, returned or not. */
@@ -386,18 +410,30 @@ function ownRowRead(st: Tok[], vars: Variables): boolean {
   return ownRowSelect(s, vars, false);
 }
 
+/** The tenant parameters the body uses outside its guard, by name, or any of them by position (`$1`). */
+function usedTenants(toks: Tok[], guard: Tok[], tenants: string[]): string[] {
+  const inGuard = new Set(guard);
+  const used = new Set<string>();
+  for (const t of toks) {
+    if (inGuard.has(t)) continue;
+    if (t.k === "other" && t.v.startsWith("$")) return tenants;
+    if (t.k === "id" || t.k === "qid") used.add(t.v.toLowerCase());
+  }
+  return tenants.filter((name) => used.has(name));
+}
+
 const raises = (st: Tok[], at: number) => is(st[at], "then") && is(st[at + 1], "raise") && is(st[at + 2], "exception");
 
 /** `IF auth.uid() IS NULL THEN RAISE EXCEPTION …`: stops a visitor and nobody else. */
 const signedInTest = (st: Tok[]) => is(st[0], "if") && st[1]?.k === "caller" && is(st[2], "is") && is(st[3], "null") && raises(st, 4);
 
 /** G1's opening statement. */
-function roleGuard(st: Tok[], vars: Variables): boolean {
+function roleGuard(st: Tok[], vars: Variables, needs: GuardNeeds): boolean {
   if (!is(st[0], "if")) return false;
   const i = st[1]?.k === "caller" && is(st[2], "is") && is(st[3], "null") && is(st[4], "or") ? 5 : 1;
   if (!is(st[i], "not") || !is(st[i + 1], "exists") || !is(st[i + 2], "(")) return false;
   const close = closes(st, i + 2);
-  return close >= 0 && raises(st, close + 1) && ownRowSelect(st.slice(i + 3, close), vars, true, true);
+  return close >= 0 && raises(st, close + 1) && ownRowSelect(st.slice(i + 3, close), vars, true, needs);
 }
 
 /** A statement that reads and writes nothing: END, RETURN, NULL, or RETURN of one value. */
@@ -421,6 +457,7 @@ const STARTS_A_STATEMENT = words("; begin then else loop");
 interface Read {
   statements: Tok[][];
   vars: Variables;
+  tenants: string[];
   /** Every declaration is plain or initialised with one token, so none of them runs anything. */
   plainDeclarations: boolean;
   hasHandler: boolean;
@@ -455,35 +492,50 @@ function readBody(toks: Tok[], fn: TemplateInput): Read | string {
   let hasHandler = false;
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i]!;
+    // auth.uid() reads a session setting, so a body that sets one, or may, is not judged. A function name can be quoted,
+    // and `U&"…"` can spell it in escapes.
+    if ((t.k === "id" || t.k === "qid") && t.v === "set_config") return "the body changes a session setting";
+    if (t.k === "qid" && is(toks[i - 1], "&") && is(toks[i - 2], "u")) return "the body holds a name written in escapes";
     if (t.k !== "id") continue;
+    if (t.v === "execute") return "the body runs a statement built at run time, which can change a session setting";
     if (t.v === "declare" && i > 0) return "a nested block declares variables";
     if (t.v === "exception" && !is(toks[i - 1], "raise")) hasHandler = true;
-    // auth.uid() reads a session setting, so a body that sets one is not judged.
-    if (t.v === "set_config" || ((t.v === "set" || t.v === "reset") && (i === 0 || STARTS_A_STATEMENT.has(toks[i - 1]!.v)))) {
+    if ((t.v === "set" || t.v === "reset") && (i === 0 || STARTS_A_STATEMENT.has(toks[i - 1]!.v))) {
       return "the body changes a session setting";
     }
   }
-  return { statements: rest, vars, plainDeclarations, hasHandler };
+  return { statements: rest, vars, tenants: args.filter((a) => TENANT_PARAM.test(a)), plainDeclarations, hasHandler };
 }
 
+const TOO_LONG = `the body is longer than ${MAX_BODY_LENGTH.toLocaleString("en-US")} characters and was not read`;
+
 export function checkTemplates(fn: TemplateInput): TemplateCheck {
-  const { toks, code, readable, stringWrite, mention } = tokenize(fn.body);
+  const text = fn.rawBody ?? fn.body;
+  if (text.length > MAX_BODY_LENGTH) {
+    const unprovenWrite = WRITE_WORD.test(text);
+    // `code` is the body as fed, so the classifier's textual rule for an id parameter answers as it did before.
+    return { code: fn.body, mentionsCaller: false, proven: false, unprovenWrite, why: unprovenWrite ? TOO_LONG : "", tooLong: true };
+  }
+  const { toks, code, readable, stringWrite, mention } = tokenize(text);
   const read = readable ? readBody(toks, fn) : "the body could not be read to the end";
   if (typeof read === "string") {
     // Where the tokens stop early, a write can hide in what was not read, so the words of the whole body decide.
-    const unprovenWrite = stringWrite || writeHeads(toks).length > 0 || (!readable && WRITE_WORD.test(fn.body));
+    const unprovenWrite = stringWrite || writeHeads(toks).length > 0 || (!readable && WRITE_WORD.test(text));
     return { code, mentionsCaller: mention, proven: false, unprovenWrite, why: unprovenWrite ? read : "" };
   }
-  const { statements: body, vars, plainDeclarations, hasHandler } = read;
+  const { statements: body, vars, tenants, plainDeclarations, hasHandler } = read;
 
   let guarded = false;
   let leading = true;
+  let untiedGuard = false;
   let proven = true;
   let why = stringWrite ? "a write stands in a string and was not read" : "";
   for (let k = 0; k < body.length; k++) {
     const st = body[k]!;
     if (leading && endIf(body[k + 1])) {
-      if (plainDeclarations && !hasHandler && roleGuard(st, vars)) {
+      const guard = plainDeclarations && !hasHandler && roleGuard(st, vars, { tenants: [] });
+      untiedGuard = guard && !roleGuard(st, vars, { tenants: usedTenants(toks, st, tenants) });
+      if (guard && !untiedGuard) {
         guarded = true;
         leading = false;
         k++;
@@ -503,7 +555,8 @@ export function checkTemplates(fn: TemplateInput): TemplateCheck {
       // Words before the write (`IF x THEN`) do not widen it, but the statement is then more than the pattern.
       if (heads[0] !== 0) proven = false;
     } else {
-      why ||= `the ${st[heads[0]!]!.v.toUpperCase()} is not limited to the caller's own rows by its WHERE, and no role guard stands first`;
+      const guard = untiedGuard ? "the role check that stands first does not name every tenant the body then uses" : "no role guard stands first";
+      why ||= `the ${st[heads[0]!]!.v.toUpperCase()} is not limited to the caller's own rows by its WHERE, and ${guard}`;
     }
   }
   const unprovenWrite = why !== "";

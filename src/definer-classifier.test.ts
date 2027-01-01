@@ -94,7 +94,7 @@ describe("classifyDefinerFunction tells a caller constraint from a mention (GitL
     ["equality in WHERE", "SELECT * FROM records WHERE owner_id = auth.uid();"],
     ["equality the other way round, with a cast and a subselect", "SELECT * FROM records r WHERE (SELECT auth.uid())::text = r.owner_id AND r.deleted_at IS NULL"],
     ["a returned EXISTS", "SELECT EXISTS (SELECT 1 FROM members WHERE user_id = auth.uid() AND tenant_id = p_tenant_id)"],
-    ["a role guard before the read", `BEGIN ${GUARD.replace("m.tenant_id = p_tenant_id", "m.role = 'admin'")} RETURN QUERY SELECT * FROM records WHERE tenant_id = p_tenant_id; END;`],
+    ["a role guard on the tenant before the read", `BEGIN ${GUARD.replace("m.tenant_id = p_tenant_id", "m.tenant_id = p_tenant_id AND m.role = 'admin'")} RETURN QUERY SELECT * FROM records WHERE tenant_id = p_tenant_id; END;`],
   ])("clears %s", (_, body) => {
     expect(verdict(body, ["p_tenant_id", "p_user_id"])).toBe("ok");
   });
@@ -109,6 +109,7 @@ describe("classifyDefinerFunction tells a caller constraint from a mention (GitL
     ["a WITH query of the caller's rows", "WITH mine AS (SELECT tenant_id FROM members WHERE user_id = auth.uid()) SELECT r.* FROM records r JOIN mine ON mine.tenant_id = r.tenant_id"],
     ["a correlated count of a constrained row", "SELECT o.*, (SELECT count(*) FROM items i WHERE i.order_id = o.id) FROM orders o WHERE o.user_id = auth.uid()"],
     ["a guard with no role condition", `BEGIN ${GUARD} RETURN QUERY SELECT * FROM records WHERE tenant_id = p_tenant_id; END;`],
+    ["a role guard on no tenant before a read of the tenant the caller names", `BEGIN ${GUARD.replace("m.tenant_id = p_tenant_id", "m.role = 'admin'")} RETURN QUERY SELECT * FROM records WHERE tenant_id = p_tenant_id; END;`],
     ["a variable holding the caller's id", "DECLARE v uuid := auth.uid(); BEGIN RETURN QUERY SELECT * FROM records WHERE owner_id = v; END;"],
     ["a parameter checked to be the caller", "SELECT * FROM records WHERE owner_id = p_user_id AND p_user_id = auth.uid()"],
     ["a lookup of the caller's tenant", "DECLARE v uuid; BEGIN SELECT tenant_id INTO v FROM profiles WHERE id = auth.uid(); RETURN QUERY SELECT * FROM records WHERE tenant_id = v; END;"],

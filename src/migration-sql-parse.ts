@@ -49,6 +49,8 @@ interface ParsedDefinerFunction {
   /** Set when `argNames` may not be this function's whole parameter list (GitLab #1245). */
   argNamesUnsure?: true;
   body: string;
+  /** The body as written, set when `body` differs from it: comment stripping can blank live code (GitLab #1245). */
+  rawBody?: string;
 }
 
 interface ParsedRlsTable {
@@ -601,20 +603,29 @@ function parseArgNames(argsRaw: string): string[] {
     .map((a) => a.split(/\s+/)[0]!);
 }
 
-// DEFINER_FUNCTION ends the list at the first ")", even one inside a type or a default, and can run on from one
-// function's parameters into the next one's body.
-function argNamesUnsure(match: string, argsRaw: string, body: string): boolean {
-  return /\(|\/\*/.test(argsRaw) || argsRaw.split("'").length % 2 === 0 || /\bcreate\b/i.test(match.slice("create".length, -body.length));
+// DEFINER_FUNCTION ends the list at the first ")", even one inside a type or a default (a dollar-quoted one hides it),
+// and can run on from one function's parameters into the next one's body. The columns of RETURNS TABLE are variables in
+// the body and are not in the list.
+function argNamesUnsure(header: string, argsRaw: string): boolean {
+  return /\(|\/\*|\$/.test(argsRaw) || argsRaw.split("'").length % 2 === 0 || /\bcreate\b/i.test(header.slice("create".length))
+    || /\btable\b/i.test(header);
 }
 
 export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
-  return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => ({
-    schema: m[1] ?? "public",
-    name: m[2]!,
-    argNames: parseArgNames(m[3]!),
-    ...(argNamesUnsure(m[0], m[3]!, m[5]!) ? { argNamesUnsure: true as const } : {}),
-    body: m[5]!,
-  }));
+  return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => {
+    const body = m[5]!;
+    // Stripping keeps every offset, so the body as written stands where the match found it.
+    const end = m.index + m[0].length - (m[4]!.length + 2);
+    const rawBody = sql.slice(end - body.length, end);
+    return {
+      schema: m[1] ?? "public",
+      name: m[2]!,
+      argNames: parseArgNames(m[3]!),
+      ...(argNamesUnsure(m[0].slice(0, m[0].length - body.length - 2 * (m[4]!.length + 2)), m[3]!) ? { argNamesUnsure: true as const } : {}),
+      body,
+      ...(rawBody === body ? {} : { rawBody }),
+    };
+  });
 }
 
 const CREATE_POLICY = new RegExp(`\\bcreate\\s+policy\\s+${IDENT}\\s+on\\s+(?:${IDENT}\\s*\\.\\s*)?${IDENT}`, "gi");

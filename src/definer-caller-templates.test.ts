@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkTemplates } from "./definer-caller-templates.js";
+import { checkTemplates, MAX_BODY_LENGTH } from "./definer-caller-templates.js";
 import { classifyDefinerFunction, classifyDefinerFunctions, type DefinerFunction } from "./definer-classifier.js";
 import { definerReviewFindings, needsAuthzReview } from "./definer-review.js";
 import { parseDefinerFunctions } from "./migration-sql-parse.js";
@@ -78,6 +78,84 @@ describe("a body that matches no pattern gets a review row", () => {
   });
 });
 
+// A role held in one tenant says nothing of another, whichever of them the caller goes on to name.
+describe("a role guard and the tenant the function is given", () => {
+  const admin = "user_id = auth.uid() AND role = 'admin'";
+  const body = (where: string, after: string) => `BEGIN IF NOT EXISTS (SELECT 1 FROM public.members WHERE ${where}) THEN RAISE EXCEPTION 'no'; END IF; ${after} END;`;
+  const both = (where: string, after: string, argNames: string[]) => {
+    const f = fn(body(where, after), ["authenticated"], argNames);
+    return [classifyDefinerFunction(f).verdict, needsAuthzReview(f)];
+  };
+
+  it.each([
+    ["another table's row", "UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id;"],
+    ["a membership", "UPDATE public.members SET role = 'admin' WHERE tenant_id = p_tenant_id AND user_id = p_user;"],
+    ["the tenant held in a variable", "UPDATE public.tenants SET note = 'x' WHERE id = v;"],
+    ["a parameter read by position", "UPDATE public.tenants SET note = 'x' WHERE id = $1;"],
+    ["a quoted parameter name", 'UPDATE public.tenants SET note = \'x\' WHERE id = "p_tenant_id";'],
+  ])("reviews a write to %s after a guard on no tenant", (label, write) => {
+    const text = body(admin, write);
+    const f = fn(label === "the tenant held in a variable" ? `DECLARE v uuid := p_tenant_id; ${text}` : text, ["authenticated"], ["p_tenant_id", "p_user"]);
+    expect([classifyDefinerFunction(f).verdict === "ok", needsAuthzReview(f)]).toEqual([false, true]);
+    expect(definerReviewFindings([f])[0]?.evidence).toContain("the role check that stands first does not name every tenant the body then uses");
+  });
+
+  it.each(["p_org", "team_id", "p_workspace", "account"])("reads %s as a tenant", (name) => {
+    expect(both(admin, `UPDATE public.things SET x = 1 WHERE id = ${name};`, [name])[1]).toBe(true);
+  });
+
+  it("does not clear a read of the tenant the caller names", () => {
+    expect(both(admin, "RETURN QUERY SELECT note FROM public.tenants WHERE id = p_org;", ["p_org"])).toEqual(["ambiguous", false]);
+  });
+
+  it("asks for every tenant used, not one of them", () => {
+    const write = "UPDATE public.docs SET org_id = p_to_org WHERE org_id = p_from_org;";
+    expect(both(`${admin} AND org_id = p_from_org`, write, ["p_from_org", "p_to_org"])[1]).toBe(true);
+    expect(both(`${admin} AND org_id = p_from_org AND p_to_org = other_org`, write, ["p_from_org", "p_to_org"])[1]).toBe(false);
+  });
+
+  it.each([
+    ["names the tenant", `${admin} AND tenant_id = p_tenant_id`, "UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id;"],
+    ["names it the other way round", `${admin} AND p_tenant_id = tenant_id`, "UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id;"],
+    ["is followed by no use of the tenant", admin, "UPDATE public.profiles SET role = 'admin' WHERE id = p_user;"],
+  ])("clears a guard that %s", (_, where, write) => {
+    expect(both(where, write, ["p_tenant_id", "p_user"])).toEqual(["ok", false]);
+  });
+});
+
+// PostgreSQL reads `profiles.p_user` as the parameter in a function called profiles, and `profiles.x` as a field of a
+// parameter called profiles.
+describe("a qualified name that is a parameter or a variable", () => {
+  it.each([
+    ["a field of a composite parameter", ["profiles", "p_id"], "UPDATE public.profiles SET role = 'admin' WHERE id = p_id AND profiles.user_id = auth.uid();"],
+    ["a parameter qualified by the function's name", ["p_user"], "UPDATE public.profiles SET role = 'admin' WHERE profiles.p_user = auth.uid();"],
+    ["a parameter qualified by a name the alias repeats", ["p_who"], "UPDATE public.profiles g3 SET role = 'admin' WHERE g3.p_who = (select auth.uid());"],
+    ["a composite parameter in a guard's role condition", ["members", "p_id"], "BEGIN IF NOT EXISTS (SELECT 1 FROM public.members WHERE user_id = auth.uid() AND members.note = 'admin') THEN RAISE EXCEPTION 'no'; END IF; DELETE FROM public.docs WHERE id = p_id; END;"],
+  ])("does not take %s for a column", (_, argNames, body) => {
+    const f = fn(body, ["authenticated"], argNames);
+    expect([classifyDefinerFunction(f).verdict === "ok", needsAuthzReview(f)]).toEqual([false, true]);
+  });
+});
+
+describe("a body over the length limit", () => {
+  const own = "UPDATE public.profiles SET x = 1 WHERE id = auth.uid();";
+  const sized = (length: number, head = own) => fn(head.padEnd(length, " "));
+
+  it("is read at the limit and not one character past it", () => {
+    expect(needsAuthzReview(sized(MAX_BODY_LENGTH))).toBe(false);
+    expect(classifyDefinerFunction(sized(MAX_BODY_LENGTH)).verdict).toBe("ok");
+    const over = sized(MAX_BODY_LENGTH + 1);
+    expect(needsAuthzReview(over)).toBe(true);
+    expect(classifyDefinerFunction(over)).toMatchObject({ verdict: "ambiguous", reason: "The body is too long to read — needs manual review." });
+    expect(definerReviewFindings([over])[0]?.evidence).toContain("the body is longer than 1,000,000 characters and was not read");
+  });
+
+  it("asks for no review of a long body that holds no write keyword, and clears none", () => {
+    const read = sized(MAX_BODY_LENGTH + 1, "SELECT 1 FROM public.docs WHERE owner_id = auth.uid();");
+    expect([classifyDefinerFunction(read).verdict, needsAuthzReview(read)]).toEqual(["ambiguous", false]);
+  });
+});
+
 // The migration parser ends a parameter list at the first ")" and can pair one function's list with the next one's body.
 // Either way a parameter would pass for a column.
 describe("a parameter list the migration parser could not read whole", () => {
@@ -132,6 +210,21 @@ describe.each([[["authenticated"]], [["anon", "authenticated"]]])("the collected
     expect(sound).toHaveLength(54);
     expect(sound.filter((c) => needsAuthzReview(c.fn) && !oldReview(c.fn))).toHaveLength(38);
     expect(sound.filter((c) => (WRITES.test(c.fn.body) ? !needsAuthzReview(c.fn) : classifyDefinerFunction(c.fn).verdict === "ok"))).toHaveLength(13);
+  });
+});
+
+// The migration parser strips from `--` to the line's end even inside a block comment, which leaves that comment open.
+describe("a banner comment with two dashes in it", () => {
+  it("changes no answer over the sound bodies, through the migration parser", () => {
+    const sound = rows.filter((r) => r[1] === "sound");
+    const answers = (banner: string) => sound.map(([id, , args, , body]) => {
+      const sql = `create function public.f(${args.split(" ").map((a) => `${a} uuid`).join(", ")}) returns void language plpgsql security definer as $fx$\n${banner}${body}\n$fx$;`;
+      const parsed = parseDefinerFunctions(sql).map((p) => ({ ...p, exposedTo: ["authenticated"] }));
+      return [id, ...parsed.map((p) => `${classifyDefinerFunction(p).verdict} ${needsAuthzReview(p)}`)];
+    });
+    const plain = answers("");
+    expect(plain.filter((a) => a.length === 2)).toHaveLength(54);
+    expect(answers("/* a -- b */\n")).toEqual(plain);
   });
 });
 

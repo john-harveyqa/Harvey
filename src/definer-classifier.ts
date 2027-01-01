@@ -20,6 +20,8 @@ export interface DefinerFunction {
   exposedTo: string[];
   /** The function body text (from pg_get_functiondef), not the full CREATE statement. */
   body: string;
+  /** Set by a feed whose `body` is not the text as written, for the exact patterns to read (GitLab #1245). */
+  rawBody?: string;
 }
 
 export interface DefinerVerdict {
@@ -81,6 +83,10 @@ export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
       exposedTo,
       reason: "Every read and write is limited to the calling user's own rows by auth.uid() in its WHERE clause, or runs after a role check that stops other callers.",
     };
+  }
+
+  if (check.tooLong) {
+    return { function: name, verdict: "ambiguous", exposedTo, reason: "The body is too long to read — needs manual review." };
   }
 
   if (check.mentionsCaller) {
