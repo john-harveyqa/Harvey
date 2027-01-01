@@ -2573,6 +2573,25 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     }
   });
 
+  // 538-S6-1: an expression with no end was re-read to the end of its line at every slash after it.
+  const UNENDED = "x=/)[".repeat(80_000);
+  it.each([
+    ["the lone test", `require('./h');\n${UNENDED}\n`, { "test/h.js": "exports.x = 1;\n" }],
+    ["a followed helper", "require('./h');\n", { "test/h.js": UNENDED }],
+  ])("reads a long line of unended expressions once, in %s", (_where, test, files) => {
+    let reason: string | undefined;
+    expect(cpuMsPerPass(() => (reason = search(test, files)))).toBeLessThan(2_000);
+    expect(reason).toContain("could not finish reading");
+  });
+
+  // A `/'/` after such an expression, left unread, would open a string that swallows the load on the same line.
+  it.each([
+    ["through requireActual", "jest.requireActual('../support/checks');"],
+    ["behind a comment", "require(/* the shared ones */ '../support/checks');"],
+  ])("does not lose a load %s after an unended expression on its line", (_name, load) => {
+    expect(search(`x=/)[;y=/'/;${load}\n`, HELPER)).toContain("not assessed, not absent");
+  });
+
   // A very long `main` was joined into every candidate path of every load, which is where the time went.
   it("does not follow a very long main, however many loads name its folder", () => {
     const files: Record<string, string> = { "d/package.json": JSON.stringify({ main: "ab/".repeat(1_200_000) }), "d/index.js": "exports.x = 1;\n" };

@@ -898,19 +898,27 @@ function namedLoads(text: string): { named: string[]; code: string } {
   let last = ts.SyntaxKind.Unknown;
   let lastText = "";
   let callee = "";
+  let unended = false;
   for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
     if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
       code.push(scanner.getTokenText().includes("\n") ? "\n" : " ");
       continue;
     }
     if (token === ts.SyntaxKind.WhitespaceTrivia || token === ts.SyntaxKind.NewLineTrivia) {
+      if (token === ts.SyntaxKind.NewLineTrivia) unended = false;
       code.push(scanner.getTokenText());
       continue;
     }
     // A `/` after a value divides (or closes a JSX tag); anywhere else it opens a regular expression, quotes and all.
     const afterValue = last === ts.SyntaxKind.Identifier || (last >= ts.SyntaxKind.FirstLiteralToken && last <= ts.SyntaxKind.LastLiteralToken) ||
       (last > ts.SyntaxKind.LastFutureReservedWord && last <= ts.SyntaxKind.LastKeyword) || [")", "]", "}", "<", "this", "super", "true", "false", "null"].includes(lastText);
-    if ((token === ts.SyntaxKind.SlashToken || token === ts.SyntaxKind.SlashEqualsToken) && !afterValue) token = scanner.reScanSlashToken();
+    if ((token === ts.SyntaxKind.SlashToken || token === ts.SyntaxKind.SlashEqualsToken) && !afterValue) {
+      // An expression with no end is read to the end of its line, so no second one is read on that line. Going on
+      // without reading it could take a quote inside it for a string and lose a load, so the answer is left open.
+      if (unended) throw new Error("a line holds a regular expression with no end and another after it");
+      token = scanner.reScanSlashToken();
+      unended = scanner.isUnterminated();
+    }
     if (token === ts.SyntaxKind.CloseBraceToken && open.at(-1) === ts.SyntaxKind.TemplateHead) token = scanner.reScanTemplateToken(false);
     const word = scanner.getTokenText();
     code.push(word);
