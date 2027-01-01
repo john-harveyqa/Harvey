@@ -19,7 +19,7 @@
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
+import { COSTLY_LINK_REASON, namedThroughCostlyLink, readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, WalkedFolders } from "./fs-walk.js";
 import { redactedPath, runPrinted } from "./scan/evidence-label.js";
 import { checkedTargetName, operatorFileName, targetRelativeName } from "./pentest/target-links.js";
 import { parseJsonObject } from "./workspaces.js";
@@ -101,6 +101,7 @@ const CAUSE: Record<Exclude<Containment, "inside">, string> = {
 const NOT_REGULAR = "present, not a regular file (a FIFO, socket or device), not read";
 // 127-R1-3: a folder is not a FIFO, socket or device; a caller that looks for a file treats one as no file at all.
 const FOLDER = "present, a folder, not a file, not read";
+const TOO_LONG = `present, not read: ${COSTLY_LINK_REASON}`;
 
 // GitLab #3489: a refused or aliased source's name is withheld when a redactor would change it as written, because the
 // percent-encoding hides a credential's shape from every later pass. No stand-up exists yet, so it holds no values.
@@ -108,6 +109,8 @@ const sourceName = (tree: string, path: string): string => checkedTargetName(tre
 
 // Why the file at `path` is not read, or undefined when it is a regular file inside the tree. Nothing is opened here.
 function refusedFileCause(tree: string, path: string): string | undefined {
+  // GitLab#4079: asked first, because the questions below follow the link.
+  if (namedThroughCostlyLink(tree, path)) return TOO_LONG;
   const where = containment(tree, path);
   if (where !== "inside") return CAUSE[where];
   let stat;
@@ -178,14 +181,17 @@ export function discoverMigrationDirs(targetDir: string, opts: { tree?: string; 
   const found: string[] = [];
   const walked = new WalkedFolders(targetDir);
   const walk = (dir: string, depth: number): void => {
-    let entries: SafeDirEntry[];
+    let listing: ReturnType<typeof readEntriesSafe>;
     try {
-      entries = readEntriesSafe(dir).entries;
+      listing = readEntriesSafe(dir);
     } catch {
       return; // unreadable dir — nothing to discover here
     }
+    const { entries } = listing;
+    // GitLab#4079: a link not followed is named, and what it may hold is not applied over.
+    const long = listing.costly.map((name) => ({ name, path: join(dir, name) }));
     if (isMigrationsDir(dir)) {
-      const sql = entries.filter((e) => !e.isDirectory && e.name.endsWith(".sql"));
+      const sql = [...entries.filter((e) => !e.isDirectory && e.name.endsWith(".sql")), ...long.filter((e) => e.name.endsWith(".sql"))];
       const notRead = sql.flatMap((e) => {
         const cause = refusedFileCause(tree, e.path);
         return cause ? [{ path: e.path, text: `${sourceName(tree, e.path)} (${cause}, so ${sourceName(tree, dir)}/ was not applied: a schema missing one of its migrations is not the project's)`, migrations: true }] : [];
@@ -195,6 +201,10 @@ export function discoverMigrationDirs(targetDir: string, opts: { tree?: string; 
       return; // a migrations dir has no nested migrations dirs to find
     }
     if (depth >= maxDepth) return;
+    for (const e of long) {
+      if (SKIP_DIRS.has(e.name)) continue;
+      refused.push({ path: e.path, text: `${sourceName(tree, e.path)} (${TOO_LONG})`, migrations: e.name === "supabase" || isMigrationsDir(e.path) });
+    }
     for (const e of entries) {
       if (!e.isDirectory || SKIP_DIRS.has(e.name)) continue;
       if (e.isLink) {
@@ -268,13 +278,19 @@ export function discoverSchemaFiles(targetDir: string, maxDepth = 3, scope?: { t
   const found: string[] = [];
   const walked = new WalkedFolders(targetDir);
   const walk = (dir: string, depth: number): void => {
-    let entries: SafeDirEntry[];
+    let listing: ReturnType<typeof readEntriesSafe>;
     try {
-      entries = readEntriesSafe(dir).entries;
+      listing = readEntriesSafe(dir);
     } catch {
       return;
     }
-    for (const e of entries) {
+    if (scope) {
+      for (const name of listing.costly) {
+        const p = join(dir, name);
+        if (!SKIP_DIRS.has(name)) scope.refused.push({ path: p, text: `${sourceName(scope.tree, p)} (${TOO_LONG})`, migrations: false });
+      }
+    }
+    for (const e of listing.entries) {
       const p = join(dir, e.name);
       if (e.isDirectory) {
         if (SKIP_DIRS.has(e.name) || e.name === "migrations" || depth >= maxDepth) continue;

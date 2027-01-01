@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { printedTreeName } from "./client-path-text.js";
 import { isSpecialFile, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
@@ -127,7 +127,7 @@ function sorted(values: readonly string[]): string[] {
 }
 
 // GitLab #4000: `special` collects the entries that are not regular files; they are left out, so nothing below opens one.
-function walkRepository(repoRoot: string, special: string[]): TreeFile[] {
+function walkRepository(repoRoot: string, special: string[], long: string[]): TreeFile[] {
   const logicalRoot = resolve(repoRoot);
   const physicalRoot = realpathSync.native(logicalRoot);
   const seen = new Set<string>();
@@ -140,10 +140,14 @@ function walkRepository(repoRoot: string, special: string[]): TreeFile[] {
     if (relPhysical === ".." || relPhysical.startsWith(`..${sep}`)) return;
     if (seen.has(physical)) return;
     seen.add(physical);
-    let entries: ReturnType<typeof readEntriesSafe>["entries"];
-    try { entries = readEntriesSafe(directory).entries; }
+    let listing: ReturnType<typeof readEntriesSafe>;
+    try { listing = readEntriesSafe(directory); }
     catch { return; }
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    // GitLab#4079: a link not followed may name a folder of tests, so it is named whatever it is called.
+    for (const name of listing.costly) {
+      if (!EXCLUDED_DIRECTORY.test(name)) long.push(posixPath(relative(logicalRoot, join(directory, name))));
+    }
+    for (const entry of listing.entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.isDirectory) {
         if (!EXCLUDED_DIRECTORY.test(entry.name)) walk(entry.path);
         continue;
@@ -160,16 +164,18 @@ function walkRepository(repoRoot: string, special: string[]): TreeFile[] {
 
 const SPECIAL_FILES_NAMED = 5;
 
-function specialFileObservation(paths: readonly string[]): JourneyObservation {
+function specialFileObservation(paths: readonly string[], reason: "special-file" | "unfollowed-link" = "special-file"): JourneyObservation {
   const more = paths.length > SPECIAL_FILES_NAMED ? `, and ${paths.length - SPECIAL_FILES_NAMED} more` : "";
   const held = heldCredentials();
   const printed = paths.map((path) => printedTreeName(path, held));
   return {
-    status: "not-assessed", subject: "tests", reason: "special-file", populationCount: paths.length, unitsExamined: 0,
+    status: "not-assessed", subject: "tests", reason, populationCount: paths.length, unitsExamined: 0,
     // The client chose these names: each is redacted, then encoded, before it is printed.
     scope: `${printed.slice(0, SPECIAL_FILES_NAMED).join(", ")}${more}`,
     provenance: printed.map((path) => sourceEvidence("test-source", path)),
-    falsifier: "Replace each entry with a regular file or remove it (`test -f <path>` then succeeds, or the path is gone), then rerun discovery.",
+    falsifier: reason === "special-file"
+      ? "Replace each entry with a regular file or remove it (`test -f <path>` then succeeds, or the path is gone), then rerun discovery."
+      : "Point each link straight at its file or folder, or remove it (`test -L <path>` then fails or the chain is short), then rerun discovery.",
   };
 }
 
@@ -865,9 +871,11 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV2 {
     packages.push({ id: workspaceIdForDir("."), dir: ".", manifestPath: "package.json", scripts: [], discoveredBy: [] });
   }
   const special: string[] = [];
-  const files = walkRepository(root, special);
+  const long: string[] = [];
+  const files = walkRepository(root, special, long);
   const observations: JourneyObservation[] = [];
   if (special.length) observations.push(specialFileObservation(special.sort((a, b) => a.localeCompare(b))));
+  if (long.length) observations.push(specialFileObservation(long.sort((a, b) => a.localeCompare(b)), "unfollowed-link"));
   const suites: JourneySuite[] = [];
   const projects: JourneyProject[] = [];
   const tests: JourneyTest[] = [];

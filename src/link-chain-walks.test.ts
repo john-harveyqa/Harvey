@@ -68,6 +68,12 @@ const { realPathOf } = await import("./client-sandbox.js");
 const { createAuditReplayBinding } = await import("./audit-replay.js");
 const { prepareVitalsRun } = await import("./vitals-history.js");
 const { runJscpd } = await import("./scan/duplication.js");
+const { detectCustomAuth } = await import("./pentest/custom-auth.js");
+const { detectAppEnvKeys } = await import("./pentest/live-standup.js");
+const { clientSurfaceFindings, surveyClientSurface } = await import("./pentest/client-surface.js");
+const { discoverProfile } = await import("./pentest/discovery.js");
+const { discoverSchemaFiles, readRepoLayout } = await import("./dynamic-validate.js");
+const { discoverJourneyInventory } = await import("./journey-discovery.js");
 
 const made: string[] = [];
 const temporary = (): string => {
@@ -502,5 +508,68 @@ describe("one long link costs one judgement, whatever names it (GitLab#4079)", (
     // The words a refusal is written in.
     const refusal = /regular file|outside|larger than|link chain|too long|not read|not written/i;
     expect(readers.flatMap((file) => file.source.split("\n").filter((line) => tested.test(line) && refusal.test(line)).map((line) => `${file.path}: ${line.trim()}`))).toEqual([]);
+  });
+});
+
+// A walk that takes only the entries it was given drops such a link without a word; these readers named or refused it before.
+describe("each reader that names what it did not read names a link too long to follow (GitLab#4079)", () => {
+  const ddl = (table: string): string => `CREATE TABLE public.${table} (\n id uuid PRIMARY KEY\n);\n`;
+  const why = "its link chain is longer than 256 path steps";
+  let tree = "";
+  beforeAll(() => {
+    const root = temporary();
+    tree = join(root, "tree");
+    const write = (path: string, text: string): void => {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), text);
+    };
+    const linked = (path: string, to: string): void => {
+      mkdirSync(join(tree, path, ".."), { recursive: true });
+      symlinkSync(padded(300, `${"../".repeat(path.split("/").length)}${to}`), join(tree, path));
+    };
+    write("tree/package.json", '{"name":"x"}');
+    write("tree/supabase/migrations/001.sql", ddl("aaa"));
+    write("tree/app/api/items/route.ts", "export async function GET() {}\n");
+    write("tree/lib/own.ts", "export const a = 1;\n");
+    write("tree/ext/manifest.json", '{"name":"e"}');
+    write("outside/002.sql", ddl("bbb"));
+    write("outside/auth.ts", "export const a = 1;\n");
+    write("outside/folder/route.ts", "export async function GET() {}\n");
+    linked("supabase/migrations/002.sql", "outside/002.sql");
+    linked("lib/auth_link.ts", "outside/auth.ts");
+    linked("lib/folder_link", "outside/folder");
+    linked("app/api/routes_link", "outside/folder");
+    linked("ext/folder_link", "outside/folder");
+  });
+
+  it("in the pen test's auth, environment, route and client-surface readers", () => {
+    const auth = detectCustomAuth(tree);
+    expect(auth.reason).toContain("3 link(s) in the target were not followed");
+    expect(auth.reason).toContain(`${why}, the most Harvey follows, so nothing was read through it): app/api/routes_link, lib/auth_link.ts, lib/folder_link`);
+    const refused: { path: string; why: string }[] = [];
+    detectAppEnvKeys(tree, tree, refused as never);
+    expect(refused.map((one) => `${one.path.slice(tree.length + 1)} ${one.why.includes(why)}`).sort()).toEqual(["app/api/routes_link true", "lib/auth_link.ts true", "lib/folder_link true"]);
+    expect(discoverProfile([join(tree, "app")], [], undefined, undefined, tree).unreadable).toEqual([expect.stringContaining(`app/api/routes_link (${why}`)]);
+    const surface = surveyClientSurface({ name: "ext", path: join(tree, "ext") } as never, tree);
+    expect(surface.longLinks).toEqual(["ext/folder_link"]);
+    expect(surface.outsideLinks).toEqual([]);
+    expect(clientSurfaceFindings(surface).map((finding) => finding.evidence).join()).toContain(why);
+  });
+
+  it("in the stand-up's layout, which does not apply a migrations folder that holds one", () => {
+    const layout = readRepoLayout(tree);
+    expect(layout.migrationDirs).toEqual([]);
+    const said = (layout.refusedSources ?? []).join("\n");
+    expect(said).toContain("supabase/migrations/002.sql (present, not read");
+    expect(said).toContain("so supabase/migrations/ was not applied");
+    for (const name of ["app/api/routes_link", "lib/folder_link", "ext/folder_link"]) expect(said).toContain(`${name} (present, not read: ${why}`);
+    const refused: { text: string }[] = [];
+    discoverSchemaFiles(tree, 3, { tree, refused: refused as never });
+    expect(refused.map((one) => one.text).join("\n")).toContain(`lib/folder_link (present, not read: ${why}`);
+  });
+
+  it("in journey discovery", () => {
+    const rows = discoverJourneyInventory(tree).observations.filter((row) => row.status === "not-assessed" && row.reason === "unfollowed-link");
+    expect(rows.map((row) => row.scope)).toEqual(["app/api/routes_link, ext/folder_link, lib/auth_link.ts, lib/folder_link, supabase/migrations/002.sql"]);
   });
 });

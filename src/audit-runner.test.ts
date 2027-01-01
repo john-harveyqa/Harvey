@@ -5115,6 +5115,22 @@ describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
     });
   });
 
+  it("names a migration that is itself a link too long to follow, beside the one it read", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, "hidden"), { recursive: true });
+      mkdirSync(join(tree, MIGRATIONS), { recursive: true });
+      writeFileSync(join(tree, MIGRATIONS, "001.sql"), ddl("intreeusers", "email"));
+      writeFileSync(join(tree, "hidden", "002.sql"), ddl("linkedusers", "email"));
+      symlinkSync(`${"./".repeat(300)}../../hidden/002.sql`, join(tree, MIGRATIONS, "002.sql"));
+    }, (m10, result, html) => {
+      expect(m10.reason).toContain("1 schema path (supabase/migrations/002.sql) runs through a link whose chain is longer than 256 path steps");
+      const row = result.findings.find((f) => f.id === "M10-ALIAS-00");
+      expect(row?.evidence).toContain("supabase/migrations/002.sql");
+      expect(row?.evidence).toContain("longer than 256 path steps");
+      expect(html).toContain("longer than 256 path steps");
+    });
+  });
+
   // 118-R2-1: a FIFO inside the tree is not a link out of it; the row says what it is.
   it("says a FIFO inside the tree is not a regular file, not that its path leaves the tree", async () => {
     await withTree((tree) => {

@@ -1391,7 +1391,10 @@ function readSchemaSql(target) {
   const files = [];
   const walked = new WalkedFolders(target);
   const walk = (dir, prefix) => {
-    for (const entry of readEntriesSafe(dir).entries) {
+    const { entries, costly } = readEntriesSafe(dir);
+    // GitLab#4079: a link not followed may be a migration or a folder of them, so it is named whatever it is called.
+    for (const name of costly) refuse(root, join(dir, name), false, "too-long");
+    for (const entry of entries) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory) {
         // A folder link whose real path leaves the tree is not descended; a directory named `*.sql` (a Prisma
