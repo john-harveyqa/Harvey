@@ -41,7 +41,7 @@ import { buildQuickScanReport } from "./quick-scan.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
 import { pdfProblems } from "./sample-report.js";
 import { toSarif } from "./sarif.js";
-import { distinctPrinted, printedList, printedLocations, printedNames, printedPath, redactedPath, survivingRecordedNames, treeSecretNames } from "./scan/evidence-label.js";
+import { distinctPrinted, printedList, printedLocations, printedNames, printedPath, redactedPath, refuseUnmaskedNames, survivingRecordedNames, treeSecretNames } from "./scan/evidence-label.js";
 import { reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
 import { assembleReadinessDelivery } from "./audit-readiness-delivery.js";
@@ -1661,6 +1661,17 @@ describe("a prior audit's name list, which the client holds", () => {
       expect(document.maskedNames).toEqual([{ name: file, shown: expect.any(String), priorRowsOnly: true }]);
       expect(buildHtml(document)).not.toContain(held);
       expect(() => again({ ...prior, findings: [] }, gone, [named(`See db/${file} now.`)])).toThrow("Delivery refused");
+    });
+
+    // Review finding 573-R2-1: the report prints the readiness comparison, which keeps the prior audit's workspaces, with the
+    // names held for prior evidence only.
+    it("lets a longer name held for prior evidence excuse the readiness comparison and no current row", () => {
+      const longer = `${held}_v2`;
+      const recorded = { maskedNames: [{ name: longer, shown: "[REDACTED]_v2", priorRowsOnly: true as const }] };
+      expect(() => refuseUnmaskedNames({ ...recorded, readinessDiff: { removed: [`apps/${longer}`] } }, [held])).not.toThrow();
+      expect(() => refuseUnmaskedNames({ ...recorded, readinessDiff: { removed: [`apps/${longer}`, `apps/${held}`] } }, [held])).toThrow(REFUSED);
+      const current = { ...recorded, findings: [{ evidence: `apps/${longer}` }] };
+      expect(() => refuseUnmaskedNames(current, [held])).toThrow(REFUSED);
     });
 
     it("prints nothing about the unused entry before it refuses", () => {

@@ -429,15 +429,16 @@ function listedNames(document: object, candidates: ReadonlyMap<string, string>, 
 
 // GitLab#4202: a name the prior audit masked, which reads as prose and which this run does not judge secret, is not listed, since a
 // list entry is blanked wherever its characters occur. A document that would print one as a word is therefore not delivered.
-// The text is judged as it prints: the recorded names leave it first, those held for prior evidence only from the comparison
-// with the prior audit alone. The message names none of them.
-export function refuseUnmaskedNames(document: { maskedNames?: MaskedName[]; baseline?: unknown }, unjudgedNames: readonly string[]): void {
+// The text is judged as it prints: the recorded names leave it first, those held for prior evidence only from the two
+// comparisons with the prior audit alone (the baseline and the readiness comparison, which keeps the prior workspaces). The
+// message names none of them.
+export function refuseUnmaskedNames(document: { maskedNames?: MaskedName[]; baseline?: unknown; readinessDiff?: unknown }, unjudgedNames: readonly string[]): void {
   if (unjudgedNames.length === 0) return;
   const recorded = document.maskedNames ?? [];
   const current = overTexts(replacer(replacements(recorded.filter((entry) => !entry.priorRowsOnly))));
   const prior = overTexts(replacer(replacements(recorded)));
-  const { baseline, ...rest } = document;
-  const held = listedNames({ ...current(rest), baseline: prior(baseline) }, new Map(unjudgedNames.map((name) => [name, MASK_PLACEHOLDER])), true).length;
+  const { baseline, readinessDiff, ...rest } = document;
+  const held = listedNames({ ...current(rest), ...prior({ baseline, readinessDiff }) }, new Map(unjudgedNames.map((name) => [name, MASK_PLACEHOLDER])), true).length;
   if (held > 0) throw new Error(`Delivery refused: ${held} name(s) that the prior audit document masked would print readable. Each reads as ordinary words or numbers, this run does not hold the credential that made it secret, and this report's text holds it. Run again in a process holding the engagement credentials the prior run held, with the prior findings document unedited.`);
 }
 
