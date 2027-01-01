@@ -314,77 +314,106 @@ describe("parseDefinerFunctions", () => {
     });
   }
 
-  // 435-S2-1: the file says whether a declaration is inside a string. Reading it the other way takes default text for code.
+  // 435-S2-1, 435-S3-1, 435-R3-1: names are read only for a declaration that is certainly a statement of the file. Anywhere
+  // else a reader can take default text for code, or skip a parameter, so the whole list is the placeholder.
   const declaration = (list: string, name = "f"): string => `create function public.${name}(${list}) returns void language sql security definer as $$ select 1 $$`;
   const executed = (statement: string): string => `do $d$ begin execute '${statement}'; end $d$;\n`;
   const named = (sql: string): string[][] => parseDefinerFunctions(sql).map((fn) => fn.argNames);
   const operatorDefault = "p_a text default ''-a,plantQ==''";
   const dollarDefault = "p_a text default ''||$d$'',plantQ text--$d$, p_b text\n default json_object('' value '')::text";
   const inStrings: [string, string, string[]][] = [
-    ["a quoted default, run by EXECUTE", executed(declaration("p_a text default ''x,y'', p_b uuid")), ["p_a", "p_b"]],
-    ["a default starting with an operator", executed(declaration(operatorDefault)), ["p_a"]],
-    ["the same after a bracketed type", executed(declaration(`p_n numeric(10,2), ${operatorDefault}`)), ["p_n", "p_a"]],
-    ["a DO block that is itself a string", `do 'begin ${declaration(`p_n numeric(10,2), ${operatorDefault}`)}; end';\n`, ["p_n", "p_a"]],
+    ["a quoted default, run by EXECUTE", executed(declaration("p_a text default ''x,y'', p_b uuid")), ["[…]"]],
+    ["a default starting with an operator", executed(declaration(operatorDefault)), ["[…]"]],
+    ["the same after a bracketed type", executed(declaration(`p_n numeric(10,2), ${operatorDefault}`)), ["[…]"]],
+    ["a DO block that is itself a string", `do 'begin ${declaration(`p_n numeric(10,2), ${operatorDefault}`)}; end';\n`, ["[…]"]],
     ["a second level of quoting", `do 'begin execute ''${declaration("p_a text default ''''-a,plantQ==''''")}''; end';\n`, ["[…]"]],
     ["an escape string", `do $d$ begin execute E'${declaration(operatorDefault)}'; end $d$;\n`, ["[…]"]],
     ["a block comment", `/* ${declaration(operatorDefault)} */\n`, ["[…]"]],
     ["a quote left open before it", `select 'open;\n${declaration(operatorDefault)};\n`, ["[…]"]],
     ["a value the reader does not know beside a dollar-quoted default", `${declaration(`p_n numeric(10,2), ${dollarDefault}`)};\n`, ["[…]"]],
     ["the same without the bracketed type", `${declaration(dollarDefault)};\n`, ["[…]"]],
-    ["a dollar-quoted block", `do $d$ begin execute $q$ ${declaration("p_a text default ''||'x', p_b uuid")} $q$; end $d$;\n`, ["p_a", "p_b"]],
+    ["a dollar-quoted block", `do $d$ begin execute $q$ ${declaration("p_a text default ''||'x', p_b uuid")} $q$; end $d$;\n`, ["[…]"]],
+    // 435-S3-1: no doubled quote in the header, yet the default's text is not code.
+    ...[["", ""], [" after a bracketed type", "p_n numeric(10,2), "]].flatMap(([after, first]): [string, string, string[]][] => [
+      [`a default joined with quote_literal${after}`, executed(declaration(`${first}p_a text default ' || quote_literal('-a,plantQ=') || '`)), ["[…]"]],
+      [`a default joined from a dollar-quoted piece${after}`, executed(declaration(`${first}p_a text default ' || $q$'-a,plantQ='$q$ || '`)), ["[…]"]],
+      [`a Unicode string with its own escape sign${after}`, `do $d$ begin execute U&'${declaration(`${first}p_a text default !0027-a,plantQ=!0027`)}' uescape '!'; end $d$;\n`, ["[…]"]],
+      [`a template with a stand-in for the quote${after}`, `do $d$ begin execute replace('${declaration(`${first}p_a text default ~-a,plantQ=~`)}', '~', ''''); end $d$;\n`, ["[…]"]],
+    ]),
+    ["a list another statement completes", `do $d$ begin execute format($q$${declaration("p_a text %s")}$q$, ', p_b text'); end $d$;\n`, ["[…]"]],
+    // 435-R3-1: text that is not SQL before an ordinary declaration.
+    ["a byte order mark", `\uFEFF${declaration("p_id uuid, p_note text default ''")};\n`, ["p_id", "p_note"]],
+    ...[["COPY rows", "copy public.t (a) from stdin;\nit's here\n\\.\n"], ["COPY rows under the other spelling", "COPY t FROM STDOUT;\nit's here\n\\.\n"], ["a psql command", "\\echo Don't stop\n"], ["a psql copy", "\\copy t from 'a.txt'\nit's\n"]].flatMap(([what, before]): [string, string, string[]][] => [
+      [`${what} before one empty default`, `${before}${declaration("p_id uuid, p_note text default ''")};\n`, ["[…]"]],
+      [`${what} before two empty defaults and a later string`, `${before}${declaration("p_id uuid, p_note text default '', p_by text default ''")};\nselect 'x';\n`, ["[…]"]],
+      [`${what} before a declaration run by EXECUTE`, `${before}${executed(declaration(`p_n numeric(10,2), ${operatorDefault}`))}`, ["[…]"]],
+    ]),
+    ["a template sign before it", `{{ it's }}\n${declaration("p_a text default '', p_b text default ''")};\nselect 'x';\n`, ["[…]"]],
+    ["backslashes that may escape a quote", `set standard_conforming_strings = off;\n${declaration("p_n numeric(10,2), p_a text default '\\'-a,plantQ=''', p_b text default '--\\''\n")};\n`, ["[…]"]],
+    ...["from stdin", "FROM STDOUT"].map((rows): [string, string, string[]] => [`a later string's text after COPY ${rows}`, `copy public.t ${rows};\nit's here\n\\.\nselect '; ${declaration("p_a uuid")}';\n`, ["[…]"]]),
+    ["the setting as an export writes it", `SET standard_conforming_strings = on;\n${declaration("p_a text default '', p_b uuid")};\n`, ["p_a", "p_b"]],
+    ["a declaration that starts no statement", `select 1 ${declaration("p_a uuid")};\n`, ["[…]"]],
   ];
   for (const [name, sql, names] of inStrings) {
-    it(`reads a list one way only: ${name}`, () => {
+    it(`names parameters only where the declaration is certain: ${name}`, () => {
       expect(named(sql)).toEqual([names]);
     });
   }
 
-  it("tells each declaration's quoting apart when several share a file, in either order", () => {
+  it("tells a statement from a declaration in a string or comment when several share a file, in either order", () => {
     const plain = `${declaration("p_b text default ''||'x', p_c uuid")};\n`;
     const inside = executed(`${declaration(operatorDefault)}; ${declaration(`p_n numeric(10,2), ${operatorDefault}`, "g")}`);
     const comment = `/* ${declaration(operatorDefault)} */\n`;
-    expect(named(plain + inside + comment + plain)).toEqual([["p_b", "p_c"], ["p_a"], ["p_n", "p_a"], ["[…]"], ["p_b", "p_c"]]);
-    expect(named(inside + comment + plain + inside)).toEqual([["p_a"], ["p_n", "p_a"], ["[…]"], ["p_b", "p_c"], ["p_a"], ["p_n", "p_a"]]);
+    expect(named(plain + inside + comment + plain)).toEqual([["p_b", "p_c"], ["[…]"], ["[…]"], ["[…]"], ["p_b", "p_c"]]);
+    expect(named(inside + comment + plain + inside)).toEqual([["[…]"], ["[…]"], ["[…]"], ["p_b", "p_c"], ["[…]"], ["[…]"]]);
   });
 
-  // Counts the text cut and the patterns run, not time: telling the quoting must not read the file again per function.
-  it("reads the file once to tell the quoting of many declarations", () => {
-    const many = Array.from({ length: 400 }, (_, i) => declaration("p text default ''", `f${i}`)).join(";\n");
-    const held = executed(Array.from({ length: 400 }, (_, i) => declaration("p text default ''''", `g${i}`)).join("; "));
-    for (const sql of [`${many};\n`, held, `select 'open;\n${many};\n`]) {
-      const { slice } = String.prototype;
-      const { exec } = RegExp.prototype;
-      let cut = 0;
-      let run = 0;
-      String.prototype.slice = function (this: string, from?: number, to?: number): string {
-        const part = slice.call(this, from, to);
-        cut += part.length;
-        return part;
-      };
-      RegExp.prototype.exec = function (this: RegExp, text: string): RegExpExecArray | null { run++; return exec.call(this, text); };
-      let fns: ReturnType<typeof parseDefinerFunctions>;
-      try { fns = parseDefinerFunctions(sql); } finally { String.prototype.slice = slice; RegExp.prototype.exec = exec; }
-      expect(fns).toHaveLength(400);
-      expect(cut).toBeLessThan(10 * sql.length);
-      expect(run).toBeLessThan(3 * sql.length);
-    }
+  it("names every function of an export that leaves out the semicolons, and none after a psql command", () => {
+    const one = declaration("p_a text default '', p_b uuid");
+    const two = declaration("p_c text default ''", "g");
+    expect(named(`${one}\n\n${two}\n`)).toEqual([["p_a", "p_b"], ["p_c"]]);
+    expect(named(`${one};\n\\echo it's\n${two};\n${one};\n`)).toEqual([["p_a", "p_b"], ["[…]"], ["[…]"]]);
   });
 
-  // Counts the characters handed to a search, not time: a list left open must not read the rest of the file, per function.
-  it("reads a file of parameter lists that never close in one pass", () => {
-    const sql = "create function f(p text default $q$x) returns void security definer as $$ select 1 $$;\n".repeat(400);
-    const search = String.prototype.indexOf;
-    let searched = 0;
-    String.prototype.indexOf = function (this: string, needle: string, from = 0): number {
-      searched += this.length - from;
-      return search.call(this, needle, from);
+  // Counts the characters cut, compared and searched and the patterns run, not time.
+  const readingCost = (sql: string): { fns: ReturnType<typeof parseDefinerFunctions>; characters: number; patterns: number } => {
+    const { slice, startsWith, indexOf } = String.prototype;
+    const { exec } = RegExp.prototype;
+    let characters = 0;
+    let patterns = 0;
+    String.prototype.slice = function (this: string, from?: number, to?: number): string {
+      const part = slice.call(this, from, to);
+      characters += part.length;
+      return part;
     };
-    let fns: ReturnType<typeof parseDefinerFunctions>;
-    try { fns = parseDefinerFunctions(sql); } finally { String.prototype.indexOf = search; }
-    expect(fns).toHaveLength(400);
-    expect(fns.every((fn) => fn.argNames.join() === "[…]")).toBe(true);
-    expect(searched).toBeLessThan(2 * sql.length);
-  });
+    String.prototype.startsWith = function (this: string, needle: string, from?: number): boolean { characters++; return startsWith.call(this, needle, from); };
+    String.prototype.indexOf = function (this: string, needle: string, from = 0): number {
+      const found = indexOf.call(this, needle, from);
+      characters += (found < 0 ? this.length : found) - from;
+      return found;
+    };
+    RegExp.prototype.exec = function (this: RegExp, text: string): RegExpExecArray | null { patterns++; return exec.call(this, text); };
+    try { return { fns: parseDefinerFunctions(sql), get characters() { return characters; }, get patterns() { return patterns; } }; } finally { Object.assign(String.prototype, { slice, startsWith, indexOf }); RegExp.prototype.exec = exec; }
+  };
+  const times = (make: (i: number) => string): string => Array.from({ length: 400 }, (_, i) => make(i)).join("");
+  const many = times((i) => `${declaration("p text default ''", `f${i}`)};\n`);
+  // 435-S3-2: a block comment left open in each block, and blocks inside blocks, were each read to the end of the file.
+  const files: [string, string, number][] = [
+    ["plain declarations", many, 400],
+    ["declarations in one string", executed(times((i) => `${declaration("p text default ''''", `g${i}`)}; `)), 400],
+    ["declarations after an open quote", `select 'open;\n${many}`, 400],
+    ["an open comment in each dollar-quoted block", times((i) => `select $d$ /* ${declaration("p text default ''", `h${i}`)}; $d$;\n`), 400],
+    ["nested dollar-quoted blocks", `${times((i) => `$t${i}$ `)}${declaration("p text default ''")}${times((i) => ` $t${399 - i}$`)};\n`, 1],
+    ["lists that never close", times((i) => `create function f(p text default $q${i}$x) returns void security definer as $$ select 1 $$;\n`), 400],
+  ];
+  for (const [name, sql, count] of files) {
+    it(`reads a file once whatever it holds: ${name}`, () => {
+      const cost = readingCost(sql);
+      expect(cost.fns).toHaveLength(count);
+      expect(cost.characters).toBeLessThan(10 * sql.length);
+      expect(cost.patterns).toBeLessThan(3 * sql.length);
+    });
+  }
 
   it("keeps each function's own names and written body when several share a file", () => {
     const one = (name: string, list: string, body: string): string => `create function public.${name}(${list}) returns void language sql security definer as $b$${body}$b$;\n`;

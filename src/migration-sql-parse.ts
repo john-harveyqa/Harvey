@@ -599,7 +599,8 @@ const DEFINER_FUNCTION =
   /create\s+(?:or\s+replace\s+)?function\s+(?:(\w+)\.)?(\w+)\s*\(([^)]*)\)[\s\S]*?security\s+definer[\s\S]*?as\s+\$(\w*)\$([\s\S]*?)\$\4\$/gi;
 
 // GitLab #3854: the parameter names go into a finding's id and location, so a default's text must never be read as one.
-// The list is read by PostgreSQL's own token rules. A list that is not read cleanly to its closing bracket names nothing.
+// The list is read by PostgreSQL's own token rules. A list that is not read cleanly to its closing bracket, or whose
+// declaration is not certainly a statement of the file, names nothing.
 const UNREAD_PARAMETERS = "[…]";
 const SQL_BLANK = /(?:[ \t\n\r\f\v]+|--[^\n\r]*)+/y;
 const SQL_WORD = /[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*/y;
@@ -736,79 +737,39 @@ function readParameterList(text: string): ParameterList | undefined {
   return undefined;
 }
 
-type Quoting = "code" | "string" | undefined;
+// Where a plain string ends depends on this setting, so a file that may turn it off is not read at all.
+const PLAIN_STRINGS_UNSURE = /standard_conforming_strings(?!\s*(?:=|to)\s*'?on\b)/i;
 
-// How the file has written the declaration at `at`, judged from the text before it: "code" as it stands, or "string"
-// inside one plain quoted string, where its quotes are doubled. Undefined when that is not told: a comment, another kind
-// of quote, a second level of quoting, a quote left open. Ask in rising order; the file is then read once.
-function quotingReader(sql: string): (at: number) => Quoting {
-  let i = 0;
-  // The dollar-quoted blocks the cursor has stepped into: a DO block's statements are read as SQL.
-  const blocks: { close: number; tag: string }[] = [];
-  // The token an earlier position asked for lies in, and what to answer for a position inside it.
-  let held: { end: number; ask: (at: number) => Quoting } = { end: 0, ask: () => undefined };
-  const lost = (): Quoting => { held = { end: Infinity, ask: () => undefined }; return undefined; };
-  // Inside a plain string the statements are read again with its quotes undone: one level only when they stand as code there.
-  const inString = (open: number, end: number): ((at: number) => Quoting) => {
-    const content = sql.slice(open + 1, end - 1);
-    const within = quotingReader(content.replaceAll("''", "'"));
-    let pair = content.indexOf("''");
-    let pairs = 0;
-    return (at) => {
-      const upTo = at - open - 1;
-      for (; pair >= 0 && pair < upTo; pair = content.indexOf("''", pair + 2)) pairs++;
-      return within(upTo - pairs) === "code" ? "string" : undefined;
-    };
-  };
+// Whether the declaration at `at` is certainly a statement of the file itself: everything before it is read as SQL, and it
+// starts the file or follows a ";" or a dollar-quoted body (an exported schema leaves the ";" out). Never so inside a
+// string, a comment or a dollar-quoted block, whose text another statement can still change. Once anything is met that is
+// not SQL (a psql command, a template) or that data rows can follow (COPY ... FROM stdin), nothing later in the file is
+// certain. Ask in rising order; the file is read once.
+function statementReader(sql: string): (at: number) => boolean {
+  let i = sql.startsWith("\uFEFF") ? 1 : 0;
+  let starts = true;
+  let lost = PLAIN_STRINGS_UNSURE.test(sql);
   return (at) => {
-    for (;;) {
-      const block = blocks.at(-1);
-      if (block && block.close <= at) {
-        blocks.pop();
-        i = block.close + block.tag.length;
-        held = { end: 0, ask: () => undefined };
-        continue;
-      }
-      if (at < held.end) return held.ask(at);
+    while (!lost && i < at) {
       const next = skipBlanks(sql, i);
-      if (next === undefined) return lost();
+      if (next === undefined) { lost = true; break; }
       i = next;
-      if (i >= at) return i === at ? "code" : undefined;
+      if (i >= at) break;
       const token = sqlTokenAt(sql, i);
-      if (!token) {
-        const word = matchAt(SQL_WORD, sql, i);
-        if (word !== undefined && /\$\w*\$/.test(word)) i += word.length;
-        else if (word !== undefined || sql[i] === "'" || sql[i] === '"' || matchAt(SQL_DOLLAR_TAG, sql, i) !== undefined) return lost();
-        else i++;
-        continue;
-      }
-      const tag = token.kind === "string" ? matchAt(SQL_DOLLAR_TAG, sql, i) : undefined;
-      if (tag !== undefined && at < token.end) {
-        blocks.push({ close: token.end - tag.length, tag });
-        i += tag.length;
-        continue;
-      }
-      if (at < token.end) held = { end: token.end, ask: token.kind === "string" && sql[i] === "'" ? inString(i, token.end) : () => undefined };
-      i = token.end;
+      starts = sql[i] === ";" || (token?.kind === "string" && sql[i] === "$");
+      if (token) i = token.end;
+      else if (sql[i] === ";" || /^\$\d/.test(sql.slice(i, i + 2))) i++;
+      else lost = true;
+      if (token?.kind === "word" && /^std(?:in|out)$/i.test(token.text)) lost = true;
     }
+    return !lost && starts && i === at;
   };
-}
-
-// The parameter list `text` starts inside of, read the one way the file has written it (GitLab #3854): never by trying
-// the other reading when the first fails, which takes a default's own text for code.
-function parseParameterList(text: string, quoting: () => Quoting): ParameterList | undefined {
-  // Without a doubled quote both readings are the same text.
-  if (!text.includes("''")) return readParameterList(text);
-  const written = quoting();
-  if (written === "code") return readParameterList(text);
-  if (written !== "string" || (text.match(/'+/g) ?? []).some((run) => run.length % 2 === 1)) return undefined;
-  return readParameterList(text.replaceAll("''", "'"));
 }
 
 export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
   let line = 1;
   let counted = 0;
-  const quotingAt = quotingReader(sql);
+  const isStatement = statementReader(sql);
   // stripLineComments keeps every position, so a match in its output addresses the file's own text.
   return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => {
     const body = m[5]!;
@@ -817,7 +778,7 @@ export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
     const at = m.index + m[0].search(/function/i);
     line += sql.slice(counted, at).split("\n").length - 1;
     counted = at;
-    const list = parseParameterList(sql.slice(m.index + m[0].indexOf("(") + 1, bodyStart), () => quotingAt(m.index));
+    const list = isStatement(m.index) ? readParameterList(sql.slice(m.index + m[0].indexOf("(") + 1, bodyStart)) : undefined;
     return {
       schema: m[1] ?? "public",
       name: m[2]!,

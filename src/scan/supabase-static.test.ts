@@ -877,16 +877,31 @@ grant execute on function public.dump_users(jsonb, uuid) to anon;`;
     });
   }
 
-  // 435-S2-1: a declaration a DO block executes has every quote doubled.
-  for (const [name, before, names] of [["alone", "", "p_a"], ["after a bracketed type", "p_n numeric(10,2), ", "p_n, p_a"]] as const) {
-    it(`prints no default text for a declaration written inside a string, ${name} (GitLab #3854)`, () => {
-      const parameters = `${before}p_a text default ''-a,plantedValue7788==''`;
-      const inside = (make: typeof reader, fn: string): string => `do $d$ begin execute '${make(fn, parameters).trim().replace(/;$/, "")}'; end $d$;\n`;
-      const rows = delivered(writeMigrations({ "0001.sql": inside(reader, "list_orders") + inside(writer, "set_orders") + anonGrant }));
-      expect(rows.map((f) => f.id).sort()).toEqual([`SB-DEFINER-ANON-GRANT-public.list_orders(${names})`, `SB-DEFINER-AUTHZ-public.set_orders(${names})@0001.sql`]);
-      expect(rows.every((f) => f.location.endsWith(`(${names}))`))).toBe(true);
-    });
+  // 435-S2-1, 435-S3-1, 435-R3-1: where the file does not show for certain what a list holds, the row names no parameter.
+  const executedBy = (open: string, close: string) => (statement: string): string => `do $d$ begin execute ${open}${statement.trim().replace(/;$/, "")}${close}; end $d$;\n`;
+  const uncertain: [string, string, string, (statement: string) => string][] = [
+    ["a string with doubled quotes", "", "p_a text default ''-a,plantedValue7788==''", executedBy("'", "'")],
+    ["a string joined with quote_literal", "", "p_a text default ' || quote_literal('-a,plantedValue7788=') || '", executedBy("'", "'")],
+    ["a string joined with a dollar-quoted piece", "", "p_a text default ' || $q$'-a,plantedValue7788='$q$ || '", executedBy("'", "'")],
+    ["a Unicode string with its own escape sign", "", "p_a text default !0027-a,plantedValue7788=!0027", executedBy("U&'", "' uescape '!'")],
+    ["a file after COPY rows", "copy public.t from stdin;\nit's here\n\\.\n", "p_a text default '', p_b text default ''", (statement) => statement],
+    ["a file after a psql command", "\\echo Don't stop\n", "p_a text default '', p_b text default ''", (statement) => statement],
+  ];
+  for (const [name, before, list, wrap] of uncertain) {
+    for (const first of ["", "p_n numeric(10,2), "]) {
+      it(`prints the placeholder for a list in ${name}${first && ", after a bracketed type"} (GitLab #3854)`, () => {
+        const sql = before + wrap(reader("list_orders", first + list)) + wrap(writer("set_orders", first + list)) + anonGrant;
+        const rows = delivered(writeMigrations({ "0001.sql": sql }));
+        expect(rows.map((f) => f.id).sort()).toEqual(["SB-DEFINER-ANON-GRANT-public.list_orders([…])", "SB-DEFINER-AUTHZ-public.set_orders([…])@0001.sql"]);
+        expect(rows.every((f) => f.location.endsWith("([…]))"))).toBe(true);
+      });
+    }
   }
+
+  it("names the parameters of a declaration directly behind a byte order mark (GitLab #3854)", () => {
+    const rows = delivered(writeMigrations({ "0001.sql": `\uFEFF${writer("set_note", "p_id uuid, p_note text default ''")}` }));
+    expect(rows.map((f) => f.id)).toEqual(["SB-DEFINER-AUTHZ-public.set_note(p_id, p_note)@0001.sql"]);
+  });
 
   it("prints no character run of any default over generated parameter lists (GitLab #3854)", () => {
     let seed = 3854;
