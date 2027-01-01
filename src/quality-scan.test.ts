@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones } from "./clone-evidence.js";
 import { comparedProgrammingLanguage, divergedCloneFindings, NON_CODE_FORMATS, divergedLanguageScopeFinding, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
 import {
@@ -26,6 +26,11 @@ import {
   jscpdUnavailableFinding,
   ROW_PATHS_NAMED,
   sourceGapEntries,
+  gapEntries,
+  rowScopes,
+  rowText,
+  ROW_NAME_CHARS,
+  ROW_TEXT_CHARS,
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
   knipNoJavaScriptSourceFinding,
@@ -3856,6 +3861,73 @@ describe("sourceGapEntries (GitLab#4091)", () => {
     expect(mixed[0]).toBe(`${config.path}: ${config.reason}`);
     expect(mixed.at(-2)).toBe(`${unreadable.path}: ${unreadable.reason}`);
     expect(mixed.at(-1)).toMatch(/^1 more source alias\(es\)/);
+  });
+});
+
+// GitLab#4210: a bound on how many gaps a row names is not enough while one name, one gap kind or one shared gap per
+// workspace can still make the row pass run-audit's capture limit.
+describe("the gaps a quality-scan row names (GitLab#4210)", () => {
+  const gaps = (total: number) => Array.from({ length: total }, (_, n) => ({ path: `p${n}/tsconfig.json`, reason: "TypeScript configuration is not statically readable" }));
+
+  it.each([undefined, "unreadable", "source-alias"] as const)("names ROW_PATHS_NAMED gaps of kind %s and states how many there are", (kind) => {
+    for (const total of [ROW_PATHS_NAMED + 1, 3_000]) {
+      const entries = sourceGapEntries(gaps(total).map((gap) => ({ ...gap, kind })));
+      expect(entries).toHaveLength(ROW_PATHS_NAMED + 1);
+      expect(entries.at(-1)).toContain(`${total - ROW_PATHS_NAMED} more `);
+      expect(entries.at(-1)).toContain(`(${total} in all)`);
+    }
+  });
+
+  it("writes a gap that many workspaces share once, and counts the workspaces of the gaps it does not name", () => {
+    const scopes = Array.from({ length: 200 }, (_, n) => `packages/w${n}`);
+    const shared = scopes.flatMap((scope) => Array.from({ length: 30 }, (_, n) => ({ scope, kind: "source-alias", key: `l${n}`, reason: `l${n}: not assessed` })));
+    const entries = gapEntries(shared);
+    expect(entries).toHaveLength(ROW_PATHS_NAMED + 1);
+    expect(entries[0]).toBe(`${scopes.slice(0, ROW_PATHS_NAMED).join(", ")}, and ${200 - ROW_PATHS_NAMED} more (200 workspaces in all): l0: not assessed`);
+    expect(entries.at(-1)).toContain("10 more source alias(es) are not named here (30 in all, across 200 workspace(s))");
+    // One gap of each workspace's own stays its own entry, up to the bound.
+    const own = gapEntries(scopes.map((scope) => ({ scope, kind: "knip-failure", reason: `${scope} stopped` })));
+    expect(own).toHaveLength(ROW_PATHS_NAMED + 1);
+    expect(own[0]).toBe("packages/w0: packages/w0 stopped");
+    expect(own.at(-1)).toContain("180 more knip-failure gap(s) are not named here (200 in all, across 180 workspace(s))");
+  });
+
+  it("keeps two gaps that print alike apart, so neither leaves the count", () => {
+    expect(gapEntries([{ kind: "configuration", key: "a", reason: "same" }, { kind: "configuration", key: "b", reason: "same" }])).toEqual(["same", "same"]);
+    expect(rowScopes(["apps/web"])).toBe("apps/web");
+  });
+
+  it("bounds the printed length of a name and says how much is not shown", () => {
+    const long = `${"d".repeat(3_900)}/l0.ts`;
+    const [entry] = sourceGapEntries([{ kind: "source-alias", path: long, reason: `Source alias ${long} resolves outside the selected source tree` }]);
+    expect(entry!.length).toBeLessThan(ROW_NAME_CHARS + ROW_TEXT_CHARS + 100);
+    expect(entry).toContain("characters not shown");
+    expect(entry).toContain("/l0.ts resolves outside the selected source tree");
+    expect(rowScopes([long]).length).toBeLessThan(ROW_NAME_CHARS + 50);
+    const row = jscpdIgnoreScopeFinding([{ glob: long, count: 1, example: long, reason: long }])!;
+    expect(row.evidence.length).toBeLessThan(2 * ROW_NAME_CHARS + ROW_TEXT_CHARS + 500);
+    // A character of two code units at the cut is kept whole or left out.
+    expect(rowText(`a${"\u{1F600}".repeat(200)}`, ROW_NAME_CHARS)).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  // Cut first, the half of a credential left at the edge of the cut matches no rule and no held value.
+  it.each(["head", "tail"] as const)("masks a credential-shaped and a held name before the cut at the %s can split them", (edge) => {
+    const held = "Zq8vHeld4Value7Kd2mNx5Rt9Lp3Bw6";
+    vi.stubEnv("ACME_API_KEY", held);
+    try {
+      for (const secret of [`ghp_${"A1b2C3d4E5f6G7h8I9j0".repeat(2).slice(0, 36)}`, held]) {
+        const around = "x/".repeat(30);
+        // The secret straddles the cut: 12 of its characters on one side of it.
+        const pad = "y".repeat(ROW_NAME_CHARS / 2 - 12 - 1);
+        const name = edge === "head" ? `${pad}/${secret}/${around.repeat(20)}` : `${around.repeat(20)}/${secret}/${pad}`;
+        const printed = rowText(name, ROW_NAME_CHARS);
+        expect(printed).toContain("characters not shown");
+        expect(printed).not.toContain(secret.slice(0, 12));
+        expect(printed).not.toContain(secret.slice(-12));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

@@ -425,6 +425,101 @@ describe("quality-scan CLI — rows over many unfollowed links stay bounded (Git
   });
 });
 
+// GitLab#4210: run-audit reads quality-scan's rows from captured stdout, so a row past the capture limit leaves M4 and M5
+// not assessed. Each tree below did that: long names, thousands of gaps that are not source aliases, and one knip run
+// whose gaps were written once per workspace.
+describe("run-audit grades M4 on trees whose gap rows passed the capture limit (GitLab#4210)", () => {
+  function tree(): { root: string; repo: string } {
+    const root = mkdtempSync(join(tmpdir(), "harvey-quality-cli-"));
+    dirs.push(root);
+    const repo = join(root, "repo");
+    mkdirSync(repo);
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture" }));
+    writeFileSync(join(repo, "order.ts"), CLONED_BLOCK);
+    for (let n = 0; n < 30; n++) writeFileSync(join(root, "outside", `o${n}.ts`), `export const v${n} = ${n};\n`);
+    return { root, repo };
+  }
+  const linkOut = (root: string, folder: string): void => {
+    mkdirSync(folder, { recursive: true });
+    for (let n = 0; n < 30; n++) symlinkSync(join(root, "outside", `o${n}.ts`), join(folder, `l${n}.ts`));
+  };
+
+  // The M4 and M5 runners with no findings folder, so each reads the rows from the child's captured output.
+  async function audit(repo: string) {
+    const ctx: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: false, llm: false }, exists: existsSync,
+      exec: (command, argv, options) => probeExec(command, argv, { ...options, cwd: REPO_ROOT }),
+    };
+    const runners = AUDIT_MODULES.map((module): ModuleRunner => module === "M4" || module === "M5" ? AUDIT_RUNNERS.find((runner) => runner.module === module)! : { module, producers: [], run: () => ({ status: "ran", detail: `stub ${module}` }) });
+    const result = await runAudit(runners, ctx);
+    const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, META);
+    const m4 = result.recorded.find((row) => row.module === "M4")!;
+    const m5 = result.recorded.find((row) => row.module === "M5")!;
+    // M4-99 is a delivered finding; a knip that counted no workspace delivers M5-00's text as M5's coverage reason.
+    const m4Row = document.findings.find((finding) => finding.id.split("@")[0] === "M4-99")?.evidence ?? "";
+    const report = buildHtml(document).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+    return { m4, m5, rows: { "M4-99": m4Row, "M5-00": m5.reason ?? "" }, report };
+  }
+  const graded = ({ m4, m5 }: Awaited<ReturnType<typeof audit>>): void => {
+    expect(m4.reason ?? "").not.toContain("output-limit-exceeded");
+    expect(m5.reason ?? "").not.toContain("output-limit-exceeded");
+    expect(m4.status, m4.reason).toBe("partial");
+  };
+
+  // Skipped on macOS: its paths stop at 1,024 bytes, short of what passes the capture limit.
+  it.skipIf(process.platform === "darwin")("thirty links under a folder path of control characters", async () => {
+    const { root, repo } = tree();
+    linkOut(root, join(repo, ...Array.from({ length: 16 }, () => "\u0001".repeat(243))));
+    const run = await audit(repo);
+    graded(run);
+    for (const id of ["M4-99", "M5-00"] as const) {
+      expect(run.rows[id], id).toContain("10 more source alias(es) are not named here (30 in all)");
+      expect(run.rows[id], id).toContain("characters not shown");
+    }
+    expect(run.report).toContain("10 more source alias(es) are not named here (30 in all)");
+  }, 120_000);
+
+  it("3,000 folders each holding a tsconfig.json that does not parse", async () => {
+    const { repo } = tree();
+    for (let n = 0; n < 3_000; n++) {
+      mkdirSync(join(repo, `p${n}`));
+      writeFileSync(join(repo, `p${n}`, "tsconfig.json"), "{ nope");
+    }
+    const run = await audit(repo);
+    graded(run);
+    for (const id of ["M4-99", "M5-00"] as const) expect(run.rows[id], id).toContain("5980 more unresolved source configuration gap(s) are not named here (6000 in all)");
+    expect(run.report).toContain("5980 more unresolved source configuration gap(s) are not named here (6000 in all)");
+  }, 180_000);
+
+  it("one knip run over 200 workspaces and thirty links: each gap once, every workspace incomplete", async () => {
+    const { root, repo } = tree();
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*"] }));
+    writeFileSync(join(repo, "knip.json"), JSON.stringify({ workspaces: { "packages/*": {} } }));
+    for (let n = 0; n < 200; n++) {
+      const member = join(repo, "packages", `w${String(n).padStart(3, "0")}`);
+      mkdirSync(member, { recursive: true });
+      writeFileSync(join(member, "package.json"), JSON.stringify({ name: `w${n}` }));
+      writeFileSync(join(member, "index.ts"), `export const a${n} = ${n};\n`);
+    }
+    linkOut(root, join(repo, "a".repeat(110)));
+    const run = await audit(repo);
+    graded(run);
+    const row = run.rows["M5-00"].slice(run.rows["M5-00"].indexOf("knip did not complete:")).split(" jscpd ")[0]!;
+    expect(row.match(/Source alias a+\/l0\.ts/g)).toHaveLength(1);
+    expect(row).toContain("and 181 more (201 workspaces in all)");
+    expect(row).toContain("(30 in all, across 201 workspace(s))");
+    expect(run.report).toContain("(201 workspaces in all)");
+
+    const scopePath = join(root, "scope.json");
+    await runCli(repo, ["--scope-out", scopePath]);
+    const knip = (readCorpusScannerScope(scopePath, "quality-scan").observation as { knip: { populations: Array<{ status: string; reason?: string }> } }).knip;
+    expect(knip.populations).toHaveLength(201);
+    expect(knip.populations.filter((population) => population.status !== "incomplete")).toEqual([]);
+    expect(knip.populations.every((population) => population.reason!.includes("(30 in all)"))).toBe(true);
+  }, 180_000);
+});
+
 describe("quality-scan CLI — context-aware product inventory (#2132)", () => {
   it.each(["empty", "config-only", "external-only", "positive"] as const)("delivers the requested %s source receipt and its assessment disposition", async (shape) => {
     const fixture = mkdtempSync(join(tmpdir(), "harvey-quality-zero-receipt-"));
