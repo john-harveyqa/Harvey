@@ -6452,5 +6452,21 @@
     "approvedAt": "2026-12-31",
     "appliedAt": "2026-12-31",
     "appliedHash": "1aaa009ed47270b01394c48984c9482bb5c627e254f4fe54489f9d3cd5067de3"
+  },
+  {
+    "id": "DD-0407",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none < /dev/null",
+    "recommended": "tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none [--verdict <file>]... < /dev/null",
+    "claim": "The gate command in the runbook does not show --verdict, which the gate needs for any PR that owes a review (GitLab #2668)",
+    "provenance": "MEASURED 2027-01-01 — --verdict is a repeatable gate flag in src/cli/review-scope.ts (usage line and assertKnownFlags); the changed line was posted on GitLab #2668 (note 4614479511) before writing",
+    "reportedBy": "claude-code",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none [--verdict <file>]... < /dev/null",
+    "approvedBy": "John (operator answer 2027-01-01 on GitLab #2668, 'Add it (Recommended)': note 4614473043)",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "9b7abcf7f9fb589bd47f3a4cc76c3238e8bc9e1fc1a695bdfc13e8c3e39b963e"
   }
 ]

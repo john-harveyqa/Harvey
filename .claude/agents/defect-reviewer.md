@@ -15,7 +15,7 @@ The acceptance verifier asks one question: did the PR meet its issue's criteria.
 
 ## When you run
 
-1. The executor opens the PR. In a checkout of the PR's head sha, the supervisor runs `git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts` (the flags read every file as text, whatever the PR's `.gitattributes` say); when it prints `"tier": "high"`, `security-reviewer` runs as well, in its own context. The command reads the spawn policy and each changed file from that checkout, and exits 1 rather than answering when a changed file there is not the diff's head version.
+1. The executor opens the PR. From a clean checkout of `main` at the tip GitHub reports, the supervisor runs `tools/harvey-tsx src/cli/review-scope.ts --repo <PR head checkout> --main-sha <main's tip> < /dev/null` (GitLab #1961), which computes the PR's diff itself (`git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>`; the flags read every file as text, whatever the PR's `.gitattributes` say); when it prints `"tier": "high"`, `security-reviewer` runs as well, in its own context. The command reads each changed file from the PR's head commit, and the spawn policy from the PR's base, from `main` and from the head, taking the highest answer.
 2. **Round 1:** you review the whole PR diff. Your `important` findings go back to the executor (or a fix agent), who pushes fixes.
 3. **Rounds 2 and 3:** you review only what changed since the head you last reviewed (see Convergence).
 4. The acceptance verifier runs last, on the head that survived review, so it verifies the code that will merge.

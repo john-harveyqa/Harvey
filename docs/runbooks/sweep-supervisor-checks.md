@@ -101,7 +101,7 @@ The operator's plain-language sign-off is separate from the tier. It is required
 Before merge, this must exit 0, run from the same kind of checkout as the tier: clean, at `main`'s tip as GitHub reports it, with `--repo` naming a checkout of the PR's head (GitLab #1961):
 
 ```bash
-tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none < /dev/null
+tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none [--verdict <file>]... < /dev/null
 ```
 
 - `--main-sha` is required (GitLab #3767): without it the gate exits 2 and says `gate needs --main-sha`. Read the value from GitHub with `gh api repos/john-harveyqa/Harvey/commits/main --jq .sha`, never from a checkout: a checkout's own `origin/main` is not proof of where `main` is.
