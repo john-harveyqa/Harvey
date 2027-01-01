@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
-import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
+import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, limitedM3Tier, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner, readTargetCatalog } from "./brief-freshness.js";
 import { mkdtempRemovedOnExit } from "./capture-dir.js";
@@ -1560,6 +1560,12 @@ const m2: ModuleRunner = {
   },
 };
 
+// GitLab #3983: the row's reason when it is read from a recorded pass that holds no full ranking.
+const M3_RECORDED_TIER_REASON: Record<"reduced" | "unranked", string> = {
+  reduced: "this run's own hotspot scan produced no ranking, and the recorded M3 pass is from the reduced tier (vitals unavailable): churn×complexity ranking only, no coupling/knowledge-risk/AI-provenance. Re-run M3 with vitals installed for the full signal.",
+  unranked: "this run's own hotspot scan produced no ranking, and the recorded M3 pass is unranked: every file scored risk_score 0.0, so its hotspot table is NOT a churn×complexity ranking. Re-run M3 against a checkout with git history for the full signal.",
+};
+
 // M3 runs the vitals plugin THROUGH the hotspot-scan CLI (#363), which exits 0 ONLY after parsing a
 // schema-valid vitals report into the M3 deliverable (ranked table + boolean-fact findings) — so
 // unlike the #350 no-op tools, M3's `ran` is already backed by real output. The probe still DERIVES
@@ -1603,12 +1609,14 @@ const m3: ModuleRunner = {
     // ranking rides out on it exactly as before.
     const fromPass = (artifact: PassArtifact): Examined => {
       const ran = ranFromPass(artifact, "captured vitals report", ctx.now ?? Date.now());
+      const limited = limitedM3Tier(artifact, ctx.now ?? Date.now());
       return {
         kind: "examined",
         detail: ran.detail,
         findings: ran.findings ?? [],
         unitsExamined: artifact.rankedCount ?? artifact.hotspots?.length ?? 1,
         scope: "recorded M3 vitals pass artifact",
+        ...(limited ? { reason: M3_RECORDED_TIER_REASON[limited] } : {}),
         ...(artifact.hotspots?.length ? { hotspots: artifact.hotspots } : {}),
       };
     };
