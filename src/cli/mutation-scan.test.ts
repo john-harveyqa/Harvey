@@ -937,7 +937,6 @@ describe("mutation-scan on a tree holding a folder link (GitLab #4259, child pro
     expect(parsed.summary).toBeUndefined();
     const row = await m8RowAndReport(repo, repo, parsed as Record<string, unknown>);
     expect(row.reason).toContain("the files it would copy hold 1: docs/s.");
-    console.log(`M8 row: ${row.reason}`);
   }, 240_000);
 
   // 597-R1-1 (A and B) and 597-R1-2: each read as a completed score near 7, with findings against code the suite tests.
