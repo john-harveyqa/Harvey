@@ -442,7 +442,7 @@ describe("#1851 immutable one-scan context", () => {
     const thirty = reads(30);
     expect(thirty).toBeGreaterThan(30);
     expect(reads(60)).toBeLessThan(2.5 * thirty);
-  }, 30_000);
+  });
 
   it("owns tool results once and refuses use after explicit disposal", () => {
     const context = new MechanicalScanContext(fixture());
