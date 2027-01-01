@@ -126,11 +126,8 @@ const fileOf = (location: string): string => location.replace(/:\d+$/, "");
 const lineOf = (location: string): number => Number(/:(\d+)$/.exec(location)?.[1] ?? 0);
 /** `file` or `file:line` as a row prints it: the file is masked alone, so a mask never takes the line number with it. */
 const place = (location: string): string => `${redactedPath(fileOf(location))}${lineOf(location) > 0 ? `:${lineOf(location)}` : ""}`;
-/** The first ten, printed, and how many more there are. */
-const listed = <T>(all: readonly T[], print: (one: T) => string = String): string => {
-  const shown = all.slice(0, 10).map(print).join(", ");
-  return all.length > 10 ? `${shown} and ${all.length - 10} more` : shown;
-};
+/** The first ten and how many more there are; `total` is given when only the first ten were printed. */
+const listed = (names: readonly string[], total = names.length): string => (total > 10 ? `${names.slice(0, 10).join(", ")} and ${total - 10} more` : names.join(", "));
 const scalars = (value: WorkflowValue | undefined): string[] =>
   value?.text !== undefined ? [value.text] : (value?.items ?? []).flatMap((item) => (item.text === undefined ? [] : [item.text]));
 const TEXT_MAPS = new WeakMap<ValueMap, ReadonlyMap<string, string>>();
@@ -532,7 +529,9 @@ function upstreamPassage(tree: Tree, workflows: WorkflowValue | undefined, at: s
     return [{ decider: "fork-run-approval", at, reason: `the repository's approval setting for fork pull requests (Settings, Actions, General), which may hold the run that ${place(at)} follows until a maintainer approves it` }];
   }
   if (names.length > 0 && names.every((name) => starts.get(name) === "other")) return undefined;
-  return [{ decider: "upstream-workflow", at, reason: `which event starts the workflow that ${place(at)} follows (${names.length > 0 ? listed(names, quote) : "none is named"}), because no workflow file of that name in the audited tree runs on \`pull_request\`` }];
+  const quoted: string[] = [];
+  for (const name of names.slice(0, 10)) quoted.push(quote(name));
+  return [{ decider: "upstream-workflow", at, reason: `which event starts the workflow that ${place(at)} follows (${names.length > 0 ? listed(quoted, names.length) : "none is named"}), because no workflow file of that name in the audited tree runs on \`pull_request\`` }];
 }
 
 function triggersOf(tree: Tree, root: ValueMap, file: string): Trigger[] {
@@ -874,8 +873,6 @@ function secretsOf(tree: Tree, run: JobRun): ReadonlyMap<string, string> {
   return named;
 }
 
-const printedSecret = ([name, at]: [string, string]): string => `${name === EVERY_SECRET ? EVERY_SECRET : quote(name)} (${place(at)})`;
-
 const TRIGGER_TEXT: Record<OutsiderTrigger, string> = {
   pull_request_target: "a pull request from a fork starts it",
   workflow_run: "it follows a workflow that a pull request from a fork starts",
@@ -891,6 +888,8 @@ function chainFinding(id: string, run: JobRun, chain: Chain, secrets: readonly [
   const firm = open.length === 0;
   const scopes: string[] = [];
   for (const { scope, at } of writes ?? []) scopes.push(`${quote(scope === "write-all" ? scope : `${scope}: write`)} (${place(at)})`);
+  const named: string[] = [];
+  for (const [name, at] of secrets.slice(0, 10)) named.push(`${name === EVERY_SECRET ? EVERY_SECRET : quote(name)} (${place(at)})`);
   // The default-permission sentence is this file's own, and the credential patterns would read "token permission" in it.
   const undecided: string[] = [];
   for (const link of open) undecided.push(link.decider === "default-token-permission" ? DEFAULT_TOKEN_REASON : redactedPath(link.reason));
@@ -910,7 +909,7 @@ function chainFinding(id: string, run: JobRun, chain: Chain, secrets: readonly [
     location: place(fetch.at),
     evidence: [
       `These links meet in one job. (1) Trigger: \`${redactedPath(event.trigger)}\` (${place(event.at)}): ${TRIGGER_TEXT[event.trigger]}, and it runs with this repository's own token and secrets. (2) Checkout: \`${redactedPath(fetch.what)}\` (${place(fetch.at)}) fetches the contributor's code. ${token}`,
-      secrets.length > 0 ? `Secrets in the job, whatever its token may do: ${listed(secrets, printedSecret)}.` : "The job names no other secret.",
+      secrets.length > 0 ? `Secrets in the job, whatever its token may do: ${listed(named, secrets.length)}.` : "The job names no other secret.",
       idToken ? `It holds \`id-token: write\` (${place(idToken.at)}${idToken.scope === "write-all" ? ", through write-all" : ""}), which lets it sign in to any cloud account or package registry that trusts this repository.` : "",
       firm ? "" : `Not decided by the workflow files: ${undecided.join("; ")}. Confirm this before treating the finding as an exposure.`,
     ].filter(Boolean).join(" "),
