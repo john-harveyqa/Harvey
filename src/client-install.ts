@@ -18,6 +18,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
+import { toolDeadlineMs } from "./child-deadline.js";
 import { clientChildEnv } from "./client-child-env.js";
 import { leftoverNote } from "./client-run-group.js";
 import { ownedRunSync } from "./client-run-sync.js";
@@ -574,7 +575,7 @@ export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: stri
   const launch = sandboxedClientRun(sandbox, { checkout: copy, checkoutIsRunCopy: true, network: "registry", ...(namedFolder === undefined ? {} : { namedFolder }) }, program, args);
   let run: ReturnType<typeof ownedRunSync>;
   try {
-    run = ownedRunSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }) });
+    run = ownedRunSync(launch.file, launch.args, { cwd, timeoutMs: toolDeadlineMs(30 * 60), env: clientChildEnv(process.env, { ...grants, ...launch.env }) });
   } finally {
     launch.cleanup();
   }
