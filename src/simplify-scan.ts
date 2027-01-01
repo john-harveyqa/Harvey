@@ -158,13 +158,17 @@ function parsePopulation(value: unknown, scope: PacketScope | undefined): Packet
 export interface PacketContents {
   files: [string, string | null][];
   unlisted: string[];
+  // GitLab #4093: the source files a packet built now would take, whether or not git lists them. `files` also holds
+  // the names it would leave out.
+  taken: string[];
 }
 
 export function parsePacketContents(value: unknown): PacketContents | undefined {
-  const { files, unlisted } = (value ?? {}) as { files?: unknown; unlisted?: unknown };
+  const { files, unlisted, taken } = (value ?? {}) as { files?: unknown; unlisted?: unknown; taken?: unknown };
   const folders = parseUnreadableList(unlisted);
+  const source = parseUnreadableList(taken);
   const listed = Array.isArray(files) && files.every((entry) => Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === null || typeof entry[1] === "string"));
-  return listed && folders ? { files: files as [string, string | null][], unlisted: folders } : undefined;
+  return listed && folders && source ? { files: files as [string, string | null][], unlisted: folders, taken: source } : undefined;
 }
 
 // GitLab #4006: of the files a recorded packet held, those whose text differs now, and those not read now.

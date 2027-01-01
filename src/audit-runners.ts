@@ -1046,7 +1046,7 @@ const mutationVerdict = (
   input: string | Record<string, unknown>,
 ): { kind: "ran" } | { kind: "partial"; note: string } | { kind: "no-suite"; note: string } | { kind: "unknown" } => {
   try {
-    const parsed = (typeof input === "string" ? JSON.parse(input) : input) as { moduleRecord?: { note?: string; noSuite?: boolean; sandboxed?: boolean; leadsRow?: boolean; clientSandbox?: { note?: unknown } }; summary?: unknown };
+    const parsed = (typeof input === "string" ? JSON.parse(input) : input) as { moduleRecord?: { note?: string; noSuite?: boolean; sandboxed?: boolean; leadsRow?: boolean; clientSandbox?: { note?: unknown } }; installCopy?: { packages?: unknown }; summary?: unknown };
     const executionReason = mutationExecutionFailureReason(parsed);
     // GitLab #2522: whether the client's tests ran sandboxed (the record's note ends with it) is said in a row that leads
     // with a failed receipt's reason too.
@@ -1056,7 +1056,10 @@ const mutationVerdict = (
     // place the client reads that mutation testing was not assessed and why; it leads the row whenever it is flagged.
     // 431-R3-1: so does a staged dry run the checkout itself did not confirm (`leadsRow`), whose rerun leaves no report.
     if ((parsed.moduleRecord?.sandboxed || parsed.moduleRecord?.leadsRow) && typeof parsed.moduleRecord.note === "string") return { kind: "partial", note: [parsed.moduleRecord.note, executionReason].filter(Boolean).join(" ") };
-    if (executionReason) return { kind: "partial", note: [executionReason, sandboxState].filter(Boolean).join(" ") };
+    // GitLab #4049 (530-R1-1): this row leaves out the record's note, so what --install put in Stryker's copy, and what the
+    // install left running there, is taken from `installCopy`.
+    const installed = typeof parsed.installCopy?.packages === "string" ? `${parsed.installCopy.packages}.` : undefined;
+    if (executionReason) return { kind: "partial", note: [executionReason, sandboxState, installed].filter(Boolean).join(" ") };
     const runnerReason = mutationRunnerValidityReason(parsed);
     if (runnerReason) return { kind: "partial", note: [parsed.moduleRecord?.note, runnerReason].filter(Boolean).join(" ") };
     if (parsed.moduleRecord && typeof parsed.moduleRecord.note === "string") {
@@ -2033,7 +2036,9 @@ const REBUILD_PACKET = "Rebuild the packet with simplify-scan --out, have it rev
 // GitLab #3998: and each file the indicator layer examined this run is looked for in every recorded packet. `examined` is
 // null where the layer did not run, and undefined where it gave no list.
 // GitLab #4006: and the text of each file a recorded packet held is compared with the text there now. `now` is the target's
-// current files, or why they could not be read; absent where no record holds a content digest to compare.
+// current files, or why they could not be read; absent where no record was built under the current file rule.
+// GitLab #4093: and each file a packet built now would take is looked for there too, since the indicator layer does not
+// read what git does not list.
 function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[] | null | undefined, now?: PacketContents | { failed: string }): { reason: string; findings: Finding[]; partOnly: boolean } {
   const recorded = passes.map((pass) => parseUnreadableSidecar(pass.packetOmissions));
   const all = (key: Exclude<keyof PacketOmissions, "scope" | "population">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
@@ -2055,11 +2060,17 @@ function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[
   const added = unheld.length
     ? ` Not assessed: the M6 indicator layer examined ${unheld.length} source file${unheld.length === 1 ? "" : "s"} (${namedPaths(unheld)}) that the review packet behind a recorded M6 verdict neither held nor listed as left out, so ${unheld.length === 1 ? "it was" : "they were"} not put before those reviewers. ${REBUILD_PACKET}`
     : "";
+  const taken = now && "taken" in now ? now.taken : [];
+  const named = new Set(unheld);
+  const unseen = [...new Set(current.flatMap((lists) => unheldByPacket(taken, lists)))].filter((path) => !named.has(path));
+  const untaken = unseen.length
+    ? ` Not assessed: ${unseen.length} source file${unseen.length === 1 ? "" : "s"} (${namedPaths(unseen)}) that a review packet built now would take ${unseen.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, so ${unseen.length === 1 ? "it was" : "they were"} not put before those reviewers. ${REBUILD_PACKET}`
+    : "";
   const unlisted = current.length && examined === undefined
     ? " Not assessed: the M6 indicator layer gave no readable list of the files it examined, so whether a recorded verdict's review packet held each of them is not known."
     : "";
   const contents = contentGaps(recorded, current, now);
-  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || contents.changed > 0 };
+  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + untaken + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || unseen.length > 0 || contents.changed > 0 };
 }
 
 function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current: readonly { population: PacketPopulation }[], now: PacketContents | { failed: string } | undefined): { reason: string; changed: number } {
@@ -2067,7 +2078,7 @@ function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current
     ? ` Not assessed: a recorded M6 verdict does not record the content of the files its review packet held, so whether they have changed since the reviewers read them is not known. ${REBUILD_PACKET}`
     : "";
   if (!now) return { reason: unrecorded, changed: 0 };
-  if ("failed" in now) return { reason: `${unrecorded} Not assessed: the current content of the target's files could not be read (${now.failed}), so whether a file a recorded M6 verdict's review packet held has changed since is not known.`, changed: 0 };
+  if ("failed" in now) return { reason: `${unrecorded} Not assessed: the current content of the target's files could not be read (${now.failed}), so whether a file a recorded M6 verdict's review packet held has changed since, and whether the target holds a source file that packet did not, is not known.`, changed: 0 };
   const compared = recorded.flatMap((lists) => (lists?.population?.contents ? [{ lists, ...heldContentChanges(now, lists.population.contents) }] : []));
   const changed = [...new Set(compared.flatMap((one) => one.changed))];
   const unread = [...new Set(compared.flatMap((one) => one.unread))];
@@ -2132,7 +2143,7 @@ const m6: ModuleRunner = {
       const verdictFindings = ran.findings ?? [];
       const fresh = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh;
       const recordedAt = fresh.map((p) => shownTimestamp(p.generatedAt)).join(", ");
-      const comparable = fresh.some((p) => parseUnreadableSidecar(p.packetOmissions)?.population?.contents);
+      const comparable = fresh.some((p) => parseUnreadableSidecar(p.packetOmissions)?.population?.rule === PACKET_FILE_RULE);
       const now = comparable ? await currentContents(join(captureDir, "M6.contents.json")) : undefined;
       const gaps = verdictGaps(fresh, layer.indicatorScanned ? examined : null, now);
       const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of ${gaps.partOnly ? "part of " : ""}the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;

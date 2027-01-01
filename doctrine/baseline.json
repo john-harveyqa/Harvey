@@ -1,7 +1,7 @@
 {
   "CLAUDE.md": {
     "sha": "1aaa009ed47270b01394c48984c9482bb5c627e254f4fe54489f9d3cd5067de3",
-    "entryId": "DD-0409",
+    "entryId": "DD-0415",
     "at": "2026-12-31"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
@@ -51,13 +51,13 @@
   },
   "docs/runbooks/flaky-test-policy.md": {
     "sha": "feda53d3cea5ef4c8ee4f70e24ed0332373e89e61c023fe3df3dad912ac13cc4",
-    "entryId": "DD-0413",
+    "entryId": "DD-0419",
     "at": "2027-01-01"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "ce963701be73966b24af8728ef9986f1fd937647985062e24f389fa79bfda025",
-    "entryId": "DD-0403",
-    "at": "2026-12-31"
+    "sha": "b251c00b75dd90ce7616af1fde285fccf8c59d73f24ec46ce001691fe71445dc",
+    "entryId": "DD-0410",
+    "at": "2027-01-01"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
@@ -91,7 +91,7 @@
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
     "sha": "51b8309ddf86c3427bf503a484ff32e98b4776140ac66de8b526ebc79e21f849",
-    "entryId": "DD-0412",
+    "entryId": "DD-0418",
     "at": "2027-01-01"
   },
   "MEMORY-INDEX-ARCHIVE.md": {

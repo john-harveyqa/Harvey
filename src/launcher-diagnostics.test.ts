@@ -36,7 +36,8 @@ interface Outcome { code: number | null; stdout: string; stderr: string; signal?
 const COREPACK_HOME = process.env.COREPACK_HOME ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "node/corepack");
 function launch(file: string, args: string[], diagnostics: Record<string, string>, cwd = scratch, timeout = 30_000): Promise<Outcome> {
   // Minimal environment: PATH to find node, the canary, and only the diagnostic setting under test.
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, ...(file === "pnpm" ? { COREPACK_HOME } : {}), SYNTHETIC_PRIVATE_VALUE: CANARY, ...diagnostics };
+  // NODE_OPTIONS hands on the test-deps tracer (GitLab #4151); a row that sets its own replaces it.
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: scratch, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "", ...(file === "pnpm" ? { COREPACK_HOME } : {}), SYNTHETIC_PRIVATE_VALUE: CANARY, ...diagnostics };
   // stderr goes to a file, not a pipe. MEASURED 2026-10-30 on node:24.19.0-bookworm (GitLab CI's
   // light:verify, pipeline 3010448944): a diagnostic report written to stderr when stderr is a
   // Node-parent socketpair (execFile's capture) is cut short at a random length (740-2317 of ~11000

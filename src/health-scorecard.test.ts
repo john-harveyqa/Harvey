@@ -906,3 +906,19 @@ describe("M5 scorecard: polyglot evidence merge per language (GitLab #1419)", ()
     expect(m5.reason).toContain(`M5 ${language} source coverage is not-assessed`);
   });
 });
+
+// 557-R1-2 (GitLab#4165): the counted entry is not a path, and it can be all that was not read.
+describe("the not-read note where names were counted and none is listed", () => {
+  const words = "(names too long to open, not all looked for)";
+  const notes = (over: Partial<ScorecardInput>): string[] => buildHealthScorecard(input(over)).dimensions.filter((dimension) => dimension.status !== "not-assessed").map((dimension) => dimension.scope);
+
+  it("puts the note on every assessed row", () => {
+    const scopes = notes({ unreadablePaths: [], countedUnreadable: [words] });
+    expect(scopes.length).toBeGreaterThan(0);
+    for (const scope of scopes) expect(scope).toContain(` Not read by this row: names the audit could not read and does not list, ${words}; M1-UNREAD-00 says why`);
+  });
+
+  it("writes none where nothing was left unread", () => {
+    for (const scope of notes({ unreadablePaths: [], countedUnreadable: [] })) expect(scope).not.toContain("Not read by this row: names");
+  });
+});

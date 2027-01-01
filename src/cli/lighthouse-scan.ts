@@ -377,9 +377,11 @@ async function resolveTarget(): Promise<{ base: string; cleanup: () => void }> {
   console.error(`building target (npm run build) in ${staged ? "a copy of " : ""}${targetDir} …`);
   const build = runClientStep(sandbox, { ...access, ports: buildPorts }, "npm", ["run", "build"], cwd, {});
   process.stderr.write(build.output);
+  // GitLab #4049: every reason after the build ends with what it left running.
+  const withLeftover = (reason: string): string => (build.leftover === undefined ? reason : `${reason.replace(/\.$/, "")}. ${build.leftover}.`);
   if (!build.ok) {
     if (staged) releaseCopy(staged.copy);
-    throw new Error(sandboxNote(build.notRun ? `\`npm run build\` in the target was not run (${build.output.trim()}) — no servable build to audit` : "`npm run build` in the target failed — no servable build to audit", "The target's build", buildPorts, build.output));
+    throw new Error(withLeftover(sandboxNote(build.notRun ? `\`npm run build\` in the target was not run (${build.output.trim()}) — no servable build to audit` : build.unended === "after-success" ? "`npm run build` in the target itself worked, but Harvey could not end every process it left running, so its build was not served or audited" : "`npm run build` in the target failed — no servable build to audit", "The target's build", buildPorts, build.output)));
   }
 
   // Vite has no `start` script — its build is served by `vite preview --port` (#577).
@@ -389,7 +391,7 @@ async function resolveTarget(): Promise<{ base: string; cleanup: () => void }> {
   const started = startClientApp(sandbox, { ...access, ports: serverPorts }, "npm", serve.args, cwd, {}, { detached: false });
   if ("refused" in started) {
     if (staged) releaseCopy(staged.copy);
-    throw new Error(sandboxNote(`the target's server was not started: ${started.refused}`, "The target's server", serverPorts, ""));
+    throw new Error(withLeftover(sandboxNote(`the target's server was not started: ${started.refused}`, "The target's server", serverPorts, "")));
   }
   const server = started.child;
   // The server's output goes to the operator's log, as it did when it inherited Lighthouse's stdio, and is kept for the
@@ -414,7 +416,7 @@ async function resolveTarget(): Promise<{ base: string; cleanup: () => void }> {
 
   if (!(await waitForServer(base, 60_000))) {
     cleanup();
-    throw new Error(sandboxNote(`target server at ${base} did not become ready within 60s (check its \`${framework === "vite" ? "preview" : "start"}\` script and that port ${port} is free)`, "The target's server", serverPorts, serverLog));
+    throw new Error(withLeftover(sandboxNote(`target server at ${base} did not become ready within 60s (check its \`${framework === "vite" ? "preview" : "start"}\` script and that port ${port} is free)`, "The target's server", serverPorts, serverLog)));
   }
   return { base, cleanup };
 }

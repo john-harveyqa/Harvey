@@ -294,7 +294,7 @@ describe("tools/verify-steps.mjs runs every step and reports each", () => {
       chmodSync(join(dir, "pnpm"), 0o755);
       const markers = join(dir, "markers");
       mkdirSync(markers);
-      const child = spawn("sh", ["-c", `${before}${SCRIPTS["verify:steps"]!}`], { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "pipe"], env: { PATH: `${dir}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`, HOME: process.env.HOME ?? "", HARVEY_TEST_MARKERS: markers } });
+      const child = spawn("sh", ["-c", `${before}${SCRIPTS["verify:steps"]!}`], { cwd: REPO_ROOT, stdio: ["ignore", "ignore", "pipe"], env: { PATH: `${dir}:${dirname(process.execPath)}:${process.env.PATH ?? ""}`, HOME: process.env.HOME ?? "", NODE_OPTIONS: process.env.NODE_OPTIONS ?? "", HARVEY_TEST_MARKERS: markers } });
       let stderr = "";
       child.stderr.on("data", (chunk: Buffer) => void (stderr += chunk.toString()));
       // The pipe closes when the runner has ended too, whether or not the shell was still its parent.

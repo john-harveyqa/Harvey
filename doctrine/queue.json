@@ -6423,6 +6423,102 @@
   },
   {
     "id": "DD-0405",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "on macOS, fix verification, the next-auth session mint and M8's suite runs (",
+    "recommended": "on macOS, fix verification, the next-auth session mint, M10's run of the target's own Prisma CLI (GitLab #2523) and M8's suite runs (",
+    "claim": "The list of sandboxed steps leaves out M10's Prisma CLI.",
+    "provenance": "MEASURED 2026-12-31: an acceptance verifier fact-checked the wording by reading the code at main 5f605f409072 and GitHub PR 534's head c1c7ddbedd77 (merged 2027-01-01 as 93948a8547e1); behaviour under the real macOS sandbox was not exercised. Approved by John 2026-12-31 on GitLab #2523, edit 1.",
+    "reportedBy": "claude-code (John's session)",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "on macOS, fix verification, the next-auth session mint, M10's run of the target's own Prisma CLI (GitLab #2523) and M8's suite runs (",
+    "approvedBy": "John",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "8a582427c8c0b5a5d9eb28b19ed6a20dd37e6f20e441dbb869961f8ff950dcd1"
+  },
+  {
+    "id": "DD-0406",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "and for the next-auth mint the folders of next-auth and the packages it depends on in a `node_modules` folder above.",
+    "recommended": "for the next-auth mint the folders of next-auth and the packages it depends on in a `node_modules` folder above, and for M10's Prisma CLI the folder that holds the schema (its parent when that folder is named `prisma`) in place of the checkout, with the folders of the `prisma` package and the packages it depends on, found there or in a `node_modules` folder above; the project's `.env` files, the contents of its `.git` folders (their ignore list apart) and the package manager's own state files stay unread.",
+    "claim": "The read limits do not say what M10's Prisma CLI may read.",
+    "provenance": "MEASURED 2026-12-31: an acceptance verifier fact-checked the wording by reading the code at main 5f605f409072 and GitHub PR 534's head c1c7ddbedd77 (merged 2027-01-01 as 93948a8547e1); behaviour under the real macOS sandbox was not exercised. Approved by John 2026-12-31 on GitLab #2523, edit 2.",
+    "reportedBy": "claude-code (John's session)",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "for the next-auth mint the folders of next-auth and the packages it depends on in a `node_modules` folder above, and for M10's Prisma CLI the folder that holds the schema (its parent when that folder is named `prisma`) in place of the checkout, with the folders of the `prisma` package and the packages it depends on, found there or in a `node_modules` folder above; the project's `.env` files, the contents of its `.git` folders (their ignore list apart) and the package manager's own state files stay unread.",
+    "approvedBy": "John",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "236c9a5f7dae2906776e3b81a3fb8605545b009e3bb687860c3439547a1a357c"
+  },
+  {
+    "id": "DD-0407",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "(the next-auth mint never gets network)",
+    "recommended": "(the next-auth mint and M10's Prisma CLI never get network)",
+    "claim": "The loopback sentence does not name M10's Prisma CLI.",
+    "provenance": "MEASURED 2026-12-31: an acceptance verifier fact-checked the wording by reading the code at main 5f605f409072 and GitHub PR 534's head c1c7ddbedd77 (merged 2027-01-01 as 93948a8547e1); behaviour under the real macOS sandbox was not exercised. Approved by John 2026-12-31 on GitLab #2523, edit 3.",
+    "reportedBy": "claude-code (John's session)",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "(the next-auth mint and M10's Prisma CLI never get network)",
+    "approvedBy": "John",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "f9f2f69af78e7e25a68bed3d1b3a692be049759a9df4eeaceb854e3bb2337bc9"
+  },
+  {
+    "id": "DD-0408",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "if Stryker's logging server does not take that port, mutation testing is recorded as not assessed.",
+    "recommended": "if Stryker's logging server does not take that port, mutation testing is recorded as not assessed. While Stryker runs, any program on the machine can connect to that port, add lines to Stryker's log, or stop Stryker with a malformed message, which leaves the run without a mutation result (GitLab #2510).",
+    "claim": "The bullet does not say what the open Stryker port allows.",
+    "provenance": "MEASURED 2026-12-31: an acceptance verifier fact-checked the wording by reading the code at main 5f605f409072 and GitHub PR 534's head c1c7ddbedd77 (merged 2027-01-01 as 93948a8547e1); behaviour under the real macOS sandbox was not exercised. Sentence A, approved by John 2026-12-31 on GitLab #2510.",
+    "reportedBy": "claude-code (John's session)",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "if Stryker's logging server does not take that port, mutation testing is recorded as not assessed. While Stryker runs, any program on the machine can connect to that port, add lines to Stryker's log, or stop Stryker with a malformed message, which leaves the run without a mutation result (GitLab #2510).",
+    "approvedBy": "John",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "c4123cceab95a3edee301d6ebb3e0b520887ebaed8e1149a7b7134e329a92181"
+  },
+  {
+    "id": "DD-0409",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "so its check is recorded `not-verified-in-sandbox` (GitLab #2506).",
+    "recommended": "so its check is recorded `not-verified-in-sandbox` (GitLab #2506). When a fix-verification command, one of M8's suite runs (the stub check, Stryker, line coverage, the native vitest comparison, the workspace runner's commands), a package install into a throwaway copy (M8's Stryker install, a stand-up's npm install), the build of a stand-up or of Lighthouse, a run of the Prisma stand-up's Prisma CLI, or the next-auth session mint ends, Harvey ends the processes it left in its process group (operator ruling 2026-12-04, GitLab #2510). M8 says so in its sandbox note and in the record of its install, or in its reason when that install failed. A stand-up says so in the scope statement of its M2 pass, in the reason or finding of a part that failed, or in the not-assessed reason when no pass was written. Lighthouse says so in its reason when its build or server failed; when the pages were then measured or the browser did not start, only the operator's log says it (GitLab #4157). The fix tier says so in the check's row of the fix evidence and pull request, for every run made for that check; a fix whose diff is refused before its checks run has no such row. When Harvey could not end one of those processes, the fix is not reported green (its checks still run), M8's or a stand-up's install, the build, the Prisma CLI run or the mint counts as failed, and an M8 suite run keeps its result with a sandbox note saying that processes may still be running. Each command of Stryker's command test runner runs in a process group of its own, which ends with the command and is not counted in that note. A stand-up's app server is stopped together with its process group, without a check that the group is then empty. When a run ends by itself, Harvey does not find a process that moved to a process group of its own. It also does not end what an install into the checkout itself (with no sandbox), a corpus preparation's package manager, M10's Prisma CLI, knip or Lighthouse's server leaves running (GitLab #4049), nor what the journey runner's suite, which runs outside the sandbox (GitLab #2451), leaves when it ends by itself. Such a process keeps the file access and network its step had: in the macOS sandbox, for an install, a build or the Prisma stand-up's CLI, port 443 on any host and the system's name resolver; with no sandbox, the operator's files and network.",
+    "claim": "The bullet does not say which leftover processes Harvey ends.",
+    "provenance": "MEASURED 2026-12-31: an acceptance verifier fact-checked the wording by reading the code at main 5f605f409072 and GitHub PR 534's head c1c7ddbedd77 (merged 2027-01-01 as 93948a8547e1); behaviour under the real macOS sandbox was not exercised. Sentence B, written under John's ruling of 2026-12-31 on GitLab #2510 (pre-approved once a verifier fact-checked it and the exact text was posted on the issue; both done 2026-12-31).",
+    "reportedBy": "claude-code (John's session)",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "so its check is recorded `not-verified-in-sandbox` (GitLab #2506). When a fix-verification command, one of M8's suite runs (the stub check, Stryker, line coverage, the native vitest comparison, the workspace runner's commands), a package install into a throwaway copy (M8's Stryker install, a stand-up's npm install), the build of a stand-up or of Lighthouse, a run of the Prisma stand-up's Prisma CLI, or the next-auth session mint ends, Harvey ends the processes it left in its process group (operator ruling 2026-12-04, GitLab #2510). M8 says so in its sandbox note and in the record of its install, or in its reason when that install failed. A stand-up says so in the scope statement of its M2 pass, in the reason or finding of a part that failed, or in the not-assessed reason when no pass was written. Lighthouse says so in its reason when its build or server failed; when the pages were then measured or the browser did not start, only the operator's log says it (GitLab #4157). The fix tier says so in the check's row of the fix evidence and pull request, for every run made for that check; a fix whose diff is refused before its checks run has no such row. When Harvey could not end one of those processes, the fix is not reported green (its checks still run), M8's or a stand-up's install, the build, the Prisma CLI run or the mint counts as failed, and an M8 suite run keeps its result with a sandbox note saying that processes may still be running. Each command of Stryker's command test runner runs in a process group of its own, which ends with the command and is not counted in that note. A stand-up's app server is stopped together with its process group, without a check that the group is then empty. When a run ends by itself, Harvey does not find a process that moved to a process group of its own. It also does not end what an install into the checkout itself (with no sandbox), a corpus preparation's package manager, M10's Prisma CLI, knip or Lighthouse's server leaves running (GitLab #4049), nor what the journey runner's suite, which runs outside the sandbox (GitLab #2451), leaves when it ends by itself. Such a process keeps the file access and network its step had: in the macOS sandbox, for an install, a build or the Prisma stand-up's CLI, port 443 on any host and the system's name resolver; with no sandbox, the operator's files and network.",
+    "approvedBy": "John (ruling of 2026-12-31 on GitLab #2510)",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "03613eebfaa8c6b381efb064bb37453fb3938739418dfa7b4d5e8ce7b2b781e4"
+  },
+  {
+    "id": "DD-0410",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "Installs (GitLab #2449), M2 live stand-ups and M7 Lighthouse builds and servers (GitLab #2450), the journey runner (GitLab #2451), M10's run of the target's own Prisma CLI (GitLab #2523), and every such step on Linux (GitLab #2368) still run outside the sandbox.",
+    "recommended": "The journey runner (GitLab #2451), and every such step on Linux (GitLab #2368), still run outside the sandbox. Installs, the stand-ups, Lighthouse's build and server and M10's Prisma CLI run in the same sandbox on macOS; the run-audit skill's table gives the network each one gets. A sandboxed step in which Node starts npm, pnpm or another program by name fails with `EPERM` when one of two kinds of PATH folder comes ahead of the folder that holds a copy the sandbox opens: a link to an existing folder outside the toolchain folders the sandbox opens, or the `bin` folder, holding a program of that name, of a Node install that is neither the one Harvey runs on nor under `/opt/homebrew` or `/usr/local` (measured with npm 2026-12-05; operator decision 2026-12-30 to state the limit and open nothing more, GitLab #2575). A shell's own lookup goes on to the next folder, so a command a shell starts by name is found. Before such a run, put the `bin` folder of the Node that runs Harvey first in PATH, which settles it for npm; for a program kept elsewhere, such as a separately installed pnpm, also put its folder ahead of the closed one, and it must be a folder the sandbox opens.",
+    "claim": "The last sentence says installs, stand-ups, Lighthouse and M10's Prisma CLI run outside the sandbox, which is no longer true, and the PATH limit of GitLab #2575 is not stated.",
+    "provenance": "MEASURED 2026-12-31: an acceptance verifier fact-checked the wording by reading the code at main 5f605f409072 and GitHub PR 534's head c1c7ddbedd77 (merged 2027-01-01 as 93948a8547e1); behaviour under the real macOS sandbox was not exercised. Sentence C and its added sentence approved by John 2026-12-31 on GitLab #2510; the PATH sentence approved by John 2026-12-31 on GitLab #2575 (its EPERM measurement is the one of 2026-12-05, not repeated).",
+    "reportedBy": "claude-code (John's session)",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "The journey runner (GitLab #2451), and every such step on Linux (GitLab #2368), still run outside the sandbox. Installs, the stand-ups, Lighthouse's build and server and M10's Prisma CLI run in the same sandbox on macOS; the run-audit skill's table gives the network each one gets. A sandboxed step in which Node starts npm, pnpm or another program by name fails with `EPERM` when one of two kinds of PATH folder comes ahead of the folder that holds a copy the sandbox opens: a link to an existing folder outside the toolchain folders the sandbox opens, or the `bin` folder, holding a program of that name, of a Node install that is neither the one Harvey runs on nor under `/opt/homebrew` or `/usr/local` (measured with npm 2026-12-05; operator decision 2026-12-30 to state the limit and open nothing more, GitLab #2575). A shell's own lookup goes on to the next folder, so a command a shell starts by name is found. Before such a run, put the `bin` folder of the Node that runs Harvey first in PATH, which settles it for npm; for a program kept elsewhere, such as a separately installed pnpm, also put its folder ahead of the closed one, and it must be a folder the sandbox opens.",
+    "approvedBy": "John",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "b251c00b75dd90ce7616af1fde285fccf8c59d73f24ec46ce001691fe71445dc"
+  },
+  {
+    "id": "DD-0411",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "Compute the tier from the PR's head checkout:\n\n```bash\ngit diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts\n```",
     "recommended": "Compute the tier with `main`'s copy of the tool, never the PR's own copy (GitLab #1961). Run it from a clean checkout of `main`: `git status --porcelain --untracked-files=no` prints nothing, and `git rev-parse HEAD` prints `main`'s tip as GitHub reports it (`gh api repos/john-harveyqa/Harvey/commits/main --jq .sha`). Name a checkout of the PR's head with `--repo`, after `git fetch origin main` in that checkout:\n\n```bash\ntools/harvey-tsx src/cli/review-scope.ts --repo <PR head checkout> --main-sha <main's tip as GitHub reports it> < /dev/null\n```\n\nThe command computes the PR's full diff itself, so pipe nothing in. Where you ran it is the proof of whose rules answered: the output's `ruleCode` is written by the code that ran and proves nothing. Run from the head of a PR that changes the tool's own rule code, the command exits 1, but such a PR can also remove that refusal. When `main`'s rule code has changed since the PR's base, the command rates the PR by both versions and exits 1 if they disagree; bring the PR up to date as \"Hosted checks\" says and run it again.",
@@ -6438,7 +6534,7 @@
     "appliedHash": "c8de648d01a309e9314d8f548f4271a7aa7d364457659665fc5840dbefc61559"
   },
   {
-    "id": "DD-0406",
+    "id": "DD-0412",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "Before merge, this must exit 0, run from the head checkout:\n\n```bash\ntools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none\n```",
     "recommended": "Before merge, this must exit 0, run from the same kind of checkout as the tier: clean, at `main`'s tip as GitHub reports it, with `--repo` naming a checkout of the PR's head (GitLab #1961):\n\n```bash\ntools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none < /dev/null\n```",
@@ -6454,7 +6550,7 @@
     "appliedHash": "d06a991e5b65f00d1f70ed24e5ec4f5d6479774328e681986290d648aa567b04"
   },
   {
-    "id": "DD-0407",
+    "id": "DD-0413",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "The PR then merges only once that head's required checks are green and the gate passes again at it, run from a checkout fetched to the new head.",
     "recommended": "The PR then merges only once that head's required checks are green and the gate passes again at it, with `--repo` naming a checkout fetched to the new head.",
@@ -6470,7 +6566,7 @@
     "appliedHash": "6571214384f3cc4acde30138b9c7074188a8cdb40fa4a493f040a8fcdc1ba6b9"
   },
   {
-    "id": "DD-0408",
+    "id": "DD-0414",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "- A reviewer that runs a test file uses about as much memory as one light test-running agent (peak 1.25 GB, MEASURED 2026-11-16), so it counts as one of the at most two test-running agents the shared Mac runs at once.",
     "recommended": "- A reviewer that runs a test file uses about as much memory as one light test-running agent (peak 1.25 GB, MEASURED 2026-11-16), so it counts as one of the at most two test-running agents the shared Mac runs at once.\n- On the shared Mac, `pnpm test:file` waits before it starts while a `heavy:*` job is running on the local GitLab runners or queued for one that is online, and from 15 minutes before the next run of an active `heavy` or `connected` pipeline schedule until GitLab moves that schedule's next run time on, at most 30 minutes after the due time (`tools/local-yield.mjs`, GitLab #2650). After 60 minutes of waiting it exits 75, which means the test did not run, not that it failed. The wait follows the jobs and schedules GitLab reports, not a time of day. When the job or schedule listing is not readable, or a schedule record comes back without its variables, it prints a warning and does not wait on that account. A cloud session shares no machine with those jobs and may set `HARVEY_LOCAL_YIELD=off`, which skips the wait.",
@@ -6486,7 +6582,7 @@
     "appliedHash": "c10d81478eda96fdfab7b21c564b94f410e199f418995532cb90a0f36f7b9b7c"
   },
   {
-    "id": "DD-0409",
+    "id": "DD-0415",
     "file": "CLAUDE.md",
     "anchor": "Before merge, `review-scope.ts gate` must exit 0, run with `--main-sha <main's tip as GitHub reports it>`, a value read from GitHub and never from a checkout; a bound `block` verdict still blocks the merge.",
     "recommended": "Before merge, `review-scope.ts gate` must exit 0, run from a clean checkout of `main` with `--repo` naming a checkout of the PR's head, so the PR's own copy of the rules never rates it (GitLab #1961), and with `--main-sha <main's tip as GitHub reports it>`, a value read from GitHub and never from a checkout; a bound `block` verdict still blocks the merge.",
@@ -6502,7 +6598,7 @@
     "appliedHash": "1aaa009ed47270b01394c48984c9482bb5c627e254f4fe54489f9d3cd5067de3"
   },
   {
-    "id": "DD-0410",
+    "id": "DD-0416",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none < /dev/null",
     "recommended": "tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none [--verdict <file>]... < /dev/null",
@@ -6518,7 +6614,7 @@
     "appliedHash": "a56440bc805aba86541da47e67d1f6ad902dc64f2024fd1df8c5ba2b909fe0db"
   },
   {
-    "id": "DD-0411",
+    "id": "DD-0417",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "- The weekly (Wednesday) `HARVEY_SCHEDULE_KIND=light` schedule runs the full `light:verify` on main with no test selection (GitLab #1613). It is the merge-independent backstop behind merge-request test selection (GitLab #1603). A failure there is a real regression the selection missed: file it.",
     "recommended": "- The weekly `HARVEY_SCHEDULE_KIND=light` schedule is retired and creates no pipeline (GitLab #2922). The merge-independent backstop behind pull-request test selection (GitLab #1603) is the push run of the `ci` workflow on `main`: a push has no pull-request base, so its `verify` job runs the full light suite with no test selection (`src/verify-artifacts.ts`). A failure there is a real regression the selection missed: file it.",
@@ -6534,7 +6630,7 @@
     "appliedHash": "9327a15272608f913eb8df1f8d6b159d92a10f66744096771e68261aa2090b3e"
   },
   {
-    "id": "DD-0412",
+    "id": "DD-0418",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "- `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, light, heavy, connected and macos-sandbox. Any other `HARVEY_SCHEDULE_KIND` value runs nothing.",
     "recommended": "- `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, heavy, connected, macos-sandbox and scored-monthly. The retired `light` kind and any other `HARVEY_SCHEDULE_KIND` value run nothing.",
@@ -6550,7 +6646,7 @@
     "appliedHash": "51b8309ddf86c3427bf503a484ff32e98b4776140ac66de8b526ebc79e21f849"
   },
   {
-    "id": "DD-0413",
+    "id": "DD-0419",
     "file": "docs/runbooks/flaky-test-policy.md",
     "anchor": "Since 2026-12-09 no Harvey test runs on it by\nhand: the light suite runs in the hosted `verify` job on GitHub (`CLAUDE.md`,\n\"Verification\"). The measurements below predate that rule, from local\n`pnpm verify` runs; they are why a failure on this host is read against its\nload.",
     "recommended": "Since 2026-12-09 the light suite's test evidence is the hosted `verify` job on GitHub, and a test runs on this host by hand only where a local run adds value (`CLAUDE.md`, \"Verification\"). The measurements below are from local `pnpm verify` runs made before that date; they are why a failure on this host is read against its load.",
