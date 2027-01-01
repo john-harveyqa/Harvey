@@ -177,6 +177,29 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     expect(await renderedM6(changed)).toContain(said);
   });
 
+  const DECLARES = (name: string): string => JSON.stringify({ name: "p", dependencies: { [name]: "^1.0.0" } });
+  it.each([
+    ["replaced in the held manifest", (repo: string) => writeFileSync(join(repo, "package.json"), DECLARES("lodash")), "1 package.json manifest (package.json) that the review packet behind a recorded M6 verdict held declares different dependencies now"],
+    ["added by a new manifest", (repo: string) => {
+      mkdirSync(join(repo, "web"));
+      writeFileSync(join(repo, "web/package.json"), DECLARES("lodash"));
+    }, "1 package.json manifest (web/package.json) that declares dependencies now was neither held nor listed as left out"],
+    ["removed with its manifest", (repo: string) => rmSync(join(repo, "package.json")), "1 package.json manifest that declared dependencies in the review packet behind a recorded M6 verdict is not found"],
+  ])("M6 is partial, in the rendered report, for a dependency %s after the packet was built (GitLab #4086)", async (_label, change, said) => {
+    const repo = tree({ "package.json": DECLARES("zod"), "src/a.ts": source("a") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const unchanged = await recordedVerdictRow(repo, recorded);
+    expect(unchanged.row?.reason).toBeUndefined();
+    expect(unchanged.row?.status).toBe("ran");
+
+    change(repo);
+    const changed = await recordedVerdictRow(repo, recorded);
+    expect(changed.row?.status).toBe("partial");
+    expect(changed.row?.reason).toContain(said);
+    expect(await renderedM6(changed)).toContain(said.replaceAll('"', "&quot;"));
+  });
+
   // GitLab #4093: git does not list a file that is not yet added, so the indicator layer does not read it.
   const PAIR = { "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") };
   it.each([
@@ -624,6 +647,23 @@ syncBuiltinESMExports();
     const run = await addedAfterThePacket(added);
     says(run, said);
     expect(run.reason).not.toContain("source file");
+  });
+
+  // GitLab #4086 beside #4262: a manifest the packet held gets the one sentence about it, and a new one the other.
+  it.each([
+    ["a named pipe", pipe("package.json")],
+    ["a link to nothing", broken("package.json")],
+  ])("says once that a held package.json now %s cannot be read, beside a new unreadable one (GitLab #4086)", async (_label, replaced) => {
+    const heldGone: Added = { path: replaced.path, make: (at) => { rmSync(at); replaced.make(at); } };
+    const run = await addedAfterThePacket([heldGone, pipe("pkgs/w/package.json")]);
+    says(
+      run,
+      "1 package.json manifest (package.json) could not be read now, so whether the dependencies declared there differ",
+      "1 package.json file (pkgs/w/package.json) in the target now cannot be read and is not listed as left out",
+    );
+    expect(run.reason).not.toContain("symbolic link");
+    expect(run.reason).not.toContain("are not found");
+    expect(run.reason.split("(package.json)")).toHaveLength(2);
   });
 
   // 472-R3-1: a file git does not list, in a list-only folder of a nested repository, is asked about by itself.

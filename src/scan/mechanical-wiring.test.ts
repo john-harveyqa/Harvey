@@ -434,12 +434,12 @@ export function dynamicProducer(index: number) { return producers[index]!(); }
     const source = readFileSync(fileURLToPath(new URL("./mechanical.ts", import.meta.url)), "utf8");
     const mutated = source
       .replace('import type { Finding } from "../findings.js";', 'import type { Finding } from "../findings.js";\nimport { checkWorkflowPermissions } from "./gha-permissions.js";')
-      .replace("findings.push(...configuration.findings);", "findings.push(...checkWorkflowPermissions(scanDir));")
+      .replace("findings.push(...configuration.findings.slice(at, at + 10_000));", "findings.push(...checkWorkflowPermissions(scanDir));")
       .replace("runRegisteredSemgrepEngines(", "removedSemgrepRegistryRunner(");
     const problems = validateMechanicalOrchestrationSource(mutated).join("\n");
     expect(problems).toContain("semgrep: mechanical orchestrator does not invoke runRegisteredSemgrepEngines");
     expect(problems).toContain("directly imports registered producer src/scan/gha-permissions.ts#checkWorkflowPermissions");
     expect(problems).toContain("unregistered direct finding composition");
-    expect(problems).toContain("missing registered phase composition: findings.push(...configuration.findings)");
+    expect(problems).toContain("missing registered phase composition: findings.push(...configuration.findings.slice(at, at + 10_000))");
   });
 });

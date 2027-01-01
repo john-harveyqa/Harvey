@@ -54,8 +54,10 @@ export function detectUnwalkableSourceFindings(unwalkable: readonly UnwalkableSo
 // GitLab !324 324-R1-1, the backstop behind the screen: a registered detector whose walk overflowed the
 // call stack anyway (a population built outside the screened views, or a deeper caller stack) is
 // recorded as not assessed instead of aborting the run, and this row says which detector stopped.
-function detectorOverflowFinding(detectorId: string, selectedFiles: number): Finding {
-  return {
+// A configuration detector reads SQL, YAML and settings files that the depth screen never measures (GitLab #4138),
+// so its row names no nesting limit as the cause.
+export function detectorOverflowFinding(detectorId: string, selectedFiles: number, phase: "structural-ast" | "configuration" = "structural-ast"): Finding {
+  const row: Finding = {
     id: `MECH-DEEP-NESTING-${detectorId}-00`,
     title: `The ${detectorId} check stopped: a syntax tree overflowed the call stack`,
     severity: "Info",
@@ -73,5 +75,12 @@ function detectorOverflowFinding(detectorId: string, selectedFiles: number): Fin
     ease: 4,
     safety: 5,
     mechanical: true,
+  };
+  if (phase === "structural-ast") return row;
+  return {
+    ...row,
+    title: `The ${detectorId} check stopped: the call stack overflowed`,
+    evidence: `The ${detectorId} configuration check overflowed the call stack, so it delivered no findings on this run and none of the ${selectedFiles} file(s) it had selected counts as examined by it. The stop costs that check only, and the scan was not aborted. Which file caused it is not recorded. Provenance: src/scan/mechanical-configuration-registry.ts, the per-detector boundary of runRegisteredConfigurationDetectors. Falsifier: rerun the scan; a run in which ${detectorId} finishes replaces this row with its findings.`,
+    fix: "Find the file this check cannot get through (usually a generated, very large or very deeply nested one), exclude it from the scan or split it, and rerun.",
   };
 }

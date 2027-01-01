@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSbom, collectDependencies, licenseCandidateIdentity, licenseScope, parsePackageLock, parsePnpmLock, parseYarnLock } from "./sbom.js";
 import { checkLicenseCompliance, supplyChainScopeFinding } from "./scan/supply-chain.js";
 import { buildHtml } from "../report-template/render.mjs";
+import { assembleEngagementDocument } from "./audit-report.js";
 
 const schemaRoot = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "schemas");
 const schemaDocument = (path: string): object => JSON.parse(readFileSync(join(schemaRoot, path), "utf8")) as object;
@@ -1707,5 +1708,171 @@ describe("CycloneDX independent export contract (#2059, #2078)", () => {
     const badReference = structuredClone(bom);
     badReference.compositions[0].dependencies = ["missing-component"];
     expect(referenceErrors(badReference)).toEqual(["compositions[0] -> missing-component"]);
+  });
+});
+
+const INTEGRITY = "resolution: {integrity: sha512-x}";
+const pnpmFile = (version: string, ...entries: string[]): string => [`lockfileVersion: '${version}'`, "packages:", ...entries, ""].join("\n");
+const withPnpmLock = <T>(text: string, read: (dir: string) => T): T => {
+  const dir = mkdtempSync(join(tmpdir(), "sbom-pnpm-entry-"));
+  writeFileSync(join(dir, "pnpm-lock.yaml"), text);
+  const done = (): void => rmSync(dir, { recursive: true, force: true });
+  const result = read(dir);
+  if (result instanceof Promise) return result.finally(done) as T;
+  done();
+  return result;
+};
+
+describe("a pnpm packages: entry written inline (GitLab#4156)", () => {
+  const key = (version: string, id: string): string => (version === "6.0" ? `/${id}` : id);
+
+  it.each(["6.0", "9.0"])("is listed with its integrity in lockfile %s, in either order", (version) => {
+    const block = [`  ${key(version, "clean@4.0.0")}:`, `    ${INTEGRITY}`];
+    const inline = `  ${key(version, "plain@2.0.0")}: {${INTEGRITY}}`;
+    for (const entries of [[...block, inline], [inline, ...block]]) {
+      const parsed = parsePnpmLock(pnpmFile(version, ...entries));
+      expect(parsed.components.map(({ name, integrity }) => [name, integrity]).sort()).toEqual([["clean", "sha512-x"], ["plain", "sha512-x"]]);
+      expect(parsed.unmatched).toBe(0);
+    }
+  });
+
+  it.each<[string, string[]]>([
+    ["over several lines", ["  plain@2.0.0: {", `    ${INTEGRITY}}`]],
+    ["on the line under its key", ["  plain@2.0.0:", `    {${INTEGRITY}}`]],
+    ["in block style under a key with a comment", ["  plain@2.0.0: # note", `    ${INTEGRITY}`]],
+    ["at four spaces of indent", ["    plain@2.0.0:", `        ${INTEGRITY}`]],
+  ])("is listed when written %s", (_shape, entries) => {
+    expect(parsePnpmLock(pnpmFile("9.0", ...entries))).toMatchObject({ components: [{ name: "plain", version: "2.0.0" }], unmatched: 0 });
+  });
+
+  it.each(["6.0", "9.0"])("reads an inline source entry in lockfile %s, listed with a release and counted as unread without one", (version) => {
+    const source = "resolution: {tarball: https://example.com/a.tgz}";
+    const text = pnpmFile(version,
+      `  'a@https://example.com/a.tgz': {name: a, version: 1.0.0, ${source}}`,
+      `  'b@https://example.com/b.tgz': {name: b, ${source}}`);
+    expect(parsePnpmLock(text)).toMatchObject({ components: [{ name: "a", version: "1.0.0" }], sourceComponents: 1, unmatched: 1 });
+  });
+
+  it("marks a lockfile that is not YAML incomplete, since only its block entries can be read", () => {
+    const text = pnpmFile("9.0", "  clean@4.0.0:", `    ${INTEGRITY}`, `  plain@2.0.0: {${INTEGRITY}`);
+    expect(withPnpmLock(text, (dir) => collectDependencies(dir))).toMatchObject({
+      components: [{ name: "clean" }], completeness: "incomplete", note: expect.stringContaining("pnpm-lock.yaml was not read as YAML because it does not parse"),
+    });
+  });
+});
+
+describe("a pnpm entry that states another package than its key (GitLab#4166)", () => {
+  const PEER = "(@types/react@18.3.3)";
+  const entry = (version: string, peer: string, ...stated: string[]): string =>
+    pnpmFile(version, `  ${version === "6.0" ? "/" : ""}plain@2.0.0${peer}:`, `    ${INTEGRITY}`, ...stated.map((line) => `    ${line}`));
+
+  it.each(["6.0", "9.0"].flatMap((version) => ["", PEER].flatMap((peer) =>
+    [["name: next"], ["version: 14.0.0"], ["name: next", "version: 14.0.0"]].map((stated): [string, string, string[]] => [version, peer, stated]))))(
+    "is incomplete and named in lockfile %s with peer context '%s' stating %j", (version, peer, stated) => {
+      const inventory = withPnpmLock(entry(version, peer, ...stated), (dir) => collectDependencies(dir));
+      expect(inventory).toMatchObject({ components: [{ name: "plain", version: "2.0.0" }], completeness: "incomplete" });
+      expect(inventory.note).toContain("1 of 1 entries");
+      expect(inventory.note).toContain("plain@2.0.0 (pnpm-lock.yaml line 3)");
+    });
+
+  it.each(["", PEER])("stays complete with peer context '%s' when the entry states what its key states", (peer) => {
+    const inventory = withPnpmLock(entry("6.0", peer, "name: plain", "version: 2.0.0"), (dir) => collectDependencies(dir));
+    expect(inventory.completeness).toBe("complete");
+  });
+
+  it("reads a lockfile 5 version line without the key's peer suffix as the same release", () => {
+    const text = pnpmFile("5.4", "  /plain/2.0.0_react@18.3.3:", `    ${INTEGRITY}`, "    version: 2.0.0");
+    expect(parsePnpmLock(text).unmatched).toBe(0);
+  });
+
+  it("names ten of many such entries, counts the rest, and counts one identity once across peer contexts", () => {
+    const entries = Array.from({ length: 12 }, (_, i) => [`  p${i}@1.0.0:`, "    name: other"]).flat();
+    const inventory = withPnpmLock(pnpmFile("9.0", ...entries, "  p0@1.0.0(q@1.0.0):", "    name: other"), (dir) => collectDependencies(dir));
+    expect(inventory.note).toContain("12 of 12 entries");
+    expect(inventory.note).toContain("p9@1.0.0 (pnpm-lock.yaml line ");
+    expect(inventory.note).not.toContain("p10@1.0.0");
+    expect(inventory.note).toContain("and 2 more");
+  });
+
+  it("names only the entry that contradicts its key, whichever side of an agreeing one it is on", () => {
+    const agreeing = ["  real@1.0.0:", "    name: real"];
+    const contradicting = ["  plain@2.0.0:", "    name: next"];
+    for (const entries of [[...agreeing, ...contradicting], [...contradicting, ...agreeing]]) {
+      const parsed = parsePnpmLock(pnpmFile("9.0", ...entries));
+      expect(parsed.unmatched).toBe(1);
+      expect(parsed.conflicting).toEqual([expect.stringMatching(/^plain@2\.0\.0 /)]);
+    }
+  });
+
+  it("names the entry in the rendered client document", async () => {
+    const html = await withPnpmLock(entry("6.0", "", "name: next", "version: 14.0.0"), async (dir) => {
+      const findings = await checkLicenseCompliance(licenseScope(dir), { skipRegistry: true });
+      const meta = { client: "Acme", subtitle: "s", date: "2026-01-01", commit: "abc1234", auditor: "Harvey", confidential: false, overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
+      return buildHtml(assembleEngagementDocument([{ module: "M3", status: "ran", detail: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta));
+    });
+    expect(html).toContain("plain@2.0.0 (pnpm-lock.yaml line 3)");
+  });
+});
+
+describe("a pnpm lockfile whose aliases expand past the bounds (563-S1-1)", () => {
+  const LONG = `1.0.0-${"a".repeat(100_000)}`;
+  const REASON = "its YAML aliases or structure are outside what Harvey reads";
+  const source = (i: number, version: string): string[] => [`  s${i}@https://example.com/${i}.tgz:`, `    name: s${i}`, `    version: ${version}`, `    resolution: {tarball: https://example.com/${i}.tgz}`];
+  const shared = (...first: string[]): string => pnpmFile("9.0", ...first, ...source(0, `&v ${LONG}`), ...Array.from({ length: 89 }, (_, i) => source(i + 1, "*v")).flat());
+
+  it.each<[string, string[]]>([["no component at all", []], ["a block entry beside them", ["  clean@4.0.0:", `    ${INTEGRITY}`]]])(
+    "is incomplete, names the reason and writes an SBOM no larger than about the file, with %s", (_shape, first) => {
+      const text = shared(...first);
+      const [inventory, sbom] = withPnpmLock(text, (dir) => [collectDependencies(dir), JSON.stringify(buildSbom(dir).bom)] as const);
+      expect(inventory.completeness).toBe("incomplete");
+      expect(inventory.note).toContain(REASON);
+      expect(sbom).toContain(REASON);
+      expect(sbom.length).toBeLessThan(text.length);
+    });
+
+  it("names the reason in the rendered client document", async () => {
+    const html = await withPnpmLock(shared(), async (dir) => {
+      const findings = await checkLicenseCompliance(licenseScope(dir), { skipRegistry: true });
+      const meta = { client: "Acme", subtitle: "s", date: "2026-01-01", commit: "abc1234", auditor: "Harvey", confidential: false, overallHealth: 7, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
+      return buildHtml(assembleEngagementDocument([{ module: "M3", status: "ran", detail: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta));
+    });
+    expect(html).toContain(REASON);
+  });
+
+  // 563-S2-1: a short anchor, set again to a long string inside a tagged list, which the walk must see as the parser does.
+  const tagged = (directive: string[], tag: string): string => [
+    ...directive, "lockfileVersion: '9.0'", "x: &v 1.0.0", `y: ${tag}`, `  - k: &v ${LONG}`, "packages:",
+    ...Array.from({ length: 90 }, (_, i) => source(i, "*v")).flat(), "",
+  ].join("\n");
+
+  it.each<[string, string[], string]>([
+    ["an !!omap list", [], "!!omap"],
+    ["a !!pairs list", [], "!!pairs"],
+    ["an !!omap list in a %YAML 1.1 file", ["%YAML 1.1", "---"], "!!omap"],
+  ])("is refused when an anchor is redefined inside %s", (_shape, directive, tag) => {
+    const text = tagged(directive, tag);
+    const [parsed, sbom] = withPnpmLock(text, (dir) => [parsePnpmLock(text), JSON.stringify(buildSbom(dir).bom)] as const);
+    expect(parsed.notRead).toBe("aliases");
+    expect(sbom.length).toBeLessThanOrEqual(text.length);
+  });
+
+  it("states no figure the file does not break, when one short anchor is used 101 times", () => {
+    const text = pnpmFile("9.0", ...source(0, "&v 1.0.0"), ...Array.from({ length: 101 }, (_, i) => source(i + 1, "*v")).flat());
+    const note = withPnpmLock(text, (dir) => collectDependencies(dir)).note;
+    expect(note).toContain(REASON);
+    expect(note).not.toMatch(/10000|256 KiB|repeats more/);
+  });
+
+  it("does not follow aliased link: values in the importers section", () => {
+    const importers = Array.from({ length: 90 }, (_, i) => `      l${i}: {specifier: 'workspace:*', version: ${i === 0 ? `&v 'link:${"a/".repeat(50_000)}'` : "*v"}}`);
+    const text = ["lockfileVersion: '9.0'", "importers:", "  .:", "    dependencies:", ...importers, "packages:", "  clean@4.0.0:", `    ${INTEGRITY}`, ""].join("\n");
+    const parsed = parsePnpmLock(text);
+    expect(parsed).toMatchObject({ installations: [], notRead: "aliases" });
+  });
+
+  it("reads a lockfile whose aliases stay within the bounds", () => {
+    const text = pnpmFile("9.0", ...source(0, "&v 1.0.0"), ...source(1, "*v"));
+    expect(parsePnpmLock(text)).toMatchObject({ components: [{ name: "s0", version: "1.0.0" }, { name: "s1", version: "1.0.0" }], unmatched: 0 });
+    expect(parsePnpmLock(text).notRead).toBeUndefined();
   });
 });

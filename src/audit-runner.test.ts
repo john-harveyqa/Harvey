@@ -205,6 +205,19 @@ const ctx = (over: Partial<RunContext> = {}): RunContext => quickScanWritesRepor
 const probe = (module: AuditModule, outcome: ProbeOutcome): ModuleRunner => ({ module, producers: [], run: () => outcome });
 const allRan = (): ModuleRunner[] => AUDIT_MODULES.map((m) => probe(m, { status: "ran", detail: `ran ${m}` }));
 
+describe("a module that returns a very long finding list (GitLab#4138)", () => {
+  it("keeps every finding and completes the run", async () => {
+    const produced = Array.from({ length: 130_000 }, (_, index) => ({ id: `LONG-${index}` }) as Finding);
+    const runners = AUDIT_MODULES.map((m) => probe(m, { status: "ran", detail: `ran ${m}`, ...(m === "M1" ? { findings: produced } : {}) }));
+
+    const result = await runAudit(runners, ctx());
+
+    expect(result.failures).toEqual([]);
+    expect(result.findings.filter((finding) => finding.id.startsWith("LONG-"))).toHaveLength(produced.length);
+    expect(result.findingsByModule.M1?.filter((finding) => finding.id.startsWith("LONG-"))).toHaveLength(produced.length);
+  });
+});
+
 describe("assertRegistryComplete (#229 — a module with no runner is the skip itself)", () => {
   it("throws naming every module that has no runner", () => {
     const missingFive = allRan().filter((r) => r.module !== "M5");
@@ -3340,8 +3353,8 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it("M6 reads ran when a fresh verdict artifact exists — the one thing that clears its never-run alarm", async () => {
     // Note: no --llm flag. A recorded verdict is evidence; the flag is not.
-    const record = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 }, population: packetPopulation(["src/a.ts"], [{ path: "src/a.ts", source: "a" }]) };
-    const contents = { files: [["src/a.ts", packetDigest("a")]], unlisted: [], taken: ["src/a.ts"], unresolved: [] };
+    const record = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 }, population: packetPopulation(["src/a.ts"], [{ path: "src/a.ts", source: "a" }], []) };
+    const contents = { files: [["src/a.ts", packetDigest("a")]], unlisted: [], taken: ["src/a.ts"], declarations: [], unresolved: [] };
     const withExamined = withPass("M6", { pass: "verdict", packetOmissions: record });
     const passOnly = withExamined.readArtifact!;
     expect((await status(AUDIT_RUNNERS, { ...withExamined, readArtifact: (p) => (p.endsWith("M6.contents.json") ? contents : p.endsWith("M6.examined.json") ? ["src/a.ts"] : passOnly(p)) }, "M6"))?.status).toBe("ran");
