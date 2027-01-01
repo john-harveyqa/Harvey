@@ -42,4 +42,12 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["column lists behind comments that never close", (n) => fillTo("insert into keys (--", n / 2) + "\n" + fillTo("a ", n / 2)],
   ["rows whose literals run over line breaks", (n) => "insert into keys values " + fillTo("('a\nb', array['c', 'd']), ", n)],
   ["dotted passwd keys and open quotes", (n) => fillTo("a.passwd: \"b.passwd=${ c\\\n", n)],
+  // GitLab #4206: expressions whose literals are tied to a credential: open brackets, one long chain, a constant per line
+  // compared later, templates in templates, code quoted in code, and the two sides of a diff.
+  ["fallbacks in brackets that never close", (n) => fillTo("f([{ k: secret || 'a1b2c3d4', ", n)],
+  ["one chain of fallbacks and conditionals", (n) => "secret" + fillTo(" ?? 'a1b2c3d4' || x ? 'b2c3d4e5' : y", n)],
+  ["constants compared with a credential", (n) => fillTo("const x = 'a1b2c3d4'; if (secret !== x) { y(); }\n", n)],
+  ["templates inside templates", (n) => "`${secret ?? 'a1b2c3d4'}" + fillTo("${`a ${b}`}\n", n) + "`"],
+  ["code quoted in strings and comments", (n) => fillTo("run(\"secret || 'a1b2c3d4'\") // secret ?? 'a1b2c3d4'\n", n)],
+  ["hunks that compare across lines", (n) => fillTo("@@ -1,2 +1,2 @@\n-if (secret !==\n+if (ok) {\n-  'a1b2c3d4')\n", n)],
 ];

@@ -343,13 +343,21 @@ describe("this tree hides and refuses a superset of what main hides and refuses 
     // This tree changes nothing for a body with no invisible character (the redactor pinned here is the base's).
     // GitLab #2100 widens it on purpose for a value assigned to a dotted key that ends in `pwd` (`env.PWD=...`; what it hides:
     // src/secret-redact-dotted-keys.test.ts), and GitLab #4073 for a quoted value of a password flag that runs over a line break
-    // (src/install-script-quoted-values.test.ts). Nothing else may move, and the rows below hold both to a superset.
+    // (src/install-script-quoted-values.test.ts), and GitLab #4206 for a literal that code joins to, compares with or gives to a
+    // credential name (src/secret-redact-code-literals.test.ts). Nothing else may move, and the rows below hold both to a superset.
     const widened = BODIES.filter((body) => redactSecrets(body) !== mainRedact(body));
     const dotted = widened.filter((body) => /\.pwd\\*["'\]}]*[^\S\n]*[:=]/i.test(body));
-    const overLines = widened.filter((body) => !dotted.includes(body));
-    expect(overLines.filter((body) => !/(?:mysql|sshpass)[^\n]* -p[ \t]*(["'])(?:(?!\1)[^\n])*\n[^]*\1|(?<![\w-])--(?:password|secret-key)[ \t=]+(["'])(?:(?!\2)[^\n])*\n[^]*\2/.test(body))).toEqual([]);
+    const LITERAL = String.raw`\s*(?:\w+\()?\\*(?:["'\`][^"'\`\n]|\d)`;
+    const tiedTo = new RegExp(String.raw`(?:secret|token|pass|pwd|key|bearer)[^\n]*?\n?[^\n]*?(?:(?:""|'')\s*\+|[!=]==?|\bawait\b|= \\*"[^"\n]*"';)(?:${LITERAL}| \$\w+')`, "i");
+    const rest = widened.filter((body) => !dotted.includes(body));
+    const overLines = rest.filter((body) => /(?:mysql|sshpass)[^\n]* -p[ \t]*(["'])(?:(?!\1)[^\n])*\n[^]*\1|(?<![\w-])--(?:password|secret-key)[ \t=]+(["'])(?:(?!\2)[^\n])*\n[^]*\2/.test(body));
+    const tied = rest.filter((body) => !overLines.includes(body));
+    expect(tied.filter((body) => !tiedTo.test(body))).toEqual([]);
     expect(dotted.length).toBeGreaterThan(0);
     expect(overLines.length).toBeGreaterThan(0);
+    // Few of the 4,000 move for it: a rule that grew to hide ordinary text would pass the rows below, and fail here.
+    expect(tied.length).toBeGreaterThan(0);
+    expect(tied.length).toBeLessThan(60);
   });
   it.each([0, 1, 2, 3])("hides at head every character main hides (quarter %i)", (quarter) => {
     const shown = BODIES.slice(quarter * 1_000, (quarter + 1) * 1_000).filter((body) => !shownInside(redactSecrets(body), mainRedact(body)));
