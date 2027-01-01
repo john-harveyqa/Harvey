@@ -55,9 +55,9 @@
     "at": "2026-12-31"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "ce963701be73966b24af8728ef9986f1fd937647985062e24f389fa79bfda025",
-    "entryId": "DD-0403",
-    "at": "2026-12-31"
+    "sha": "b251c00b75dd90ce7616af1fde285fccf8c59d73f24ec46ce001691fe71445dc",
+    "entryId": "DD-0410",
+    "at": "2027-01-01"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
