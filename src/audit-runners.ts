@@ -2855,11 +2855,11 @@ const conventionalSchema = (ctx: RunContext, appPath: string): { path?: string; 
 const passedOverNote = (appPath: string, passedOver: readonly (readonly [string, SchemaEntryKind])[], schemas: readonly string[]): string => {
   if (passedOver.length === 0) return "";
   const under = (path: string, root: string): boolean => path === root || path.startsWith(`${root}${sep}`);
-  const chosen = schemas.map((schema) => realpathSync(schema));
+  const chosen = schemas.map((schema) => realpathSync.native(schema));
   const unread: string[] = [];
   const reached: string[] = [];
   for (const [subpath, kind] of passedOver) {
-    const entry = realpathSync(join(appPath, subpath));
+    const entry = realpathSync.native(join(appPath, subpath));
     // A chosen folder gives pii-classify its .sql files only, so an entry inside one is reached only under that name.
     const read = chosen.some((schema) => under(schema, entry) || (entry.endsWith(".sql") && under(entry, schema)));
     (read ? reached : unread).push(`${subpath} is not a ${kind === "folder" ? "folder" : "regular file"}`);
