@@ -1120,7 +1120,6 @@ describe("the base branch checked out again ahead of the build (GitLab #3500 rev
     ["the build comes first", checkout() + script("make") + plain],
     ["one path is taken from the base", checkout() + script("git checkout origin/main -- package.json\nmake")],
     ["the second checkout goes to its own folder", checkout() + checkout("{ path: base }") + script("make")],
-    ["the second checkout keeps the files that are there", checkout() + checkout("{ clean: false }") + script("make")],
     ["the contributor's code is in a folder of its own", checkout(`{ ref: "${COMMENT_REF}", path: pr }`) + plain + script("cd pr && make")],
     ["the contributor's code is checked out after it", plain + checkout() + script("make")],
     ["the contributor's code is checked out again", checkout() + plain + script("make") + checkout() + script("make")],
@@ -1212,4 +1211,93 @@ ${ids.map((id) => `  ${id}: { steps: [{ run: gh pr checkout 1 && make, env: { A:
     expect(printed).not.toContain(token);
     for (const id of ids.slice(1)) expect(printed).toContain(`in job \`${id}\``);
   });
+});
+
+describe("a build of the base repository's own files does not end the search for an access check (GitLab #3500 review 0-R4-1)", () => {
+  const job = (steps: string): string => workflow(pr("issue_comment", `    steps:\n${steps}`));
+  const script = (run: string, more = ""): string => `      - run: |\n${run.split("\n").map((line) => `          ${line}\n`).join("")}${more}`;
+  const checkout = (inputs?: string): string => `      - uses: actions/checkout@v4\n${inputs ? `        with: ${inputs}\n` : ""}`;
+  const inFolder = checkout(`{ ref: "${COMMENT_REF}", path: pr }`);
+  const FETCH = "git fetch origin refs/pull/${{ github.event.issue.number }}/head";
+  const LOOKUP = "gh api orgs/acme/members/$WHO --silent";
+
+  it.each([
+    ["in one script", script(`${FETCH}\ngit checkout main\nmake\n${LOOKUP}\ngit checkout FETCH_HEAD\nmake`)],
+    ["in separate steps", script(`${FETCH}:pr`) + script("git checkout main\nmake") + script(LOOKUP) + script("git checkout pr\nmake")],
+    ["after a branch is only created", script(`${FETCH}:pr\ngit checkout -b tmp\nmake\n${LOOKUP}\ngit checkout pr\nmake`)],
+    ["after git puts the base back over the fetched commit", script(`${FETCH}:pr\ngit checkout pr\ngit checkout main\nmake\n${LOOKUP}\ngit checkout pr\nmake`)],
+    ["after actions/checkout puts the base back", script(`${FETCH}:pr\ngit checkout pr`) + checkout() + script("make") + script(LOOKUP) + script("git checkout pr\nmake")],
+    ["at the root, theirs in a folder", checkout() + inFolder + script("npm ci") + script(LOOKUP) + script("make", "        working-directory: pr\n")],
+  ])("reads the lookup %s", (_name, steps) => {
+    expect(deciders(job(steps))).toEqual([["access-check"]]);
+  });
+
+  it.each([
+    ["FETCH_HEAD is merged", script(`${FETCH}\ngit merge FETCH_HEAD\nmake\n${LOOKUP}`)],
+    ["the fetch's branch is checked out", script(`${FETCH}:refs/remotes/origin/pr\ngit checkout origin/pr\nmake\n${LOOKUP}`)],
+    ["a computed commit is checked out", script(`${FETCH}\ngit checkout \${{ steps.pr.outputs.sha }}\nmake\n${LOOKUP}`)],
+    ["the build runs in the folder", checkout() + inFolder + script("cd pr && make") + script(LOOKUP)],
+    ["the folder is the default working directory", inFolder + script("make") + script(LOOKUP)],
+  ])("still ends the search at the build when %s", (name, steps) => {
+    const text = job(steps);
+    const root = name.includes("default") ? workflow(`defaults: { run: { working-directory: pr } }\n${pr("issue_comment", `    steps:\n${steps}`)}`) : text;
+    expect(deciders(root).flat()).not.toContain("access-check");
+  });
+});
+
+describe("the plain spellings of the base checked out again (GitLab #3500 review 0-R4-2)", () => {
+  const job = (steps: string): string => workflow(pr("issue_comment", `    steps:\n${steps}`));
+  const script = (run: string, more = ""): string => `      - run: |\n${run.split("\n").map((line) => `          ${line}\n`).join("")}${more}`;
+  const checkout = (inputs?: string): string => `      - uses: actions/checkout@v4\n${inputs ? `        with: ${inputs}\n` : ""}`;
+  const theirs = checkout(`{ ref: "${COMMENT_REF}" }`);
+  const inFolder = checkout(`{ ref: "${COMMENT_REF}", path: pr }`);
+  const IN_PR = "        working-directory: pr\n";
+
+  it.each([
+    "git checkout main 2>/dev/null", "git checkout main > /dev/null 2>&1", "git checkout -f main", "git checkout -q main", "git checkout -fq main", "git checkout main --",
+    "git switch --discard-changes main", "git checkout -B main origin/main", "git switch -C main origin/main", "git checkout $GITHUB_SHA", 'git checkout "${GITHUB_SHA}"',
+  ])("leaves the chain open after `%s`", (command) => {
+    expect(deciders(job(theirs + script(`${command}\nmake`)))).toEqual([["code-execution"]]);
+  });
+
+  it.each([
+    "git checkout -b main", "git checkout -B main", "git checkout -- main", "git checkout main .", "git checkout -p main",
+    "git checkout --pathspec-from-file list main", "git checkout refs/heads/main", "git checkout upstream/main",
+  ])("stays firm after `%s`", (command) => {
+    expect(deciders(job(theirs + script(`${command}\nmake`)))).toEqual([[]]);
+  });
+
+  it.each([
+    ["names this repository", theirs + checkout('{ repository: "${{ github.repository }}", ref: main }')],
+    ["gives the root as a path", theirs + checkout("{ path: . }")],
+    ["gives the root as ./", theirs + checkout("{ path: ./ }")],
+    ["leaves untracked files", theirs + checkout("{ clean: false }")],
+  ])("leaves the chain open after a checkout that %s", (_name, steps) => {
+    expect(deciders(job(steps + script("make")))).toEqual([["code-execution"]]);
+  });
+
+  it.each([
+    ["a second checkout into it", inFolder + checkout("{ path: ./pr }") + script("make", IN_PR)],
+    ["a git command run in it", inFolder + script("git checkout main\nmake", IN_PR)],
+  ])("leaves a contributor's folder open after %s", (_name, steps) => {
+    expect(deciders(job(steps))).toEqual([["code-execution"]]);
+  });
+
+  it.each([
+    ["a git command run outside it", inFolder + script("git checkout main") + script("make", IN_PR)],
+    ["a checkout into another folder", inFolder + checkout("{ path: base }") + script("make", IN_PR)],
+    ["a git command after `cd`", inFolder + script("cd pr\ngit checkout main\nmake")],
+  ])("keeps a contributor's folder firm after %s", (_name, steps) => {
+    expect(deciders(job(steps))).toEqual([[]]);
+  });
+});
+
+describe("a long printed name costs what masking it costs (GitLab #3500 review 0-S1-1)", () => {
+  it("is disclosed when the called jobs of a long caller name pass the bound", () => {
+    const long = "eyJ".repeat(1320);
+    const caller = [0, 1].map((index) => `  ? ${JSON.stringify(`${index}  ${long}`)}\n  : { uses: ./.github/workflows/b.yml }\n`).join("");
+    const called = Array.from({ length: 175 }, (_, index) => `  j${index}: { steps: [{ run: gh pr checkout 1 && make }] }\n`).join("");
+    const root = workflow(`on: issue_comment\npermissions: { contents: write }\njobs:\n${caller}`, { ".github/workflows/b.yml": `on: workflow_call\njobs:\n${called}` });
+    expect(assessOutsiderChains(root).unresolved.filter(({ reason }) => reason.includes("bound"))).not.toEqual([]);
+  }, 120_000);
 });

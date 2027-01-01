@@ -107,6 +107,8 @@ const MAX_WORK = 10_000_000;
 const WORK_PER_JOB_RUN = 5000;
 // A statement is matched against several patterns, so it costs more than its characters.
 const WORK_PER_STATEMENT = 16;
+// The masking time grows faster than the text it reads, so a character to mask costs several.
+const WORK_PER_MASKED_CHARACTER = 8;
 const MAX_ACTION_PATH = 500;
 const MAX_WRITE_SCOPES = 100;
 const MAX_ID_JOB = 200;
@@ -131,7 +133,7 @@ function cached<K, V>(map: { get(key: K): V | undefined; set(key: K, value: V): 
 function masked(by: Tree | undefined, text: string): string {
   if (!by) return redactedPath(text);
   if (by.masks[text] === undefined) {
-    by.spend(text.length);
+    by.spend(text.length * WORK_PER_MASKED_CHARACTER);
     by.masks[text] = redactedPath(text);
   }
   return by.masks[text]!;
@@ -718,6 +720,8 @@ interface Fetch {
   index: number;
   /** Position of a script fetch among its step's commands. */
   command?: number;
+  /** The folder of its own an actions/checkout places the files in. */
+  folder?: string;
   /** A `git fetch`: the contributor's files are in the working tree only once a later command puts them there. */
   notYetInTree?: true;
   open: OpenLink[];
@@ -794,24 +798,50 @@ function gitSource(args: string, event: OutsiderEvent, forkRemote: boolean): Ref
   return (["contributor", "branch", "unknown"] as const).find((source) => sources.includes(source)) ?? "base";
 }
 
+const folderOf = (path: string): string => posix.normalize(path.slice(0, MAX_QUOTED_INPUT) || ".").replace(/\/$/, "");
+const directoryOf = (tree: Tree, step: Step): string => folderOf(resolved(tree, step.value.get("working-directory")?.text ?? step.directory, step.env, step.inputs));
+
+/** Whether a step's text holds the name of the folder, so that what it runs may be the files placed there. */
+function namesFolder(tree: Tree, step: Step, folder: string): boolean {
+  if (!step.local && !step.value.has("run")) return false;
+  return ["run", "working-directory", "uses"].some((key) => {
+    const text = step.value.get(key)?.text ?? (key === "working-directory" && step.value.has("run") ? step.directory : "");
+    return tree.spend(text.length) && text.includes(folder);
+  });
+}
+
 // The base repository's branch or commit, spelled so that no branch of the contributor's can be meant.
-const BASE_AGAIN = /^(?:(?:origin\/)?(?:main|master|\$\{\{\s*github\.(?:base_ref|event\.repository\.default_branch|event\.pull_request\.base\.ref)\s*\}\})|\$\{\{\s*github\.(?:sha|event\.pull_request\.base\.sha)\s*\}\})$/;
+const BASE_AGAIN = /^(?:(?:origin\/)?(?:main|master|\$\{\{\s*github\.(?:base_ref|event\.repository\.default_branch|event\.pull_request\.base\.ref)\s*\}\})|\$\{\{\s*github\.(?:sha|event\.pull_request\.base\.sha)\s*\}\}|\$(?:GITHUB_SHA|\{GITHUB_SHA\}))$/;
 
 /** `git checkout origin/main` and its like: the whole tree, not one path of it. */
 function takesBaseAgain(verb: string, args: string): boolean {
   if (!/^(checkout|switch|reset)$/.test(verb)) return false;
   const words = (args.match(SCRIPT_WORDS) ?? []).map((word) => word.replace(/["']/g, ""));
-  const refs = words.filter((word) => !/^(-f|-q|--force|--quiet|--detach|--hard)$/.test(word));
+  const refs: string[] = [];
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index]!;
+    const redirect = /^(?:\d*|&)(?:>>?|<)[&|]?(.*)$/s.exec(word);
+    if (redirect) {
+      if (!redirect[1]) index += 1;
+    } else if (/^(?:-p|--patch|--pathspec.*)$/.test(word) || (word === "--" && index < words.length - 1)) {
+      return false;
+    } else if (/^(?:-[a-zA-Z]*[bBcC]|--(?:force-)?create|--orphan)$/.test(word)) {
+      // The new branch's name; what it starts at is the ref.
+      index += 1;
+    } else if (!word.startsWith("-")) refs.push(word);
+  }
   return refs.length === 1 && BASE_AGAIN.test(refs[0]!) && (verb !== "reset" || words.includes("--hard"));
 }
 
 const baseAgain = (by: Tree, at: string): OpenLink => ({ decider: "code-execution", baseAgain: true, at, reason: `whether the commands after ${place(by, at)} run the contributor's files, because the base repository's own branch is checked out again there` });
 
-/** Whether an actions/checkout step puts the base repository's own branch back over the whole workspace. */
-function checksOutBaseAgain(tree: Tree, step: Step, event: OutsiderEvent): boolean {
+/** Whether an actions/checkout step puts the base repository's own branch back over the files in `folder`. */
+function checksOutBaseAgain(tree: Tree, step: Step, event: OutsiderEvent, folder: string): boolean {
   const input = step.value.get("with")?.map ?? NO_VALUES;
-  if (input.has("repository") || input.has("path") || input.has("sparse-checkout") || input.get("clean")?.text === "false") return false;
-  const source = sourceOf(resolved(tree, input.get("ref")?.text ?? "", step.env, step.inputs), event);
+  const read = (key: string): string => resolved(tree, input.get(key)?.text ?? "", step.env, step.inputs);
+  if (input.has("repository") && !/^\$\{\{\s*github\.repository\s*\}\}$/.test(read("repository").trim())) return false;
+  if (input.has("sparse-checkout") || folderOf(read("path")) !== folder) return false;
+  const source = sourceOf(read("ref"), event);
   return source === "base" || source === "empty";
 }
 
@@ -853,18 +883,20 @@ function before(later: Later, command: Pick<Command, "runs" | "git" | "unsure" |
  * For each step, what it and the steps after it do for this event. A step whose `if:` stops the outsider does nothing;
  * one whose `if:` is undecided does it only past that link. A local action runs files of the checked-out tree.
  */
-function laterByStep(tree: Tree, steps: readonly Step[], event: OutsiderEvent): Later[] {
+function laterByStep(tree: Tree, steps: readonly Step[], event: OutsiderEvent, folder: string): Later[] {
   const out = new Array<Later>(steps.length + 1).fill(NOTHING_LATER);
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     let later = out[index + 1]!;
     const open = conditionPassage(tree, steps[index]!.conditions, event);
     if (open) {
       const step = steps[index]!;
-      if (/^actions\/checkout@/i.test(usesOf(step.value)) && checksOutBaseAgain(tree, step, event)) {
+      if (/^actions\/checkout@/i.test(usesOf(step.value)) && checksOutBaseAgain(tree, step, event, folder)) {
         later = before(later, { runs: false, restores: baseAgain(tree, `${step.file}:${step.value.get("uses")!.keyLine}`) }, open);
       }
-      const commands = commandsOf(tree, steps[index]!);
-      if (tree.spend(commands.length + 1)) for (let at = commands.length - 1; at >= 0; at -= 1) later = before(later, commands[at]!, open);
+      const commands = commandsOf(tree, step);
+      // Files in a folder of their own are replaced only by a git command that runs there.
+      const here = folder === "." || directoryOf(tree, step) === folder;
+      if (tree.spend(commands.length + 1)) for (let at = commands.length - 1; at >= 0; at -= 1) if (here || !commands[at]!.restores) later = before(later, commands[at]!, open);
       if (steps[index]!.local) later = before(later, { runs: true }, open);
     }
     out[index] = later;
@@ -875,8 +907,8 @@ function laterByStep(tree: Tree, steps: readonly Step[], event: OutsiderEvent): 
 interface Scan {
   forkRemote: boolean;
   fetchesLeft: number;
-  /** `laterByStep` of the job for this event. */
-  later: () => readonly Later[];
+  /** `laterByStep` of the job for this event, for the files in `folder`. */
+  later: (folder: string) => readonly Later[];
 }
 
 function scriptFetches(tree: Tree, steps: readonly Step[], index: number, event: OutsiderEvent, scan: Scan, job: string): Fetch[] {
@@ -898,7 +930,7 @@ function scriptFetches(tree: Tree, steps: readonly Step[], index: number, event:
   });
   if (!found.some(({ source }) => source === "contributor")) return found.map(({ source, at, what }) => ({ source, at, what, index, open: [] }));
   // The rest of this script runs under the conditions the fetch itself is reached past.
-  const from = new Array<Later>(commands.length + 1).fill(scan.later()[index + 1]!);
+  const from = new Array<Later>(commands.length + 1).fill(scan.later(".")[index + 1]!);
   for (let at = commands.length - 1; at >= 0; at -= 1) from[at] = before(from[at + 1]!, commands[at]!, []);
   return found.map(({ command, verb, ...fetch }) => {
     if (fetch.source !== "contributor") return { ...fetch, open: [] };
@@ -954,23 +986,19 @@ function checkoutFetch(tree: Tree, steps: readonly Step[], index: number, event:
     const namedAt = `${step.file}:${input.get("repository")!.keyLine}`;
     open.push({ decider: "named-repository", at: namedAt, reason: `whether the repository named at ${place(tree, namedAt)} is this one, which the commit of a pull request is then fetched from` });
   }
-  const route = scan.later()[index + 1]!.runs;
   // The path is compared in its resolved form and printed only as the workflow writes it: resolving and normalising
   // take away what the masking reads.
-  const path = posix.normalize(read("path").slice(0, MAX_QUOTED_INPUT) || ".").replace(/\/$/, "");
+  const path = folderOf(read("path"));
+  const route = scan.later(path)[index + 1]!.runs;
   if (!route) open.push(nothingRuns(tree, at));
   else {
-    open.push(...(path === "." ? route : route.filter((link) => !link.baseAgain)));
-    const mentions = (next: Step): boolean => (next.local || next.value.has("run")) && conditionPassage(tree, next.conditions, event) !== undefined
-      && ["run", "working-directory", "uses"].some((key) => {
-        const text = next.value.get(key)?.text ?? "";
-        return tree.spend(text.length) && text.includes(path);
-      });
+    open.push(...route);
+    const mentions = (next: Step): boolean => conditionPassage(tree, next.conditions, event) !== undefined && namesFolder(tree, next, path);
     if (path !== "." && !steps.slice(index + 1).some(mentions)) {
       open.push({ decider: "code-execution", at, reason: `whether a later step runs files from ${quote(tree, input.get("path")!.text!)}, the separate folder the contributor's code is placed in` });
     }
   }
-  return [{ source, at, what: "actions/checkout", index, open }];
+  return [{ source, at, what: "actions/checkout", index, open, ...(path === "." ? {} : { folder: path }) }];
 }
 
 const ARTIFACT = "the job downloads an artifact of the workflow run that started it, whose contents the contributor's run may have written";
@@ -1000,24 +1028,46 @@ interface Window {
   upTo?: number;
 }
 
+/** The names a `git fetch` gives what it fetched. */
+const fetchedInto = (args: string): string[] => (args.match(SCRIPT_WORDS) ?? []).filter((word) => word.includes(":"))
+  .map((word) => word.slice(word.lastIndexOf(":") + 1).replace(/["']/g, "").replace(/^refs\/(?:heads|remotes)\//, ""));
+
+/** Whether a git command brings in what was fetched: it says so, or names a ref the files do not give to the base. */
+function bringsIn({ verb, args }: { verb: string; args: string }, event: OutsiderEvent, fetched: ReadonlySet<string>): boolean {
+  if (verb !== "pull" && !CHANGES_WORKING_TREE.test(verb)) return false;
+  if (/\bFETCH_HEAD\b/.test(args) || gitSource(args, event, false) !== "base") return true;
+  return (args.match(SCRIPT_WORDS) ?? []).some((word) => fetched.has(word.replace(/["']/g, "").replace(/^refs\/(?:heads|remotes)\//, "")));
+}
+
 /**
  * Up to the first command after the fetch that is sure to run the contributor's files: a check behind it does not keep
- * their code from running, and a check ahead of it can, in whichever step it is written.
+ * their code from running, and a check ahead of it can, in whichever step it is written. A command that runs the base
+ * repository's files, before theirs are brought in or after the base is checked out again, does not end it.
  */
 function accessWindow(tree: Tree, steps: readonly Step[], event: OutsiderEvent, fetch: Fetch): Window {
   let inTree = fetch.notYetInTree !== true;
+  const folder = fetch.folder ?? ".";
+  const own = fetch.command === undefined ? undefined : commandsOf(tree, steps[fetch.index]!)[fetch.command]?.git;
+  const fetched = new Set(own ? fetchedInto(own.args) : []);
   for (let index = fetch.index; index < steps.length && tree.spend(1); index += 1) {
     const step = steps[index]!;
-    const sure = conditionPassage(tree, step.conditions, event)?.length === 0;
+    const passage = conditionPassage(tree, step.conditions, event);
+    const sure = passage?.length === 0;
+    const runsThere = folder === "." || namesFolder(tree, step, folder);
+    const gitThere = folder === "." || directoryOf(tree, step) === folder;
+    if (index > fetch.index && passage && /^actions\/checkout@/i.test(usesOf(step.value)) && checksOutBaseAgain(tree, step, event, folder)) inTree = false;
     // A local action's own files are the ones in the working tree, so the step itself runs them.
-    if (index > fetch.index && sure && inTree && step.local) return { fetch, last: index - 1 };
+    if (index > fetch.index && sure && inTree && runsThere && step.local) return { fetch, last: index - 1 };
     const commands = commandsOf(tree, step);
     const from = index === fetch.index ? (fetch.command ?? -1) + 1 : 0;
     if (!tree.spend(commands.length)) break;
     for (let at = from; at < commands.length; at += 1) {
-      const { runs, unsure, git } = commands[at]!;
-      if (sure && inTree && runs && !unsure) return { fetch, last: index, upTo: at };
-      inTree ||= CHANGES_WORKING_TREE.test(git?.verb ?? "");
+      const { runs, unsure, git, restores, prCheckout } = commands[at]!;
+      if (sure && inTree && runsThere && runs && !unsure) return { fetch, last: index, upTo: at };
+      if (git) tree.spend(git.args.length);
+      if (restores) inTree &&= !gitThere;
+      else if (git?.verb === "fetch") for (const name of fetchedInto(git.args)) fetched.add(name);
+      else inTree ||= prCheckout || (git !== undefined && bringsIn(git, event, fetched));
     }
   }
   return { fetch, last: steps.length };
@@ -1026,8 +1076,12 @@ function accessWindow(tree: Tree, steps: readonly Step[], event: OutsiderEvent, 
 function chainFor(tree: Tree, run: JobRun, steps: readonly Step[], event: Trigger): Chain | undefined {
   const gates = run.gates.map((gate) => gatePassage(tree, gate, event));
   if (gates.some((gate) => gate === undefined)) return undefined;
-  let later: Later[] | undefined;
-  const scan: Scan = { forkRemote: false, fetchesLeft: MAX_FETCHES, later: () => (later ??= laterByStep(tree, steps, event)) };
+  const later = new Map<string, Later[]>();
+  const scan: Scan = { forkRemote: false, fetchesLeft: MAX_FETCHES, later: (folder) => {
+    let built = later.get(folder);
+    if (!built) later.set(folder, (built = laterByStep(tree, steps, event, folder)));
+    return built;
+  } };
   const found: Fetch[] = [];
   const opaque: [Step, string][] = [];
   steps.forEach((step, index) => {

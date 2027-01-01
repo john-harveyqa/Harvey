@@ -399,7 +399,8 @@ M11 findings are reported in full and counted in no grade; the report states why
 **Confidence of the joined finding:** firm only when every link is written in the workflow files, which in
 practice means a job started by `issue_comment` that then runs a command known to run the checkout's files (a
 package manager, a build tool, a script of the repository), outside any shell condition and before the base
-branch is checked out again, with nothing ahead of that command that may be an unread access check. A known
+branch is checked out again in one of the plain forms `briefs/audit-modules.md` lists (any other spelling is not
+recognised), with nothing ahead of that command that may be an unread access check. A known
 tool pointed at another directory is not checked. A `pull_request_target` or `workflow_run` chain is
 review-level and names the repository setting that decides it.
 

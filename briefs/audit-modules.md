@@ -321,9 +321,14 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   or an `exit`, or outside the checkout (by the step's `working-directory`, its job's or workflow's
   `defaults.run.working-directory`, or a `cd`). A known tool pointed at another directory (`make -C /opt/x`) is not
   checked. The chain is also review tier where the base repository's branch is checked out again ahead of the
-  command (a later `actions/checkout` of it over the same folder, or `git checkout`, `switch` or `reset --hard` to
-  `main`, `master`, the default or base branch or the base commit). A `run:` script is read as a POSIX shell script,
-  whatever `shell:` says.
+  command. Only these plain forms are recognised, and any other spelling leaves the chain firm: a later
+  `actions/checkout` with no `repository` (or `${{ github.repository }}`), no `sparse-checkout`, a `ref` that is
+  empty or read as the base's, into the same folder; or `git checkout`, `switch` or `reset --hard` whose one word
+  besides options, redirections and a new branch's name is `main`, `master`, the `${{ }}` expression for the default
+  or base branch (each of these also after `origin/`), `github.sha`, the base commit or `$GITHUB_SHA`. For a
+  contributor checkout in its own folder, such a `git` command counts only when that folder is the step's working
+  directory (not after a `cd`, and not through `git -C`). A `run:` script is read as a POSIX shell script, whatever
+  `shell:` says.
 - **An access check the files may not show:** the chain is review tier when a step of a job it needs, or a command
   of its own job ahead of the first command sure to run the fetched files (in the same script or an earlier step;
   what comes after that command is not read for a check), names a permission or membership lookup or the
@@ -332,7 +337,11 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   four levels, a repository script run by name, a script that can end the job on purpose (`exit`, `false`, a bare
   test), a script or `actions/github-script` step given who started the run that does more than print, or an
   `actions/github-script` step that can fail the job. A package script or make target run there is not read for a
-  check.
+  check. A build does not end that reading where the fetched files are not yet in place: after a `git fetch`, or
+  after one of the plain base forms above, until a command names `FETCH_HEAD`, a branch the fetch wrote, or a ref
+  read as the contributor's or as computed (or `gh pr checkout`). For a checkout into its own folder, a command
+  ends it only in a step whose `run`, `uses` or working directory holds the folder's name; this is a match on the
+  step's text, so a command at the root in such a step ends it too.
 - **What the joined finding does not resolve:** a workflow file not read in full, a reusable workflow that was not
   read, a third-party action, a composite action nested past four levels, a ref the files do not settle, an artifact
   of another run, and a job past the bound
