@@ -50,6 +50,8 @@ describe("a body that matches no pattern gets a review row", () => {
     ["G1 on a temporary table", guard(`SELECT 1 FROM pg_temp.admins WHERE ${ROLE}`)],
     ["G1 after a write", `BEGIN ${UPDATE} ${guardOn(ROLE).slice(6)}`],
     ["G1 whose error is caught", guardOn(ROLE).replace("END;", "EXCEPTION WHEN OTHERS THEN NULL; END;")],
+    // What the migration parser leaves of `/* a -- b */`: the comment no longer closes, and the write follows it.
+    ["a write behind a comment that never closes", `BEGIN INSERT INTO audit (a) VALUES (auth.uid()); /* a \n ${UPDATE.replace("p_id", "p_who")} END;`],
     ["a write behind a comment the next line ends", "UPDATE public.profiles SET x = 1 WHERE id = auth.uid() --\r OR true"],
   ])("%s", (_, body) => {
     expect(judged(body)).toEqual(["ambiguous", true]);
@@ -69,6 +71,7 @@ describe("a body that matches no pattern gets a review row", () => {
     ["R1 that reads a table by TABLE", "SELECT (TABLE public.vault LIMIT 1) FROM public.profiles WHERE id = auth.uid();"],
     ["R1 with a UNION", "SELECT * FROM public.docs WHERE owner_id = auth.uid() UNION ALL TABLE public.docs;"],
     ["R2 over a count", "SELECT EXISTS (SELECT count(*) FROM public.members WHERE user_id = auth.uid());"],
+    ["a declaration that reads another table before an R1 read", "DECLARE v text := (SELECT secret FROM public.vault LIMIT 1); BEGIN SELECT 1 FROM public.docs WHERE owner_id = auth.uid(); RETURN v; END;"],
     ["a JWT claim", "SELECT * FROM public.docs WHERE org_id = auth.jwt() ->> 'org_id';"],
   ])("leaves %s ambiguous", (_, body) => {
     expect(classifyDefinerFunction(fn(body)).verdict).toBe("ambiguous");

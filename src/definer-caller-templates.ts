@@ -11,7 +11,7 @@
 // R1 returns nothing and G1 raises. Each pass over the characters, tokens and statements is left to right and nothing
 // calls itself, so the work grows with the length of the body whatever a client's migration holds.
 
-export interface TemplateCheck {
+interface TemplateCheck {
   /** The body with comments and string contents blanked. */
   code: string;
   mentionsCaller: boolean;
@@ -23,7 +23,7 @@ export interface TemplateCheck {
   why: string;
 }
 
-export interface TemplateInput {
+interface TemplateInput {
   body: string;
   argNames: string[];
   /** The parameter list could not be read whole, so a parameter may look like a column. */
@@ -37,6 +37,7 @@ interface Tok { k: Kind; v: string; s: number; e: number }
 const words = (list: string): Set<string> => new Set(list.split(" "));
 
 const WRITE_VERBS = words("update insert delete grant truncate merge");
+const WRITE_WORD = /\b(update|insert|delete|grant|truncate|merge)\b/i;
 /** What may not stand at the top level of a WHERE that has to be a plain AND list. */
 const NOT_AN_AND_LIST = words("or between case when then else end with union intersect except from where");
 /** Subqueries, at any depth. `TABLE name` is one without the word SELECT. */
@@ -425,14 +426,14 @@ interface Read {
   hasHandler: boolean;
 }
 
-/** The statements after the declarations, or the reason the body cannot be judged. */
+/** The statements after the declarations, or why the body goes to review unread. */
 function readBody(toks: Tok[], fn: TemplateInput): Read | string {
   // `#variable_conflict use_variable` and the like change what a bare name means.
   if (toks[0]?.v.startsWith("#")) return "the body opens with a directive";
   let rest = statements(toks);
   if (!rest) return "brackets do not pair";
   const args = fn.argNames.map((a) => a.toLowerCase());
-  // A list the migration parser misread (`IN p_who uuid` gives `in`) cannot tell a column from a parameter.
+  // `IN p_who uuid` reaches here as a parameter called `in`, and `p_who` would pass for a column.
   if (fn.argNamesUnsure || args.some((a) => ARG_MODES.has(a) || !/^[a-z_][a-z0-9_$]*$/.test(a))) return "the parameter names are not known";
   const vars: Variables = new Set(args);
   let plainDeclarations = true;
@@ -469,7 +470,8 @@ export function checkTemplates(fn: TemplateInput): TemplateCheck {
   const { toks, code, readable, stringWrite, mention } = tokenize(fn.body);
   const read = readable ? readBody(toks, fn) : "the body could not be read to the end";
   if (typeof read === "string") {
-    const unprovenWrite = stringWrite || writeHeads(toks).length > 0;
+    // Where the tokens stop early, a write can hide in what was not read, so the words of the whole body decide.
+    const unprovenWrite = stringWrite || writeHeads(toks).length > 0 || (!readable && WRITE_WORD.test(fn.body));
     return { code, mentionsCaller: mention, proven: false, unprovenWrite, why: unprovenWrite ? read : "" };
   }
   const { statements: body, vars, plainDeclarations, hasHandler } = read;
@@ -506,6 +508,7 @@ export function checkTemplates(fn: TemplateInput): TemplateCheck {
   }
   const unprovenWrite = why !== "";
   // A body that does nothing, or never names the caller, has nothing that ties it to one.
-  if (unprovenWrite || !mention || (!guarded && body.every(idle))) proven = false;
+  // A declaration that is more than one token runs before every statement, and no pattern has read it.
+  if (unprovenWrite || !mention || (!guarded && (!plainDeclarations || body.every(idle)))) proven = false;
   return { code, mentionsCaller: mention, proven, unprovenWrite, why };
 }
