@@ -153,12 +153,96 @@ interface ExecuteStatement {
   index: number;
   /** Whether a `;` ends it before the next such statement starts. */
   terminated: boolean;
-  /** The functions named, in order. A type written with brackets reads as one more name, after the real one. */
+  /** The functions named, in order. */
   targets: { schema?: string; name: string; listed: boolean }[];
   /** The schemas of `on all functions in schema`. */
   allIn: string[];
   /** The client roles of the role list: public, anon, authenticated. */
   roles: ("public" | "anon" | "authenticated")[];
+  /** Each role of the list as Postgres names it: a quoted name keeps its case, a plain one is folded. */
+  grantees: string[];
+}
+
+function outsideBrackets(list: string): string {
+  let depth = 0;
+  let out = "";
+  for (const c of list) {
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (depth === 0) out += c;
+  }
+  return out;
+}
+
+function granteeNames(list: string): string[] {
+  const names = list.split(/(?<![\w"])(?:with|granted\s+by|cascade|restrict)(?![\w"])/i)[0]!;
+  return names.split(",").map((part) => {
+    const name = part.trim().replace(/^group\s+/i, "");
+    return name.startsWith('"') && name.endsWith('"') ? name.slice(1, -1) : name.toLowerCase();
+  });
+}
+
+// Roles whose right to execute a function gives a client role nothing.
+const KNOWN_GRANTEES = new Set(["public", "anon", "authenticated", "service_role", "postgres"]);
+const FUNCTION_OWNERS = new Set(["postgres", "service_role", "supabase_admin", "supabase_auth_admin"]);
+const CLIENT_ROLES = new Set(["public", "anon", "authenticated"]);
+
+const GRANT_WORD = /\b(?:(with|revoke)\s+)?grant\b/gi;
+const TABLE_PRIVILEGE = /\s+(?:select|insert|update|delete|truncate|references|trigger|usage|create|connect|temporary|temp|maintain)\b/iy;
+const FUNCTION_PRIVILEGE = /\s+(?:execute|all(?:\s+privileges)?)\s+on\s+/iy;
+const FUNCTION_OBJECT = /(?:function|routine|all\s+(?:functions|routines))(?![\w$])/iy;
+// `on functions` is a default privilege, which a revoke naming the role takes back; any other name is another object.
+const NAMED_OBJECT = /[a-z_"]/iy;
+const ROLE_GRANT = /\s+(?:"\w+"|\w+)(?:\s*,\s*(?:"\w+"|\w+))*\s+to\s+/iy;
+const ALTER_HEAD = /\balter\s+(function|routine|schema)\b/gi;
+
+// GitLab #3860: whether a migration holds a way of reaching a function that the ordered reading of grants and revokes
+// does not follow: a grant it cannot read or that runs from a string or a body, a grant to a role it does not know, a
+// role given to a client role, a rename, a move, a new owner or a rollback. `code` has the comments blanked and
+// `topLevel` also every string and dollar quote. Anything unsure answers yes.
+export function mayRestoreExecute(code: string, topLevel: string): boolean {
+  if (/\brollback\b/i.test(topLevel)) return true;
+  const readable = new Set(
+    executeStatements(topLevel)
+      .filter((s) => s.verb === "grant" && s.grantees.every((role) => KNOWN_GRANTEES.has(role)))
+      .map((s) => s.index),
+  );
+  const heads = [...code.matchAll(GRANT_WORD)].filter((m) => !m[1]);
+  const semicolon = forwardIndex(code, ";");
+  const at = (re: RegExp, from: number): RegExpExecArray | null => {
+    re.lastIndex = from;
+    return re.exec(code);
+  };
+  const until = (from: number, next: number): string => {
+    const stop = semicolon(from);
+    return code.slice(from, stop === -1 || stop > next ? next : stop);
+  };
+  for (const [n, head] of heads.entries()) {
+    const start = head.index + head[0].length;
+    if (at(TABLE_PRIVILEGE, start)) continue;
+    const privilege = at(FUNCTION_PRIVILEGE, start);
+    if (privilege) {
+      const object = start + privilege[0].length;
+      if (at(FUNCTION_OBJECT, object)) {
+        if (!readable.has(head.index)) return true;
+      } else if (!at(NAMED_OBJECT, object)) return true;
+      continue;
+    }
+    const membership = at(ROLE_GRANT, start);
+    if (!membership) return true;
+    if (granteeNames(until(start + membership[0].length, heads[n + 1]?.index ?? code.length)).some((role) => CLIENT_ROLES.has(role))) return true;
+  }
+  const alters = [...code.matchAll(ALTER_HEAD)];
+  const alterEnd = forwardIndex(code, ";");
+  return alters.some((head, n) => {
+    const stop = alterEnd(head.index);
+    const next = alters[n + 1]?.index ?? code.length;
+    const text = code.slice(head.index, stop === -1 || stop > next ? next : stop);
+    if (/\brename\s+to\b/i.test(text)) return true;
+    if (head[1]!.toLowerCase() === "schema") return false;
+    const owner = /\bowner\s+to\s+"?(\w*)/i.exec(text)?.[1];
+    return /\bset\s+schema\b/i.test(text) || (owner !== undefined && !FUNCTION_OWNERS.has(owner.toLowerCase()));
+  });
 }
 
 // GitLab #3860: every grant and revoke of execute, written as `execute` or `all`, in file order. Each one is read no
@@ -177,6 +261,7 @@ export function executeStatements(sql: string): ExecuteStatement[] {
     const verb = head[1]!.toLowerCase() as ExecuteStatement["verb"];
     if (!preposition || preposition[1]!.toLowerCase() !== (verb === "grant" ? "to" : "from")) return [];
     const list = text.slice(0, after + preposition.index);
+    const grantees = granteeNames(text.slice(after + preposition.index + preposition[0].length));
     // Once each: a list that repeats a role adds nothing, and the work over targets stays in proportion to the file.
     const roles = [...new Set([...text.slice(after + preposition.index + preposition[0].length).matchAll(/\b(public|anon|authenticated)\b/gi)].map((m) => m[1]!.toLowerCase() as ExecuteStatement["roles"][number]))];
     const identity = (token: string, listed: boolean): ExecuteStatement["targets"][number] => {
@@ -184,12 +269,11 @@ export function executeStatements(sql: string): ExecuteStatement[] {
       return { name: path.pop()!.trim(), schema: path.pop()?.trim(), listed };
     };
     const schemaWide = head[2]!.toLowerCase().startsWith("all");
-    // With no bracket the list is bare names, which a revoke is not credited from.
-    const targets = schemaWide ? [] : list.includes("(")
-      ? [...list.matchAll(/(?<![\w".])[\w".]+(?=\s*\()/g)].map((m) => identity(m[0], true))
-      : list.split(",").map((token) => identity(token.trim(), false));
+    // With no bracket the list is bare names, which a revoke is not credited from. Argument lists are dropped first, so
+    // a bare name standing beside a bracketed one is still named.
+    const targets = schemaWide ? [] : outsideBrackets(list).split(",").map((token) => identity(token.trim(), list.includes("(")));
     const allIn = schemaWide ? list.split(",").map((s) => s.trim().replaceAll('"', "").toLowerCase()) : [];
-    return [{ verb, index: head.index, terminated, targets, allIn, roles }];
+    return [{ verb, index: head.index, terminated, targets, allIn, roles, grantees }];
   });
 }
 
