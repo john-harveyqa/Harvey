@@ -235,6 +235,8 @@ const SCHEMA_FILE_CANDIDATES = [
 
 function declaresTable(file: string, tree?: string): boolean {
   try {
+    // A FIFO or device is not opened: reading one waits for a writer that never comes (GitLab #4201).
+    if (!statSafe(file)?.isFile()) return false;
     return /create\s+table/i.test(tree === undefined ? readFileSync(file, "utf8") : readFileInside(tree, file));
   } catch {
     return false;
