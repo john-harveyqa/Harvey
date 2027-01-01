@@ -204,6 +204,7 @@ describe("a git refusal prints nothing a client wrote under .git (GitLab #4160)"
     ["a later line, when the first is not a wording", "Zq4160Marker says something\nfatal: index file corrupt", "fatal: index file corrupt"],
     ["an index entry's format", "error: unknown index entry format 0x45450000", "error: unknown index entry format 0x[withheld]"],
     ["a pack index of a later version", "error: index file /elsewhere/objects/pack/Zq4160Marker.idx is version 9 and is not supported by this binary (try upgrading GIT to a newer version)", "error: index file (pack index) is version 9 and is not supported by this binary (try upgrading GIT to a newer version)"],
+    ["an object git does not open", `error: unable to open loose object ${"a".repeat(40)}: Permission denied`, `error: unable to open loose object ${"a".repeat(40)}: Permission denied`],
     ["a failed mapping", "fatal: mmap failed: No such device", "fatal: mmap failed: No such device"],
     ["a pack folder git does not open", "error: unable to open object pack directory: .git/objects/pack: Permission denied", "error: unable to open object pack directory: (local path): Permission denied"],
   ])("%s", (_what, stderr, printed) => {
@@ -297,7 +298,8 @@ describe("a damaged repository's refusal says what stopped the read (GitLab #416
     const dir = repository();
     const folder = dirname(looseObject(dir, "HEAD"));
     overwrite(folder, "");
-    expect(printed(dir, LOG)).toMatch(/^error: unable to open loose object [0-9a-f]{40}: Not a directory$/);
+    // git 2.43.0 names the object; git 2.39.5 names the path it failed to read.
+    expect(printed(dir, LOG)).toMatch(/^(?:error: unable to open loose object [0-9a-f]{40}|fatal: failed to read \((?:loose object|local path)\)): Not a directory$/);
   });
 
   it("names an object whose header is too long", () => {
