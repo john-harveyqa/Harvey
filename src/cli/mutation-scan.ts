@@ -118,7 +118,7 @@ import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, folderLinksLeftOutNote, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerMutates, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, folderLinkReason, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { specialFileRow } from "../special-file-row.js";
@@ -133,7 +133,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubCheckReachLimitModuleRecord, stubCheckUncheckedModuleRecord, stubCheckUnresolvedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
-import { copyFilteredSourceTree, type FolderLinkLeftOut, type FolderLinkReplacement, SourceCopyError } from "../source-copy.js";
+import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
 import { DescendantTree } from "../process-tree.js";
 import { type Leftover, leftoversNote, ownRunGroup } from "../client-run-group.js";
 import { ownedRunSync, type SuiteRun } from "../client-run-sync.js";
@@ -306,14 +306,10 @@ function recordWide(root: string, path: string, reason: string): void {
 const linksNotMirrored = new Set<string>();
 // GitLab #3386: the tsconfigs stageStrykerSource left as they are, target-relative, named the same way.
 const tsconfigsNotRewritten = new Set<string>();
-// GitLab #4259: the folder links left out of the copy Stryker runs from, each with why.
-const folderLinksLeftOut = new Map<string, FolderLinkLeftOut>();
 function withCopyGaps<T extends Record<string, unknown>>(output: T): T {
   const links = [...linksNotMirrored].sort();
   const tsconfigs = [...tsconfigsNotRewritten].sort();
-  const folders = [...folderLinksLeftOut].sort().map(([path, why]) => ({ path, why }));
   const notes = [
-    ...(folders.length ? [folderLinksLeftOutNote(folders)] : []),
     ...(links.length ? [linksNotMirroredNote(links)] : []),
     ...(tsconfigs.length ? [`Not rewritten in the copy the tests run in, so a relative path in them that leaves the target may not resolve there, because they lie in a node_modules folder or in a folder the copy leaves out: ${encodedNames(tsconfigs)}.`] : []),
   ];
@@ -324,7 +320,6 @@ function withCopyGaps<T extends Record<string, unknown>>(output: T): T {
     ...output,
     ...(links.length ? { nodeModulesLinksNotMirrored: links } : {}),
     ...(tsconfigs.length ? { tsconfigsNotRewritten: tsconfigs } : {}),
-    ...(folders.length ? { folderLinksLeftOut: folders } : {}),
     ...(note ? { moduleRecord: { ...record, note } } : {}),
   };
 }
@@ -762,14 +757,11 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   const copy = join(workFolder, "source");
   mkdirSync(copy);
   const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readRegularFileText(cfgPath)) : undefined;
-  // GitLab #4259: Stryker copies a folder link as a file and stops with EISDIR, so its copy holds none.
-  const folderLinks: FolderLinkReplacement = {
-    applies: () => true,
-    mutates: strykerMutates(dir, config),
-    leftOut: (path, why) => {
-      folderLinksLeftOut.set(path, why);
-      console.error(`⚠ M8: ${folderLinksLeftOutNote([{ path, why }])}`);
-    },
+  // GitLab #4259: a copy that would hold a folder link is never given to Stryker; the callers record the reason.
+  const folderLinks: string[] = [];
+  const noteFolderLink = (path: string): boolean => folderLinks.push(path) > 0;
+  const refuseFolderLinks = (): void => {
+    if (folderLinks.length) throw new SourceCopyError(folderLinkReason(folderLinks.sort()));
   };
   if (copyInstall) {
     // GitLab #2449 (438-R1-1): the copy the Stryker packages are installed into is of the install's project root (the
@@ -783,7 +775,8 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
     // `dir` it holds.
     sweepDeadOwnerCopies(dirname(dirname(workFolder)), CAPTURE_PREFIX, ["target/source", "target/stryker-tmp", "root-scoped/source", "root-scoped/stryker-tmp"]);
     registerCopy(copy, workFolder);
-    const staged = copyInstallRoot(dir, copy, bound, strykerProjectInclude(dir, config), folderLinks);
+    const staged = copyInstallRoot(dir, copy, bound, strykerProjectInclude(dir, config), noteFolderLink);
+    refuseFolderLinks();
     tsconfigChainRewrites(dir);
     copyInstall.copy = copy;
     copyInstall.root = staged.root;
@@ -797,7 +790,8 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // the run with SourceCopyError's reason, as before. Skipping it would run the suite on a copy missing a file it reads in
   // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
   copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => { recordUnreadable(dir, join(dir, path), path.endsWith("/")); },
-    undefined, (path, reason) => recordWide(dir, path, reason), undefined, undefined, folderLinks);
+    undefined, (path, reason) => recordWide(dir, path, reason), undefined, undefined, noteFolderLink);
+  refuseFolderLinks();
   // The same disclosure every disposable copy makes (refuseUnstagedLinks): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
   refuseUnstagedLinks(mirrorInstalledPackages(dir, copy));

@@ -9,7 +9,7 @@ import type { Leftover } from "./client-run-group.js";
 import { toolDeadlineMs } from "./child-deadline.js";
 import { ownedRunSync, type SuiteRun } from "./client-run-sync.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, folderLinksLeftOutNote, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, folderLinkReason, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, strykerListedFolderLinks, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
 import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
@@ -18,7 +18,7 @@ import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorksp
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
-type State = "complete" | "bounded" | "no-production" | "no-tests" | "tests-not-assessed" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed";
+type State = "complete" | "bounded" | "no-production" | "no-tests" | "tests-not-assessed" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed" | "folder-link";
 interface WorkspaceResult {
   id: string;
   state: State;
@@ -345,14 +345,8 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
 function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: ReturnType<typeof manifestUnder>[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   let notMirrored: string[] = [];
-  let foldersLeftOut: { path: string; why: string }[] = [];
   const leftovers: Leftover[] = [];
-  const stop = (state: State, reason: string): WorkspaceResult => {
-    // A nested record's own note may already say this (GitLab #4259).
-    const left = foldersLeftOut.length ? folderLinksLeftOutNote(foldersLeftOut) : "";
-    const notes = [...(notMirrored.length ? [linksNotMirroredNote(notMirrored)] : []), ...(left && !reason.includes(left) ? [left] : [])];
-    return { ...result, ...(leftovers.length ? { leftovers } : {}), state, reason: notes.length ? [reason.replace(/\.?\s*$/, "."), ...notes].join(" ") : reason };
-  };
+  const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, ...(leftovers.length ? { leftovers } : {}), state, reason: notMirrored.length ? `${reason.replace(/\.?\s*$/, ".")} ${linksNotMirroredNote(notMirrored)}` : reason });
   // GitLab #2448: a native vitest failure under the sandbox may be the sandbox's, and the reason says so.
   const noted = (reason: string): string => (clientSandbox().kind === "seatbelt" ? `${reason} ${SANDBOXED_SUITE_NOTE}` : reason);
   const stopped = workspacePlanStop(workspace);
@@ -367,7 +361,8 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
   const copy = join(child, "source"); mkdirSync(copy, { recursive: true });
   const reports = join(child, "out"); mkdirSync(reports);
   try {
-    copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path));
+    const folderLinks: [string, string][] = [];
+    copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path), undefined, undefined, undefined, undefined, undefined, undefined, (path, target) => { folderLinks.push([path, target]); return false; });
     notMirrored = dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
     const cwd = join(copy, workspace.invocationDirectory);
     const refused = new Map<string, string>();
@@ -436,6 +431,10 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       result.testCount = typeof baselineReport?.numPassedTests === "number" ? baselineReport.numPassedTests : 0;
       if (result.testCount === 0 || baselineReport?.success !== true) return stop("dry-run-failed", noted(`Native unmutated related-test baseline failed or completed zero tests (exit ${baseline.exit}, passed ${result.testCount}); no mutation score is certified`));
     }
+    // GitLab #4259: the nested command stages from `cwd`; no Stryker run starts on a copy that would hold a folder link.
+    const prefix = workspace.invocationDirectory === "." ? "" : `${workspace.invocationDirectory}/`;
+    const unstageable = strykerListedFolderLinks(cwd, config, prefix, folderLinks);
+    if (unstageable.length) return stop("folder-link", `Mutation scoring did not run: ${folderLinkReason(unstageable.sort())}.`);
     const configPath = join(storage, "effective-stryker.json");
     writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
     const artifactPath = join(storage, "mutation.json");
@@ -443,8 +442,6 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     result.receipts.push(run.receipt);
     result.artifactPath = artifactPath;
     const artifact = parseJson(artifactPath); result.artifact = artifact;
-    // Each path is printed through printedPath in the note, and `why` only picks a fixed sentence.
-    foldersLeftOut = (artifact as { folderLinksLeftOut?: typeof foldersLeftOut } | undefined)?.folderLinksLeftOut ?? [];
     // Order matters (1b77714ae): an interrupted measurement is never a specific state. The workspace
     // child's own receipt is judged first, and the specific states below read only the upstream
     // Stryker receipt of a child that itself completed.

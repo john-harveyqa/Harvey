@@ -13,7 +13,7 @@ import { seatbeltProfile } from "./client-sandbox.js";
 import { readBytesInside, readNamesSafe, readRecursiveSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { constants as bufferLimits } from "node:buffer";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, folderLinksLeftOutNote, installCopyModules, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerMutates, strykerNetwork, strykerPortNotHeld, suiteReadAccess } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, folderLinkReason, installCopyModules, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerListedFolderLinks, strykerNetwork, strykerPortNotHeld, suiteReadAccess } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -825,22 +825,21 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
   });
 });
 
-// GitLab #4259: which sources a second copy through a folder link would be wrong for.
-describe("strykerMutates", () => {
-  it("follows the configuration's positive mutate patterns, erring towards yes", () => {
-    const mutates = strykerMutates("/tree", { mutate: ["apps/web/src/**/*.ts", "!apps/web/src/gen/**", "./lib/a.js:1-4", "/tree/abs/b.js", "app/[id]/route.ts"] });
-    for (const path of ["apps/web/src/a.ts", "apps/web/src/gen/g.ts", "lib/a.js", "abs/b.js", "app/[id]/route.ts"]) expect(mutates(path), path).toBe(true);
-    for (const path of ["shared/a.ts", "docs/n.md", "lib/b.js"]) expect(mutates(path), path).toBe(false);
+// GitLab #4259.
+describe("folder links Stryker would list", () => {
+  it("keeps the links under the folder Stryker runs in whose name and target its rules keep", () => {
+    const links = [["apps/web/src/s", "shared"], ["apps/web/docs", "shared"], ["apps/web/x", "apps/web/gen"], ["tools/t", "shared"]] as const;
+    const root = mkdtempSync(join(tmpdir(), "harvey-m8-links-"));
+    try {
+      expect(strykerListedFolderLinks(root, { ignorePatterns: ["docs", "gen"] }, "apps/web/", links)).toEqual(["apps/web/src/s"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
-  it("uses Stryker's default patterns when the configuration names none", () => {
-    const mutates = strykerMutates("/tree", undefined);
-    expect([mutates("src/a.ts"), mutates("lib/b.js"), mutates("src/a.test.ts"), mutates("shared/a.ts")]).toEqual([true, true, false, false]);
-  });
-
-  it("names at most five left-out links", () => {
-    const note = folderLinksLeftOutNote(["a", "b", "c", "d", "e", "f", "g"].map((path) => ({ path, why: "bound" })));
-    const why = "(the folder links hold more files than Harvey copies in their place)";
-    expect(note).toContain(`d ${why}, e ${why}, and 2 more.`);
+  it("states the total and names at most five, each through the print step", () => {
+    const reason = folderLinkReason(["a", "b", "c", "d", "e", "f", "g"]);
+    expect(reason).toContain("hold 7: a, b, c, d, e, and 2 more.");
+    expect(reason).toMatch(/Provenance: MEASURED.*Falsifier: rerun M8/);
   });
 });

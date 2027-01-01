@@ -259,27 +259,20 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     expect(result.score!.mutationScore).toBeGreaterThan(0);
   });
 
-  // GitLab #4259: Stryker copies a folder link as a file and stops with EISDIR. Three links in one run: the suite
-  // imports through one, one holds only notes, and one leads back to the mutated source.
-  it("scores a member of a tree holding folder links, and names the one left out", () => {
-    const through = CASE.replace("expect(add(1, 2)).toBe(3)", "expect(add(1, 2)).toBe(three)").replace("\nit(", "\nimport { three } from '../src/vendor/three.js';\nit(");
+  // GitLab #4259: a copy without the link ran the suite with the test file that imports through it silently missing.
+  it("gives no score, and names the link, for a member of a tree holding a folder link", () => {
     const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
-    const target = install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": through } } }));
-    for (const [path, text] of [["shared/lib/three.js", "export const three = 3;\n"], ["shared/notes.md", "notes\n"]] as const) {
-      mkdirSync(dirname(join(target, path)), { recursive: true });
-      writeFileSync(join(target, path), text);
-    }
+    const target = install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE } } }));
+    mkdirSync(join(target, "shared"));
+    writeFileSync(join(target, "shared/notes.md"), "notes\n");
     mkdirSync(join(target, "docs"));
     symlinkSync("../shared", join(target, "docs/s"));
-    symlinkSync("../packages/a/src", join(target, "docs/w"));
-    symlinkSync("../../../shared/lib", join(target, "packages/a/src/vendor"));
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const result = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]);
     logged.mockRestore();
-    expect(result.row("a").state, result.row("a").reason).toBe("complete");
-    expect(result.score!.mutationScore).toBe(100);
-    expect(result.row("a").reason).toContain("docs/w (it leads to source the run mutates");
-    expect(result.row("a").reason).not.toMatch(/vendor|docs\/s \(/);
+    expect(result.row("a").state, result.row("a").reason).toBe("folder-link");
+    expect(result.row("a").reason).toContain("cannot stage a folder link, and the files it would copy hold 1: docs/s.");
+    expect([result.score, result.row("a").receipts.length]).toEqual([undefined, 2]);
   });
 
   it("asks native discovery first, then reads not assessed for a member with a gap and no suite for a plain one", () => {

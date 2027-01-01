@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync,
-  readlinkSync, readSync, realpathSync, rmSync, symlinkSync, writeSync, type BigIntStats,
+  readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded } from "./fs-walk.js";
@@ -119,29 +119,6 @@ function boundedEntries(dir: string, limit: number): { name: string; path: strin
   }
 }
 
-/**
- * GitLab #4259: for a copy that a program walks without following folder links (Stryker 9.6.1 copies one as a file and stops
- * with EISDIR), each folder link `applies` accepts is a real copy of what it names, under the same selector and link rules.
- */
-export type FolderLinkLeftOut = "mutated" | "bound";
-
-export interface FolderLinkReplacement {
-  applies(path: string): boolean;
-  /**
-   * A source (by its real path) the program changes: a second copy of it would stay unchanged, and whatever loaded that copy
-   * would look untested. A link that holds one is left out instead and named to `leftOut`.
-   */
-  mutates(path: string): boolean;
-  /** A code, not a sentence: it is read back from an artifact, and no text read from one is printed (GitLab #3333). */
-  leftOut(path: string, why: FolderLinkLeftOut): void;
-  /** Entries listed over all links before the copy is refused: links to folders that hold links multiply. */
-  maxEntries?: number;
-}
-
-const FOLDER_LINK_ENTRY_LIMIT = 20_000;
-
-class HoldsMutatedSource extends Error {}
-
 /** Copy selected source while keeping resolvable source aliases inside the disposable tree. */
 export function copyFilteredSourceTree(
   source: string,
@@ -170,7 +147,11 @@ export function copyFilteredSourceTree(
    * itself is named. Without it these links are still left out, unreported.
    */
   onLeftOutLink?: (path: string, reason: string) => void,
-  folderLinks?: FolderLinkReplacement,
+  /**
+   * GitLab #4259: called for each folder link the selection holds, with the folder it names; true keeps the link, and any
+   * copy of that folder, out of the destination. Only links that stay inside the tree reach it.
+   */
+  onFolderLink?: (path: string, target: string) => boolean,
 ): void {
   // GitLab #2656: native, as the inventory and the folder walker resolve a path, so a link spelled in another letter case
   // on a case-insensitive disk resolves to the folder it names and the cycle check below sees the loop.
@@ -308,9 +289,7 @@ export function copyFilteredSourceTree(
   };
   for (const link of links) checkCycle(link);
 
-  const entryLimit = folderLinks?.maxEntries ?? FOLDER_LINK_ENTRY_LIMIT;
-  let listedForLinks = 0;
-  const materialize = (src: string, path: string, ancestors: Set<string>, replacing?: string): void => {
+  const materialize = (src: string, path: string, ancestors: Set<string>): void => {
     if (!included(path)) return;
     const real = canonicalTarget(src, path);
     if (!real) return;
@@ -319,19 +298,11 @@ export function copyFilteredSourceTree(
     const stat = lstatSync(real);
     if (stat.isDirectory()) {
       if (ancestors.has(real)) throw loopRefusal(path, [path]);
-      const tooMany = (): SourceCopyError => {
-        folderLinks!.leftOut(replacing!, "bound");
-        return new SourceCopyError(`Cannot replace the folder link ${printedPath(replacing!)} with a copy: the folder links of this tree hold more than ${entryLimit} files and folders, the bound on copying them`);
-      };
-      // Checked before the listing too, so a spent bound lists nothing more.
-      if (replacing !== undefined && listedForLinks > entryLimit) throw tooMany();
       const entries = listed(real, path);
       if (!entries || !fits(path, `${path}/`)) return;
-      if (replacing !== undefined && (listedForLinks += entries.length) > entryLimit) throw tooMany();
       mkdirSync(join(dest, path), { recursive: true });
-      for (const entry of entries) materialize(entry.path, `${path}/${entry.name}`, new Set([...ancestors, real]), replacing);
+      for (const entry of entries) materialize(entry.path, `${path}/${entry.name}`, new Set([...ancestors, real]));
     } else if (stat.isFile() && (!selected || selected.has(target))) {
-      if (replacing !== undefined && folderLinks!.mutates(target)) throw new HoldsMutatedSource();
       if (!fits(path, path)) return;
       mkdirSync(dirname(join(dest, path)), { recursive: true });
       skipUnreadable(path, () => copyFileSync(real, join(dest, path)));
@@ -353,16 +324,7 @@ export function copyFilteredSourceTree(
       if (aliases) aliases.push(link.path);
       else directoryLinks.set(link.target, [link.path]);
     }
-    if (link.directory && folderLinks?.applies(link.path)) {
-      try {
-        materialize(join(root, link.target), link.path, new Set(), link.path);
-      } catch (error) {
-        if (!(error instanceof HoldsMutatedSource)) throw error;
-        rmSync(join(dest, link.path), { recursive: true, force: true });
-        folderLinks.leftOut(link.path, "mutated");
-      }
-      continue;
-    }
+    if (link.directory && onFolderLink?.(link.path, link.target)) continue;
     if (link.directory && populations.get(link.target)!.some((path) => !included(posix(join(link.path, relative(link.target, path)))))) {
       // Different exclusions at the alias path need their own filtered directory population.
       materialize(join(root, link.target), link.path, new Set());

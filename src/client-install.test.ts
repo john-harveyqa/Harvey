@@ -4,7 +4,7 @@
 // reaches what the profile denied. M8's two installs are tested through the CLI in src/cli/mutation-scan.test.ts ("M8's
 // client-code children run in the sandbox").
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -481,21 +481,19 @@ describe("stageInstallCopy (GitLab #2449)", () => {
     expect(readNamesSafe(refused)).toEqual([]);
   });
 
-  // GitLab #4259: Stryker walks the member's folder inside the copy, so only its links are replaced, named from it.
-  it("replaces the folder links of the member alone, judging and naming each from the member's folder", () => {
+  // GitLab #4259: Stryker walks the member's folder inside the copy, so only its links are reported, named from it.
+  it("reports the folder links of the member alone, named from the member's folder", () => {
     const repo = fresh("harvey-client-install-repo-");
     write(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
     write(join(repo, "package.json"), JSON.stringify({ private: true, workspaces: ["apps/*"] }));
     write(join(repo, "package-lock.json"), "{}\n");
     write(join(repo, "apps", "web", "package.json"), "{}\n");
-    write(join(repo, "apps", "web", "src", "a.ts"), "a\n");
     write(join(repo, "shared", "n.md"), "n\n");
-    for (const [path, leadsTo] of [["apps/web/docs", "../../shared"], ["apps/web/again", "src"], ["tools", "shared"]] as const) symlinkSync(leadsTo, join(repo, path));
-    const destination = fresh("harvey-client-install-copy-");
-    const left: string[] = [];
-    copyInstallRoot(join(repo, "apps", "web"), destination, alone(repo), () => true, { applies: () => true, mutates: (path) => path === "src/a.ts", leftOut: (path) => left.push(path) });
-    expect(left).toEqual(["again"]);
-    expect([lstatSync(join(destination, "apps", "web", "docs")).isDirectory(), lstatSync(join(destination, "tools")).isSymbolicLink()]).toEqual([true, true]);
+    symlinkSync("../../shared", join(repo, "apps", "web", "docs"));
+    symlinkSync("shared", join(repo, "tools"));
+    const seen: string[] = [];
+    copyInstallRoot(join(repo, "apps", "web"), fresh("harvey-client-install-copy-"), alone(repo), () => true, (path) => seen.push(path) > 0);
+    expect(seen).toEqual(["docs"]);
   });
 
   // 438-S6-1: when --checkout-root lets the copy take a root above the target, the copy says so (its reach) and the line a
