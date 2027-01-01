@@ -262,7 +262,7 @@ function recordUnreadable(root: string, absolute: string, directory: boolean): b
 // GitLab #4000: a FIFO, socket or device (or a link to one) is set aside by the lister, so no walk opens it, and is
 // named for M8-SPECIAL-00. `keepSpecial` is the pristine census, which only stats it.
 const specialPaths = new Set<string>();
-// Manifests in folders over the target, which M8-SPECIAL-00 states apart from the paths in it.
+// Manifests outside the target (a folder over it, or a linked package), which M8-SPECIAL-00 states apart from the paths in it.
 const specialAbove = new Set<string>();
 function listFolder(root: string, dir: string, keepSpecial = false): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
