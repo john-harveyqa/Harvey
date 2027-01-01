@@ -24,7 +24,7 @@ function scratch() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-withheld-push-")));
   dirs.push(root);
   const repo = join(root, "repo"), calls = join(root, "calls"), down = join(root, "down");
-  const env: NodeJS.ProcessEnv = { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
+  const env: NodeJS.ProcessEnv = { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
   const put = (path: string, text: string, mode?: number): void => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);

@@ -28,6 +28,7 @@ import type { SourceInput } from "../detectors/common.js";
 import { deliverFix, createClient } from "../fix/transport.js";
 import { MAX_ATTEMPTS_PER_TIER, initialTier, planningTriggers, runEscalation } from "../fix/escalation.js";
 import { emitFixPrompt, fixArtifactStem, ingestFixDiff, shownFindingId } from "../fix/interactive.js";
+import { printedNames } from "../scan/evidence-label.js";
 import { redactTerminalLine } from "../terminal-controls.js";
 import { registryReplayFromFlags } from "../fix/detector-rerun.js";
 import { intake, type EngagementManifest } from "../fix/pipeline.js";
@@ -141,7 +142,8 @@ if (interactive) {
   });
   const promptPath = join(outDir, `${fixArtifactStem(finding.id)}.fix-prompt.md`);
   writeFileSync(promptPath, prompt);
-  console.log(`Fix prompt for ${id.shown} — ${redactTerminalLine(finding.title)}`);
+  // GitLab#4095: the prompt file keeps the real path, which the session needs to edit the file; this line does not need it.
+  console.log(`Fix prompt for ${id.shown} — ${redactTerminalLine(printedNames([], doc.maskedNames)(finding.title))}`);
   console.log(`Written: ${promptPath}`);
   console.log(`\nOpen it in an interactive Claude session, author the diff, then re-run this CLI with:`);
   console.log(`  --finding ${id.argument} --apply-diff <your-diff-file>`);
@@ -243,6 +245,7 @@ const deliver = (): ReturnType<typeof deliverFix> => {
       operator: manifest.operator,
       baseBranch,
       summary: finding.title,
+      maskedNames: doc.maskedNames,
       tiersUsed,
       diff: readFileSync(resolve(last.diffPath), "utf8"),
     });

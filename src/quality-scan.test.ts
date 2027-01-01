@@ -24,6 +24,8 @@ import {
   RESERVED_POSITIONAL_IDS,
   jscpdToFindings,
   jscpdUnavailableFinding,
+  ROW_PATHS_NAMED,
+  sourceGapEntries,
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
   knipNoJavaScriptSourceFinding,
@@ -3359,6 +3361,15 @@ describe("jscpdIgnoreScopeFinding (#1080)", () => {
     expect(finding?.evidence).toContain("pnpm package store");
   });
 
+  it("names the entries covering the most files and counts the rest (GitLab#4091)", () => {
+    const links = Array.from({ length: 1_500 }, (_, n) => ({ glob: `links/l${n}.ts`, count: 1, reason: `Source alias links/l${n}.ts resolves outside the selected source tree` }));
+    const evidence = jscpdIgnoreScopeFinding([...links, { glob: "dist/**", count: 40, reason: "build output declared by package scripts" }])!.evidence;
+    expect(evidence).toContain("`dist/**`: 40 files");
+    expect(evidence.match(/`links\/l\d+\.ts`: 1 file/g)).toHaveLength(ROW_PATHS_NAMED - 1);
+    expect(evidence).toContain(`and ${1_501 - ROW_PATHS_NAMED} more excluded path(s), covering ${1_500 - (ROW_PATHS_NAMED - 1)} file(s), are not named here`);
+    expect(evidence).toContain("(1501 paths in all");
+  });
+
   it("explains installation overlays as evidenced scope without granting directory-name exclusions", () => {
     const finding = jscpdIgnoreScopeFinding([{
       glob: "optional/overlay/**",
@@ -3819,6 +3830,32 @@ describe("jscpdUnavailableFinding", () => {
     expect(finding.taxonomy).toContain("M4");
     expect(finding.evidence).toContain("apps/rag: did not complete within 120s (timed out)");
     expect(finding.impact).toContain("incomplete");
+  });
+});
+
+// GitLab#4091: a tree can hold thousands of links that are not followed, and a row that names each one is too long to carry.
+describe("sourceGapEntries (GitLab#4091)", () => {
+  const alias = (n: number) => ({ kind: "source-alias" as const, path: `links/l${n}.ts`, reason: `Source alias links/l${n}.ts resolves outside the selected source tree` });
+  const unreadable = { kind: "unreadable" as const, path: "locked/", reason: "the audit could not list this directory" };
+  const config = { path: "tsconfig.json", reason: "TypeScript configuration is not statically readable" };
+
+  it("names ROW_PATHS_NAMED source aliases and counts the rest, whatever their number", () => {
+    for (const total of [ROW_PATHS_NAMED + 1, 1_500, 5_000]) {
+      const entries = sourceGapEntries(Array.from({ length: total }, (_, n) => alias(n)));
+      expect(entries).toHaveLength(ROW_PATHS_NAMED + 1);
+      expect(entries.at(-1)).toBe(`${total - ROW_PATHS_NAMED} more source alias(es) are not named here (${total} in all), so that this row stays short enough to read; what they lead to is not assessed either`);
+    }
+  });
+
+  it("keeps every gap that is not a source alias, before and after the bound, and adds no count at or under it", () => {
+    const aliases = Array.from({ length: ROW_PATHS_NAMED }, (_, n) => alias(n));
+    expect(sourceGapEntries(aliases)).toHaveLength(ROW_PATHS_NAMED);
+    expect(sourceGapEntries(aliases).join("; ")).not.toContain("not named here");
+    const mixed = sourceGapEntries([config, ...aliases, alias(ROW_PATHS_NAMED), unreadable]);
+    expect(mixed).toHaveLength(ROW_PATHS_NAMED + 3);
+    expect(mixed[0]).toBe(`${config.path}: ${config.reason}`);
+    expect(mixed.at(-2)).toBe(`${unreadable.path}: ${unreadable.reason}`);
+    expect(mixed.at(-1)).toMatch(/^1 more source alias\(es\)/);
   });
 });
 

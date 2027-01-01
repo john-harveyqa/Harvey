@@ -2649,7 +2649,15 @@ function crossFileSources(dir: string, skipped?: string[]): GuardListSource[] {
   const sources: GuardListSource[] = [];
   for (const file of analysableFiles(dir)) {
     const path = relative(dir, file).split(sep).join("/");
-    const stats = statSafe(file);
+    let stats: ReturnType<typeof statSafe>;
+    try {
+      stats = statSafe(file);
+    } catch (error) {
+      // A file listed in a folder that opens can have a path of its own that does not (GitLab #4106).
+      if ((error as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw error;
+      skipped?.push(path);
+      continue;
+    }
     if (!stats?.isFile()) continue;
     if (stats.size > CROSS_FILE_SOURCE_BYTES) {
       skipped?.push(path);

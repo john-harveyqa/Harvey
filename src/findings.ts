@@ -7,6 +7,7 @@ import { completenessStatement, deriveCompleteness, headlineClaimsCompletion, ma
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
 import { machinePathRefusals, RUN_PATH_PASS } from "./machine-paths.js";
+import { isMaskedForm } from "./scan/target-path-identity.js";
 import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInventory } from "./residual-scope.js";
 import { validateReadinessDiffV1 } from "./audit-diff.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
@@ -683,6 +684,14 @@ export interface LegalTerms {
   approvedBy?: string;
 }
 
+// GitLab#4095: one file or folder name of the audited tree that the assembling run judged secret, and how that run printed it.
+export interface MaskedName {
+  name: string;
+  shown: string;
+  /** Held on a prior document's word alone, for a name this run's tree does not hold: applied to prior evidence only. */
+  priorRowsOnly?: true;
+}
+
 export interface FindingsDocument {
   meta: ReportMeta;
   findings: Finding[];
@@ -695,6 +704,11 @@ export interface FindingsDocument {
   /** The run that assembled this replaced its own machine folders (src/machine-paths.ts). */
   machinePathPass?: "exact-machine-folders/v1";
   identityMigrations?: IdentityMigration[];
+  /**
+   * The audited tree's names that the assembling run judged secret and that this document holds, each with the form it prints in
+   * (GitLab#4095). Stored sentences and locations keep the name; every printed text replaces it, without judging it again.
+   */
+  maskedNames?: MaskedName[];
   populations?: { total: number; counts: Record<FindingDisposition, number> };
   conservation?: ReturnType<typeof import("./conservation-ledger.js").conservationLedger>;
   // The derived per-module coverage ledger (#349). Optional for back-compat with hand-authored
@@ -1738,6 +1752,10 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     }
   }
   if (data.identityMigrations !== undefined && !Array.isArray(data.identityMigrations)) errors.push("identityMigrations: expected an array");
+  // The message names no entry: the values are what the field keeps out of print.
+  if (data.maskedNames !== undefined && (!Array.isArray(data.maskedNames) || data.maskedNames.some((entry) => !isRecord(entry) || !isMaskedForm(entry.name, entry.shown) || (entry.priorRowsOnly !== undefined && entry.priorRowsOnly !== true)))) {
+    errors.push("maskedNames: expected entries of an entry name and a shown form that only hides parts of it");
+  }
   // #1156: membership is decided before any seam reads the document. An undeclared key is refused
   // here rather than passing admission and being dropped or rendered by a consumer that never knew it.
   for (const decision of findingsAdmissionDecisions(data)) {
