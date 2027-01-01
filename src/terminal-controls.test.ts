@@ -219,7 +219,10 @@ describe("the M8 dry-run detail (GitLab #3614)", () => {
     const outputs = Array.from({ length: 1_000 }, (_, n) => `${pick(heads)}${Array.from({ length: 4 + (n % 14) }, () => pick(atoms)).join("")}\n${FAILED}\n`);
     expect(beyondEither(outputs).slice(0, 5)).toEqual([]);
     // The bound is not met by printing nothing.
-    expect(outputs.filter((output) => detectDryRunFailure(output).detail !== UNQUOTED).length).toBeGreaterThan(500);
+    const details = outputs.map((output) => detectDryRunFailure(output).detail!);
+    expect(details.filter((detail) => detail !== UNQUOTED).length).toBeGreaterThan(500);
+    // eslint-disable-next-line no-control-regex -- the assertion names the controls
+    expect(details.filter((detail) => /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(detail)).map((detail) => JSON.stringify(detail)), "a control is left (GitLab #4025)").toEqual([]);
   });
 
   // The shapes of the review findings on GitHub PR 494 that are named in each row.
