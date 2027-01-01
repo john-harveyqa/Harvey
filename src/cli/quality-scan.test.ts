@@ -401,6 +401,30 @@ describe("quality-scan CLI — jscpd runs whole-repo so cross-workspace clones a
   }, 30000);
 });
 
+describe("quality-scan CLI — rows over many unfollowed links stay bounded (GitLab#4091)", () => {
+  it("names 20 source aliases in M4-99, M5-00 and M4-SCOPE-00 and says how many more there are", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-quality-cli-"));
+    dirs.push(root);
+    const repo = join(root, "repo");
+    mkdirSync(join(repo, "links"), { recursive: true });
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture" }));
+    writeFileSync(join(repo, "order.ts"), CLONED_BLOCK);
+    for (let n = 0; n < 30; n++) {
+      writeFileSync(join(root, "outside", `o${n}.ts`), `export const v${n} = ${n};\n`);
+      symlinkSync(join(root, "outside", `o${n}.ts`), join(repo, "links", `l${n}.ts`));
+    }
+
+    const findings = await runCli(repo);
+
+    for (const [id, rest] of [["M4-99", "10 more source alias(es) are not named here (30 in all)"], ["M5-00", "10 more source alias(es) are not named here (30 in all)"], ["M4-SCOPE-00", "10 more excluded path(s), covering 10 file(s), are not named here"]] as const) {
+      const evidence = findings.find((finding) => finding.id === id)?.evidence ?? "";
+      expect(evidence, id).toContain(rest);
+      expect(new Set(evidence.match(/Source alias links\/l\d+\.ts/g)), id).toHaveProperty("size", 20);
+    }
+  });
+});
+
 describe("quality-scan CLI — context-aware product inventory (#2132)", () => {
   it.each(["empty", "config-only", "external-only", "positive"] as const)("delivers the requested %s source receipt and its assessment disposition", async (shape) => {
     const fixture = mkdtempSync(join(tmpdir(), "harvey-quality-zero-receipt-"));
