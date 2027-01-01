@@ -6500,5 +6500,53 @@
     "approvedAt": "2027-01-01",
     "appliedAt": "2027-01-01",
     "appliedHash": "a56440bc805aba86541da47e67d1f6ad902dc64f2024fd1df8c5ba2b909fe0db"
+  },
+  {
+    "id": "DD-0411",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- The weekly (Wednesday) `HARVEY_SCHEDULE_KIND=light` schedule runs the full `light:verify` on main with no test selection (GitLab #1613). It is the merge-independent backstop behind merge-request test selection (GitLab #1603). A failure there is a real regression the selection missed: file it.",
+    "recommended": "- The weekly `HARVEY_SCHEDULE_KIND=light` schedule is retired and creates no pipeline (GitLab #2922). The merge-independent backstop behind pull-request test selection (GitLab #1603) is the push run of the `ci` workflow on `main`: a push has no pull-request base, so its `verify` job runs the full light suite with no test selection (`src/verify-artifacts.ts`). A failure there is a real regression the selection missed: file it.",
+    "claim": "The runbook names the retired weekly light schedule as the live backstop behind test selection (GitLab #2922)",
+    "provenance": "MEASURED 2027-01-01 — .gitlab-ci.yml names the light kind retired and inert and has rules for six kinds; none of the project's six pipeline schedules is a light one; src/verify-artifacts.ts gives a run with no pull-request base the full suite; CLAUDE.md 'Verification' allows local runs that add value; wording posted on GitLab #2668 (note 4614479511)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "- The weekly `HARVEY_SCHEDULE_KIND=light` schedule is retired and creates no pipeline (GitLab #2922). The merge-independent backstop behind pull-request test selection (GitLab #1603) is the push run of the `ci` workflow on `main`: a push has no pull-request base, so its `verify` job runs the full light suite with no test selection (`src/verify-artifacts.ts`). A failure there is a real regression the selection missed: file it.",
+    "approvedBy": "John (operator answer 2027-01-01 on GitLab #2668, items 2 to 5 approved exactly as posted in note 4614479511: note 4614875036)",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "9327a15272608f913eb8df1f8d6b159d92a10f66744096771e68261aa2090b3e"
+  },
+  {
+    "id": "DD-0412",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, light, heavy, connected and macos-sandbox. Any other `HARVEY_SCHEDULE_KIND` value runs nothing.",
+    "recommended": "- `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, heavy, connected, macos-sandbox and scored-monthly. The retired `light` kind and any other `HARVEY_SCHEDULE_KIND` value run nothing.",
+    "claim": "The runbook lists light as a live schedule kind and omits scored-monthly",
+    "provenance": "MEASURED 2027-01-01 — .gitlab-ci.yml names the light kind retired and inert and has rules for six kinds; none of the project's six pipeline schedules is a light one; src/verify-artifacts.ts gives a run with no pull-request base the full suite; CLAUDE.md 'Verification' allows local runs that add value; wording posted on GitLab #2668 (note 4614479511)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "- `ci/gitlab/README.txt` is the source for the schedule kinds and what each runs: dependencies, freshness, heavy, connected, macos-sandbox and scored-monthly. The retired `light` kind and any other `HARVEY_SCHEDULE_KIND` value run nothing.",
+    "approvedBy": "John (operator answer 2027-01-01 on GitLab #2668, items 2 to 5 approved exactly as posted in note 4614479511: note 4614875036)",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "51b8309ddf86c3427bf503a484ff32e98b4776140ac66de8b526ebc79e21f849"
+  },
+  {
+    "id": "DD-0413",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "Since 2026-12-09 no Harvey test runs on it by\nhand: the light suite runs in the hosted `verify` job on GitHub (`CLAUDE.md`,\n\"Verification\"). The measurements below predate that rule, from local\n`pnpm verify` runs; they are why a failure on this host is read against its\nload.",
+    "recommended": "Since 2026-12-09 the light suite's test evidence is the hosted `verify` job on GitHub, and a test runs on this host by hand only where a local run adds value (`CLAUDE.md`, \"Verification\"). The measurements below are from local `pnpm verify` runs made before that date; they are why a failure on this host is read against its load.",
+    "claim": "The flaky-test policy says no Harvey test runs on the shared Mac by hand, which CLAUDE.md 'Verification' no longer says",
+    "provenance": "MEASURED 2027-01-01 — .gitlab-ci.yml names the light kind retired and inert and has rules for six kinds; none of the project's six pipeline schedules is a light one; src/verify-artifacts.ts gives a run with no pull-request base the full suite; CLAUDE.md 'Verification' allows local runs that add value; wording posted on GitLab #2668 (note 4614479511)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2027-01-01",
+    "status": "applied",
+    "approvedWording": "Since 2026-12-09 the light suite's test evidence is the hosted `verify` job on GitHub, and a test runs on this host by hand only where a local run adds value (`CLAUDE.md`, \"Verification\"). The measurements below are from local `pnpm verify` runs made before that date; they are why a failure on this host is read against its load.",
+    "approvedBy": "John (operator answer 2027-01-01 on GitLab #2668, items 2 to 5 approved exactly as posted in note 4614479511: note 4614875036)",
+    "approvedAt": "2027-01-01",
+    "appliedAt": "2027-01-01",
+    "appliedHash": "feda53d3cea5ef4c8ee4f70e24ed0332373e89e61c023fe3df3dad912ac13cc4"
   }
 ]
