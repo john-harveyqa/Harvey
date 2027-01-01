@@ -59,6 +59,8 @@ export const NODE_REMOVED: Removal = [NODE_SEQUENCE];
 // part that is taken out now stood before the value after it.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
 const FORMER_REMOVED: Removal = [/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g, /[\x00-\x08\x0b-\x1f\x7f]/g];
+/** stripTerminalControls as it was, which left the 8-bit controls in the text. */
+export const withFormerRemoval = (text: string): string => FORMER_REMOVED.reduce((left, sequences) => left.replace(sequences, ""), text);
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
 const FORMER_NODE_SEQUENCE = /[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*|[a-zA-Z\d]+(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?(?:\x07|\x1b\x5c|\x9c))|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g;
 /** REMOVED_BY_LINE as it was, which left the 8-bit controls in a line. */
@@ -66,9 +68,6 @@ const FORMER_NODE_SEQUENCE = /[\x1b\x9b][[\]()#;?]{0,16}(?:(?:(?:(?:;[-a-zA-Z\d/
 export const FORMER_REMOVED_BY_LINE: Removal = [/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[@-Z\\-_])/g, FORMER_REMOVED[1]!];
 /** Part of what Node's function removes. The M8 detail compares its two readings through it (src/mutation-scan.ts). */
 export const NODE_PARTLY_REMOVED: Removal = [FORMER_NODE_SEQUENCE];
-// A title the pattern above did not take the opener of, and all after it.
-// eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const LEFT_TITLE = /\x1b\][\s\S]*/g;
 
 /** A site's redaction of a text, and the one its other readings are given. */
 export interface TerminalRedactor {
@@ -109,7 +108,13 @@ interface TerminalSite {
   /** Only the readings made before GitLab #4025 are made, and an 8-bit opener's link is left in the text: for a caller that
    *  prints nothing new where those readings let it print nothing. */
   asBefore?: boolean;
+  /** An 8-bit opener's link stays in the text: for a caller whose own removal takes it. */
+  keepsLinks?: boolean;
+  /** For a text made of parts of lines: each line whole, which is read too. A value can run on past the end of its part. */
+  lines?: readonly PartOfLine[];
 }
+/** The `length` characters of `line` from `from` on are those of the text from `at` on. */
+export interface PartOfLine { line: string; from: number; at: number; length: number }
 
 // One reading of a text: its characters, and for each the place it has in the text (-1 for one the reading put in).
 interface Reading { text: string; at: Int32Array }
@@ -146,12 +151,12 @@ function without(source: Reading, sequences: RegExp, instead?: (sequence: string
 }
 const removedFrom = (whole: Reading, removes: Removal): Reading => removes.reduce((left, sequences) => without(left, sequences), whole);
 
-/** The part of `raw` that `removes` leaves as the characters `from` to `to` of what it leaves, the controls inside it kept,
- *  and with `beside` those right before and after it: what they take there can be a value's first or last characters. */
-export function withControls(raw: string, removes: Removal, from: number, to: number, beside: boolean): string {
+/** Where the part of `raw` stands that `removes` leaves as the characters `from` to `to` of what it leaves, the controls inside
+ *  it included, and with `beside` those right before and after it: what they take there can be a value's first or last characters. */
+export function withControls(raw: string, removes: Removal, from: number, to: number, beside: boolean): [number, number] {
   const { at } = removedFrom(wholeReading(raw), removes);
-  if (to <= from) return "";
-  return beside ? raw.slice(from > 0 ? at[from - 1]! + 1 : 0, to < at.length ? at[to] : raw.length) : raw.slice(at[from]!, at[to - 1]! + 1);
+  if (to <= from) return [0, 0];
+  return beside ? [from > 0 ? at[from - 1]! + 1 : 0, to < at.length ? at[to]! : raw.length] : [at[from]!, at[to - 1]! + 1];
 }
 
 // A word the controls cut into three or more parts can hold a value that starts at one of them and ends at another. Each
@@ -380,10 +385,11 @@ function written(text: string, hidden: Uint8Array, sameLength: boolean): Reading
   return { text: parts.join(""), at: Int32Array.from(at) };
 }
 
-// Later steps read a result with its lines apart, or joined as childOutputExcerpt joins them (src/terminal-text.ts).
+// Later steps read a result with its lines apart, or joined as childOutputExcerpt joins them (src/terminal-text.ts). Each is made
+// by this removal and, at the odd places, by the former one, which left the 8-bit controls in (GitLab #4025).
 const asReadLater = (result: Reading): Reading[] => {
-  const plain = removedFrom(result, REMOVED);
-  return plain.text.includes("\n") ? [plain, without(plain, /(?<!\s)\s+/g, (blank) => (blank.includes("\n") ? { text: " | " } : { text: blank, from: 0 }))] : [plain];
+  const plain = [REMOVED, FORMER_REMOVED].map((removes) => removedFrom(result, removes));
+  return plain.some(({ text }) => text.includes("\n")) ? [...plain, ...plain.map((one) => without(one, /(?<!\s)\s+/g, (blank) => (blank.includes("\n") ? { text: " | " } : { text: blank, from: 0 })))] : plain;
 };
 // A later redaction finds a value by the label or the quote before it, and one of those can stand in what is hidden here.
 // So it is run on the result with and without what is hidden, and what only the second one hides is hidden too: the marks
@@ -393,14 +399,14 @@ const MAX_ROUNDS = 8;
 function closedOver(text: string, hidden: Uint8Array, laters: readonly ((text: string) => string)[], sameLength: boolean): boolean {
   if (!hidden.includes(1)) return false;
   const own = markersIn(text);
-  const before = asReadLater(wholeReading(text)).flatMap((one, which) => laters.map((later) => ({ which, later, at: one.at, may: mayHide(one.text, later(one.text)) }))).filter(({ may }) => may.includes(1));
+  const before = asReadLater(wholeReading(text)).flatMap((one, which, all) => which % 2 === 1 && one.text === all[which - 1]!.text ? [] : laters.map((later) => ({ which, later, at: one.at, may: mayHide(one.text, later(one.text)) }))).filter(({ may }) => may.includes(1));
   let grew = false;
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const after = asReadLater(written(text, hidden, sameLength));
     let added = false;
     for (const { which, later, at, may } of before) {
       // The marks can leave one line of several, which reads the same joined.
-      const one = after[which] ?? after[0]!;
+      const one = after[which] ?? after[which % 2]!;
       const places = round < MAX_ROUNDS - 1 ? placed(one.text, later(one.text)) : undefined;
       const shown = places && shownIn(one.text.length, places, false);
       // A character a mark took out of the reading, by hiding the end of a sequence before it, still counts as left.
@@ -469,63 +475,168 @@ const partsFromText = (link: string): boolean => {
 const LINK_END = /^(?:\x1b\]|\x9d)8;;(?:\x07|\x1b\x5c|\x9c)$/;
 /** `whole` with a space for each link that parts from its text, and without the links' ends. */
 const withoutLinks = (whole: Reading): Reading => without(whole, HYPERLINK, (link) => (partsFromText(link) ? { text: " " } : LINK_END.test(link) ? { text: "" } : { text: link, from: 0 }));
-// The former removals kept the address of a link an 8-bit opener starts, and so hid its first word. Such a link is left out
-// before any reading where that word is an ordinary one: no control cuts it but a colour or the link's end, and it is neither
-// long nor a mix of letters and digits, which can be a key, nor a credential's name with a colon or an equals sign after it.
+// The former removals kept the address of a link an 8-bit opener starts, and so hid its first word. Such a link is left out of
+// what is printed where that word is an ordinary one: no control cuts it but a colour or the link's end, and it is neither
+// long, nor a mix of letters and digits or of capitals, nor the start of a provider's key, nor a credential's name with a
+// colon or an equals sign after it.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const LINKED_WORD = /^(?:[^\s\x00-\x1f\x7f-\x9f]|\x1b\[[\d;]*m|(?:\x1b\]|\x9d)8;;(?:\x07|\x1b\x5c|\x9c))*(?=[ \t\n]|$)/;
-const LIKE_A_KEY = /(?=[\w+/=-]{0,255}\d)(?=[\w+/=-]{0,255}[A-Za-z])[\w+/=-]{8}|[\w+/=-]{16}/;
+const LINKED_WORD = /^(?:[^\s\x00-\x1f\x7f-\x9f]|\x1b\[[\d;]*m|(?:\x1b\]|\x9d)8;;(?:\x07|\x1b\x5c|\x9c))*(?=[ \n]|$)/;
+const LIKE_A_KEY = /(?=[\w+/=-]{0,255}\d)(?=[\w+/=-]{0,255}[A-Za-z])[\w+/=-]{8}|[\w+/=-]{16}|^(?=.*\d)(?=.*[a-z]).*[A-Z]|^\W*(?:AKIA|ASIA|AIza|eyJ|gh[oprsu]_|glpat|sk[-_]|xox)/;
+// The letters of a word as a person writes them: small, with a capital first, all capitals or in camel case.
+const PLAIN_LETTERS = /^(?:[A-Z]{1,8}|[A-Z]?[a-z]*(?:[A-Z][a-z]{2,})*)$/;
+const likeAKey = (word: string): boolean => LIKE_A_KEY.test(word) || (word.match(/[A-Za-z]+/g) ?? []).some((letters) => !PLAIN_LETTERS.test(letters));
 const MAX_WORD = 256;
+// What stands before a link that starts a word, with colours between. After a letter the linked word can be the rest of a value,
+// and a stray opener would take its first letter.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const STRAY_OPENER = /[\x1b\x9b][^\x1b\x9b]?[[\]()#;?]*$/;
-const withoutEightBitLinks = (text: string): string => text.replace(HYPERLINK, (link: string, index: number) => {
-  if (link.startsWith("\x9d") && LINK_END.test(link)) return "";
-  // A stray opener right before the link would take the word's first letter instead.
-  if (!link.startsWith("\x9d") || !partsFromText(link) || STRAY_OPENER.test(text.slice(Math.max(0, index - 16), index))) return link;
-  const word = LINKED_WORD.exec(text.slice(index + link.length, index + link.length + MAX_WORD))?.[0];
-  if (!word || word.length === MAX_WORD) return link;
-  const plain = withoutSequences(word);
-  // The character put after the word keeps its own last colon from counting as an address that asks for a value.
-  return LIKE_A_KEY.test(plain) || ASKS_FOR_VALUE.test(`${plain}.`) ? link : "";
-});
+const WORD_STARTS = /[\s([{<>›"'`](?:\x1b\[[\d;]*m)*$/;
+const MAX_BEFORE = 64;
+/** A link left out, and the place of the word after it. */
+interface LinkedWord { link: number; from: number; to: number }
+function withoutEightBitLinks(whole: Reading): { left: Reading; words: LinkedWord[] } {
+  const words: LinkedWord[] = [];
+  const text = whole.text;
+  let open = false;
+  const left = without(whole, HYPERLINK, (link, index) => {
+    const kept = { text: link, from: 0 };
+    if (LINK_END.test(link)) {
+      // An end with no opener before it stays: without it the text on its two sides would print as one word.
+      const ends = open && link.startsWith("\x9d");
+      open = false;
+      return ends ? { text: "" } : kept;
+    }
+    open = true;
+    if (!link.startsWith("\x9d") || !partsFromText(link) || !WORD_STARTS.test(index > MAX_BEFORE ? text.slice(index - MAX_BEFORE, index) : ` ${text.slice(0, index)}`)) return kept;
+    const from = index + link.length;
+    const word = LINKED_WORD.exec(text.slice(from, from + MAX_WORD))?.[0];
+    if (!word || word.length === MAX_WORD) return kept;
+    const plain = withoutSequences(word);
+    // The character put after the word keeps its own last colon from counting as an address that asks for a value.
+    if (likeAKey(plain) || ASKS_FOR_VALUE.test(`${plain}.`)) return kept;
+    words.push({ link: index, from, to: from + word.length });
+    return { text: "" };
+  });
+  return { left, words };
+}
+/** Whether a link is left out of `text` so that the word after it prints. */
+export const leavesOutLink = (text: string): boolean => text.includes("\x9d") && withoutEightBitLinks(wholeReading(text)).words.length > 0;
 
-// What the other readings of `raw` hide of it: the controls read as a space between words, as nothing, as each of the
-// removals takes them, with the letters after them kept, with a title's text kept, and in stretches of a word they cut into
-// several parts.
-function hiddenInReadings(raw: string, own: Reading, read: (text: string) => string, former: readonly Reading[], asBefore: boolean): Uint8Array {
-  const whole = wholeReading(raw);
+// The readings of `whole`: the controls read as a space between words, as nothing, as each of the removals takes them, with
+// the letters after them kept, with a title's text kept, and in stretches of a word they cut into several parts.
+function readingsOf(whole: Reading, own: Reading, asBefore: boolean): Reading[] {
   const space = (): { text: string } => ({ text: " " });
   const joined = without(whole, SEQUENCE);
   const readings = [
-    own, ...former, without(whole, SEQUENCE, space), stretches(joined), joined,
+    own, without(whole, SEQUENCE, space), stretches(joined), joined,
     removedFrom(whole, FORMER_REMOVED), removedFrom(whole, [FORMER_NODE_SEQUENCE, ...FORMER_REMOVED]),
   ];
   // A site that removes nothing prints what stands inside an unfinished sequence too.
-  if (own.text === raw) readings.push(without(whole, FORMER_REMOVED[1]!));
+  if (own.text === whole.text) readings.push(without(whole, FORMER_REMOVED[1]!));
   readings.push(without(without(whole, SEQUENCE, (sequence) => (LETTERS_AFTER.test(sequence) ? { text: sequence.slice(1), from: 1 } : { text: "" })), FORMER_REMOVED[1]!));
+  if (asBefore) return readings;
   const linked = withoutLinks(whole);
-  if (!asBefore) readings.push(
+  return [
+    ...readings,
     ...INTRODUCERS.map((introducer) => without(linked, introducer, space)),
     without(linked, INTRODUCERS[0]!),
     without(linked, OPENERS),
     removedFrom(without(linked, TITLE_MARKS), REMOVED),
-  );
+  ];
+}
 
-  const hidden = new Uint8Array(raw.length);
-  for (const one of new Map(readings.map((each) => [each.text, each])).values()) {
-    const redacted = read(one.text);
-    if (redacted === one.text) continue;
+// `one` with a space between each of `words` and the address that runs into it there.
+function partedFrom(one: Reading, words: readonly LinkedWord[]): { parted: Reading; joined: LinkedWord[] } | undefined {
+  const joined: LinkedWord[] = [];
+  const cuts: number[] = [];
+  const starts = new Map(words.map((word) => [word.from, word]));
+  for (let i = 1; starts.size > 0 && i < one.at.length; i++) {
+    const word = starts.get(one.at[i]!);
+    if (word === undefined || one.at[i - 1]! < word.link || one.at[i - 1]! >= word.from) continue;
+    joined.push(word);
+    cuts.push(i);
+  }
+  if (cuts.length === 0) return undefined;
+  const parts: string[] = [];
+  const at = new Int32Array(one.at.length + cuts.length);
+  [...cuts, one.at.length].forEach((to, i) => {
+    const from = cuts[i - 1] ?? 0;
+    parts.push(one.text.slice(from, to));
+    at.set(one.at.subarray(from, to), from + i);
+    if (i < cuts.length) at[to + i] = -1;
+  });
+  return { parted: { text: parts.join(" "), at }, joined };
+}
+
+/** What a site takes out of a text: `short` is `whole` without the links left out, and `left` is what is redacted and printed. */
+interface Taken { whole: Reading; short: Reading; words: LinkedWord[]; left: Reading }
+function takenFrom(raw: string, site: TerminalSite): Taken {
+  const whole = wholeReading(raw);
+  const { left: short, words } = site.asBefore || site.keepsLinks ? { left: whole, words: [] } : withoutEightBitLinks(whole);
+  return { whole, short, words, left: removedFrom(short, site.removes ?? REMOVED) };
+}
+
+// What one step printed of `one` before GitLab #4025, each character with its place, or -1 where that is not certain.
+function formerly(one: Reading, removes: Removal, redactor: TerminalRedactor): Reading {
+  const left = removedFrom(one, removes);
+  const text = redactTerminalText(one.text, redactor, { removes, asBefore: true });
+  const at = new Int32Array(text.length).fill(-1);
+  const places = placed(left.text, text);
+  places?.pieces.forEach((piece, i) => {
+    const from = places.left[i]!;
+    if (from === places.right[i]) for (let k = 0; k < piece.length; k++) at[places.shownFrom[i]! + k] = left.at[from + k]!;
+  });
+  return { text, at };
+}
+
+// What the readings of a text hide of it. Each is made of the text as given, its links included, and only hides (GitLab #4025).
+// The one thing let through is a word a link runs into, where nothing but the link's address joined to it hides it (GitLab #4034).
+function hiddenInReadings({ whole, short, words, left }: Taken, redactor: TerminalRedactor, site: TerminalSite): Uint8Array {
+  const asBefore = site.asBefore === true;
+  const removes = site.removes ?? REMOVED;
+  const readings = readingsOf(whole, short === whole ? left : removedFrom(whole, removes), asBefore);
+  if (short !== whole) readings.push(...readingsOf(short, left, asBefore));
+  const hidden = new Uint8Array(whole.text.length);
+  const known = new Map<string, Uint8Array | undefined>();
+  const hides = (text: string): Uint8Array | undefined => {
+    if (!known.has(text)) {
+      const redacted = redactor.read(text);
+      known.set(text, redacted === text ? undefined : mayHide(text, redacted));
+    }
+    return known.get(text);
+  };
+  const markBy = (one: Reading, marks: Uint8Array): void => {
     // A run is hidden with whatever stands between its characters in the text, up to a line end the reading put in.
     let before = -1;
-    mayHide(one.text, redacted).forEach((hides, i) => {
+    hides(one.text)?.forEach((hide, i) => {
       const place = one.at[i]!;
-      if (!hides || (place < 0 && one.text[i] === "\n")) before = -1;
+      if (!hide || (place < 0 && one.text[i] === "\n")) before = -1;
       else if (place >= 0) {
-        hidden.fill(1, before >= 0 && before < place ? before : place, place + 1);
+        marks.fill(1, before >= 0 && before < place ? before : place, place + 1);
         before = place;
       }
     });
+  };
+  const mark = (one: Reading): void => {
+    const apart = words.length > 0 ? partedFrom(one, words) : undefined;
+    if (!apart) {
+      markBy(one, hidden);
+      return;
+    }
+    const marks = new Uint8Array(whole.text.length);
+    markBy(one, marks);
+    for (const { from, to } of apart.joined) marks.fill(0, from, to);
+    markBy(apart.parted, marks);
+    marks.forEach((hide, place) => { if (hide) hidden[place] = 1; });
+  };
+  // Two steps make what some sites print: this one, and a removal after it. What the two left out before stays out.
+  const before = site.removes === NODE_REMOVED ? formerly(formerly(whole, NODE_PARTLY_REMOVED, redactor), FORMER_REMOVED, redactor)
+    : site.rewrite && removes.length === 0 ? removedFrom(formerly(whole, removes, redactor), FORMER_REMOVED) : undefined;
+  if (before) {
+    const shown = new Set(before.at);
+    for (const { from, to } of words) for (let place = from; place < to; place++) shown.add(place);
+    for (const place of (site.rewrite ? removedFrom(left, REMOVED) : left).at) if (!shown.has(place)) hidden[place] = 1;
   }
+  readings.forEach(mark);
   return hidden;
 }
 
@@ -536,20 +647,17 @@ interface Marked { from: number; text: string; hidden: Uint8Array }
 function marksOn({ raw, own, redacted, rewritten }: Steps, redactor: TerminalRedactor, site: TerminalSite, end?: "start" | "end"): Marked | undefined {
   const rawPart = end === undefined ? raw : end === "start" ? raw.slice(0, lineBefore(raw, READ_AGAIN)) : raw.slice(lineAfter(raw, raw.length - READ_AGAIN));
   const part = end === undefined ? redacted : end === "start" ? redacted.slice(0, lineBefore(redacted, PRINTED)) : redacted.slice(lineAfter(redacted, redacted.length - PRINTED));
-  const left = removedFrom(wholeReading(rawPart), site.removes ?? REMOVED);
+  const taken = takenFrom(rawPart, site);
+  const { left } = taken;
   const text = end === undefined ? rewritten : site.rewrite ? site.rewrite(part) : part;
   // An end is read by itself only where each step leaves it as it leaves the whole.
   if (end === undefined ? left.text !== own : !(end === "start" ? own.startsWith(left.text) && rewritten.startsWith(text) : own.endsWith(left.text) && rewritten.endsWith(text))) return undefined;
   const places = placed(left.text, part, end === undefined ? undefined : end === "start" ? "end" : "start");
   if (!places) return undefined;
-  // This removal took less before, and then ends a title where the former one dropped the rest of the line: that rest stays out.
-  const former = site.removes === NODE_REMOVED ? [removedFrom(wholeReading(rawPart), [FORMER_NODE_SEQUENCE])] : [];
-  // Its result was read once more as a line (redactTerminalLine), with each control left in it as a space.
-  const asLine = former.map((one) => without(one, SEQUENCE, () => ({ text: " " })));
-  const inRaw = hiddenInReadings(rawPart, left, redactor.read, [...former, ...asLine], site.asBefore === true);
-  for (const one of former) {
-    const kept = new Set(removedFrom(one, [LEFT_TITLE, ...FORMER_REMOVED]).at);
-    for (const place of left.at) if (!kept.has(place)) inRaw[place] = 1;
+  const inRaw = hiddenInReadings(taken, redactor, site);
+  if (end === undefined) for (const { line, from, at, length } of site.lines ?? []) {
+    const inLine = hiddenInReadings(takenFrom(line, site), redactor, site);
+    for (let i = 0; i < length; i++) if (inLine[from + i]) inRaw[at + i] = 1;
   }
   // What the site hides by itself is no other reading's to hide.
   const shown = [shownIn(left.text.length, places, false)];
@@ -590,9 +698,8 @@ export const HOLDS_CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/;
  * character that can come from more than one place is hidden when one of them is marked. The result is the site's own with
  * characters hidden, so it never shows more, and closedOver keeps a later redaction from showing more of it.
  */
-export function redactTerminalText(given: string, redactor: TerminalRedactor, site: TerminalSite = {}): string {
-  const raw = site.asBefore ? given : withoutEightBitLinks(given);
-  const own = (site.removes ?? REMOVED).reduce((text, sequences) => text.replace(sequences, ""), raw);
+export function redactTerminalText(raw: string, redactor: TerminalRedactor, site: TerminalSite = {}): string {
+  const own = (site.removes ?? REMOVED).reduce((text, sequences) => text.replace(sequences, ""), site.asBefore || !raw.includes("\x9d") ? raw : withoutEightBitLinks(wholeReading(raw)).left.text);
   // Made where hideDottedPasswdThrough first asks for it, which decides what it reads.
   const redacting = once(() => redactor.redact(own));
   const rewriting = once(() => (site.rewrite ? site.rewrite(redacting()) : redacting()));
@@ -600,7 +707,7 @@ export function redactTerminalText(given: string, redactor: TerminalRedactor, si
   const cutting = once(() => cutOf(rewriting()));
   const printed = site.again ? hideDottedPasswdThrough(rewriting, (text) => (text === rewriting() ? cutting() : cutOf(text)), site.again)
     : site.finish ? site.finish(cutting, own, redacting()) : cutting();
-  if (printed === "" || (!HOLDS_CONTROL.test(raw) && redactor.read === redactor.redact)) return printed;
+  if (printed === "" || (!HOLDS_CONTROL.test(raw) && !site.lines?.length && redactor.read === redactor.redact)) return printed;
 
   const redacted = redacting();
   const rewritten = rewriting();
@@ -661,7 +768,7 @@ export function redactTerminalDocument<T, R>(document: T, redactor: TerminalReda
     const own = stripTerminalControls(raw);
     const read = HOLDS_CONTROL.test(raw) || redactor.read !== redactor.redact;
     strings.push(own);
-    found.push(!read ? new Uint8Array(own.length) : marksOn({ raw, own, redacted: own, rewritten: own }, plain, { within: redactor.redact })?.hidden ?? new Uint8Array(own.length).fill(1));
+    found.push(!read ? new Uint8Array(own.length) : marksOn({ raw, own, redacted: own, rewritten: own }, plain, { within: redactor.redact, keepsLinks: true })?.hidden ?? new Uint8Array(own.length).fill(1));
     return raw;
   });
   const result = convert(document);

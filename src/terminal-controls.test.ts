@@ -16,7 +16,7 @@ import { heldNameMask, recordM2NotAssessed, redactChildOutput } from "./dynamic-
 import { redactJsonReport } from "./journey-run-report.js";
 import { clientFailureExcerpt, detectDryRunFailure, dryRunFailureFinding, projectText, readDryRunFailure } from "./mutation-scan.js";
 import { environmentCredentialValues, heldCredentials, hideDottedPasswdThrough, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
-import { heldRedactor, heldSpellings, NODE_REMOVED, redactTerminalLine, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, heldSpellings, NODE_REMOVED, NOTHING_REMOVED, redactTerminalLine, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, clientPathText } from "./terminal-text.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -633,6 +633,77 @@ describe("redactTerminalText", () => {
     expect(detail).toBe("✖ adds tax on time");
   });
 
+  // The review of GitHub PR 570: what is left out of the printed text must still stand in what is read.
+  describe("a value beside a link with an 8-bit opener", () => {
+    const FAILED_RUN = "There were failed tests in the initial test run.";
+    const readers: [string, (text: string) => string][] = [
+      ["redactTerminalText", (text) => redactTerminalText(text, heldRedactor([], redactSecrets))],
+      ["redactTerminalLine", (text) => redactTerminalLine(text, [])],
+      ["the M8 detail's failing line", (text) => detectDryRunFailure(`✖ adds tax ${text}\n${FAILED_RUN}\n`).detail!],
+      ["the M8 detail's list", (text) => detectDryRunFailure(`One or more tests failed in the initial test run:\n\t${text}\n\t\tboom\n${FAILED_RUN}\n`).detail!],
+      ["an error's excerpt", (text) => clientFailureExcerpt(text, 600, [])],
+      ["a child's output", (text) => redactChildOutput(text, [])],
+      ["the two passes of heavy evidence", (text) => redactTerminalLine(redactTerminalText(text, heldRedactor([], redactSecrets), { removes: NODE_REMOVED }), [])],
+    ];
+    const END = "\x9d8;;\x9c";
+    const LINK = "\x9d8;;https://ci.test/run/12\x9c";
+    const QUERY = "\x9d8;;https://ci.test/run?d=1\x9c";
+    /** The rows that leave eight characters of a value in the order it has them. */
+    const left = (read: (text: string) => string, rows: string[]): string[] => rows.filter((row) => /Zk4nBy6c|Qx7vLm2p|Rt9wAbCd|Qzkfjwmv/.test(read(row).replace(/[^\w-]/g, ""))).map((row) => JSON.stringify(row));
+
+    it.each(readers)("is hidden by %s after a linked word", (_name, read) => {
+      expect(left(read, [`see ${LINK}cart${END}${VENDOR} end`, `see ${QUERY}cart${END}${VENDOR} end`, `see ${QUERY}cart${END}pwd=${BODY.slice(0, 9)}${END}${BODY.slice(9)} end`, `see ${LINK}cart${END}pwd: ${BODY.slice(0, 9)}${LINK}${BODY.slice(9)} end`])).toEqual([]);
+    });
+    // The M8 detail and a child's output print the value after a short flag with no link there too, so they do not read this row.
+    it.each(readers.filter(([name]) => !/^the M8|^a child/.test(name)))("is hidden by %s after a short flag a link stands before", (_name, read) => {
+      expect(left(read, [`see ${LINK}cart${END}-p ${BODY} end`, `see ${LINK}cart${QUERY}-p ${BODY} end`, `see ${LINK}cart${END}-p${BODY} end`])).toEqual([]);
+    });
+    it.each(readers)("is hidden by %s where the link ends a string that cuts it or its label", (_name, read) => {
+      const openers = ["\x1bP", "\x1bX", "\x1b^", "\x1b_", "\x90", "\x98", "\x9e", "\x9f", "\x1b]", "\x1b]0;", "\x9d0;"];
+      const rows = openers.flatMap((opener) => ["", "q x", "a b"].flatMap((payload) => [END, LINK, QUERY].flatMap((link) => [`see glpat-${opener}${payload}${link}${BODY} end`, `see pass${opener}${payload}${link}word: Qzkfjwmvbrtplxnh end`])));
+      expect(rows).toHaveLength(198);
+      expect(left(read, rows)).toEqual([]);
+    });
+    it.each(readers)("is hidden by %s where the linked word is the rest of it or starts a key", (_name, read) => {
+      expect(left((text) => read(text).replaceAll("rtlhd", BODY).replaceAll("AKIAQZJE", BODY), [`see ${VENDOR.slice(0, 12)}\x1b[n${QUERY}rtlhd end`, `see ${QUERY}AKIAQZJE\tGDRLEBJZ end`])).toEqual([]);
+    });
+    it("is not printed for a project's text that the link's address kept out", () => {
+      expect(projectText(`see ${QUERY}secret ${BODY.slice(0, 5)} end`)).toBe("[text not printed]");
+    });
+  });
+
+  it("hides in heavy evidence what the second pass hid where the first now takes a label's first letter", () => {
+    for (const opener of ["\x1b[1", "\x9b1", "\x1b]0;"]) for (const label of ["secret: ", "secret=", "sk_live_"]) for (const cut of ["\x1b ", "\x1b \x1b", "\x1b x"]) for (const at of [1, 3, 6]) {
+      const text = `see ${opener}${label}${BODY.slice(0, at)}${cut}${BODY.slice(at)} end`;
+      const printed = redactTerminalLine(redactTerminalText(text, heldRedactor([], redactSecrets), { removes: NODE_REMOVED }), []);
+      expect(printed, JSON.stringify(text)).not.toContain(BODY.slice(-12));
+    }
+  });
+
+  it("keeps out what a title dropped once a mark had taken its end, in heavy evidence and in an error's excerpt", () => {
+    const heavy = `secret: \x9d0;a b\x9d8;;\x07${BODY.slice(0, 14)}\x1bXq x\x1b]8;;https://ci.test/a?d=1\x07${BODY.slice(14, 22)}\x1b]0;a b\x9d8;;\x9cCd(`;
+    expect(redactTerminalLine(redactTerminalText(heavy, heldRedactor([], redactSecrets), { removes: NODE_REMOVED }), [])).not.toContain(BODY.slice(14, 22));
+    const dropped = "h\x1b]\x1b]8;;http://x.test/a?b=1\x07t\btp://x.test\x9d8;;http://x.test/a?b=1\x9c/?token=mZ8J\x9d0;\x1b]8;;http://x.test/12\x1b\\GC8HgH W64o9R\x1b\\ end";
+    expect(redactTerminalLine(redactTerminalText(dropped, heldRedactor([], redactSecrets), { removes: NODE_REMOVED }), [])).not.toContain("W64o9R");
+    expect(clientFailureExcerpt(`adds \x1b]8;;http://a/?d=my token: \x07\x9d8;;\x9cpwd ${BODY} end`, 600, [])).toBe("adds [REDACTED]");
+  });
+
+  it("hides what only a later reading with the 8-bit controls left in it finds", () => {
+    const text = `https\x9d8;;\x9c://ci.test/a?token=\x1b]0;a b\x1b]8;;https://ci.test/a?d=1\x07${BODY.slice(0, 12)}\x9eq x\x1b]8;;https://ci.test/12\x1b\\${BODY.slice(12)}?`;
+    expect(redactTerminalText(text, heldRedactor([], redactSecrets), { removes: NOTHING_REMOVED })).not.toContain(BODY.slice(12));
+  });
+
+  it("hides in the M8 detail the start of a value that runs over a carriage return", () => {
+    const [start, rest] = [BODY.slice(0, 8), BODY.slice(8)];
+    for (const link of ["", "\x1b]8;;https://ci.test/run?d=1\x07", "\x9d8;;https://ci.test/run?d=1\x9c"]) for (const line of [`glpa${link}t-${start}\r${rest}`, `postgres://user:${link}${start}\r${rest}@db.local/x`]) {
+      const { detail } = detectDryRunFailure(`✖ adds tax see ${line}\nThere were failed tests in the initial test run.\n`);
+      expect(detail, JSON.stringify(line)).not.toContain(start);
+      expect(detail).toMatch(/^✖ adds tax see /);
+    }
+    // What stands after the carriage return is still no part of the detail, and an ordinary line is as it was.
+    expect(detectDryRunFailure("✖ adds tax on time\rredrawn line\nThere were failed tests in the initial test run.\n").detail).toBe("✖ adds tax on time");
+  });
+
   // GitLab #4034: the first linked word was read as the end of the address's last value.
   describe("the text of a link whose address has a query or a fragment", () => {
     const readers: [string, (text: string) => string][] = [
@@ -651,7 +722,7 @@ describe("redactTerminalText", () => {
         expect(read(link(open, end, address, "Qzkfjwmvbrtplxnh")), address).not.toContain("Qzkfjwmvbrtplxnh");
       }
       // Hidden before the 8-bit link was left out of the text, and so still hidden.
-      for (const word of [BODY, "Qzkfjwmvbrtplxnh", "Qk7m\x1b[0mZ2vR9t", "cart\x85Qk7mZ2vR"]) expect(read(link("\x9d", "\x9c", "https://ci.test/run?d=1", word)), JSON.stringify(word)).not.toMatch(/Zk4nBy|Qzkf|Z2vR/);
+      for (const word of [BODY, "Qzkfjwmvbrtplxnh", "nYbErQzkf", "Qzkf5aB", "Qk7m\x1b[0mZ2vR9t", "cart\x85Qk7mZ2vR"]) expect(read(link("\x9d", "\x9c", "https://ci.test/run?d=1", word)), JSON.stringify(word)).not.toMatch(/Zk4nBy|Qzkf|Z2vR/);
     });
     it("stays hidden in an error's excerpt after a linked label", () => {
       const text = link("\x9d", "\x07", "https://ci.test/run?d=1", "password: \x1b]8;;https://ci.test/run?d=1\x07word: Qzkfjwmvbrtplxnh");
