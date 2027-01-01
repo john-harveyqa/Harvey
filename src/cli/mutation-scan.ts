@@ -226,6 +226,12 @@ import {
 } from "../mutation-scan.js";
 import { parseJsonObject } from "../workspaces.js";
 
+class FolderLinkError extends SourceCopyError {
+  constructor(readonly links: string[]) {
+    super(folderLinkReason(links));
+  }
+}
+
 const args = process.argv.slice(2);
 
 function arg(flag: string): string | undefined {
@@ -762,7 +768,7 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   const folderLinks: string[] = [];
   const noteFolderLink = (path: string): boolean => config?.inPlace !== true && folderLinks.push(path) > 0;
   const refuseFolderLinks = (): void => {
-    if (folderLinks.length) throw new SourceCopyError(folderLinkReason(folderLinks.sort()));
+    if (folderLinks.length) throw new FolderLinkError(folderLinks.sort());
   };
   if (copyInstall) {
     // GitLab #2449 (438-R1-1): the copy the Stryker packages are installed into is of the install's project root (the
@@ -2488,9 +2494,10 @@ function sandboxExit(note: string): never {
   emitAndExit({ moduleRecord: sandboxNotAssessedModuleRecord(note) }, `✗ M8 mutation tier was not assessed: ${note}`);
 }
 
-function degradeExit(reason: string): never {
+// `folderLinks` is what a workspace run reads from its nested command: the parent matches no client pattern itself.
+function degradeExit(reason: string, folderLinks?: string[]): never {
   emitAndExit(
-    { moduleRecord: mutationNotRunModuleRecord(reason) },
+    { moduleRecord: { ...mutationNotRunModuleRecord(reason), ...(folderLinks ? { folderLinks } : {}) } },
     `✗ M8 mutation tier did not run: ${reason}\nM8 coverage: partial (degraded ladder rung, #513) — emitting the machine-readable verdict instead.`,
   );
 }
@@ -2615,7 +2622,7 @@ if (reportPath) {
     runCwd = stageStrykerSource(targetDir, redirect.scratchRoot, strykerConfigPath, { target: targetDir, checkoutRoot });
   } catch (error) {
     if (error instanceof InstallCopyError) sandboxExit(`Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`);
-    if (error instanceof SourceCopyError) degradeExit(error.message);
+    if (error instanceof SourceCopyError) degradeExit(error.message, error instanceof FolderLinkError ? error.links : undefined);
     throw error;
   }
   mutationInvocationRoot = runCwd;

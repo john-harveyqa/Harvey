@@ -9,7 +9,7 @@ import type { Leftover } from "./client-run-group.js";
 import { toolDeadlineMs } from "./child-deadline.js";
 import { ownedRunSync, type SuiteRun } from "./client-run-sync.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, folderLinkReason, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, strykerListedFolderLinks, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, folderLinkReason, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
 import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
@@ -361,8 +361,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
   const copy = join(child, "source"); mkdirSync(copy, { recursive: true });
   const reports = join(child, "out"); mkdirSync(reports);
   try {
-    const folderLinks: [string, string][] = [];
-    copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path), undefined, undefined, undefined, undefined, undefined, undefined, (path, target) => { folderLinks.push([path, target]); return false; });
+    copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path));
     notMirrored = dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
     const cwd = join(copy, workspace.invocationDirectory);
     const refused = new Map<string, string>();
@@ -431,10 +430,6 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       result.testCount = typeof baselineReport?.numPassedTests === "number" ? baselineReport.numPassedTests : 0;
       if (result.testCount === 0 || baselineReport?.success !== true) return stop("dry-run-failed", noted(`Native unmutated related-test baseline failed or completed zero tests (exit ${baseline.exit}, passed ${result.testCount}); no mutation score is certified`));
     }
-    // GitLab #4259: the nested command stages from `cwd`; no Stryker run starts on a copy that would hold a folder link.
-    const prefix = workspace.invocationDirectory === "." ? "" : `${workspace.invocationDirectory}/`;
-    const unstageable = strykerListedFolderLinks(cwd, config, prefix, folderLinks);
-    if (unstageable.length) return stop("folder-link", `Mutation scoring did not run: ${folderLinkReason(unstageable.sort())}.`);
     const configPath = join(storage, "effective-stryker.json");
     writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
     const artifactPath = join(storage, "mutation.json");
@@ -449,10 +444,16 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     if (childFailure) return stop("runner-invalid", `Mutation child: ${childFailure}`);
     // 431-R2-3: a nested record the client-code sandbox caused is its own state, with its note (the reason and its
     // falsifier) as the reason, never runner-invalid with the failed receipt's text.
-    const nested = artifact?.moduleRecord as { sandboxed?: unknown; leadsRow?: unknown; note?: unknown } | undefined;
+    const nested = artifact?.moduleRecord as { sandboxed?: unknown; leadsRow?: unknown; folderLinks?: unknown; note?: unknown } | undefined;
     if (nested?.sandboxed === true && typeof nested.note === "string") return stop("sandbox-not-assessed", nested.note);
     // 431-R3-1: a dry run that failed in the nested CLI's staged copy and was not confirmed in place.
     if (nested?.leadsRow === true && typeof nested.note === "string") return stop("dry-run-unconfirmed", nested.note);
+    // GitLab #4259: the nested command reads the client's Stryker rules and finds the links, named from `cwd`. Matching
+    // those patterns here would put a client's pattern cost in the process that writes every workspace's row.
+    if (Array.isArray(nested?.folderLinks)) {
+      const prefix = workspace.invocationDirectory === "." ? "" : `${workspace.invocationDirectory}/`;
+      return stop("folder-link", `Mutation scoring did not run: ${folderLinkReason(nested.folderLinks.map(link => `${prefix}${link}`))}.`);
+    }
     const executionFailure = mutationExecutionFailureReason(artifact);
     if (executionFailure) {
       const specific = specificStrykerState(artifact, `${run.stdout}\n${run.stderr}`);

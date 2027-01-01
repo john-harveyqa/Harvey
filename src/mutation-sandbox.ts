@@ -417,16 +417,6 @@ export function strykerProjectInclude(root: string, config: Record<string, unkno
 }
 
 /**
- * GitLab #4259: of the folder links a copy of `dir`'s tree holds (each with the folder it names, from that tree's root),
- * those Stryker would list when it runs in `dir`, at `prefix` below the root.
- */
-export function strykerListedFolderLinks(dir: string, config: Record<string, unknown> | undefined, prefix: string, links: readonly (readonly [string, string])[]): string[] {
-  const include = strykerProjectInclude(dir, config);
-  const listed = (path: string): boolean => path.split("/").every((_, index, parts) => include(parts.slice(0, index + 1).join("/")));
-  return links.filter(([path, target]) => path.startsWith(prefix) && listed(path.slice(prefix.length)) && (!target.startsWith(prefix) || listed(target.slice(prefix.length)))).map(([path]) => path);
-}
-
-/**
  * GitLab #4259: why M8 gives no score on a tree holding folder links. Stryker 9.6.1 copies one as a file and stops with
  * EISDIR, and a copy made without them ran a suite with test files silently missing.
  */

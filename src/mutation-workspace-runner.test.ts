@@ -272,7 +272,20 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     logged.mockRestore();
     expect(result.row("a").state, result.row("a").reason).toBe("folder-link");
     expect(result.row("a").reason).toContain("cannot stage a folder link, and the files it would copy hold 1: docs/s.");
-    expect([result.score, result.row("a").receipts.length]).toEqual([undefined, 2]);
+    // Discovery, the baseline and the nested command, whose typed record is what makes the row.
+    expect([result.score, result.row("a").receipts.length]).toEqual([undefined, 3]);
+  });
+
+  // 597-S2-1: minimatch throws on a pattern over 64 KiB, so a parent that compiles it stops before its nested command.
+  // Compiling a client's patterns there is what let them exhaust the memory of the process that writes every row.
+  it("matches none of the client's Stryker patterns in the parent process", () => {
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const stryker = JSON.stringify({ testRunner: "vitest", mutate: ["src/pay.js"], ignorePatterns: ["a".repeat(70_000)] });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE, "stryker.config.json": stryker } } })), join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]);
+    logged.mockRestore();
+    expect(result.row("a").receipts.length, result.row("a").reason).toBe(3);
+    expect(result.row("a").reason).not.toMatch(/^pattern is too long/);
   });
 
   it("asks native discovery first, then reads not assessed for a member with a gap and no suite for a plain one", () => {
