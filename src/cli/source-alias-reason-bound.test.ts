@@ -65,7 +65,7 @@ describe("reasons over many links that leave the target are bounded (GitLab#4211
     expect(named(reason)).toBe(20);
     const html = buildHtml(assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta));
     expect(html).toContain("1980 more source alias(es) are not named here (2000 in all)");
-  }, 90_000);
+  });
 
   it("the workspace plan counts the links its own walk finds under a folder the inventory excludes", async () => {
     const { target } = linkedTree(30, ".pnpm-store");
@@ -75,12 +75,12 @@ describe("reasons over many links that leave the target are bounded (GitLab#4211
       mkdirSync(join(target, "apps", app), { recursive: true });
       writeFileSync(join(target, "apps", app, "package.json"), JSON.stringify({ name: app }));
     }
-    const ran = await probeExec("pnpm", ["mutation-scan", target, "--plan"], { cwd: REPO_ROOT });
+    const ran = await probeExec("tools/harvey-tsx", ["src/cli/mutation-scan.ts", target, "--plan"], { cwd: REPO_ROOT });
     expect(ran.ok).toBe(true);
     const note = (JSON.parse(ran.output) as { moduleRecord: { note: string } }).moduleRecord.note;
     expect(note).toContain("10 more unfollowed source link(s) are not named here (30 in all)");
     expect(new Set(note.match(/Source alias escapes target: \.pnpm-store\/l\d+\.ts/g)).size).toBe(20);
-  }, 60_000);
+  });
 
   it("the audit context's limitations name 20 aliases and reach the rendered report", () => {
     const { root, target } = linkedTree(30, "links");
@@ -105,5 +105,5 @@ describe("reasons over many links that leave the target are bounded (GitLab#4211
     const reason = String(report.scorecard.dimensions.find((row) => row.module === "M4")?.reason);
     expect(reason).toContain("5 more source alias(es) are not named here (25 in all)");
     expect(new Set(reason.match(/Source alias src\/d\d+\/\.gitignore/g)).size).toBe(20);
-  }, 90_000);
+  });
 });
