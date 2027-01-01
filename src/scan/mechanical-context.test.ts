@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import ts from "typescript";
 import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import { parse, parseFresh, readonlySourceFile, type AstMembraneMetrics } from "../detectors/common.js";
@@ -10,6 +10,7 @@ import {
   M5_HARDCODED_SOURCE_COVERAGE_ID,
 } from "../detectors/m5-hardcoded-deployment.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
+import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 
@@ -403,6 +404,45 @@ describe("#1851 immutable one-scan context", () => {
     expect(counters.iteratorResultsWrapped).toBeGreaterThanOrEqual(2);
     expect(counters.rejectedMutations).toBe(5);
   });
+
+  // GitLab #4253: the membrane re-wrapped its own proxies once per statement, so each loop line doubled the work and
+  // quick-scan did not finish on 30. The count is of the membrane's own reads; past the budget it throws, so a
+  // regression fails here instead of running for hours. Two files share the one run.
+  it("reads functions of 30 and 60 loop lines in work proportional to their length", () => {
+    const loops = (lines: number): string => {
+      const body = Array.from({ length: lines }, (_, i) => `  for (const row of rows) { if (row.code === 'c${i}') sum += row.amount * 3 - 7; }`);
+      return ["export function total(rows: { code: string; amount: number }[]) {", "  let sum = 0;", ...body, "  return sum;", "}", ""].join("\n");
+    };
+    const BUDGET_PER_LINE = 3_000; // about 1,400 measured, per line and file
+    const reads = (lines: number): number => {
+      const context = new MechanicalScanContext(fixture());
+      const { get, getOwnPropertyDescriptor } = Reflect;
+      let count = 0;
+      const read = (): void => {
+        if (++count > 2 * lines * BUDGET_PER_LINE) throw new Error(`membrane reads passed ${BUDGET_PER_LINE} a line at ${lines} lines`);
+      };
+      const spies = [
+        vi.spyOn(Reflect, "get").mockImplementation((target, property, receiver) => {
+          read();
+          return get(target, property, receiver ?? target) as unknown;
+        }),
+        vi.spyOn(Reflect, "getOwnPropertyDescriptor").mockImplementation((target, property) => {
+          read();
+          return getOwnPropertyDescriptor(target, property);
+        }),
+      ];
+      try {
+        context.withAstCache(() => detectPrismaTenantScopeFindings(["src/a.ts", "src/b.ts"].map((path) => ({ path, text: loops(lines) }))));
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+        context.dispose();
+      }
+      return count;
+    };
+    const thirty = reads(30);
+    expect(thirty).toBeGreaterThan(30);
+    expect(reads(60)).toBeLessThan(2.5 * thirty);
+  }, 30_000);
 
   it("owns tool results once and refuses use after explicit disposal", () => {
     const context = new MechanicalScanContext(fixture());

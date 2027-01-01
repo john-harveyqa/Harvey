@@ -67,6 +67,11 @@ export interface AstMembraneMetrics {
   rejectedMutations: number;
 }
 
+// Every membrane proxy, whichever file's membrane made it: wrapping one again protects nothing. An array method on a
+// shared node returns detector objects that hold proxies, and re-wrapping them on each `reduceRight` step made one
+// read cost twice as much per statement (GitLab #4253: quick-scan did not finish on 30 loop lines).
+const membraneProxies = new WeakSet<object>();
+
 export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembraneMetrics): ts.SourceFile {
   // TypeScript memoizes these public queries by writing private cache fields onto nodes. Materialize
   // them before the membrane is installed so later public API calls remain reads, not hidden writes.
@@ -91,6 +96,7 @@ export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembr
   const wrap = <T>(value: T): T => {
     if ((!value || (typeof value !== "object" && typeof value !== "function"))) return value;
     const target = value as object;
+    if (membraneProxies.has(target)) return value;
     const existing = proxies.get(target);
     if (existing) return existing as T;
     if (metrics) metrics.objectsWrapped += 1;
@@ -156,6 +162,7 @@ export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembr
     });
     proxies.set(target, proxy);
     targets.set(proxy, target);
+    membraneProxies.add(proxy);
     return proxy as T;
   };
   return wrap(sourceFile);
