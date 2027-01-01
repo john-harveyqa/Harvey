@@ -35,7 +35,7 @@ describe("tools/harvey-tsx ignores a tsconfig.json in the working directory (Git
       `const child = execFileSync(process.execPath, ["-e", "process.stdout.write(process.env.TSX_TSCONFIG_PATH ?? '')"], { encoding: "utf8" });`,
       `process.stdout.write(JSON.stringify({ statements, child }));`,
     ].join("\n"));
-    const run = spawnSync(join(ROOT, "tools", "harvey-tsx"), [entry], { cwd: client, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: entryDir } });
+    const run = spawnSync(join(ROOT, "tools", "harvey-tsx"), [entry], { cwd: client, encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: entryDir, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" } });
     let ran = "";
     try { ran = readFileSync(marker, "utf8"); } catch { /* nothing ran */ }
     expect(ran, "the client's file ran in place of typescript").toBe("");
