@@ -702,6 +702,10 @@ describe("redactTerminalText", () => {
     expect(shown).toContain("mysql");
   });
 
+  it("hides in a stand-up child's output what the reason that quotes it read beside an 8-bit control", async () => {
+    expect(await m4Reason(redactChildOutput("http ://ci.test/?token\x98(=\x1b^qzkfj\x1bRc", []))).not.toContain("qzkf");
+  });
+
   it("hides what only a later reading with the 8-bit controls left in it finds", () => {
     const text = `https\x9d8;;\x9c://ci.test/a?token=\x1b]0;a b\x1b]8;;https://ci.test/a?d=1\x07${BODY.slice(0, 12)}\x9eq x\x1b]8;;https://ci.test/12\x1b\\${BODY.slice(12)}?`;
     expect(redactTerminalText(text, heldRedactor([], redactSecrets), { removes: NOTHING_REMOVED })).not.toContain(BODY.slice(12));

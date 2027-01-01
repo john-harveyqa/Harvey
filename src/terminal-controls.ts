@@ -85,11 +85,14 @@ export interface TerminalRedactor {
 }
 const laterWith = (held: readonly string[]): readonly ((text: string) => string)[] => [(text) => redactSecrets(text, held), (text) => hideQuotedValuesJoined(redactSecrets(text, held))];
 const laterThan = (redactor: TerminalRedactor): readonly ((text: string) => string)[] => redactor.later ?? laterWith(heldCredentials());
-/** `redact` with the held values as they are held, and for the readings with every spelling of them. */
-export function heldRedactor(held: readonly string[], redact: (text: string, held: readonly string[]) => string): TerminalRedactor {
+/** `redact` with the held values as they are held, and for the readings with every spelling of them. `onTop` is for a site
+ *  that hides more on top of `redact`, by itself or in a reader of its result, which read the 8-bit controls left in it too. */
+export function heldRedactor(held: readonly string[], redact: (text: string, held: readonly string[]) => string, onTop?: (text: string, held: readonly string[]) => string): TerminalRedactor {
   const spelled = heldSpellings(held);
   const own = (text: string): string => redact(text, held);
-  return { redact: own, read: spelled.length === new Set(held).size ? own : (text) => redact(text, spelled), later: laterWith(held) };
+  const redactor = { redact: own, read: spelled.length === new Set(held).size ? own : (text: string) => redact(text, spelled), later: laterWith(held) };
+  const before = { removes: NOTHING_REMOVED, asBefore: true };
+  return onTop ? { ...redactor, all: (text) => redactTerminalText(redactTerminalText(text, redactor, { ...before, sameLength: true }), heldRedactor(held, onTop), before) } : redactor;
 }
 
 /** The steps a site takes, in this order. Each result is the one it had before other readings were made. */

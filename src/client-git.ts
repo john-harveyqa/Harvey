@@ -530,8 +530,15 @@ const PUSH_SUMMARY_LIMIT = 600;
 function pushSummary(stderr: string, repo: string): string | undefined {
   const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
   const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
-  const summarised = byLine((line) => line.replace(/\S(?:.*\S)?/s, (words) => gitRefusalSummary(words, repo)));
-  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(line, repo)));
+  // A line is asked about up to three times, and a summary reads the file system.
+  const known = new Map<string, string>();
+  const summaryOf = (line: string): string => {
+    const words = line.trim();
+    if (!known.has(words)) known.set(words, gitRefusalSummary(words, repo));
+    return known.get(words)!;
+  };
+  const summarised = byLine((line) => line.replace(/\S(?:.*\S)?/s, summaryOf));
+  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : summaryOf(line)));
   // The summary of a line redacts it by itself, so each line is given to it as git wrote it.
   return redactTerminalText(stderr, { redact: (text) => text, read: redacted, all: summarised }, { removes: REMOVED_BY_LINE, within: summarised, rewrite: summary, cut: pushExcerpt }) || undefined;
 }

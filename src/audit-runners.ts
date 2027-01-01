@@ -706,10 +706,8 @@ function keepingNamesMarkedAsMain(text: string, targetDir: string): string | und
 // Scope limitation lines and the Module observations Reason column read the same. This pass only hides.
 // GitLab #2495 (461-S2-1's rule): the cut and the choice of redactor are made on main's redaction; the quoted values the
 // excerpt holds are hidden on top of it, and the cookie values are read before the lines are joined (GitLab #2554).
-const keepingNames = (ctx: ExcerptContext): TerminalRedactor => ({
-  ...heldRedactor(heldCredentials(), (text, held) => withMainRedaction(() => redactHeldKeepingNames(text, ctx.targetDir, held))),
-  all: (text) => redactHeldKeepingNames(text, ctx.targetDir),
-});
+const keepingNames = (ctx: ExcerptContext): TerminalRedactor =>
+  heldRedactor(heldCredentials(), (text, held) => withMainRedaction(() => redactHeldKeepingNames(text, ctx.targetDir, held)), (text, held) => redactHeldKeepingNames(text, ctx.targetDir, held));
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => redactTerminalText(output, keepingNames(ctx), {
   ends: true,
   rewrite: (whole) => childOutputText(whole, ctx.targetDir),
