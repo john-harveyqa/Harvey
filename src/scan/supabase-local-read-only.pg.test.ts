@@ -863,11 +863,19 @@ describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child signs i
     expect((await recordsHeard()).filter((r) => r.params.application_name === "psql")).toEqual([]);
   });
 
-  // The driver itself reads `[::1]` as host `[`, so the scan's own sign-in fails and the child never runs.
-  it("an IPv6 literal in the URL authority: the driver itself fails to connect, so the scan stops before any child", async () => {
+  // The driver itself reads `[::1]` as host `[`, so the scan's own sign-in would fail and the child never runs. Production
+  // refuses the string first (GitLab #2264), before any connection, so the refusal is what the scan now gives.
+  it("an IPv6 literal in the URL authority: the scan refuses the string before any connection, so no child runs (GitLab #2264)", async () => {
+    await recordsHeard();
+    expect(() => readOnlyLocalConnection(`postgresql://jo:dummy-pg-340-k@[::1]:${port}/appdb`)).toThrow("does not connect to an IPv6 address written in brackets");
+    expect(await recordsHeard()).toEqual([]);
+  });
+
+  // The reason production refuses: the driver, given the same string unchanged, fails to connect.
+  it("an IPv6 literal in the URL authority: the driver given that string unchanged fails to connect", async () => {
     const { default: realPostgres } = await vi.importActual<{ default: typeof postgresType }>("postgres");
     await recordsHeard();
-    const sql = realPostgres(readOnlyLocalConnection(`postgresql://jo:dummy-pg-340-k@[::1]:${port}/appdb`), { max: 1, connect_timeout: 2, onnotice: () => {} });
+    const sql = realPostgres(`postgresql://jo:dummy-pg-340-k@[::1]:${port}/appdb`, { max: 1, connect_timeout: 2, onnotice: () => {} });
     await expect(sql.unsafe("select 1")).rejects.toBeDefined();
     await sql.end({ timeout: 0 });
     expect(await recordsHeard()).toEqual([]);

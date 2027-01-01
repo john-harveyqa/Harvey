@@ -6,9 +6,9 @@
 // lighthouse-scan writes it beside the raw LHRs as lighthouse-run.json.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { isDirectorySafe } from "./fs-walk.js";
+import { isDirectorySafe, readRegularFileText } from "./fs-walk.js";
 import { lineRest } from "./line-rest.js";
 import { parseUrl, whatwgNormalForm } from "./secret-redact.js";
 
@@ -61,7 +61,7 @@ function findGitRoot(start: string): string | undefined {
 
 function readText(path: string): string | undefined {
   try {
-    return readFileSync(path, "utf8");
+    return readRegularFileText(path);
   } catch {
     return undefined;
   }

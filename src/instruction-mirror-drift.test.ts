@@ -15,6 +15,10 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // deliberate edit to this list.
 const CLAUDE_ONLY: ReadonlyArray<readonly [string, string]> = [
   [
+    "- Every issue is filed with exactly one priority label (P1, P2 or P3) and one model-tier label, and a one-line harm; the rubric is `.claude/issue-priority-rubric.md` (GitLab #2592).",
+    "the rubric lives under .claude/, which Claude agents read; Codex-side wording is a separate decision (GitLab #2592)",
+  ],
+  [
     "# CLAUDE.md — Harvey",
     "title",
   ],

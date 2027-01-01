@@ -420,6 +420,39 @@ describe("a git on PATH that ignores the scanner git configuration", () => {
   });
 });
 
+// GitLab #4126: a check that was not made was reported to the client as a git that ignores the settings.
+describe("the reason Semgrep was not started says whether git was shown to ignore the settings", () => {
+  const COULD_NOT = /^semgrep was not started: whether the git it would start honours .* could not be checked \(GitLab #2439\): client-git: /;
+  const IGNORES = /^semgrep was not started: the git it would start ignores the settings .*\(GitLab #2422\): client-git: /;
+  const VERSION = 'if [ "$1" = version ]; then echo "git version 2.43.0"; exit 0; fi';
+
+  it.each([
+    ["a version read that exits 128", 'if [ "$1" = version ]; then exit 128; fi', COULD_NOT, "git version: git exited 128"],
+    ["a version read that is killed", 'if [ "$1" = version ]; then kill -9 $$; fi', COULD_NOT, "git version: SIGKILL"],
+    ["a hooks-path probe that fails", `${VERSION}\nif [ "$3" = core.hooksPath ]; then exit 128; fi`, COULD_NOT, "core.hooksPath: git exited 128"],
+    ["a hooks path read back unset", `${VERSION}\nexit 1`, IGNORES, "did not honour the configuration override channel"],
+  ])("%s", async (_name, script, wording, how) => {
+    const root = scratch();
+    const { bin, calls } = standInBin(root);
+    const standIn = join(root, "git-bin");
+    mkdirSync(standIn);
+    writeFileSync(join(standIn, "git"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const copy = scratch();
+    writeFileSync(join(copy, "a.ts"), "export const a = 1;\n");
+    const packs = materializeSemgrepRegistryExecution(dryRunRegistrySnapshot() as never);
+    const { refusal, failure } = await withEnv({ PATH: `${standIn}${delimiter}${bin}${delimiter}${process.env.PATH ?? ""}` }, () => ({
+      refusal: scannerPathRefusal(["--json", copy]),
+      failure: runSemgrep(copy, packs.files).failure,
+    })).finally(packs.cleanup);
+    expect(refusal).toMatch(wording);
+    expect(refusal).toContain(how);
+    expect(failure).toBe(refusal);
+    // The SEM-00 row is what the client reads.
+    expect(semgrepUnavailableFinding(failure!).evidence).toContain(refusal);
+    expect(calls()).toEqual([]);
+  });
+});
+
 describe("singleFileScanRoot", () => {
   it("copies the file at its relative path with every ignore file on the way down, and no .git", () => {
     const client = plantClient();
