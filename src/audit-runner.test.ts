@@ -1514,6 +1514,22 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     } finally { rmSync(directory, { recursive: true, force: true }); }
   };
 
+  // 530-R1-1: the install ran, Harvey ended what it left, and Stryker then failed. The row leads with Stryker's failure and
+  // leaves out the record's note.
+  it("M8 tells the client what --install left running when Stryker then failed (GitLab #4049)", async () => {
+    const packages = "--install put the Stryker packages into a copy (zq-4049). Harvey ended 1 process the install left running. A process that moved to a process group of its own is not found or ended";
+    const executionReceipt = createCommandExecutionReceipt({ invocationId: "failed", command: { executable: "stryker", argv: ["run"], cwd: "/target" }, target: { identity: "target", value: "snapshot" }, toolchain: [{ name: "StrykerJS", version: "9.6.1" }], configuration: { identity: "selection", value: "src/a.js" }, startedAt: "2026-12-31T00:00:00.000Z", finishedAt: "2026-12-31T00:00:01.000Z", stdout: "", stderr: "", outcome: { state: "exited", exitCode: 1, signal: null } });
+    const deliver = async (over: object) => {
+      const artifact = { executionReceipt, moduleRecord: { status: "partial", note: "x" }, ...over };
+      return deliverM8(ctx({ allowTargetInstall: true, captureDir: "/capture", readFindings: () => [], readArtifact: (path) => (path.endsWith("M8.json") ? artifact : undefined), exec: async (_c, argv) => (argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv)) }));
+    };
+    const { m8, html } = await deliver({ installCopy: { packages } });
+    expect(m8.reason).toContain("Mutation command did not complete an accepted execution");
+    expect(m8.reason).toContain(`${packages}.`);
+    expect(html).toContain("Harvey ended 1 process the install left running. A process that moved to a process group of its own is not found or ended.");
+    expect((await deliver({})).m8.reason).not.toContain("--install");
+  });
+
   it("M8 delivers the M8-01 findings of a stub-check result that has no module record (GitLab#3459)", async () => {
     const artifact = await stubArtifact();
     const context = ctx({ captureDir: "/capture", readFindings: () => [], readArtifact: (path) => (path.endsWith("M8.json") ? artifact : undefined), exec: async (_c, argv) => (argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(artifact) } : cleanRun(argv)) });

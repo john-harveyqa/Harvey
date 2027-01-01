@@ -55,9 +55,9 @@
     "at": "2026-12-31"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "ce963701be73966b24af8728ef9986f1fd937647985062e24f389fa79bfda025",
-    "entryId": "DD-0403",
-    "at": "2026-12-31"
+    "sha": "b251c00b75dd90ce7616af1fde285fccf8c59d73f24ec46ce001691fe71445dc",
+    "entryId": "DD-0410",
+    "at": "2027-01-01"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
@@ -70,9 +70,9 @@
     "at": "2026-12-10"
   },
   "docs/runbooks/m2-pentest-ops.md": {
-    "sha": "d8e0bafc15143f451d199828be9f1421b7f70fb9a80ce33f16a0e71e6bf5204c",
-    "entryId": "DD-0164",
-    "at": "2026-11-26"
+    "sha": "69b9461c300006c939049752c02b5fb5f541ff65630d5406d3770b758bd694ed",
+    "entryId": "DD-0404",
+    "at": "2027-01-01"
   },
   "docs/runbooks/pr-self-review.md": {
     "sha": "0252ea22ed699d7ee2c24ca9d7d6f8ef0442d8e0906ce6064240104fd4169834",

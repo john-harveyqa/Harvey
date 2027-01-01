@@ -167,6 +167,8 @@ import {
   projectPath,
   projectPaths,
   projectText,
+  helperCheckGapReason,
+  helperReader,
   isCensusTestFile,
   isSuiteTestFile,
   testSelection,
@@ -1416,6 +1418,9 @@ if (!reportPath) {
     });
     process.exit(0);
   }
+  // GitLab #3985: read ahead of the suite-at-the-root row below, which also says this folder has no test of its own.
+  const listed = missing && !reportPath && !args.includes("--single-workspace") ? new Set(walkRelPaths(targetDir)) : undefined;
+  const helperGap = listed && helperCheckGapReason(detectOnlyTestFiles, helperReader(targetDir, listed));
   if (missing) {
     // #623: before declaring suite-absent, check whether the target is an app whose tests live at
     // a monorepo root — a false "no test suite" on a well-tested app reads as zero coverage.
@@ -1433,18 +1438,21 @@ if (!reportPath) {
         reportPath = attempt.reportPath;
         configPath = attempt.refConfigPath;
         coverageCwd = rootSuite.root; // #819: the runnable suite lives at the root, not this app
-      } else {
+      } else if (!helperGap || attempt || refused) {
+        // An attempt may have run the client's suite, so this exit records it whichever row it carries (GitLab #3985).
         const why = attempt ? ` — attempted a root-scoped run but could not complete it (${attempt.degradeReason})` : refused ? ` — ${refused}` : "";
-        console.error(`✗ ${targetDir}: no per-app test suite, but a workspace-ROOT suite exists at ${folderAbove(rootSuite.levels)} from the scanned folder (${rootSuite.reason}) — measurement gap, not 'no test suite' (#623)${why}.`);
-        console.error(`M8 coverage: partial (root-workspace suite not reachable per-app, #623) — emitting the measurement-gap finding instead of M8-00.`);
+        console.error(helperGap
+          ? `✗ ${targetDir}: ${helperGap} — measurement gap, not 'no test suite' (#3985)${why}.`
+          : `✗ ${targetDir}: no per-app test suite, but a workspace-ROOT suite exists at ${folderAbove(rootSuite.levels)} from the scanned folder (${rootSuite.reason}) — measurement gap, not 'no test suite' (#623)${why}.\nM8 coverage: partial (root-workspace suite not reachable per-app, #623) — emitting the measurement-gap finding instead of M8-00.`);
         // #655: an attempted-and-failed root-scoped run gets its reason folded into the
         // machine-readable note too, not just stderr — this repo's doctrine is "say so in the
         // OUTPUT", and a client report only ever sees the artifact, never this process's stderr.
-        const baseRecord = rootWorkspaceTestModuleRecord(rootSuite);
+        // A lone helper-checked test keeps its own row: the M8-04 one says this folder has no test of its own.
+        const baseRecord = helperGap ? { status: "partial" as const, note: testSelectionGapModuleRecord(helperGap).note } : rootWorkspaceTestModuleRecord(rootSuite);
         const moduleRecord = attempt
           ? { ...baseRecord, note: `${baseRecord.note} Attempted a root-scoped run (#655) but could not complete it: ${attempt.degradeReason}.`, ...("sandboxed" in attempt && attempt.sandboxed ? { sandboxed: true } : {}) }
           : refused ? { ...baseRecord, note: `${baseRecord.note} Root-scoped run (#655): ${refused}.` } : baseRecord;
-        const output = withClientSandboxState({ finding: rootWorkspaceTestFinding(rootSuite), ...withInstallLeftover({ moduleRecord }), ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
+        const output = withClientSandboxState({ ...(helperGap ? {} : { finding: rootWorkspaceTestFinding(rootSuite) }), ...withInstallLeftover({ moduleRecord }), ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
         const json = JSON.stringify(withUnreadable(output), null, 2);
         if (outPath) {
           writeResultFile(outPath, json + "\n");
@@ -1479,8 +1487,9 @@ if (!reportPath) {
       }
     }
   }
+  // A root-scoped run that did measure the folder set reportPath.
   const selectionGap = missing && !reportPath && !args.includes("--single-workspace")
-    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
+    ? helperGap ?? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
     : undefined;
   if (selectionGap) {
     console.error(`✗ ${targetDir}: ${selectionGap} — measurement gap, not 'no test suite' (#3612).`);

@@ -248,6 +248,19 @@ describe("runPrismaDynamicValidation", () => {
     expect(run(fakeRunner()).notes.some((line) => line.includes("--checkout-root"))).toBe(false);
   });
 
+  // GitLab #4049: the report is built from the written pass, or from the reason when no pass is written.
+  it("carries what the Prisma CLI, the build and the mints left running into the pass, or the reason when nothing was probed", () => {
+    const [cli, app] = ["Harvey ended 1 process the npx step left running", "Harvey ended 2 processes the npm step left running"];
+    const standUpDb = (): StandUpResult => ({ ...okDb(), leftovers: [cli] });
+    const probed = run(fakeRunner({ standUpDb, runApp: () => ({ ok: true, output: "app booted", leftovers: [app] }) }));
+    const scope = (JSON.parse(readFileSync(probed.artifactPath!, "utf8")) as { findings: Finding[] }).findings.map((f) => f.evidence).join("\n");
+    for (const left of [cli, app]) expect(scope).toContain(left);
+    const unprobed = run(fakeRunner({ standUpDb, runApp: () => ({ ok: false, output: "next build failed" }) }));
+    expect(unprobed.artifactPath).toBeNull();
+    expect(unprobed.reason).toMatch(new RegExp(`next build failed.*\\. ${cli}$`));
+    expect(run(fakeRunner({ standUpDb, pentest: () => ({ ok: false, findings: [], output: "it broke" }) })).reason).toBe(`app-route pen-test failed against the local stack: it broke. ${cli}`);
+  });
+
   // GitLab #2946: what the stand-up's environment readers refused reaches the M2 row as a limitation, and does not take
   // the place of the reason a run that booted no app gives for probing nothing.
   it.each([true, false])("carries the probe step's sources-not-read sentence into the run's limitations (app ok: %s, GitLab #2946)", (ok) => {

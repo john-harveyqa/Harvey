@@ -8,7 +8,7 @@ import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
-import type { ProductSourceInventory } from "./source-inventory.js";
+import type { ProductSourceInventory, SourceInventoryGap } from "./source-inventory.js";
 import { distinctPrinted, printedPath, redactedPath } from "./scan/evidence-label.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
@@ -373,8 +373,13 @@ export function jscpdIgnoreScopeFinding(matches: JscpdGlobMatch[]): Finding | un
   const withHits = matches.filter((m) => m.count > 0);
   if (withHits.length === 0) return undefined;
   const total = withHits.reduce((sum, m) => sum + m.count, 0);
+  // GitLab#4091: over the bound, the entries covering the most files are named, so a large folder is not lost among links.
+  const shown = withHits.length > ROW_PATHS_NAMED ? [...withHits].sort((a, b) => b.count - a.count).slice(0, ROW_PATHS_NAMED) : withHits;
+  const unnamed = withHits.length - shown.length;
+  const unnamedFiles = total - shown.reduce((sum, m) => sum + m.count, 0);
+  const rest = unnamed > 0 ? `; and ${unnamed} more excluded path(s), covering ${unnamedFiles} file(s), are not named here, so that this row stays short enough to read (${withHits.length} paths in all; the ${shown.length} named cover the most files)` : "";
   // The glob, the example and the reason each repeat a folder or file name the client chose.
-  const summary = withHits.map((m) => `\`${redactedPath(m.glob)}\`: ${m.count} file${m.count === 1 ? "" : "s"}${m.example ? ` (e.g. ${redactedPath(m.example)})` : ""}${m.reason ? ` — ${redactedPath(m.reason)}` : ""}`).join("; ");
+  const summary = shown.map((m) => `\`${redactedPath(m.glob)}\`: ${m.count} file${m.count === 1 ? "" : "s"}${m.example ? ` (e.g. ${redactedPath(m.example)})` : ""}${m.reason ? ` — ${redactedPath(m.reason)}` : ""}`).join("; ");
   return {
     // Same collision-avoidance reasoning as M4-SELF-00 above — outside jscpdToFindings' sequential
     // per-clone id space.
@@ -389,7 +394,7 @@ export function jscpdIgnoreScopeFinding(matches: JscpdGlobMatch[]): Finding | un
     taxonomy: "M4 — Duplication",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `M4's jscpd pass excludes files matching these exact evidenced paths: ${summary}. Directory names alone do not narrow the product population.`,
+    evidence: `M4's jscpd pass excludes files matching these exact evidenced paths: ${summary}${rest}. Directory names alone do not narrow the product population.`,
     impact:
       "The M4 duplication percentage and clone findings elsewhere in this report are computed over the listed product inventory. Each exclusion is tied to project configuration or static installation-copy provenance so product code under similarly named directories remains measured.",
     fix: "If an exclusion no longer matches the target's declared output, dependency store, or staged installation overlay, correct that provenance and rerun M4.",
@@ -877,7 +882,7 @@ export function comparedFilesByFormat(report: JscpdReport): Record<string, numbe
  */
 export function gapsInTarget(
   inventory: Pick<ProductSourceInventory, "unresolvedConfigurations" | "unfollowedLinks">, prefix: string | undefined,
-): { named: ReadonlyArray<{ path: string; reason: string }>; elsewhere: ReadonlyArray<{ path: string; reason: string }> } {
+): { named: ReadonlyArray<SourceInventoryGap>; elsewhere: ReadonlyArray<SourceInventoryGap> } {
   const gaps = inventory.unresolvedConfigurations;
   if (prefix === undefined) return { named: gaps, elsewhere: [] };
   const linkOf = (gap: { kind?: string; path: string }): string | undefined => gap.kind === "source-alias" ? inventory.unfollowedLinks.at(gap.path)?.links.at(-1) : undefined;
@@ -885,7 +890,27 @@ export function gapsInTarget(
   const known = new Set(inside.map(linkOf));
   const linked = inventory.unfollowedLinks.below(prefix, () => true).filter((link) => !known.has(link.links.at(-1)));
   const reached = new Set(linked.map((link) => link.links.at(-1)));
-  return { named: [...inside, ...linked], elsewhere: gaps.filter((gap) => !inside.includes(gap) && !reached.has(linkOf(gap) ?? "")) };
+  return { named: [...inside, ...linked.map((link) => ({ ...link, kind: "source-alias" as const }))], elsewhere: gaps.filter((gap) => !inside.includes(gap) && !reached.has(linkOf(gap) ?? "")) };
+}
+
+/** GitLab#4091: how many source aliases, or excluded paths, one row names. A tree can hold thousands of links. */
+export const ROW_PATHS_NAMED = 20;
+
+/**
+ * The source inventory's gaps as the entries of a row's reason: every gap that is not a source alias, the first
+ * ROW_PATHS_NAMED source aliases, and how many more of those there are.
+ */
+export function sourceGapEntries(gaps: readonly SourceInventoryGap[]): string[] {
+  const entries: string[] = [];
+  let aliases = 0;
+  for (const gap of gaps) {
+    if (gap.kind === "source-alias" && ++aliases > ROW_PATHS_NAMED) continue;
+    entries.push(`${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`);
+  }
+  if (aliases > ROW_PATHS_NAMED) {
+    entries.push(`${aliases - ROW_PATHS_NAMED} more source alias(es) are not named here (${aliases} in all), so that this row stays short enough to read; what they lead to is not assessed either`);
+  }
+  return entries;
 }
 
 // #223/#505: knip throws (rather than reporting) when it can't resolve a target's config/plugin
