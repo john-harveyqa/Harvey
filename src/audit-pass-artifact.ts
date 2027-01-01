@@ -364,7 +364,7 @@ const recordedM3Tier = (pass: RecordedPass): M3Tier | undefined => {
 // The tier that limits what a slot's fresh M3 passes show: none when any of them holds a full ranking.
 export function limitedM3Tier(artifact: PassArtifact, now: number): Exclude<M3Tier, "full"> | undefined {
   const tiers = passSlotCensus(artifact, now).fresh.map(recordedM3Tier);
-  return tiers.includes("full") ? undefined : tiers.find((tier) => tier !== undefined);
+  return tiers.includes("full") ? undefined : tiers.find((tier) => tier === "reduced" || tier === "unranked");
 }
 
 // The `ran` outcome a probe returns when a fresh pass artifact proves the out-of-orchestrator work

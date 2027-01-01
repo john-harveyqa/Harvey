@@ -1555,6 +1555,12 @@ const m2: ModuleRunner = {
   },
 };
 
+// GitLab #3983: the row's reason when it is read from a recorded pass that holds no full ranking.
+const M3_RECORDED_TIER_REASON: Record<"reduced" | "unranked", string> = {
+  reduced: "this run's own hotspot scan produced no ranking, and the recorded M3 pass is from the reduced tier (vitals unavailable): churn×complexity ranking only, no coupling/knowledge-risk/AI-provenance. Re-run M3 with vitals installed for the full signal.",
+  unranked: "this run's own hotspot scan produced no ranking, and the recorded M3 pass is unranked: every file scored risk_score 0.0, so its hotspot table is NOT a churn×complexity ranking. Re-run M3 against a checkout with git history for the full signal.",
+};
+
 // M3 runs the vitals plugin THROUGH the hotspot-scan CLI (#363), which exits 0 ONLY after parsing a
 // schema-valid vitals report into the M3 deliverable (ranked table + boolean-fact findings) — so
 // unlike the #350 no-op tools, M3's `ran` is already backed by real output. The probe still DERIVES
@@ -1585,12 +1591,6 @@ const m2: ModuleRunner = {
 // probe already gates `ran` on — so a table with 0 rows (a ranking over nothing) can no longer read
 // as a clean M3 run. The recorded blocker said the count was "a one-line read this tranche did not
 // take", and it was: the header carries it whether or not the run captured an artifact.
-// GitLab #3983: the row's reason when it is read from a recorded pass that holds no full ranking.
-const M3_RECORDED_TIER_REASON: Record<"reduced" | "unranked", string> = {
-  reduced: "this run's own hotspot scan produced no ranking, and the recorded M3 pass is from the reduced tier (vitals unavailable): churn×complexity ranking only, no coupling/knowledge-risk/AI-provenance. Re-run M3 with vitals installed for the full signal.",
-  unranked: "this run's own hotspot scan produced no ranking, and the recorded M3 pass is unranked: every file scored risk_score 0.0, so its hotspot table is NOT a churn×complexity ranking. Re-run M3 against a checkout with git history for the full signal.",
-};
-
 const m3: ModuleRunner = {
   module: "M3",
   typed: true,
