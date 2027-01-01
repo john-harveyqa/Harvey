@@ -14,13 +14,6 @@ const ROOTS = ["src", "ci", "report-template", "tools"];
 const CEILING_MS = 250;
 const LINES = 40_000;
 
-// The slow ones this change did not edit, each owned elsewhere. Not checked for staleness: the change that fixes one
-// is open separately, and a stale-row failure would turn main red when the two merge.
-const OWNED_ELSEWHERE: readonly (readonly [file: string, sourceStart: string])[] = [
-  ["src/prisma-dynamic.ts", "^\\s*prisma\\s*:"], // GitLab #4281
-  ["src/prisma-dynamic.ts", "^\\s*v?(\\d+)"], // GitLab #4281
-];
-
 // Whether an unbounded repeat that can cross a line end is reachable from `^` before any other text must be consumed.
 // `\s`, `\n`, `\r`, and any class that admits a line end (a negated one too) count as crossing.
 function crossesFromLineStart(source: string): boolean {
@@ -119,17 +112,29 @@ function shapedPatterns(file: string): Shaped[] {
 const firstPartyCode = ROOTS.flatMap((root) => readRecursiveSafe(join(repoRoot, root)).map((path) => `${root}/${path.replaceAll("\\", "/")}`))
   .filter((file) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(file) && !/(?:^|\/)(?:node_modules|__fixtures__|__tests__)\/|\.test\.[cm]?[tj]sx?$/.test(file));
 
+// `matchAll` steps past an empty match; a hand-written `exec` loop stays on it for ever (612-R1-1), and no test timeout
+// can stop a synchronous loop.
+function slowOnBlankLines(source: string, flags: string): boolean {
+  const pattern = new RegExp(source, flags.includes("g") ? flags : `${flags}g`);
+  const text = `${"\n".repeat(LINES)}\u0001`;
+  return cpuMsPerPass(() => void Array.from(text.matchAll(pattern))) >= CEILING_MS;
+}
+
 describe("line-start patterns whose leading white space can cross lines", () => {
   it("none takes more than linear time on a long run of blank lines", () => {
     const slow = firstPartyCode.flatMap(shapedPatterns)
-      .filter((p) => !OWNED_ELSEWHERE.some(([file, start]) => p.file === file && p.source.startsWith(start)))
-      .filter((p) => {
-        const pattern = new RegExp(p.source, p.flags.includes("g") ? p.flags : `${p.flags}g`);
-        const text = `${"\n".repeat(LINES)}\u0001`;
-        return cpuMsPerPass(() => { pattern.lastIndex = 0; while (pattern.exec(text)) if (pattern.lastIndex === 0) break; }) >= CEILING_MS;
-      })
+      .filter((p) => slowOnBlankLines(p.source, p.flags))
       .map((p) => `${p.file}:${p.line} /${p.source}/${p.flags}: keep the leading white space on its line, [^\\S\\n\\r\\u2028\\u2029]*`);
     expect(slow).toEqual([]);
+  });
+
+  it.each(["^\\s*$", "^\\s*(?:#.*)?$"])("times %s, which matches the empty string, and does not call it slow", (source) => {
+    expect(crossesFromLineStart(source)).toBe(true);
+    expect(slowOnBlankLines(source, "m")).toBe(false);
+  });
+
+  it("calls a pattern that rereads the run slow", () => {
+    expect(slowOnBlankLines("^\\s*alpha:", "m")).toBe(true);
   });
 
   it("finds the files it reads", () => {
