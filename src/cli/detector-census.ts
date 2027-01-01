@@ -44,6 +44,7 @@ import {
   validateMechanicalEngineRegistry,
 } from "../scan/mechanical-engine-registry.js";
 import { REGISTRY_PACKS } from "../scan/semgrep.js";
+import { piiClassifierLabels, semgrepRuleIds } from "../sample-app-kinds.js";
 
 const ROOT = new URL("../..", import.meta.url).pathname;
 
@@ -199,9 +200,7 @@ for (const row of operatorMechanicalScopeRows()) {
 
 // 1. Semgrep rules — the security dir is the M1 rule set.
 for (const f of walk(join(ROOT, "src/scan/rules/semgrep")).filter((p) => p.endsWith(".yml"))) {
-  for (const m of readFileSync(f, "utf8").matchAll(/^\s*-?\s*id:\s*(harvey-[a-z0-9-]+)/gm)) {
-    if (m[1]) detectors.get("M1")!.add(`semgrep:${m[1]}`);
-  }
+  for (const id of semgrepRuleIds(readFileSync(f, "utf8"))) detectors.get("M1")!.add(`semgrep:${id}`);
 }
 
 // 2. TS/AST detectors — distinct taxonomy per owned file; "Mx —" prefix overrides the file-owner.
@@ -224,9 +223,7 @@ for (const [rel, owner] of Object.entries(OWNERS)) {
 
 // 3. M10 classification rows — [/regex/, "LABEL", "CATEGORY", …].
 const pii = readFileSync(join(ROOT, "tools/pii-classify.mjs"), "utf8");
-for (const m of pii.matchAll(/^\s*\[\/.*\/[a-z]*,\s*"([A-Z_]+)",\s*"[A-Z_]+"/gm)) {
-  if (m[1]) detectors.get("M10")!.add(`pii:${m[1]}`);
-}
+for (const label of piiClassifierLabels(pii)) detectors.get("M10")!.add(`pii:${label}`);
 
 const NOTE: Record<string, string> = {
   M2: "dynamic — generative probe matrix (table×persona×verb); count = static finding classes",
