@@ -766,20 +766,46 @@ describe("a git child that never ends is stopped and reported (GitLab #4089)", (
     expect(through).toMatch(NOT_ASSESSED("rev-parse"));
   });
 
+  /** Read inside the child, before `step` kills its group, which holds the clone: how many upload-packs still name `repo`. */
+  const uploadPacksLeft = (repo: string): string => `(async () => {
+    const { execFileSync } = await import("node:child_process");
+    for (let read = 1; ; read++) {
+      const left = execFileSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8", timeout: 10_000 }).split("\\n").filter((line) => /^(\\S*\\/)?(git|sh|git-upload-pack)\\s/.test(line) && line.includes("upload-pack") && line.includes(${JSON.stringify(repo)}));
+      // A killed process is listed until it has died. This child's own arguments hold both words, so only git and its shell count.
+      if (left.length === 0 || read === 20) return left.length;
+      await new Promise((tick) => setTimeout(tick, 100));
+    }
+  })()`;
+  const clone = (repo: string): string => `cloneClientRepository(${JSON.stringify(repo)}, ${JSON.stringify(join(mkdtempSync(join(work, "copy-")), "clone"))})`;
+
   it("stops the asynchronous, stored-object and clone paths too, and a clone leaves no upload-pack behind", () => {
     const repo = looseRefPipe();
-    const copy = join(mkdtempSync(join(work, "copy-")), "clone");
-    const [async, stored, cloned] = outcomes([
+    const [async, stored, cloned, left] = outcomes([
       `runClientGitAsync(${JSON.stringify(repo)}, ["status", "--porcelain"])`,
       `storedObjectsGit(${JSON.stringify(repo)})(["rev-parse", "HEAD"])`,
-      `cloneClientRepository(${JSON.stringify(repo)}, ${JSON.stringify(copy)})`,
+      clone(repo),
+      uploadPacksLeft(repo),
     ]);
     expect(async).toMatch(NOT_ASSESSED("status"));
     expect(stored).toMatch(NOT_ASSESSED("rev-parse"));
     expect(cloned).toMatch(NOT_ASSESSED("clone"));
-    // `step` has killed its own process group by now, which the clone's own group is outside.
-    const processes = execFileSync("ps", ["-A", "-o", "args="], { encoding: "utf8", timeout: 10_000 });
-    expect(processes.split("\n").filter((line) => line.includes("upload-pack") && line.includes(repo))).toEqual([]);
+    expect(left).toBe("returned 0");
+  });
+
+  it("still refuses the clone, and says its upload-pack may be running, when the process table is not read", () => {
+    const repo = looseRefPipe();
+    const noTable = `
+      const childProcess = (await import("node:child_process")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const run = childProcess.execFileSync;
+      childProcess.execFileSync = (file, ...rest) => { if (file === "/bin/ps") throw new Error("no process table"); return run(file, ...rest); };
+      syncBuiltinESMExports();
+      const said = [];
+      process.stderr.write = (text) => { said.push(String(text)); return true; };
+    `;
+    const [cloned, said] = outcomes([clone(repo), "said"], noTable);
+    expect(cloned).toMatch(NOT_ASSESSED("clone"));
+    expect(said).toContain("the process table was not read, so the clone's upload-pack may still be running");
   });
 
   it("reports a child that holds its pipes open, synchronously and not, and does not wait a second time for the same command", () => {
