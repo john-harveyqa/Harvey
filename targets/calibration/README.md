@@ -42,22 +42,15 @@ supabase db reset
 `supabase start` prints the local API URL, anon key, and service-role key. Studio is at
 http://localhost:54323.
 
-### Run the Next.js app (optional — needed to exercise the API-route bugs)
+### The Next.js app is not run from this folder
 
-```bash
-npm install
+This target is a static scan corpus and is not stood up as an app (operator ruling 2026-11-18,
+GitLab #995). Its `package.json` depends on fixtures no registry resolves, so `npm install` fails
+here. The API-route bugs (#4 and up) are exercised on the runnable twin,
+`targets/calibration-runnable`, whose `pages/api`, `lib` and `supabase/migrations` are byte-for-byte
+copies of this folder's; its README says how to run it and what has been run on it.
 
-# Point the app at the local stack (values from `supabase start` output):
-export SUPABASE_URL=http://127.0.0.1:54321
-export SUPABASE_SERVICE_ROLE_KEY=<service_role key from `supabase start`>
-export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres
-export WEBHOOK_SECRET=dev-secret
-
-npm run dev   # http://localhost:3100
-```
-
-The RLS bugs (#1–#3) are exercised directly against PostgREST / the DB and need no app;
-the API-route bugs (#4–#8) need the app running.
+The RLS bugs (#1–#3) are exercised directly against PostgREST / the DB and need no app.
 
 ## Seeded logins (local only)
 
