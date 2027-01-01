@@ -5260,6 +5260,39 @@ describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
     });
   });
 
+  // 599-R1-1: discovery can read the SQL in or behind a passed-over entry, so the row must not say nothing there was read.
+  const reachedSentence = (named: string): string => `Not a schema location of the expected kind: ${named}. Schema files there were found by another route and passed to pii-classify on their own; nothing else there was read.`;
+  const saysReached = (named: string, others: string[] = []) => (m10: Recorded, _result: unknown, html: string): void => {
+    expect(m10.detail).toContain("examined 2 database columns");
+    expect(m10.reason).toContain(reachedSentence(named));
+    for (const other of others) expect(m10.reason).toContain(skippedSentence(other));
+    expect(html).toContain("Schema files there were found by another route");
+    if (others.length === 0) for (const delivered of [m10.reason!, html]) expect(delivered).not.toContain("Nothing was read from what is there");
+  };
+
+  it("says the SQL in a folder named schema.sql was read when discovery reads it", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, "schema.sql"));
+      writeFileSync(join(tree, "schema.sql", "tables.sql"), ddl("intreeusers", "email"));
+    }, saysReached("schema.sql is not a regular file"));
+  });
+
+  it("says the SQL behind a migrations link to an in-tree .sql file was read, and words an unread entry apart", async () => {
+    await withTree((tree) => {
+      writeFileSync(join(tree, "dump.sql"), ddl("intreeusers", "email"));
+      symlinkSync("dump.sql", join(tree, "migrations"));
+      writeFileSync(join(tree, "drizzle"), "stray\n");
+    }, saysReached("migrations is not a folder", ["drizzle is not a folder"]));
+  });
+
+  it("says the SQL behind a passed-over link was read when a later folder holds it", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, "db"));
+      writeFileSync(join(tree, "db", "dump.sql"), ddl("intreeusers", "email"));
+      symlinkSync(join("db", "dump.sql"), join(tree, "drizzle"));
+    }, saysReached("drizzle is not a folder"));
+  });
+
   it("names the passed-over entry when no schema is found anywhere", async () => {
     await withTree((tree) => writeFileSync(join(tree, "migrations"), "stray\n"), (m10, _result, html) => {
       expect(m10.status).toBe("requires-live-run");

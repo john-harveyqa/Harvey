@@ -2832,8 +2832,8 @@ const holdsKind = (path: string, kind: SchemaEntryKind): boolean => {
 };
 
 // The first location in priority order holding an entry of its own kind, and what was passed over before it. A file where a
-// location's parent folder belongs (`prisma`) hides everything under it, so that is named too.
-const conventionalSchema = (ctx: RunContext, appPath: string): { path?: string; skipped: string } => {
+// location's parent folder belongs (`prisma`) hides everything under it, so that is passed over too.
+const conventionalSchema = (ctx: RunContext, appPath: string): { path?: string; passedOver: [subpath: string, kind: SchemaEntryKind][] } => {
   const wrong = new Map<string, SchemaEntryKind>();
   const holds = (subpath: string, kind: SchemaEntryKind): boolean => {
     const path = join(appPath, subpath);
@@ -2847,11 +2847,27 @@ const conventionalSchema = (ctx: RunContext, appPath: string): { path?: string; 
     if (child !== undefined) holds(parent!, "folder");
     return holds(subpath, kind);
   });
-  const named = [...wrong].map(([subpath, kind]) => `${subpath} is not a ${kind === "folder" ? "folder" : "regular file"}`).join("; ");
-  return {
-    ...(found ? { path: join(appPath, found[0]) } : {}),
-    skipped: named && ` Not read as a schema location: ${named}. Nothing was read from what is there, so a schema kept in it is not classified.`,
-  };
+  return { ...(found ? { path: join(appPath, found[0]) } : {}), passedOver: [...wrong] };
+};
+
+// What the M10 reason says of the entries passed over. Worded from the schemas finally chosen: discovery, or a later
+// location, can reach the SQL under or behind a passed-over entry, and the row must not then say none of it was read.
+const passedOverNote = (appPath: string, passedOver: readonly (readonly [string, SchemaEntryKind])[], schemas: readonly string[]): string => {
+  if (passedOver.length === 0) return "";
+  const under = (path: string, root: string): boolean => path === root || path.startsWith(`${root}${sep}`);
+  const chosen = schemas.map((schema) => realpathSync(schema));
+  const unread: string[] = [];
+  const reached: string[] = [];
+  for (const [subpath, kind] of passedOver) {
+    const entry = realpathSync(join(appPath, subpath));
+    // A chosen folder gives pii-classify its .sql files only, so an entry inside one is reached only under that name.
+    const read = chosen.some((schema) => under(schema, entry) || (entry.endsWith(".sql") && under(entry, schema)));
+    (read ? reached : unread).push(`${subpath} is not a ${kind === "folder" ? "folder" : "regular file"}`);
+  }
+  return [
+    unread.length ? ` Not read as a schema location: ${unread.join("; ")}. Nothing was read from what is there, so a schema kept in it is not classified.` : "",
+    reached.length ? ` Not a schema location of the expected kind: ${reached.join("; ")}. Schema files there were found by another route and passed to pii-classify on their own; nothing else there was read.` : "",
+  ].join("");
 };
 
 // pii-classify exits 0 over a schema (or a database) with no columns to classify — the M10 twin of
@@ -2881,12 +2897,13 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const hint = hintPath ? [hintPath] : [];
   const candidates = [...hint, ...SCHEMA_CANDIDATES.map(([subpath]) => join(appPath, subpath))];
   // An operator's --schema hint is their choice of entry, so it is taken whatever its kind.
-  const { path: conventional, skipped } = hintPath && ctx.exists(hintPath) ? { path: hintPath, skipped: "" } : conventionalSchema(ctx, appPath);
+  const { path: conventional, passedOver } = hintPath && ctx.exists(hintPath) ? { path: hintPath, passedOver: [] } : conventionalSchema(ctx, appPath);
   // #770: launch-mvp (root `initial_supabase_table_schema.sql`) and nocode-rescue (nested
   // `before/schema.sql`) ship schema DDL under neither a hint nor a conventionally-named location —
   // fall back to a bounded, CREATE-TABLE-filtered discovery before declaring nothing to classify.
   const discovered = conventional ? undefined : ctx.discoverSchemaFiles?.(appPath);
   const schemas = conventional ? [conventional] : (discovered?.files ?? []);
+  const skipped = passedOverNote(appPath, passedOver, schemas);
   if (schemas.length === 0) {
     const probed = [...candidates, ...(discovered?.probed ?? [])].map((candidate) => runPrinted(candidate, redactedPath));
     return {
