@@ -2480,6 +2480,21 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["load: a later assignment", "let h;\nh = require('../support/checks');\nh.check(1);\n", HELPER],
     ["load: a name used only by spread", "const h = require('../support/checks');\nrun({ ...h });\n", HELPER],
     ["load: bound unused once, and required again", "const h = require('../support/checks');\nrequire('../support/checks');\n", HELPER],
+    ["load: jest.requireActual", "const h = jest.requireActual('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: vi.importActual", "const h = await vi.importActual('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: vi.importActual with a type", "const h = await vi.importActual<typeof import('./x')>('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: a comment before the path", "const h = await import(/* @vite-ignore: a longer comment than the pattern allows */ '../support/checks.js');\nh.check(1);\n", HELPER],
+    ["load: a line comment before the path", "const h = require(\n  // the shared one\n  '../support/checks');\nh.check(1);\n", HELPER],
+    ["load: requireActual in a followed helper", "require('./h').go();\n", { "test/h.js": "module.exports = jest.requireActual('../support/checks');\n", ...HELPER }],
+    ["load: a comment before the path in a followed helper", "require('./h').go();\n", { "test/h.js": "const c = require(/* the shared checks, kept apart */ '../support/checks');\nmodule.exports = c;\n", ...HELPER }],
+    ["load: after a regular expression holding a quote", "const q = /'/;\nconst h = jest.requireActual('../support/checks');\nh.check(q);\n", HELPER],
+    ["load: after a template with a substitution", "const a = `x ${1} y`;\nconst h = jest.requireActual('../support/checks');\nh.check(a);\n", HELPER],
+    ["load: a commented-out unused binding beside a real one", "// const h = require('../support/checks');\njest.requireActual('../support/checks');\n", HELPER],
+    ["load: a path given to a helper call", "require(path.join(__dirname, '../support/checks'));\n", HELPER],
+    ["layout: a main naming a folder", "require('../support');\n", { "support/package.json": '{"main":"lib"}', "support/lib/index.js": CHECKS }],
+    ["layout: a main naming a folder beside an index with no check", "require('../support');\n", { "support/package.json": '{"main":"./lib/"}', "support/lib/index.js": CHECKS, "support/index.js": "exports.x = 1;\n" }],
+    ["layout: a main naming nothing that was read, beside an index", "require('../support');\n", { "support/package.json": '{"main":"dist/x.js"}', "support/index.js": "exports.x = 1;\n" }],
+    ["layout: a main longer than a path", "require('../support');\n", { "support/package.json": JSON.stringify({ main: `${"./".repeat(3_000)}index.js` }), "support/index.js": "exports.x = 1;\n" }],
     ["load: a call on the require, on the next line", "const h = require('../support/checks')\n(app);\n", HELPER],
     ["specifier: climbing out", "require('../../shared/checks');\n", HELPER],
     ["specifier: backslashes", "require('..\\\\support\\\\checks');\n", HELPER],
@@ -2502,7 +2517,9 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     ["a bound name never used", "const h = require('../support/checks');\nit('x', () => {});\n", HELPER],
     ["an imported name never used", "import { check } from '../support/checks';\nit('x', () => {});\n", HELPER],
     ["a path alias", "import { check } from '@/support/checks';\ncheck(1);\n", HELPER],
-    ["a path built as the test runs", "require(path.join(__dirname, '../support/checks'));\n", HELPER],
+    ["a path built as the test runs", "require(path.join(__dirname, '..', 'support', 'checks'));\n", HELPER],
+    ["a string that names no load", "const parts = '1.2'.split('.');\nconst where = './notes';\n", HELPER],
+    ["a library whose main names a folder, loaded by its test", "const lib = require('..');\nlib.pay(1);\n", { "package.json": '{"main":"lib"}', "lib/index.js": "exports.pay = (n) => n;\n" }],
     ["pass-on: a declaration beside the export", INDEX, index("export * from './assertions';\nexport const VERSION = '1';\n")],
     ["pass-on: a compiled barrel", INDEX, index("tslib.__exportStar(require('./assertions'), exports);\n")],
     ["pass-on: a wrapped require", INDEX, index("module.exports = Object.freeze(require('./assertions'));\n")],
@@ -2530,6 +2547,48 @@ describe("a lone test that checks through a local helper (GitLab #3985)", () => 
     const beside = ["support/checks", "support/index"].filter((base) => `${base}.js` in files || `${base}.ts` in files).map((base) => [`${base}.cts`, "exports.x = 1;\n"]);
     const more = { ...files, "test/extra.js": "exports.x = 1;\n", ...Object.fromEntries(beside) };
     expect(search(`require('./extra').go();\n${test}`, more)).toContain("not assessed, not absent");
+  });
+
+  it.each(OPEN)("stays open with only a comment added: %s", (_name, test, files) => {
+    const commented = (text: string) => `${text.replace(/(["'`])(?=\.{1,2}\/)/g, "/* a note, well past twenty characters */ $1")}\n// a note\n`;
+    expect(search(commented(test), Object.fromEntries(Object.entries(files).map(([path, text]) => [path, path.endsWith(".json") ? text : commented(text)])))).toContain("not assessed, not absent");
+  });
+
+  // 538-R5-3: a folder is resolved and its package.json parsed once, and every file read is charged.
+  it("parses a large package.json once, however the folder is spelled", () => {
+    const manifest = JSON.stringify({ main: "index.js", pad: "x".repeat(3_800_000) });
+    const files: Record<string, string> = { "d/package.json": manifest, "d/index.js": "exports.x = 1;\n" };
+    const test = Array.from({ length: 5_000 }, (_, i) => `require('../${`x${i % 50}/../`.repeat(1 + (i % 3))}d${"/.".repeat(i % 2)}${"/".repeat(i % 7)}').go();`).join("\n");
+    let reads = 0;
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(cpuMsPerPass(() => helperCheckGapReason([{ path: PAY, text: test }], (path) => (reads++, files[path])))).toBeLessThan(2_000);
+      parse.mockClear();
+      reads = 0;
+      expect(helperCheckGapReason([{ path: PAY, text: test }], (path) => (reads++, files[path]))).toBeUndefined();
+      expect(parse.mock.calls.filter(([text]) => text === manifest).length).toBe(1);
+      expect(reads).toBeLessThanOrEqual(50);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  // A very long `main` was joined into every candidate path of every load, which is where the time went.
+  it("does not follow a very long main, however many loads name its folder", () => {
+    const files: Record<string, string> = { "d/package.json": JSON.stringify({ main: "ab/".repeat(1_200_000) }), "d/index.js": "exports.x = 1;\n" };
+    const test = Array.from({ length: 80 }, (_, i) => `require('../d${"/.".repeat(i)}').go();`).join("\n");
+    const run = () => helperCheckGapReason([{ path: PAY, text: test }], (path) => files[path]);
+    expect(cpuMsPerPass(run)).toBeLessThan(2_000);
+    expect(run()).toContain("did not read");
+  });
+
+  it("leaves the answer open, after a bounded number of reads, past many large manifests", () => {
+    const manifest = JSON.stringify({ main: "../shared.js", pad: "x".repeat(1_000_000) });
+    const read: string[] = [];
+    const test = Array.from({ length: 1_500 }, (_, i) => `require('../d${i}').go();`).join("\n");
+    expect(helperCheckGapReason([{ path: PAY, text: test }], (path) => (read.push(path), path === "shared.js" ? "exports.x = 1;\n" : path.endsWith("/package.json") ? manifest : undefined))).toContain("larger ones");
+    expect(read.filter((path) => path.endsWith("package.json")).length).toBeLessThanOrEqual(5);
+    expect(read.length).toBeLessThanOrEqual(300);
   });
 
   it.each([
