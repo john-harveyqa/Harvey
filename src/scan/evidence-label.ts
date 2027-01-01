@@ -516,8 +516,19 @@ export function printedLocations<T extends { location: string }>(rows: readonly 
 
 // GitLab #3845: the shared step for SQL a finding quotes whole, which has no syntax tree here. Only the shared
 // credential patterns are hidden, so the statements and role names a reviewer has to judge print as written.
-export function redactedSqlText(sql: string): string {
-  return redactSecrets(sql);
+// GitLab #3893: a comparison with a column, a parameter or a call holds no value, so it prints. The caller says what
+// it holds: a clause (a policy's expression), or statements that stand alone. A text that does not read as that from end to
+// end shows nothing the plain patterns hide.
+export function redactedSqlText(sql: string, kind: "clause" | "statements"): string {
+  return redactSecrets(sql, [], { sql: kind });
+}
+
+// The same for a function's body quoted alone. In PL/v8, PL/Python or PL/Perl a double-quoted string is a value and a comment
+// starts with other characters, so the body is read as SQL only when its language is known to be one. A word that may be
+// assigned prints only where its name is known, so the caller gives the function's parameters.
+export function redactedFunctionBody(body: string, language: string | undefined, parameters: readonly string[] = []): string {
+  if (language !== "sql" && language !== "plpgsql") return redactSecrets(body);
+  return redactSecrets(body, [], { sql: language, parameters });
 }
 
 // The printable names of a property/element-access chain rooted at an identifier, outermost last,

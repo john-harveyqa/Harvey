@@ -27,7 +27,7 @@ import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js
 // read 30 to 900 ms), which no ceiling 50 times above the readings can separate, so that class is charged in the counted rows
 // instead (string copies by length, src/secret-redact-work-growth.test.ts).
 const SIZE = 100_000;
-const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 1_000, 1_000, 1_000, 1_000, 1_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000];
+const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 1_000, 1_000, 1_000, 1_000, 1_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000, 4_000];
 
 describe("a 100 kB text of each growth shape is read within a coarse CPU-time ceiling (GitLab #2394)", () => {
   it("has a ceiling for each shape", () => {
@@ -38,9 +38,25 @@ describe("a 100 kB text of each growth shape is read within a coarse CPU-time ce
     const readings = {
       redactSecrets: cpuMsPerPass(() => void redactSecrets(text)),
       redactedLines: cpuMsPerPass(() => void redactedLines(text)),
+      asSql: cpuMsPerPass(() => void redactSecrets(text, [], { sql: "statements" })),
     };
-    console.info(`cpu-ceiling ${_name}: redactSecrets ${readings.redactSecrets.toFixed(2)} ms, redactedLines ${readings.redactedLines.toFixed(2)} ms, ceiling ${ceiling} ms`);
+    console.info(`cpu-ceiling ${_name}: redactSecrets ${readings.redactSecrets.toFixed(2)} ms, redactedLines ${readings.redactedLines.toFixed(2)} ms, as SQL ${readings.asSql.toFixed(2)} ms, ceiling ${ceiling} ms`);
     expect(readings.redactSecrets, `redactSecrets read ${readings.redactSecrets.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(ceiling);
+    expect(readings.asSql, `redactSecrets as SQL read ${readings.asSql.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(ceiling);
     expect(readings.redactedLines, `redactedLines read ${readings.redactedLines.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(ceiling);
+  });
+  // GitLab #3893: comparing a text with an equal copy of itself at each match is one step to a count, and reads about 13,000 ms
+  // here where one comparison a pass reads 500 (MEASURED 2026-12-30 on a cloud machine). It shows only on a long text.
+  // A search of the whole text for each dollar-quote mark reads over 7,000 ms at this length where one pass over all marks reads
+  // under 1,000 (review 492-R2-2, MEASURED 2026-12-30 on the same machine).
+  it.each<[string, () => string]>([
+    ["comparisons", () => `select 1 where ${"(token = invite_code) and ".repeat(31_000)}true`],
+    ["assignments of a DO block", () => `do $$ begin ${"token := winter_fell; ".repeat(36_000)}end $$`],
+    ...GROWTH_SHAPES.filter(([name]) => name.endsWith("each with a mark of its own")).map(([name, make]): [string, () => string] => [name, () => make(800_000)]),
+  ])("reads 800 kB as SQL within a ceiling: %s", (_name, make) => {
+    const text = make();
+    const reading = cpuMsPerPass(() => void redactSecrets(text, [], { sql: "statements" }));
+    console.info(`cpu-ceiling 800 kB ${_name}: ${reading.toFixed(0)} ms`);
+    expect(reading, `${reading.toFixed(0)} ms of CPU for ${text.length} characters`).toBeLessThan(5_000);
   });
 });

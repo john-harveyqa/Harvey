@@ -359,6 +359,15 @@ describe("checkMigrationPolicySemantics", () => {
     expect(findings[0]!.category).toBe("Multi-tenant security");
   });
 
+  // Review 492-R2-1 (GitLab #3893): a clause read from a migration has no outer brackets, so it starts with any column.
+  it.each(["is_active and", "deleted_at is null and", "status in ('a', 'b') and", "code like 'inv%' and", "n between 1 and 2 and", ""])(
+    "prints a policy's comparison with a column whatever condition stands first: %s", (opening) => {
+      const clause = `${opening} token = invite_code and user_id = auth.uid()`.trim();
+      const dir = writeMigrations({ "0001.sql": schema, "0002.sql": `create policy m on public.memberships for update using (${clause}) with check (${clause});` });
+      const evidence = reviews(dir).map((f) => f.evidence).join("\n");
+      expect(evidence.split(clause)).toHaveLength(3);
+    });
+
   it("flags an UPDATE policy whose WITH CHECK drops the tenant constraint (the unscoped-invite Critical)", () => {
     const dir = writeMigrations({
       "0001.sql": schema,
@@ -1086,6 +1095,13 @@ describe("checkMigrationStorageBuckets (#1182)", () => {
     expect(findings[0]!.evidence).toContain("bucket_id = 'exports' and metadata->>'x-api-key' = ");
     expect(JSON.stringify(findings)).not.toContain(planted);
   });
+
+  it.each(["bucket_id in ('exports', 'media') and", "deleted_at is null and", "is_active and", ""])(
+    "prints a storage policy's comparison with a column whatever condition stands first (GitLab #3893): %s", (opening) => {
+      const clause = `${opening} token = path_code`.trim();
+      const dir = writeMigrations(`create policy exports_key on storage.objects for select to anon using (${clause});`);
+      expect(policies(dir)[0]!.evidence).toContain(`USING (${clause})`);
+    });
 
   it("flags a storage.objects SELECT policy granted to anon whose clause names no caller", () => {
     const dir = writeMigrations("create policy exports_anon on storage.objects for select to anon using (bucket_id = 'exports');");

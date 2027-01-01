@@ -17,6 +17,8 @@ export interface DefinerFunction {
   exposedTo: string[];
   /** The function body text (from pg_get_functiondef), not the full CREATE statement. */
   body: string;
+  /** The language the function is written in, lower case; absent when it is not known. */
+  language?: string;
 }
 
 export interface DefinerVerdict {
