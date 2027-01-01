@@ -1415,7 +1415,7 @@ false positives.
 |---|---|---|
 | N-STORAGE-OWNERSHIP-SCOPED | same file (`user_files_select_own`) | `USING (bucket_id = 'user-files' and (storage.foldername(name))[1] = auth.uid()::text)` — the standard one-folder-per-user ownership pattern. No mechanical rule reads `storage.objects` policy bodies at all — trivially silent. |
 | N-STORAGE-UPLOAD-OWNERSHIP-MIME | same file (`user_files_insert_own`) | `WITH CHECK (... foldername ownership ... and mimetype = any (allowed list))` — ownership-scoped and mime-restricted, mirroring the bucket's `allowed_mime_types` (`config.toml`). No mechanical rule reads `storage.objects` bodies — trivially silent. |
-| N-SECDEF-PRIV-WRITE-AUTHCHECK | same file (`promote_to_admin_checked`) | the identical privileged write, gated by `where id = auth.uid() and role = 'admin'` on the CALLER's own row before the target row is touched. No mechanical rule reads `security definer` function bodies — trivially silent. |
+| N-SECDEF-PRIV-WRITE-AUTHCHECK | same file (`promote_to_admin_checked`) | the identical privileged write, gated by `where id = auth.uid() and role = 'admin'` on the CALLER's own row before the target row is touched. Sent to review: the role is read from the caller's own profile row, and the row changed is picked by a parameter, which is unsafe where profile rows belong to a tenant (operator ruling of 2027-01-01, GitLab #1245). The row is review tier and stays out of the free count. |
 
 ### B16 detection
 

@@ -4,6 +4,7 @@
 // advisor's summary. Pure transform: src/cli/detect-deeper.ts does the live
 // pg_get_functiondef query.
 
+import { checkTemplates } from "./definer-caller-templates.js";
 import type { Finding } from "./findings.js";
 
 export type Verdict = "ok" | "flag" | "ambiguous";
@@ -13,10 +14,14 @@ export interface DefinerFunction {
   name: string;
   /** Parameter names as declared, e.g. from pg_proc.proargnames. */
   argNames: string[];
+  /** Set by a feed that could not read the whole parameter list (GitLab #1245). */
+  argNamesUnsure?: boolean;
   /** Roles with EXECUTE granted — only anon/authenticated make this reachable by a client. */
   exposedTo: string[];
   /** The function body text (from pg_get_functiondef), not the full CREATE statement. */
   body: string;
+  /** Set by a feed whose `body` is not the text as written, for the exact patterns to read (GitLab #1245). */
+  rawBody?: string;
 }
 
 export interface DefinerVerdict {
@@ -28,9 +33,8 @@ export interface DefinerVerdict {
 
 const CLIENT_ROLES = new Set(["anon", "authenticated"]);
 const DYNAMIC_SQL = /\bexecute\b/i;
-const AUTH_REF = /auth\.(uid|jwt)\s*\(\s*\)/i;
-// auth.uid()/auth.jwt() on either side of a comparison operator — the shape a
-// caller-scoping predicate actually takes (`user_id = auth.uid()`, `auth.jwt()->>'org' = org_id`).
+// auth.uid()/auth.jwt() next to a comparison operator, or cast. That it is there does not make it a constraint (GitLab
+// #1245). It only keeps a body that uses an id parameter from being flagged as one with no caller constraint at all.
 const AUTH_COMPARISON = /(=|<>|!=|in\s*\()\s*auth\.(uid|jwt)\s*\(\)|auth\.(uid|jwt)\s*\(\)\s*(->>?\s*'[^']*'\s*)?(=|<>|!=|::)/i;
 const ID_PARAM = /(^id$|_id$|tenant|conversation|account|^org$|org_id)/i;
 
@@ -59,18 +63,11 @@ export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
     };
   }
 
-  if (AUTH_COMPARISON.test(fn.body)) {
-    return {
-      function: name,
-      verdict: "ok",
-      exposedTo,
-      reason: "auth.uid()/auth.jwt() appears in a comparison — the query is constrained by the calling user.",
-    };
-  }
-
+  const check = checkTemplates(fn);
   const idParams = fn.argNames.filter((p) => ID_PARAM.test(p));
   const usedIdParams = idParams.filter((p) => paramUsedInBody(fn.body, p));
-  if (usedIdParams.length > 0) {
+  // The comparison has to be code: one that stands only in a comment or a string compares nothing.
+  if (usedIdParams.length > 0 && !(AUTH_COMPARISON.test(fn.body) && (check.proven || AUTH_COMPARISON.test(check.code)))) {
     return {
       function: name,
       verdict: "flag",
@@ -79,12 +76,25 @@ export function classifyDefinerFunction(fn: DefinerFunction): DefinerVerdict {
     };
   }
 
-  if (AUTH_REF.test(fn.body)) {
+  if (check.proven) {
+    return {
+      function: name,
+      verdict: "ok",
+      exposedTo,
+      reason: "Every read and write is limited to the calling user's own rows by auth.uid() in its WHERE clause, or runs after a role check that stops other callers.",
+    };
+  }
+
+  if (check.tooLong) {
+    return { function: name, verdict: "ambiguous", exposedTo, reason: "The body is too long to read — needs manual review." };
+  }
+
+  if (check.mentionsCaller) {
     return {
       function: name,
       verdict: "ambiguous",
       exposedTo,
-      reason: "References auth.uid()/auth.jwt() but not in a recognizable comparison — can't confirm the query is actually constrained by it.",
+      reason: "References auth.uid()/auth.jwt(), but not in a form that shows what the body returns or writes is limited to the calling user — needs manual review.",
     };
   }
 

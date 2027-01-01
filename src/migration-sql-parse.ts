@@ -46,7 +46,11 @@ interface ParsedDefinerFunction {
   schema: string;
   name: string;
   argNames: string[];
+  /** Set when `argNames` or `body` may not be this function's whole parameter list or body (GitLab #1245). */
+  argNamesUnsure?: true;
   body: string;
+  /** The body as written, set when `body` differs from it: comment stripping can blank live code (GitLab #1245). */
+  rawBody?: string;
 }
 
 interface ParsedRlsTable {
@@ -589,7 +593,7 @@ export function parseClassifiableColumns(sql: string): ClassifiableColumns {
 }
 
 const DEFINER_FUNCTION =
-  /create\s+(?:or\s+replace\s+)?function\s+(?:(\w+)\.)?(\w+)\s*\(([^)]*)\)[\s\S]*?security\s+definer[\s\S]*?as\s+\$(\w*)\$([\s\S]*?)\$\4\$/gi;
+  /create\s+(?:or\s+replace\s+)?function\s+(?:(\w+)\.)?(\w+)\s*\(([^)]*)\)[\s\S]*?security\s+definer[\s\S]*?as\s+\$(\w*)\$([\s\S]*?)\$\4\$/dgi;
 
 function parseArgNames(argsRaw: string): string[] {
   return argsRaw
@@ -599,13 +603,41 @@ function parseArgNames(argsRaw: string): string[] {
     .map((a) => a.split(/\s+/)[0]!);
 }
 
+// DEFINER_FUNCTION reads text whose comments are already stripped, ends the list at the first ")" wherever it stands,
+// and can run on from one function's parameters into the next one's body. The columns of RETURNS TABLE are variables in
+// the body and are not in the list. So this reads the text as written, and a list is read whole only if, without its
+// line comments, it holds names, type names, commas and simple literals and nothing else.
+const PLAIN_LIST = /^[\w\s,.[\]=':%+-]*$/;
+const LONE_CR = /\r(?!\n)/;
+
+function headerUnsure(header: string, argsRaw: string): boolean {
+  // With a quote and a "--" in one list, which of the two is inside the other is not decided here.
+  if (LONE_CR.test(header) || (argsRaw.includes("'") && argsRaw.includes("--"))) return true;
+  // The line's end is optional in the pattern: if it were required and missing, each dash of a long run would search to
+  // the end of the list again. A comment with no end stays, and makes the list unsure.
+  const list = argsRaw.replace(/--[^\n]*\n?/g, (comment) => (comment.endsWith("\n") ? " " : comment));
+  return !PLAIN_LIST.test(list) || list.includes("--") || list.split("'").length % 2 === 0
+    || /\bcreate\b/i.test(header.slice("create".length)) || /\btable\b|\/\*/i.test(header);
+}
+
 export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
-  return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => ({
-    schema: m[1] ?? "public",
-    name: m[2]!,
-    argNames: parseArgNames(m[3]!),
-    body: m[5]!,
-  }));
+  return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => {
+    const body = m[5]!;
+    // Stripping keeps every offset, so the body as written stands where the match found it.
+    const end = m.index + m[0].length - (m[4]!.length + 2);
+    const rawBody = sql.slice(end - body.length, end);
+    const header = sql.slice(m.index, end - body.length - (m[4]!.length + 2));
+    // The pattern ignores case, so it can end a body at a tag spelled another way than the one that opened it.
+    const unsure = headerUnsure(header, sql.slice(...m.indices![3]!)) || !m[0].endsWith(`$${m[4]!}$`);
+    return {
+      schema: m[1] ?? "public",
+      name: m[2]!,
+      argNames: parseArgNames(m[3]!),
+      ...(unsure ? { argNamesUnsure: true as const } : {}),
+      body,
+      ...(rawBody === body ? {} : { rawBody }),
+    };
+  });
 }
 
 const CREATE_POLICY = new RegExp(`\\bcreate\\s+policy\\s+${IDENT}\\s+on\\s+(?:${IDENT}\\s*\\.\\s*)?${IDENT}`, "gi");
