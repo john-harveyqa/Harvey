@@ -7,12 +7,14 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectHandrolledFindings } from "./handrolled.js";
 import { isProductJavaScriptTypeScriptSource, loadSourceInventory, loadSources, NON_PRODUCT } from "./load-sources.js";
 import { detectPerfCodeFindings } from "./perf-code.js";
 import { detectSlopFindings } from "./slop.js";
 import { productSourceInventoryForScope, productSourceInventoryForTarget } from "../source-inventory.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const dirs: string[] = [];
 afterEach(() => {

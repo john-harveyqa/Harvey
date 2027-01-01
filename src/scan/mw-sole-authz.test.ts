@@ -2,11 +2,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readRecursiveSafe } from "../fs-walk.js";
 import { walkSourceFiles } from "./common.js";
 import { resolvedTree } from "./dependencies.js";
 import { analyzeMiddlewareSoleAuthz, detectMiddlewareSoleAuthzFindings, matcherToRegExp, middlewareCoverage, rootLockedNext, routeShape } from "./mw-sole-authz.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #1001, operator ruling 2026-11-02 ("narrow allowlist"): a route is claimed only behind a
 // middleware matching one of two CONFIRMED GATE SHAPES, read literally; every other app-root

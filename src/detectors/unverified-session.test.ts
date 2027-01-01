@@ -4,6 +4,8 @@ import type { SourceInput } from "./common.js";
 import { EXPORT_FORMS } from "../cli/export-forms-test-support.js";
 import { supabaseSessionReads } from "./unverified-session.js";
 
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 // GitLab #2355: the ruling on GitLab #2283 (Supabase `auth.getSession()` returns what the request's cookie
 // holds without asking Supabase Auth, so it checks no one) held to the Server Action write check, the cache-purge check and
 // the render-only check. Every getSession row has a twin that differs only in the method.

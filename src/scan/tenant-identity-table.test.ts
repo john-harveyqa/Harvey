@@ -27,11 +27,13 @@
 
 import { readFileSync } from "node:fs";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { detectClientSuppliedTenantFindings } from "./client-supplied-tenant.js";
 import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
 import { TENANT_SCOPE_COLUMN } from "./scope-vocabulary.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 interface Row {
   id: string;

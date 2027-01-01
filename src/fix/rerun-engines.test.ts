@@ -8,11 +8,13 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
 import { AST_ENGINES, globMatch, M1_WITHHELD_SCOPE, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, REPLAYED_M1_PRODUCERS, rerunOwner } from "./rerun-engines.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readEntriesSafe } from "../fs-walk.js";
 import type { SourceInput } from "./common.js";
 import {
@@ -12,6 +12,8 @@ import {
   type VacuousAssertionClassification,
 } from "./m8-vacuous-assertion.js";
 import { m8VacuousPolyglotEntries } from "../scan/calibration/m8-vacuous-polyglot.entries.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const FIXTURES_ROOT = fileURLToPath(new URL("./__fixtures__/m8-vacuous-assertion/", import.meta.url));
 const TARGET_ROOT = fileURLToPath(new URL("../../targets/calibration/src/m8-vacuous-assertion/", import.meta.url));

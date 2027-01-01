@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectExpressSecurityHeaderFindings } from "./express-security-headers.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const run = (text: string) => detectExpressSecurityHeaderFindings([{ path: "src/server.ts", text }]);
 

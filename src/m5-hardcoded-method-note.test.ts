@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
@@ -12,6 +12,8 @@ import {
   sourcePopulationReceipt,
   withLeftOutDirectories,
 } from "./scan/polyglot-quality.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab#3151 (operator ruling 2026-12-19): the hardcoded-deployment check reads JavaScript and TypeScript only. Its row is a
 // method note for every target whose product source holds a file of another language, whether or not it also holds JavaScript

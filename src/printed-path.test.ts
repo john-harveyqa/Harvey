@@ -74,6 +74,8 @@ import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, unresolvedLinkFinding } from "./simplify-scan.js";
 
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 const VALUE = "Zq9hunterTwo7xLm4";
 const TOKEN = ["ghp", "a1B2".repeat(9)].join("_");
 const SHAPES: readonly [string, string, string][] = [

@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveImport } from "../detectors/app-router.js";
 import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #2168: the `export *` walk behind a procedure's import now answers the part of the graph
 // that meets no module exporting the name from a table shared by every name, and walks the rest

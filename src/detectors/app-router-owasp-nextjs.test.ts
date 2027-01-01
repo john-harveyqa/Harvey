@@ -14,6 +14,8 @@ import { appRouterResponseFiles, detectAppRouterFindings, GateResolver, type Sou
 import type { Finding, ReportMeta } from "../findings.js";
 import type { TargetOrm } from "../scan/framework-detect.js";
 
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 const run = (files: SourceInput[], orm?: TargetOrm): Finding[] => detectAppRouterFindings(files, undefined, [], orm);
 const titled = (findings: Finding[], fragment: string): Finding[] => findings.filter((f) => f.title.includes(fragment));
 const src = (path: string, text: string): SourceInput => ({ path, text });

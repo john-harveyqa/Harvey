@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import type { SourceInput } from "./common.js";
@@ -17,6 +17,8 @@ import {
   M5_HARDCODED_SOURCE_COVERAGE_ID,
   M5_HARDCODED_SOURCE_COVERAGE_TAXONOMY,
 } from "./m5-hardcoded-deployment.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const FIXTURES = fileURLToPath(new URL("./__fixtures__/m5-hardcoded-deployment/", import.meta.url));
 const CALIBRATION = fileURLToPath(new URL("../../targets/calibration/src/m5-hardcoded-deployment/", import.meta.url));

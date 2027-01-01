@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings } from "./app-router.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #2356: Prisma's write verbs (create, createMany, updateMany, deleteMany, ...) are data writes
 // to the Server Action checks, as insert/update/upsert/delete already were. A verb counts only on a

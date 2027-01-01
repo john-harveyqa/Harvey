@@ -5,9 +5,11 @@ import { readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { readEntriesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { classifySingleUseHelperCandidates, detectSlopFindings } from "./slop.js";
 import type { SourceInput } from "./common.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const FIXTURES_ROOT = fileURLToPath(new URL("./__fixtures__/slop/", import.meta.url));
 

@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectCounterRaceFindings } from "./counter-race.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const RACE = "Non-atomic read-modify-write race condition";
 const run = (text: string) => detectCounterRaceFindings([{ path: "pages/api/counter/increment.js", text }]);

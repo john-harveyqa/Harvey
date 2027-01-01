@@ -14,6 +14,8 @@ import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 const roots: string[] = [];
 
 function fixture(): string {

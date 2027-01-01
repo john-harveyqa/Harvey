@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectPropOvershareFindings } from "./prop-overshare.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #1252 — OWASP React Security CS (draft), Sensitive Data Exposure: "Minimize Sensitive Data in
 // Component State and Props". The intent under test is the CONJUNCTION, because either half alone

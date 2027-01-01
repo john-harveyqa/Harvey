@@ -9,6 +9,8 @@ import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
 import { EXPORT_FORMS } from "../cli/export-forms-test-support.js";
 
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 describe("classifyLeftoverAuth", () => {
   it("flags a TODO: auth comment", () => {
     const findings = classifyLeftoverAuth({ path: "lib/x.ts", content: "// TODO: auth\nexport function f() {}" });

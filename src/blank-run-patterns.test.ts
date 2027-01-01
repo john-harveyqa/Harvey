@@ -4,13 +4,15 @@
 // A clock and not a work count (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): the whole cost is inside
 // one regular-expression execution, which no call counter sees. So each row is one coarse ceiling on this thread's CPU
 // time, with no ratio. MEASURED 2027-01-01 on Linux: 30 ms or less a row, and 2.5 s to 25 s with the earlier patterns.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 import { isM5HardcodedDeploymentSource } from "./detectors/m5-hardcoded-deployment.js";
 import { parsePrismaSchema } from "./prisma-schema-parse.js";
 import { parseYarnLock } from "./sbom.js";
 import { classifyLeftoverAuth } from "./scan/leftover-auth.js";
 import { classifyM5PolyglotQualityFindings } from "./scan/polyglot-quality.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const CEILING_MS = 1_000;
 // CRLF line ends: V8 skips a run of bare "\n" quickly for some of these patterns, so "\n" alone would not show the cost.

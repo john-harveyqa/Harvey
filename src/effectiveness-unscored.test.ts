@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { scanAssetWeight } from "./detectors/asset-weight.js";
 import { loadSources } from "./detectors/load-sources.js";
 import { familyCredits, findingAttributor } from "./effectiveness-coverage.js";
@@ -27,6 +27,8 @@ import { CORPUS } from "./scan/calibration/registry.js";
 import type { CorpusEntry, HeuristicEntry } from "./scan/calibration/types.js";
 import { detectEnvSchemaFindings } from "./scan/env-schema.js";
 import { HEURISTIC_CORPUS } from "./scan/heuristic-precision.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const BUILT = /(^|\/)(node_modules|\.next|\.git)(\/|$)/;
 const MENTIONS = /\bapplications?\b|\btargets?\b|targets\/|\bsample (run|app)\b/i;
