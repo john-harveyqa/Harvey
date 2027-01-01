@@ -14,7 +14,9 @@
 
 import type { Finding } from "../findings.js";
 import { distinctPrinted, printedPath } from "./evidence-label.js";
-import { SETTINGS_FILE_BYTE_LIMIT } from "../fs-walk.js";
+import { isUnreadablePathError, SETTINGS_FILE_BYTE_LIMIT, statSafe } from "../fs-walk.js";
+import { pathLeavesTarget } from "./folder-link-outside-target.js";
+import { join } from "node:path";
 import type { ContextAlias, LeftOutEntries } from "./mechanical-context.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
 
@@ -212,6 +214,74 @@ export function checkWideDirectories(directories: readonly { path: string; reaso
     evidence: `Harvey scans a scratch copy of the target and reads each directory no further than a fixed bound on its entries, so one very wide directory cannot exhaust memory. These directories were wider, so they were left out of the copy: ${listed}${more}.`,
     impact: words?.impact ?? "No M1 detector, dependency advisory lookup or supply-chain check read anything beneath these directories, so an absence of findings there is not assessed, not clean. Every other directory was copied and scanned. The static code-health checks (M5-M9) and mutation testing (M8) build their own copies and name a directory they left out in their own rows (M1-WIDE-STATIC-00, M8-WIDE-00).",
     fix: "Split the directory into subdirectories, or remove generated content from it, then rerun the audit; or review it by hand for the same classes the mechanical scan checks.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
+}
+
+// GitLab #4142: the folders and files the scans look for by a fixed name, and what each must be to be read. A committed
+// file named `supabase/migrations` ended quick-scan with ENOTDIR; where a reader skips such an entry instead, this row
+// keeps the skip from reading as a clean result.
+const FIXED_LOCATIONS: Readonly<Record<string, "folder" | "file">> = {
+  supabase: "folder",
+  "supabase/migrations": "folder",
+  "supabase/functions": "folder",
+  "supabase/config.toml": "file",
+  prisma: "folder",
+  "prisma/schema.prisma": "file",
+  public: "folder",
+  ".github": "folder",
+  ".github/workflows": "folder",
+  ".github/actions": "folder",
+};
+
+/**
+ * The fixed locations that hold the wrong kind of entry, from the scan's inventory: a file where a folder is read, or files
+ * beneath a path read as a file. The inventory lists folders too, so `isFile` decides which entry is one.
+ */
+export function wrongKindInPaths(paths: readonly string[], isFile: (path: string) => boolean): string[] {
+  return Object.entries(FIXED_LOCATIONS)
+    .filter(([location, kind]) => paths.some((path) => (kind === "folder" ? path === location : path.startsWith(`${location}/`)) && isFile(path)))
+    .map(([location]) => location);
+}
+
+/**
+ * The same from the target in place, which also sees an empty folder, a socket and an untracked entry. A link that leads
+ * out of the target or nowhere, and a path the audit may not read, are M1-ALIAS-00's and M1-UNREAD-00's to name.
+ */
+export function wrongKindOnDisk(root: string): string[] {
+  return Object.entries(FIXED_LOCATIONS).filter(([location, kind]) => {
+    const path = join(root, location);
+    try {
+      const found = statSafe(path);
+      if (!found || pathLeavesTarget(root, path)) return false;
+      return kind === "folder" ? !found.isDirectory() : found.isDirectory();
+    } catch (error) {
+      if (!isUnreadablePathError(error)) throw error;
+      return false;
+    }
+  }).map(([location]) => location);
+}
+
+export function checkWrongKindEntries(locations: readonly string[]): Finding[] {
+  if (locations.length === 0) return [];
+  const listed = locations.map((location) => `${location} (the audit reads a ${FIXED_LOCATIONS[location]} there, and found something else)`).join("; ");
+  return [{
+    id: "M1-KIND-00",
+    title: `${locations.length} fixed location${locations.length === 1 ? "" : "s"} holding the wrong kind of entry not assessed: ${locations.join(", ")}`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — fixed location holding the wrong kind of entry not assessed",
+    // Locations a check reads by name and could not: a population not assessed (GitLab#3044).
+    coverageClass: "core-not-run",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Harvey reads these locations by name: ${listed}. Provenance: the kind of entry the scan found at each path of this target. Falsifier: put the named kind of entry there, or remove what is there, and rerun the audit; this row then no longer names it.`,
+    impact: "The checks that read these locations had nothing there they could read as a schema, configuration, workflow or public-folder input, so the absence of a finding from them is not assessed, not clean. The rest of the target was scanned.",
+    fix: "Move or rename what is at each named path, put the folder or file the project intends there, and rerun the audit.",
     value: 1,
     ease: 4,
     safety: 5,

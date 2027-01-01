@@ -24,7 +24,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { readCitedTextInside, readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, type UndecodableEntry, WalkedFolders } from "../fs-walk.js";
+import { isDirectorySafe, readCitedTextInside, readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, type UndecodableEntry, WalkedFolders } from "../fs-walk.js";
 import { printedTreeName } from "../client-path-text.js";
 import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, TaintTrace } from "../findings.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
@@ -1030,7 +1030,7 @@ function walkFiles(dir: string, walked: WalkedFolders = new WalkedFolders(dir)):
 
 export function checkPublicDirSensitive(dir: string): Finding[] {
   const publicDir = join(dir, "public");
-  if (!existsSync(publicDir)) return [];
+  if (!isDirectorySafe(publicDir)) return [];
   const findings: Finding[] = [];
   for (const file of walkFiles(publicDir)) {
     const base = file.slice(file.lastIndexOf("/") + 1);
