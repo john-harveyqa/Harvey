@@ -902,9 +902,7 @@
     ["src/sample-report.ts#sampleCoverage <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
     ["src/sample-report.ts#sampleFindings <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
     ["src/sample-report.ts#webModel <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
-    ["src/terminal-text.ts#relativizeFindingProse <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"]
-  ],
-  "src/client-run-sync.ts": [
+    ["src/terminal-text.ts#relativizeFindingProse <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
     ["src/scan/common.ts#mechanicalFinding <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
     ["src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
     ["src/scan/corpus-drift-explanation.ts#toDriftRow <- ownedRunSync: file.read: spawnSync(process.execPath, [\"--import\", \"tsx\", \"src/client- [wider walk]", "unread"],
