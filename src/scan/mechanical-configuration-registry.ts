@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import type { Finding } from "../findings.js";
 import { checkComposeFiles, composeFilePaths } from "./compose-config.js";
 import { admittedWorkflowPaths, checkUnreadWorkflows, checkWorkflowPermissions } from "./gha-permissions.js";
@@ -6,6 +8,7 @@ import { checkInfrastructureScope } from "./infra-scope.js";
 import { checkUnanalysedLanguages } from "./language-coverage.js";
 import { architectureFindings } from "./mechanical-architecture.js";
 import {
+  createMechanicalProducerRecord,
   type MechanicalExaminedUnitIdentity,
   type MechanicalProducerRecord,
 } from "./mechanical-phase-cache.js";
@@ -30,6 +33,8 @@ import {
   inferAuthMethodsFromSource,
   type TenancyOverride,
 } from "./supabase-static.js";
+import { CI_PIPELINE_CATEGORY } from "./semgrep.js";
+import { detectorOverflowFinding, isStackOverflow } from "./walk-depth.js";
 import { checkWebExtensionManifest } from "./webext-manifest.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
@@ -55,6 +60,8 @@ interface MechanicalEngineDefinition<Input> {
   cadence: MechanicalEngineEvidence;
   enabled?: (input: Input) => boolean;
   invoke: (input: Input) => Finding[];
+  /** GitLab #4138: the row written when this detector's call stack overflows, in place of its findings. */
+  stoppedRow: (selectedFiles: number) => Finding;
 }
 
 interface ConfigurationInput {
@@ -84,6 +91,10 @@ function definition(input: Pick<MechanicalEngineDefinition<ConfigurationInput>, 
     countExaminedUnits: (_full, selected) => selected.length,
     examinedUnitIdentities: (_full: ConfigurationInput, selected: readonly unknown[]) => targetPathExaminedUnits(input.id, selected.map(configurationUnitPath)),
     prerequisites: Object.freeze([]),
+    stoppedRow: (selectedFiles: number) => {
+      const row = detectorOverflowFinding(input.id, selectedFiles, "configuration");
+      return input.module === "M11" ? { ...row, category: CI_PIPELINE_CATEGORY } : row;
+    },
     fallback: "An inapplicable surface emits its architecture/scope disclosure or records zero examined units at the phase level.",
     ...producerAssurance(input.id, input.implementation, fixtureFor(input.implementation.file)),
     ...input,
@@ -150,19 +161,44 @@ export function runRegisteredConfigurationDetectors(input: Omit<ConfigurationInp
   const records: MechanicalProducerRecord[] = [];
   for (const detector of CONFIGURATION_DETECTORS) {
     const scoped = <T>(run: () => T): T => full.context.asProducer(detector.id, LEGACY_ROOT_PRODUCERS.has(detector.id), run);
-    if (!scoped(() => detector.enabled?.(full) ?? true)) {
-      records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
-      continue;
-    }
-    const selected = scoped(() => detector.applicableFiles.select(full));
-    const unitsExamined = scoped(() => detector.countExaminedUnits(full, selected));
-    const examinedUnitIdentities = scoped(() => detector.examinedUnitIdentities(full, selected));
-    if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
     const started = performance.now();
-    const emitted = scoped(() => detector.invoke(full));
-    assertProducerTaxonomyOwnership(detector, emitted);
-    findings.push(...emitted);
-    records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities, findings: emitted.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));
+    let selected: readonly unknown[] = [];
+    try {
+      if (!scoped(() => detector.enabled?.(full) ?? true)) {
+        records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
+        continue;
+      }
+      selected = scoped(() => detector.applicableFiles.select(full));
+      const unitsExamined = scoped(() => detector.countExaminedUnits(full, selected));
+      const examinedUnitIdentities = scoped(() => detector.examinedUnitIdentities(full, selected));
+      if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
+      const emitted = scoped(() => detector.invoke(full));
+      assertProducerTaxonomyOwnership(detector, emitted);
+      // One at a time: spreading a very long result into push overflows the stack and would discard a finished detector's rows.
+      for (const finding of emitted) findings.push(finding);
+      records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities, findings: emitted.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));
+    } catch (error) {
+      // GitLab #4138: a call-stack overflow costs this detector only; any other error ends the scan.
+      if (!isStackOverflow(error)) throw error;
+      findings.push(detector.stoppedRow(selected.length));
+      // Built here and not in a helper that takes `selected`: src/evidence-source-text.test.ts follows a call's arguments
+      // into its result, and reads every selector's file access as text reaching the record.
+      const paths = selected.map(configurationUnitPath);
+      records.push(createMechanicalProducerRecord({
+        detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 1, durationMs: performance.now() - started, status: "not-assessed",
+        notAssessed: {
+          reason: `${detector.id} overflowed the call stack, so it delivered no findings on this run.`,
+          provenance: "src/scan/mechanical-configuration-registry.ts, the per-detector stack-overflow backstop of runRegisteredConfigurationDetectors (GitLab #4138).",
+          falsifier: `Rerun the scan; ${detector.id} finishing replaces its MECH-DEEP-NESTING-${detector.id}-00 row with its findings.`,
+          inventory: {
+            broadUnits: paths.length,
+            selectedUnits: 0,
+            pathSetDigest: paths.length === 0 ? createHash("sha256").update("[]").digest("hex") : digestObservedPaths(paths),
+            scope: `the files ${detector.id} selected: ${detector.applicableFiles.description}`,
+          },
+        },
+      }));
+    }
   }
   return { findings, records };
 }

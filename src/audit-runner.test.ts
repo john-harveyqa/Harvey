@@ -34,8 +34,8 @@ import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
 import { checkConservation, STOPPED_CHILD_REASON } from "./audit-conservation.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
-import { buildPassArtifact, MAX_PASS_FUTURE_SKEW_MS, mergePassArtifact, type PassArtifact } from "./audit-pass-artifact.js";
-import { M3_EXPORT_NOT_PRODUCED_EXIT } from "./hotspot-scan.js";
+import { buildPassArtifact, MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, mergePassArtifact, type PassArtifact } from "./audit-pass-artifact.js";
+import { buildM3PassArtifact, M3_EXPORT_NOT_PRODUCED_EXIT } from "./hotspot-scan.js";
 import { buildHtml, renderReport } from "../report-template/render.mjs";
 import { beginFreshAuditContext } from "./audit-context.js";
 import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "./lighthouse.js";
@@ -204,6 +204,19 @@ const ctx = (over: Partial<RunContext> = {}): RunContext => quickScanWritesRepor
 
 const probe = (module: AuditModule, outcome: ProbeOutcome): ModuleRunner => ({ module, producers: [], run: () => outcome });
 const allRan = (): ModuleRunner[] => AUDIT_MODULES.map((m) => probe(m, { status: "ran", detail: `ran ${m}` }));
+
+describe("a module that returns a very long finding list (GitLab#4138)", () => {
+  it("keeps every finding and completes the run", async () => {
+    const produced = Array.from({ length: 130_000 }, (_, index) => ({ id: `LONG-${index}` }) as Finding);
+    const runners = AUDIT_MODULES.map((m) => probe(m, { status: "ran", detail: `ran ${m}`, ...(m === "M1" ? { findings: produced } : {}) }));
+
+    const result = await runAudit(runners, ctx());
+
+    expect(result.failures).toEqual([]);
+    expect(result.findings.filter((finding) => finding.id.startsWith("LONG-"))).toHaveLength(produced.length);
+    expect(result.findingsByModule.M1?.filter((finding) => finding.id.startsWith("LONG-"))).toHaveLength(produced.length);
+  });
+});
 
 describe("assertRegistryComplete (#229 — a module with no runner is the skip itself)", () => {
   it("throws naming every module that has no runner", () => {
@@ -2628,6 +2641,58 @@ describe("M3 derives ran from a real vitals parse, never a no-op exit (#314)", (
     expect(m3?.reason).toMatch(/vitals/);
   });
 
+  // GitLab #3983: the recorded pass is all the row has when this run's own scan gives no ranking, so its tier limits the status.
+  const recordedM3 = (tier: "full" | "reduced" | "unranked", now: number) =>
+    buildM3PassArtifact({ targetDir: "/target", findings: [], hotspots: [], rankedCount: 3, tier, generatedAt: new Date(now).toISOString() });
+  const noRanking = {
+    "a failed scan": { ok: false, output: "vitals report failed" },
+    "a scan that printed no table": { ok: true, output: "no table here" },
+  };
+  const readBack = (stored: object, now: number, live: { ok: boolean; output: string }) =>
+    status(AUDIT_RUNNERS, {
+      now,
+      artifactsDir: "/artifacts",
+      exec: async (_command, argv) => argv.join(" ").includes("hotspot-scan.ts") ? live : cleanRun(argv),
+      readArtifact: (path) => path.endsWith("M3.pass.json") ? stored : undefined,
+    }, "M3");
+
+  describe.each(Object.entries(noRanking))("a recorded M3 pass read after %s", (_name, live) => {
+    const now = Date.parse("2026-09-25T12:00:00Z");
+    const legacy = (tier: "full" | "reduced" | "unranked") => ({ ...recordedM3(tier, now), tier: undefined });
+
+    it.each(["reduced", "unranked"] as const)("keeps a %s pass partial and says why, with or without the tier field", async (tier) => {
+      for (const stored of [recordedM3(tier, now), legacy(tier)]) {
+        const m3 = await readBack(stored, now, live);
+        expect(m3?.status).toBe("partial");
+        expect(m3?.reason).toContain(tier === "reduced" ? "is from the reduced tier (vitals unavailable)" : "the recorded M3 pass is unranked");
+      }
+    });
+
+    it("reads a full pass, and a hand-recorded pass that states no tier, as ran", async () => {
+      const handRecorded = { ...legacy("reduced"), summary: "captured report, reduced tier (vitals unavailable)" };
+      for (const stored of [recordedM3("full", now), legacy("full"), handRecorded]) {
+        expect((await readBack(stored, now, live))?.status).toBe("ran");
+      }
+    });
+
+    it("judges the slot as a whole, whichever pass was recorded last", async () => {
+      const full = { ...recordedM3("full", now), pass: "captured" };
+      const reduced = recordedM3("reduced", now);
+      const note = { module: "M3", target: "/target", pass: "trend", generatedAt: new Date(now).toISOString() };
+      expect((await readBack({ ...reduced, priorPasses: [full] }, now, live))?.status).toBe("ran");
+      expect((await readBack({ ...full, priorPasses: [reduced] }, now, live))?.status).toBe("ran");
+      expect((await readBack({ ...note, priorPasses: [reduced] }, now, live))?.status).toBe("partial");
+      const staleFull = { ...full, generatedAt: new Date(now - MAX_PASS_AGE_MS - 1).toISOString() };
+      expect((await readBack({ ...reduced, priorPasses: [staleFull] }, now, live))?.status).toBe("partial");
+    });
+
+    it("refuses a pass whose tier is none of the three", async () => {
+      const m3 = await readBack({ ...recordedM3("full", now), tier: "partial" }, now, live);
+      expect(m3?.status).toBe("requires-live-run");
+      expect(m3?.reason).toContain("its ranking tier is not one of full, reduced or unranked");
+    });
+  });
+
   it("does not let a retained prior pass supersede a current empty live capture", async () => {
     const now = Date.parse("2026-09-25T12:00:00Z");
     const m3 = await status(AUDIT_RUNNERS, {
@@ -3288,8 +3353,8 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it("M6 reads ran when a fresh verdict artifact exists — the one thing that clears its never-run alarm", async () => {
     // Note: no --llm flag. A recorded verdict is evidence; the flag is not.
-    const record = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 }, population: packetPopulation(["src/a.ts"], [{ path: "src/a.ts", source: "a" }]) };
-    const contents = { files: [["src/a.ts", packetDigest("a")]], unlisted: [] };
+    const record = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 }, population: packetPopulation(["src/a.ts"], [{ path: "src/a.ts", source: "a" }], []) };
+    const contents = { files: [["src/a.ts", packetDigest("a")]], unlisted: [], taken: ["src/a.ts"], declarations: [], unresolved: [] };
     const withExamined = withPass("M6", { pass: "verdict", packetOmissions: record });
     const passOnly = withExamined.readArtifact!;
     expect((await status(AUDIT_RUNNERS, { ...withExamined, readArtifact: (p) => (p.endsWith("M6.contents.json") ? contents : p.endsWith("M6.examined.json") ? ["src/a.ts"] : passOnly(p)) }, "M6"))?.status).toBe("ran");

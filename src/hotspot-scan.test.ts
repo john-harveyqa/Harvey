@@ -486,7 +486,7 @@ describe("buildM3PassArtifact + write → derive round trip (#1364)", () => {
   const dir = mkdtempSync(join(tmpdir(), "harvey-m3-pass-"));
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("names which tier produced the findings in its summary, since the artifact schema has no tier field", () => {
+  it("names which tier produced the findings, as a field and in its summary", () => {
     const findings = toFactFindings(report);
     const full = buildM3PassArtifact({ targetDir: "/t", findings, hotspots: ["core/checkout.ts"], rankedCount: 3, tier: "full", generatedAt: "2026-07-27T00:00:00Z" });
     expect(full.summary).toContain("full vitals");
@@ -495,6 +495,7 @@ describe("buildM3PassArtifact + write → derive round trip (#1364)", () => {
     expect(reduced.summary).toContain("reduced tier");
     const unranked = buildM3PassArtifact({ targetDir: "/t", findings: [], hotspots: [], rankedCount: 5, tier: "unranked", generatedAt: "2026-07-27T00:00:00Z" });
     expect(unranked.summary).toContain("unranked");
+    expect([full.tier, reduced.tier, unranked.tier]).toEqual(["full", "reduced", "unranked"]);
   });
 
   it("a written M3 pass artifact is read back fresh and derives ran, findings and hotspots intact", () => {

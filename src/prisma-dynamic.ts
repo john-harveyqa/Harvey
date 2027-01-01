@@ -94,9 +94,12 @@ export function prismaCliSpec(targetDir: string): string {
 // Prisma 8 rc prints a bare version ("8.0.0-rc.28", MEASURED 2026-10-27) and an earlier rc printed a
 // JSON envelope with "version" (GitLab #1401). Null when none is present: the caller must fail loud
 // rather than guess a branch.
+//
+// GitLab #4281: a target's own CLI controls this output. The outer white space of the two line patterns stops at a
+// line end, because `\s*` there rescanned a run of blank lines from every line in it.
 export function prismaCliMajor(versionOutput: string): number | null {
-  const m = versionOutput.match(/^\s*prisma\s*:\s*(\d+)\.\d+\.\d+/im)
-    ?? versionOutput.match(/^\s*v?(\d+)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\s*$/m)
+  const m = versionOutput.match(/^[^\S\n\r\u2028\u2029]*prisma\s*:\s*(\d+)\.\d+\.\d+/im)
+    ?? versionOutput.match(/^[^\S\n\r\u2028\u2029]*v?(\d+)\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?[^\S\n\r\u2028\u2029]*$/m)
     ?? versionOutput.match(/"version"\s*:\s*"(\d+)\.\d+\.\d+/);
   return m ? Number(m[1]) : null;
 }

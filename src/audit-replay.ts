@@ -803,7 +803,7 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
         const findings = selected.flatMap((receipt) => {
           const outcome = "kind" in receipt.result ? toOutcome(receipt.result) : receipt.result;
           if (outcome.status !== "requires-live-run" && outcome.testQuality) testQualityByScope.push({ scope: receipt.scope, receipt: receipt.id, testQuality: outcome.testQuality });
-          findingSources.push(...(outcome.findings ?? []).map(() => receipt));
+          for (let i = 0; i < (outcome.findings?.length ?? 0); i++) findingSources.push(receipt);
           return outcome.findings ?? [];
         });
         const outcomes = selected.map((receipt) => ({ receipt, outcome: "kind" in receipt.result ? toOutcome(receipt.result) : receipt.result }));

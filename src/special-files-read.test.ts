@@ -3,12 +3,14 @@
 // child's status and the git children it started go with it, and
 // a preload that logs every open of an entry that is not a regular file, blocking or not.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { readEntriesSafe, statSafe } from "./fs-walk.js";
+import { signalOwnedGroup } from "./process-group-signal.js";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const CHILD_DEADLINE_MS = 25_000;
@@ -587,7 +589,7 @@ describe("a special file in the git metadata stops no step (GitLab #4029)", () =
   });
 });
 
-interface Row { id: string; evidence: string }
+interface Row { id: string; evidence: string; title?: string }
 
 /** detect-static, the step run-audit starts for the bundle tier. */
 function detectStatic(target: string): { rows: Row[]; opens: string } {
@@ -668,6 +670,17 @@ describe("the readiness line for an entry outside the source (GitLab #4020)", ()
   });
 });
 
+/**
+ * Every package.json under `dir`. readEntriesSafe reports a link to a folder as a folder, so a linked folder is skipped
+ * here: each file is listed once, under the real folder it is in.
+ */
+function packageJsons(dir: string): string[] {
+  return readEntriesSafe(dir).entries.flatMap((entry) => {
+    if (entry.isDirectory) return entry.isLink === true ? [] : packageJsons(entry.path);
+    return basename(entry.path) === "package.json" ? [entry.path] : [];
+  });
+}
+
 describe("a manifest in a linked package outside the target (GitLab #4041)", () => {
   it("is named without the outside package's folder names", () => {
     const outer = mkdtempSync(join(work, "out4041-"));
@@ -686,7 +699,277 @@ describe("a manifest in a linked package outside the target (GitLab #4041)", () 
     const run = step(["src/cli/mutation-scan.ts", join(outer, "member"), "--out", out]);
     expect(run.status, run.stderr.slice(-2000)).toBe(0);
     const row = (JSON.parse(readFileSync(out, "utf8")) as { findings: Row[] }).findings.find((finding) => finding.id === "M8-SPECIAL-00");
-    expect(row?.evidence).toContain("a folder over it holds `package.json`");
+    expect(row?.evidence).toContain("Outside the target: a folder over it, a package the target links to, or a folder over that package, holds `package.json`");
+    expect(row?.evidence).toContain("This is wrong once `test -f` succeeds on each named path in every folder over the target, and in every folder over the linked package, that has it, and every `package.json` inside the linked package is a regular file.");
     expect(row?.evidence).not.toContain("private-folder");
+    expect(row?.title).toBe("A package manifest outside the target is not a regular file, so it was not read");
+    // The stated check, performed on the linked package (the row names `package.json`, and no folder over the target or
+    // over the package holds one, so only the package's own manifests decide it). The pipe it holds is not regular, so
+    // the check is not met and the row is not wrong; once that file is regular, every manifest is, and the check is met.
+    const pipe = join(outer, core, "private-folder/package.json");
+    expect(packageJsons(join(outer, core)).every((path) => statSafe(path)?.isFile() === true)).toBe(false);
+    expect(statSafe(pipe)?.isFile()).toBe(false);
+    rmSync(pipe);
+    writeFileSync(pipe, "{}");
+    expect(packageJsons(join(outer, core)).every((path) => statSafe(path)?.isFile() === true)).toBe(true);
+  });
+
+  it("names a manifest in a folder over the linked package, and the stated check tests that path", () => {
+    const outer = mkdtempSync(join(work, "out4090-"));
+    const core = "outside/node_modules/@stryker-mutator/core";
+    tree({
+      "member/package.json": JSON.stringify({ name: "m", version: "1.0.0" }),
+      "member/stryker.config.json": "{\"testRunner\":\"vitest\",\"mutate\":[\"src/a.ts\"]}\n",
+      "member/src/a.ts": "export const a = 1;\n",
+      "member/src/a.test.ts": "import { a } from './a';\ntest('a', () => { expect(a).toBe(1); });\n",
+      [`${core}/package.json`]: JSON.stringify({ name: "@stryker-mutator/core", version: "1.0.0", main: "index.js" }),
+      [`${core}/index.js`]: "",
+    }, ["outside/node_modules/typescript/package.json"], [], outer);
+    mkdirSync(join(outer, "member/node_modules/@stryker-mutator"), { recursive: true });
+    symlinkSync(join(outer, core), join(outer, "member/node_modules/@stryker-mutator/core"));
+    const out = join(mkdtempSync(join(work, "out-")), "out.json");
+    const run = step(["src/cli/mutation-scan.ts", join(outer, "member"), "--out", out]);
+    expect(run.status, run.stderr.slice(-2000)).toBe(0);
+    const row = (JSON.parse(readFileSync(out, "utf8")) as { findings: Row[] }).findings.find((finding) => finding.id === "M8-SPECIAL-00");
+    expect(row?.evidence).toContain("holds `node_modules/typescript/package.json` that is not a regular file");
+    expect(row?.evidence).toContain("This is wrong once `test -f` succeeds on each named path in every folder over the target, and in every folder over the linked package, that has it, and every `package.json` inside the linked package is a regular file.");
+    // The check names `node_modules/typescript/package.json` in the folder over the linked package (outside/): not met
+    // while that path is the pipe; met once it is a regular file, and the linked package's own manifest is regular.
+    const named = join(outer, "outside/node_modules/typescript/package.json");
+    expect(packageJsons(join(outer, core)).every((path) => statSafe(path)?.isFile() === true)).toBe(true);
+    expect(statSafe(named)?.isFile()).toBe(false);
+    rmSync(named);
+    writeFileSync(named, "{}");
+    expect(statSafe(named)?.isFile()).toBe(true);
+  });
+});
+
+// GitLab #4089: names no list covers, so the proof is the deadline every git child has. Each row is a command that git
+// 2.43.0 never returned from, plain, beside that pipe.
+const DEADLINE = `process.env.HARVEY_GIT_DEADLINE_SECONDS = "3";`;
+const NOT_ASSESSED = (command: string) => new RegExp(`\`git ${command}\` reads is not assessed`);
+
+/** What each of `calls` (JavaScript expressions over the launcher) returned or threw, run over `repo` with a 3 s deadline. */
+function outcomes(calls: string[], setup = ""): string[] {
+  return evaluate<string[]>(`
+    import { cloneClientRepository, runClientGit, runClientGitAsync, storedObjectsGit } from "./src/client-git.ts";
+    ${DEADLINE}
+    ${setup}
+    const out = [];
+    for (const call of [${calls.map((call) => `() => ${call}`).join(", ")}]) {
+      try { out.push("returned " + JSON.stringify(await call())); } catch (error) { out.push(error.message); }
+    }
+    send(out);
+  `).result;
+}
+
+const git = (repo: string, args: string[]): string => `runClientGit(${JSON.stringify(repo)}, ${JSON.stringify(args)})`;
+
+/** A folder to put first on PATH, whose git never ends `subcommand` and holds its pipes open; the calls it held are lines of `held`. */
+function neverEnding(subcommand: string): { path: string; held: string } {
+  const bin = mkdtempSync(join(work, "bin-"));
+  const held = join(bin, "held");
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8", timeout: 10_000 }).trim();
+  writeFileSync(held, "");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" ${subcommand} "*) echo held >>"${held}"; sleep 60 & wait;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  return { path: `process.env.PATH = ${JSON.stringify(bin)} + ":" + process.env.PATH;`, held };
+}
+
+const committed = (): string => {
+  const root = mkdtempSync(join(work, "dl-"));
+  history(root);
+  return root;
+};
+
+const looseRefPipe = (): string => {
+  const root = committed();
+  plantPipe(join(root, ".git"), execFileSync("git", ["-C", root, "symbolic-ref", "HEAD"], { encoding: "utf8", timeout: 10_000 }).trim());
+  return root;
+};
+
+describe("a git child that never ends is stopped and reported (GitLab #4089)", () => {
+  it.each<[string, () => string, string[][]]>([
+    ["a loose ref", looseRefPipe, [["rev-parse", "HEAD"], ["status", "--porcelain"], ["log", "-1", "--format=%H"]]],
+    ["the work tree's .gitignore", () => { const root = committed(); plantPipe(root, ".gitignore"); return root; }, [["status", "--porcelain"], ["ls-files", "--others", "--exclude-standard"]]],
+    // An unchanged file's stat lets `status` skip its content, and then it reads no attributes (hosted run of this test).
+    ["the work tree's .gitattributes", () => { const root = committed(); plantPipe(root, ".gitattributes"); utimesSync(join(root, "src/b.ts"), 0, 0); return root; }, [["status", "--porcelain"], ["log", "--numstat"]]],
+    ["a nested .git/HEAD", () => tree({}, ["sub/.git/HEAD"], [], committed()), [["status", "--porcelain"], ["ls-files", "--others", "--exclude-standard"]]],
+  ])("each command git waits on beside a pipe at %s is refused by name, and the listing beside it still answers", (_title, make, commands) => {
+    const repo = make();
+    const [listed, ...refused] = outcomes([git(repo, ["ls-files", "-z"]), ...commands.map((args) => git(repo, args))]);
+    expect(listed).toContain("src/b.ts");
+    commands.forEach((args, at) => expect(refused[at]).toMatch(NOT_ASSESSED(args[0]!)));
+  });
+
+  it("names the command that was asked for when git waits while Harvey prepares it: a configured include, and a common folder named through a link", () => {
+    const included = committed();
+    tree({}, ["piped"], [], included);
+    execFileSync("git", ["-C", included, "config", "include.path", join(included, "piped")], { timeout: 10_000 });
+    const linked = committed();
+    mkdirSync(join(linked, "deep/er"), { recursive: true });
+    mkdirSync(join(linked, "deep/meta"));
+    for (const name of ["objects", "refs", "config"]) renameSync(join(linked, ".git", name), join(linked, "deep/meta", name));
+    symlinkSync("../deep/er", join(linked, ".git/lnk"));
+    writeFileSync(join(linked, ".git/commondir"), "lnk/../meta\n");
+    plantPipe(join(linked, "deep/meta"), "packed-refs");
+    const [configured, through] = outcomes([git(included, ["rev-parse", "HEAD"]), git(linked, ["rev-parse", "HEAD"])]);
+    expect(configured).toContain("`git config` did not finish within 3 s while preparing `git rev-parse`");
+    expect(configured).toMatch(NOT_ASSESSED("rev-parse"));
+    expect(through).toMatch(NOT_ASSESSED("rev-parse"));
+  });
+
+  /** Read inside the child, before `step` kills its group, which holds the clone: how many upload-packs still name `repo`. */
+  const uploadPacksLeft = (repo: string): string => `(async () => {
+    const { execFileSync } = await import("node:child_process");
+    for (let read = 1; ; read++) {
+      const left = execFileSync("ps", ["-A", "-ww", "-o", "args="], { encoding: "utf8", timeout: 10_000 }).split("\\n").filter((line) => /^(\\S*\\/)?(git|sh|git-upload-pack)\\s/.test(line) && line.includes("upload-pack") && line.includes(${JSON.stringify(repo)}));
+      // A killed process is listed until it has died. This child's own arguments hold both words, so only git and its shell count.
+      if (left.length === 0 || read === 20) return left.length;
+      await new Promise((tick) => setTimeout(tick, 100));
+    }
+  })()`;
+  const clone = (repo: string): string => `cloneClientRepository(${JSON.stringify(repo)}, ${JSON.stringify(join(mkdtempSync(join(work, "copy-")), "clone"))})`;
+
+  it("stops the asynchronous, stored-object and clone paths too, and a clone leaves no upload-pack behind", () => {
+    const repo = looseRefPipe();
+    const [async, stored, cloned, left] = outcomes([
+      `runClientGitAsync(${JSON.stringify(repo)}, ["status", "--porcelain"])`,
+      `storedObjectsGit(${JSON.stringify(repo)})(["rev-parse", "HEAD"])`,
+      clone(repo),
+      uploadPacksLeft(repo),
+    ]);
+    expect(async).toMatch(NOT_ASSESSED("status"));
+    expect(stored).toMatch(NOT_ASSESSED("rev-parse"));
+    expect(cloned).toMatch(NOT_ASSESSED("clone"));
+    expect(left).toBe("returned 0");
+  });
+
+  it("still refuses the clone, and says its upload-pack may be running, when the process table is not read", () => {
+    const repo = looseRefPipe();
+    const noTable = `
+      const childProcess = (await import("node:child_process")).default;
+      const { syncBuiltinESMExports } = await import("node:module");
+      const run = childProcess.execFileSync;
+      childProcess.execFileSync = (file, ...rest) => { if (file === "/bin/ps") throw new Error("no process table"); return run(file, ...rest); };
+      syncBuiltinESMExports();
+      const said = [];
+      process.stderr.write = (text) => { said.push(String(text)); return true; };
+    `;
+    const [cloned, said] = outcomes([clone(repo), "said"], noTable);
+    expect(cloned).toMatch(NOT_ASSESSED("clone"));
+    expect(said).toContain("the process table was not read, so the clone's upload-pack may still be running");
+  });
+
+  it("reports a child that holds its pipes open, synchronously and not, and does not wait a second time for the same command", () => {
+    const repo = committed();
+    const stand = neverEnding("ls-files");
+    const [first, again, async] = outcomes([git(repo, ["ls-files", "-z"]), git(repo, ["ls-files", "-z"]), `runClientGitAsync(${JSON.stringify(repo)}, ["ls-files", "--stage"])`], stand.path);
+    expect(first).toMatch(NOT_ASSESSED("ls-files"));
+    expect(again).toMatch(NOT_ASSESSED("ls-files"));
+    expect(async).toMatch(NOT_ASSESSED("ls-files"));
+    expect(readFileSync(stand.held, "utf8").split("\n").filter(Boolean)).toHaveLength(2);
+  });
+
+  it("refuses a deadline that is not a whole number of seconds rather than running without one", () => {
+    const repo = committed();
+    const [message] = outcomes([git(repo, ["rev-parse", "HEAD"])], `process.env.HARVEY_GIT_DEADLINE_SECONDS = "0";`);
+    expect(message).toContain("HARVEY_GIT_DEADLINE_SECONDS is not a whole number of seconds");
+  });
+
+  it("reads no linked worktree's registration that is a pipe, which git itself does not open", () => {
+    const main = committed();
+    const linked = join(mkdtempSync(join(work, "wt-")), "wt");
+    execFileSync("git", ["-C", main, "worktree", "add", "-q", linked], { timeout: 10_000 });
+    plantPipe(join(main, ".git/worktrees/wt"), "gitdir");
+    const [message] = outcomes([`runClientGit(${JSON.stringify(join(linked, "src"))}, ["ls-files"], { repository: "work-tree-inventory" })`]);
+    expect(message).toMatch(/^client-git: /);
+    expect(message).not.toContain("did not finish");
+  });
+});
+
+// 561-R1-1: what stops the run's process group must reach the clone, its shell and its upload-pack.
+describe("a run stopped while its clone waits on a pipe leaves no git process (GitLab #4089)", () => {
+  /** The git and shell processes that name `repo`. */
+  const gitProcesses = (repo: string): { pid: number; args: string }[] => execFileSync("ps", ["-A", "-o", "pid=,args="], { encoding: "utf8", timeout: 10_000 })
+    .split("\n").map((line) => /^\s*(\d+)\s+((?:\S*\/)?(?:git|sh|git-upload-pack)\s.*)$/.exec(line))
+    .flatMap((match) => (match && match[2]!.includes(repo) ? [{ pid: Number(match[1]), args: match[2]! }] : []));
+  const until = async (done: () => boolean, ms: number): Promise<void> => {
+    for (const end = Date.now() + ms; !done() && Date.now() < end; ) await new Promise((tick) => setTimeout(tick, 100));
+  };
+
+  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGKILL"] as const)("%s to the run's process group", async (signal) => {
+    const repo = looseRefPipe();
+    const copy = join(mkdtempSync(join(work, "copy-")), "clone");
+    const run = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { cloneClientRepository } from "./src/client-git.ts";
+      cloneClientRepository(${JSON.stringify(repo)}, ${JSON.stringify(copy)});
+    `], { cwd: REPO, detached: true, stdio: "ignore" });
+    try {
+      const waiting = () => gitProcesses(repo).some((one) => one.args.includes("upload-pack"));
+      await until(waiting, 15_000);
+      expect(waiting(), "the clone did not reach its upload-pack").toBe(true);
+      await signalOwnedGroup(run.pid!, signal);
+      await until(() => gitProcesses(repo).length === 0, 10_000);
+      expect(gitProcesses(repo)).toEqual([]);
+    } finally {
+      run.kill("SIGKILL");
+      for (const { pid } of gitProcesses(repo)) {
+        // A process that ended between the listing and here is what the cleanup wants.
+        try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+      }
+    }
+  });
+});
+
+// The acceptance is what the client reads: each step that catches a git failure says the read did not happen.
+describe("a step whose git child passed its deadline says what was not read (GitLab #4089)", () => {
+  it("the history probe, the revision, the AI-authorship read and the scan scope carry the reason", () => {
+    const ref = looseRefPipe();
+    const listing = committed();
+    const stand = neverEnding("ls-files");
+    const { result } = evaluate<{ revision: string; history: string; scope: string }>(`
+      import { readAiAuthorshipHistory } from "./src/ai-authorship-history.ts";
+      import { readTargetRevision } from "./src/pentest/live-standup.ts";
+      import { resolveScanScope } from "./src/scan/scan-scope.ts";
+      ${DEADLINE}
+      const revision = readTargetRevision(${JSON.stringify(ref)}).revisionRefusal;
+      const history = JSON.stringify(readAiAuthorshipHistory(${JSON.stringify(ref)}));
+      ${stand.path}
+      const scope = resolveScanScope(${JSON.stringify(listing)});
+      send({ revision, history, scope: scope.gitRefusal });
+      scope.cleanup();
+    `);
+    expect(result.revision).toMatch(NOT_ASSESSED("rev-parse"));
+    expect(result.history).toContain("not-read");
+    expect(result.history).toContain("git did not finish within the audit's time limit");
+    expect(result.scope).toMatch(NOT_ASSESSED("ls-files"));
+  });
+
+  it("M3 ends naming a status that never ended, not calling the tree dirty", () => {
+    const repo = committed();
+    const stand = neverEnding("status");
+    const { result } = evaluate<string>(`
+      import { prepareVitalsRun } from "./src/vitals-history.ts";
+      ${DEADLINE}
+      ${stand.path}
+      try { prepareVitalsRun({ targetDir: ${JSON.stringify(repo)}, cacheRoot: ${JSON.stringify(mkdtempSync(join(work, "cache-")))}, toolVersion: "0.2.0" }).cleanup(); send("prepared"); } catch (error) { send(error.message); }
+    `);
+    expect(result).toMatch(NOT_ASSESSED("status"));
+  });
+
+  it("M3's availability row fails knowledge risk with the reason when the authorship log never ends", () => {
+    const repo = committed();
+    const stand = neverEnding("log");
+    const { result } = evaluate<{ evidence: string }>(`
+      import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./src/vitals-history.ts";
+      ${DEADLINE}
+      ${stand.path}
+      const prepared = prepareVitalsRun({ targetDir: ${JSON.stringify(repo)}, cacheRoot: ${JSON.stringify(mkdtempSync(join(work, "cache-")))}, toolVersion: "0.2.0" });
+      const report = { file_health: { "src/b.ts": {} } };
+      const measured = prepared.measurePopulations(report);
+      send(vitalsAvailabilityFinding(vitalsAvailability(report, prepared.binding, false, measured)));
+      prepared.cleanup();
+    `);
+    expect(result.evidence).toMatch(/Knowledge risk: failed; 0 unit\(s\) examined; client-git: `git log` did not finish/i);
   });
 });

@@ -36,6 +36,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { readWorkspaceYaml } from "../client-workspace-yaml.js";
+import { toolDeadlineMs } from "../child-deadline.js";
 import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { readEntriesSafe, readRegularFileText, statSafe } from "../fs-walk.js";
@@ -1132,10 +1133,12 @@ function classifyTruffleHogRun(r: {
   stdout: string | null;
 }): { results: TruffleHogResult[]; failure?: string } {
   if (r.error?.code === "ENOENT") return { results: [], failure: "trufflehog not found on PATH" };
-  if (r.signal) return { results: [], failure: `trufflehog run did not complete (killed by signal ${r.signal})` };
+  // GitLab #4031: the clone TruffleHog's history pass starts is its child, not Harvey's, and outlives this kill.
+  const late = r.error?.code === "ETIMEDOUT" ? "; it passed its deadline (a named pipe, socket or device where it or its git clone reads a file makes it wait for ever)" : "";
+  if (r.signal) return { results: [], failure: `trufflehog run did not complete (killed by signal ${r.signal}${late})` };
   if (r.status !== 0) {
     const why = r.error?.code === "ENOBUFS" ? "report exceeded the 64 MiB stdout cap" : `exited with code ${r.status ?? "unknown"}`;
-    return { results: [], failure: `trufflehog run did not complete (${why})` };
+    return { results: [], failure: `trufflehog run did not complete (${why}${late})` };
   }
   if (r.error) return { results: [], failure: `trufflehog run did not complete (${r.error.code ?? r.error.message})` };
   const lines = (r.stdout ?? "").split("\n").filter((line) => line.trim().length > 0);
@@ -1150,7 +1153,7 @@ function classifyTruffleHogRun(r: {
 // and every git it starts get a built environment with no HARVEY_* or engagement variable; the operator's proxy settings
 // are kept for its verification requests.
 function runTruffleHogJson(args: string[]): { results: TruffleHogResult[]; failure?: string; started: boolean } {
-  const run = spawnSync("trufflehog", args, { encoding: "utf8", env: scannerChildEnv({ network: true, git: false }), maxBuffer: 1024 * 1024 * 64 });
+  const run = spawnSync("trufflehog", args, { encoding: "utf8", env: scannerChildEnv({ network: true, git: false }), maxBuffer: 1024 * 1024 * 64, timeout: toolDeadlineMs(60 * 60), killSignal: "SIGKILL" });
   return { ...classifyTruffleHogRun(run), started: truffleHogStarted(run) };
 }
 
@@ -1724,7 +1727,7 @@ function runGitleaks(dir: string): { results: GitleaksResult[]; failure?: string
         "--report-path", reportPath,
         "--exit-code", "0",
       ],
-      { encoding: "utf8", maxBuffer: 1024 * 1024 * 64 },
+      { encoding: "utf8", maxBuffer: 1024 * 1024 * 64, timeout: toolDeadlineMs(60 * 60), killSignal: "SIGKILL" },
     );
     const data = JSON.parse(readFileSync(reportPath, "utf8")) as GitleaksResult[] | null;
     return { results: data ?? [] };
@@ -1732,7 +1735,7 @@ function runGitleaks(dir: string): { results: GitleaksResult[]; failure?: string
     // execFileSync's message is the command line, which names the folder scanned (a supplied build folder among them) and
     // Harvey's own scratch and configuration paths, so the row is built from the exit facts and never from the message.
     const e = err as { code?: string; status?: number | null; signal?: string | null };
-    const why = e.signal ? `killed by signal ${e.signal}` : typeof e.status === "number" ? `exited with code ${e.status}` : (e.code ?? "no readable report");
+    const why = e.code === "ETIMEDOUT" ? "it passed its deadline, so Harvey stopped it" : e.signal ? `killed by signal ${e.signal}` : typeof e.status === "number" ? `exited with code ${e.status}` : (e.code ?? "no readable report");
     return { results: [], failure: e.code === "ENOENT" ? "gitleaks not found on PATH" : `gitleaks run did not complete (${why})` };
   } finally {
     rmSync(scratch, { recursive: true, force: true });

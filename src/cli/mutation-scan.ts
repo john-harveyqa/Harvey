@@ -127,6 +127,7 @@ import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { isSpecialFile, isUnreadablePathError, manifestUnder, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
+import { toolDeadlineMs } from "../child-deadline.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -164,9 +165,12 @@ import {
   invalidManifestModuleRecord,
   envSourceLabel,
   folderAbove,
+  boundedSourceGaps,
   projectPath,
   projectPaths,
   projectText,
+  helperCheckGapReason,
+  helperReader,
   isCensusTestFile,
   isSuiteTestFile,
   testSelection,
@@ -258,7 +262,7 @@ function recordUnreadable(root: string, absolute: string, directory: boolean): b
 // GitLab #4000: a FIFO, socket or device (or a link to one) is set aside by the lister, so no walk opens it, and is
 // named for M8-SPECIAL-00. `keepSpecial` is the pristine census, which only stats it.
 const specialPaths = new Set<string>();
-// Manifests in folders over the target, which M8-SPECIAL-00 states apart from the paths in it.
+// Manifests outside the target (a folder over it, or a linked package), which M8-SPECIAL-00 states apart from the paths in it.
 const specialAbove = new Set<string>();
 function listFolder(root: string, dir: string, keepSpecial = false): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
@@ -641,7 +645,8 @@ function walkRelPaths(root: string, includeContextExcluded = false, inventory = 
   const paths: string[] = [];
   const aliasGaps = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias");
   if (aliasGaps.length) {
-    const reason = aliasGaps.map((gap) => projectText(gap.reason)).join("; ");
+    const { named, unnamed } = boundedSourceGaps(aliasGaps);
+    const reason = [...named.map((gap) => projectText(gap.reason)), ...unnamed].join("; ");
     const sourceScope = {
       status: "not-assessed", reason,
       provenance: "Canonical source-alias boundaries in the selected target inventory",
@@ -1236,7 +1241,7 @@ function attemptRootScopedRun(rootSuite: { root: string; levels: number; reason:
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     console.error(`#655/#1284: installing ${missingPkgs.join(" + ")} into the workspace root at ${rootName} (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"], timeout: toolDeadlineMs(30 * 60), killSignal: "SIGKILL" }));
     } catch (err) {
       return { degradeReason: `could not install ${missingPkgs.join(" + ")} at the workspace root (${bin} ${args.join(" ")} failed: ${clientFailureExcerpt((err as Error).message, 200, [targetDir, rootSuite.root])})` };
     }
@@ -1416,6 +1421,9 @@ if (!reportPath) {
     });
     process.exit(0);
   }
+  // GitLab #3985: read ahead of the suite-at-the-root row below, which also says this folder has no test of its own.
+  const listed = missing && !reportPath && !args.includes("--single-workspace") ? new Set(walkRelPaths(targetDir)) : undefined;
+  const helperGap = listed && helperCheckGapReason(detectOnlyTestFiles, helperReader(targetDir, listed));
   if (missing) {
     // #623: before declaring suite-absent, check whether the target is an app whose tests live at
     // a monorepo root — a false "no test suite" on a well-tested app reads as zero coverage.
@@ -1433,18 +1441,21 @@ if (!reportPath) {
         reportPath = attempt.reportPath;
         configPath = attempt.refConfigPath;
         coverageCwd = rootSuite.root; // #819: the runnable suite lives at the root, not this app
-      } else {
+      } else if (!helperGap || attempt || refused) {
+        // An attempt may have run the client's suite, so this exit records it whichever row it carries (GitLab #3985).
         const why = attempt ? ` — attempted a root-scoped run but could not complete it (${attempt.degradeReason})` : refused ? ` — ${refused}` : "";
-        console.error(`✗ ${targetDir}: no per-app test suite, but a workspace-ROOT suite exists at ${folderAbove(rootSuite.levels)} from the scanned folder (${rootSuite.reason}) — measurement gap, not 'no test suite' (#623)${why}.`);
-        console.error(`M8 coverage: partial (root-workspace suite not reachable per-app, #623) — emitting the measurement-gap finding instead of M8-00.`);
+        console.error(helperGap
+          ? `✗ ${targetDir}: ${helperGap} — measurement gap, not 'no test suite' (#3985)${why}.`
+          : `✗ ${targetDir}: no per-app test suite, but a workspace-ROOT suite exists at ${folderAbove(rootSuite.levels)} from the scanned folder (${rootSuite.reason}) — measurement gap, not 'no test suite' (#623)${why}.\nM8 coverage: partial (root-workspace suite not reachable per-app, #623) — emitting the measurement-gap finding instead of M8-00.`);
         // #655: an attempted-and-failed root-scoped run gets its reason folded into the
         // machine-readable note too, not just stderr — this repo's doctrine is "say so in the
         // OUTPUT", and a client report only ever sees the artifact, never this process's stderr.
-        const baseRecord = rootWorkspaceTestModuleRecord(rootSuite);
+        // A lone helper-checked test keeps its own row: the M8-04 one says this folder has no test of its own.
+        const baseRecord = helperGap ? { status: "partial" as const, note: testSelectionGapModuleRecord(helperGap).note } : rootWorkspaceTestModuleRecord(rootSuite);
         const moduleRecord = attempt
           ? { ...baseRecord, note: `${baseRecord.note} Attempted a root-scoped run (#655) but could not complete it: ${attempt.degradeReason}.`, ...("sandboxed" in attempt && attempt.sandboxed ? { sandboxed: true } : {}) }
           : refused ? { ...baseRecord, note: `${baseRecord.note} Root-scoped run (#655): ${refused}.` } : baseRecord;
-        const output = withClientSandboxState({ finding: rootWorkspaceTestFinding(rootSuite), ...withInstallLeftover({ moduleRecord }), ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
+        const output = withClientSandboxState({ ...(helperGap ? {} : { finding: rootWorkspaceTestFinding(rootSuite) }), ...withInstallLeftover({ moduleRecord }), ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
         const json = JSON.stringify(withUnreadable(output), null, 2);
         if (outPath) {
           writeResultFile(outPath, json + "\n");
@@ -1479,8 +1490,9 @@ if (!reportPath) {
       }
     }
   }
+  // A root-scoped run that did measure the folder set reportPath.
   const selectionGap = missing && !reportPath && !args.includes("--single-workspace")
-    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
+    ? helperGap ?? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
     : undefined;
   if (selectionGap) {
     console.error(`✗ ${targetDir}: ${selectionGap} — measurement gap, not 'no test suite' (#3612).`);
@@ -2547,7 +2559,7 @@ if (!reportPath && !effectiveConfigPath) {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     console.error(`#513/#1284: installing ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest([managerRoot, targetDir], targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest([managerRoot, targetDir], targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"], timeout: toolDeadlineMs(30 * 60), killSignal: "SIGKILL" }));
     } catch (err) {
       degradeExit(`could not install ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")} failed: ${(err as Error).message.slice(0, 200)})${managerNote ? `. ${managerNote}` : ""}`);
     }
@@ -2791,6 +2803,7 @@ const excludedReasons = Object.fromEntries(configuredSourcePopulation.flatMap((p
   const reasons = scopeInventory.exclusionsFor(path).map((exclusion) => exclusion.reason);
   return reasons.length > 0 ? [[path, reasons.join("; ")]] : [];
 }));
+const scopeGaps = boundedSourceGaps(scopeInventory.unresolvedConfigurations);
 const stagedPaths = mutationInvocationRoot === undefined
   ? undefined
   : new Set(configuredSourcePopulation.filter((path) => existsSync(join(mutationInvocationRoot, ...path.split("/")))));
@@ -2802,7 +2815,7 @@ const scope = {
     {
       excludedReasons,
       stagedPaths,
-      inventoryGaps: scopeInventory.unresolvedConfigurations.map((gap) => `${projectPath(gap.path)}: ${projectText(gap.reason)}`),
+      inventoryGaps: [...scopeGaps.named.map((gap) => `${projectPath(gap.path)}: ${projectText(gap.reason)}`), ...scopeGaps.unnamed],
     },
   ),
   ...(strykerInstrumentedFileCount === undefined ? {} : { instrumentedFileCount: strykerInstrumentedFileCount }),

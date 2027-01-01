@@ -509,6 +509,8 @@ export interface ScorecardInput {
    * `semgrepGap` is what Semgrep's workflow rules left unread (pipelineSemgrepGap), null when nothing; it marks the row partial.
    */
   pipeline?: { workflowFiles: number; semgrepGap: string | null; findings: readonly Finding[] };
+  /** The pipeline's rows when there is no receipt: a stopped workflow pass writes one, and the M11 row names it (GitLab #4138). */
+  pipelineRows?: readonly Finding[];
   /** Measured absence of admitted JS/TS product source, including configuration exclusions. */
   sourcePopulationGap?: string;
   /** M1's own mechanically admitted population may differ from independent module inputs. */
@@ -521,6 +523,8 @@ export interface ScorecardInput {
   unwalkableSources?: readonly { path: string; reason: string }[];
   /** Paths the audit was not permitted to read, a directory with a trailing `/` (GitLab #2218). */
   unreadablePaths?: readonly string[];
+  /** Harvey's own words counting names too long to list, which `unreadablePaths` does not hold (GitLab #4165). */
+  countedUnreadable?: readonly string[];
   /** Entries the scan did not follow or open: a link out of the target, a loop, a FIFO or device (GitLab #2254, M1-ALIAS-00). */
   unfollowedPaths?: readonly string[];
   /** Files declined at admission because their path is outside the target-relative identity contract (GitLab #2254, M1-PATH-00). */
@@ -546,6 +550,12 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   const sources = input.sources.filter((f) => !NON_PRODUCT.test(f.path));
   const testFiles = input.sources.filter((f) => NON_PRODUCT.test(f.path));
   const dimensions: HealthDimension[] = [];
+  // A row with no assessment still names what its coverage rows say, added to its own reason and next step (GitLab #4138).
+  const withCoverageRows = (row: HealthDimension, parts: CoverageParts): HealthDimension => ({
+    ...row,
+    ...coverageFields(parts),
+    ...(parts.count ? { reason: [row.reason, ...parts.reasons].join("\n"), needs: [row.needs, ...parts.needs].join("\n") } : {}),
+  });
 
   // M1 — graded on the severity curve, not the density curve. Security is the one dimension where a
   // single instance is decisive, which is the whole point of the correction's "security is the
@@ -557,18 +567,18 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     : input.sourcePopulationGap;
   const m1AssessmentGap = input.m1AssessmentGap ?? m1PopulationGap
     ?? (input.m1.grade === undefined || input.m1.score === undefined ? "No M1 source assessment was supplied for this scorecard." : undefined);
+  // A row the producer declared twice (one per instance) is one row here, as the report's own derivation counts it.
+  const m1Rows = [...new Map((input.m1.coverageRows ?? []).filter(isDisclosureRow).map((f) => [`${f.id}\u0000${f.title}`, f] as const)).values()];
+  const m1Parts = coverageParts(m1Rows, locationTitleImpact);
   if (m1AssessmentGap) {
-    dimensions.push({
+    dimensions.push(withCoverageRows({
       ...notAssessedRow(spec("M1"), m1AssessmentGap, input.mechanicalNotRun?.needs ?? SOURCE_POPULATION_NEXT_STEP),
       count: input.m1.gradedCount,
       measure: `${input.m1.gradedCount} independently assessed mechanical hygiene issue(s); no product-source hygiene grade assigned`,
       scope: `Independently assessed mechanical findings remain visible. No hygiene grade was assigned because ${input.mechanicalNotRun ? "the mechanical scan did not run on this target" : "no JS/TS product source was available for examination"}.`,
       ...(input.m1.findings ? { evidence: rollupExamples(input.m1.findings) } : {}),
-    });
+    }, m1Parts));
   } else {
-    // A row the producer declared twice (one per instance) is one row here, as the report's own derivation counts it.
-    const m1Rows = [...new Map((input.m1.coverageRows ?? []).filter(isDisclosureRow).map((f) => [`${f.id}\u0000${f.title}`, f] as const)).values()];
-    const m1Parts = coverageParts(m1Rows, locationTitleImpact);
     dimensions.push({
       ...spec("M1"),
       status: "graded",
@@ -844,13 +854,11 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   const pipelineDefects = input.pipeline?.findings.filter((f) => !isDisclosureRow(f)) ?? [];
   const pipelineCoverage = coverageParts(input.pipeline?.findings.filter(isDisclosureRow) ?? [], locationTitleImpact);
   if (!input.pipeline) {
-    dimensions.push(notAssessedRow(
-      spec("M11"),
-      input.mechanicalNotRun
-        ? "The workflow files are read inside the mechanical scan, which did not run on this target."
-        : "The scan carried no receipt of the workflow files it read, so no delivery-pipeline result is stated.",
-      input.mechanicalNotRun?.needs ?? "rerun the scan; its report then counts the workflow files read",
-    ));
+    const noReceipt = input.mechanicalNotRun
+      ? "The workflow files are read inside the mechanical scan, which did not run on this target."
+      : "The scan carried no receipt of the workflow files it read, so no delivery-pipeline result is stated.";
+    const stopped = coverageParts(input.pipelineRows?.filter(isDisclosureRow) ?? [], locationTitleImpact);
+    dimensions.push(withCoverageRows(notAssessedRow(spec("M11"), noReceipt, input.mechanicalNotRun?.needs ?? "rerun the scan; its report then counts the workflow files read"), stopped));
   } else if (input.pipeline.workflowFiles === 0) {
     dimensions.push({
       ...notAssessedRow(spec("M11"), PIPELINE_NO_WORKFLOWS, "a GitHub Actions workflow file under .github/workflows; pipeline definitions of other systems are not read"),
@@ -886,10 +894,14 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   }
   // GitLab #2218: no module read a path the operating system refused, so every row that assessed something says so;
   // before, a free scan graded the rest of the tree and the report never named the file it skipped.
-  if (input.unreadablePaths && input.unreadablePaths.length > 0) {
-    const paths = input.unreadablePaths;
-    const shown = paths.slice(0, 5).map(printedPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
-    const note = ` Not read by this row: ${paths.length} path(s) the audit could not read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
+  const unread = input.unreadablePaths ?? [];
+  const countedUnread = input.countedUnreadable ?? [];
+  if (unread.length > 0 || countedUnread.length > 0) {
+    const shown = unread.slice(0, 5).map(printedPath).join(", ") + (unread.length > 5 ? `, and ${unread.length - 5} more` : "");
+    const counted = countedUnread.map((words) => `, and ${words}`).join("");
+    const note = unread.length > 0
+      ? ` Not read by this row: ${unread.length} path(s) the audit could not read (${shown})${counted}; M1-UNREAD-00 names each path, and an absence of findings in them is not assessed.`
+      : ` Not read by this row: names the audit could not read and does not list, ${countedUnread.join(", and ")}; M1-UNREAD-00 says why, and an absence of findings in them is not assessed.`;
     for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += note;
   }
   // GitLab #2254: the same for a path the scan never followed or opened, and one it declined at admission; before, only

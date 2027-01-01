@@ -85,15 +85,23 @@ export function nameListingDisclosure({ stopped, unreadable }: { stopped: boolea
 }
 
 const PRIOR_NAMES_ID = "M1-NAMES-01";
+const UNJUDGED_REASON = "the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret";
+
+// Whether a document's own row says such an entry was not used. The document does not record the names, so text added to it
+// after assembly has not been checked against them.
+export function holdsUnjudgedPriorNames(findings: readonly Partial<Finding>[]): boolean {
+  return findings.some((row) => row?.id === PRIOR_NAMES_ID && typeof row.evidence === "string" && row.evidence.includes(UNJUDGED_REASON));
+}
 
 // GitLab#4095: a prior audit's name list is a file the client holds. The report says when an entry of it was refused, with
 // the rule that refused it, or was followed although this run does not judge the name secret. The row names no entry.
 export function priorNamesDisclosure({ refused, onPriorWord }: { refused: PriorNameRefusals; onPriorWord: number }): Finding | undefined {
   const unused = (count: number, why: string): string[] => (count > 0 ? [`${count} entries of the prior audit document's name list were not used, because ${why}`] : []);
   const readable = "so such a name may print readable in this report";
+  // GitLab#4202: the sentence claims what refuseUnmaskedNames checks at assembly, and no more.
   const reasons = [
     ...unused(refused.malformed, "they are not a masked form of one file or folder name"),
-    ...unused(refused.unjudged, `the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret, ${readable}`),
+    ...unused(refused.unjudged, `${UNJUDGED_REASON}; the check made when this report was assembled found none of those of 4 or more characters standing on its own outside a masked name, but such a name may still print readable inside a longer word or in text added to the document after assembly, and a shorter one may print readable anywhere`),
     ...unused(refused.ownText, `the name also stands in text Harvey itself writes in a report and this run does not judge it secret, ${readable}`),
     ...(onPriorWord > 0 ? [`${onPriorWord} name(s) are masked on the prior audit document's word, which this run does not judge secret itself`] : []),
   ].join("; ");
@@ -213,8 +221,14 @@ function unreadableConsequence(path: string): string | undefined {
 // `id` keeps the row unique per producer, as detectUnwalkableSourceFindings does: the mechanical scan writes
 // M1-UNREAD-00 and detect-static, which builds its own scope copy, writes M1-UNREAD-STATIC-00 (GitLab #2152).
 // `words` lets a producer that reads the target in place (quality-scan, GitLab #2499) say so instead of describing a copy.
-export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string; fix?: string }): Finding[] {
-  if (paths.length === 0) return [];
+// `counted` holds the entries of `paths` that are not paths but Harvey's own words counting names it does not list, each
+// with its reason (GitLab #4165): they are printed as written and are not counted as paths.
+export function checkUnreadablePaths(entries: readonly string[], id = "M1-UNREAD-00", words?: { evidenceLead: string; impact: string; fix?: string }, counted: readonly { path: string; reason: string }[] = []): Finding[] {
+  if (entries.length === 0) return [];
+  const notPaths = counted.filter((entry) => entries.includes(entry.path));
+  const paths = entries.filter((path) => !notPaths.some((entry) => entry.path === path));
+  const alsoCounted = notPaths.map((entry) => ` Also not read: ${entry.path}: ${entry.reason}.`).join("");
+  const andCounted = notPaths.length > 0 ? ", and more names counted that are not listed" : "";
   const sorted = [...paths].sort().slice(0, SHOWN);
   // GitLab #4084: two names that mask alike are still two entries.
   const shown = distinctPrinted(sorted, printedPath);
@@ -226,9 +240,9 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
   const directories = paths.some((path) => path.endsWith("/"));
   return [{
     id,
-    title: directories
-      ? `${paths.length} ${paths.length === 1 ? "path" : "files or directories"} the audit could not read not assessed`
-      : `${paths.length} file${paths.length === 1 ? "" : "s"} the audit could not read not assessed`,
+    title: paths.length === 0 ? "Names too long to open, none of them listed, not assessed" : `${directories
+      ? `${paths.length} ${paths.length === 1 ? "path" : "files or directories"}`
+      : `${paths.length} file${paths.length === 1 ? "" : "s"}`} the audit could not read${andCounted} not assessed`,
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
@@ -237,7 +251,9 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.`,
+    evidence: paths.length === 0
+      ? `Harvey scans a scratch copy of the target. Names in this target are longer than the system allows, and none of them is listed here.${alsoCounted}`
+      : `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system did not let it read these paths (access was refused, or a path is longer than the system allows), so they were left out of the copy:"} ${listed}${more}.${alsoCounted}`,
     impact: words?.impact ?? "No M1-M11 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it could not list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
     fix: words?.fix ?? "Grant the audit read access to these paths (for example `chmod u+r`), or shorten a path that is longer than the system allows, then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,

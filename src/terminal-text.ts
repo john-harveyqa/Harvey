@@ -96,9 +96,11 @@ interface RunPathOptions {
  */
 export function relativizeRunPaths(text: string, targetRoot?: PathRoots, checkoutRoot?: PathRoots, options: RunPathOptions = {}): string {
   let out = text;
-  const target = targetRoot === undefined ? undefined : rootPattern(targetRoot);
+  // GitLab #3454: a root typed in another letter case names the folder a child writes by its disk spelling, so every absolute root is read through pathSpellings.
+  const spelled = (roots: PathRoots): string[] => (typeof roots === "string" ? [roots] : roots).flatMap((root) => (isAbsolute(root) ? pathSpellings(root) : [root]));
+  const target = targetRoot === undefined ? undefined : rootPattern(spelled(targetRoot));
   if (target) out = out.replace(target, "<target>");
-  const checkout = checkoutRoot === undefined ? undefined : rootPattern(checkoutRoot);
+  const checkout = checkoutRoot === undefined ? undefined : rootPattern(spelled(checkoutRoot));
   if (checkout) out = out.replace(checkout, "<checkout>");
   if (options.checkoutNotRecorded === true) out = out.replace(CHECKOUT_ROOT_ARGUMENT, "$1$2<checkout, path withheld: the bundle predates the checkout record>");
   if (HARVEY_PATH) out = out.replace(HARVEY_PATH, "<harvey>");

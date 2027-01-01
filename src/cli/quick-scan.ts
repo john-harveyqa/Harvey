@@ -69,7 +69,7 @@ import { isPipelineFinding, pipelineWorkflowPopulation, type PipelineWorkflowPop
 import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
-import { comparedFilesByFormat, duplicationSummary, jscpdToFindings } from "../quality-scan.js";
+import { comparedFilesByFormat, duplicationSummary, jscpdToFindings, sourceGapEntries } from "../quality-scan.js";
 import { productSourceInventoryForTarget, withUnlistedNames } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
@@ -897,7 +897,10 @@ async function main(): Promise<void> {
   const disclosedUnreadable: Disclosed = withUnlistedNames(sourceInventory, absDir, new Set([...withDirectories(named), ...entriesOfTooLongFolders(absDir, named)]));
   // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
   const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
-  const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths) : [];
+  // GitLab #4165: where too many names were too long to list, one entry is words that count them, not a path.
+  const countedNames = sourceInventory.unresolvedConfigurations.filter((gap) => gap.unlisted && unreadablePaths.includes(gap.path));
+  const namedUnreadable = unreadablePaths.filter((path) => !countedNames.some((gap) => gap.path === path));
+  const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths, undefined, undefined, countedNames) : [];
   // GitLab #2254: the inventory also finds a link out of the target the scope copy never held (an untracked one in a Git
   // checkout), so M1-ALIAS-00 names those as well, in the one row, and the scorecard's rows say they were not read.
   const inventoryAliases = sourceInventory.unresolvedConfigurations
@@ -947,9 +950,7 @@ async function main(): Promise<void> {
     gap.kind !== "source-alias" || isConfigurationInput(gap.path) || isJscpdRuleFile(gap.path);
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
-    ? duplicationGaps
-      .map((gap) => `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`)
-      .join("; ")
+    ? sourceGapEntries(duplicationGaps).join("; ")
     : undefined;
 
   // #1305 — the per-dimension health scorecard. Deliberately built from its OWN detector runs rather
@@ -1000,19 +1001,20 @@ async function main(): Promise<void> {
     ...(inventoryGap
       ? { duplicationGap: `Product-source configuration is unresolved: ${inventoryGap}. M4 was not graded because configured output cannot be separated from authored source without guessing.` }
       // The named paths only: `disclosedUnreadable` also holds each one's parent directories, which are readable.
-      : measureDuplication(absDir, read.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
+      : measureDuplication(absDir, read.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(namedUnreadable)])),
     handrolledClasses: report.handrolled.length,
     handrolledTotal: report.handrolled.reduce((sum, c) => sum + c.total, 0),
     ...(unstaged ? { mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs } } : {}),
     testRunnerDeclared: declaresTestScript(absDir),
     ...(sourcePopulationGap ? { sourcePopulationGap } : {}),
-    ...(m11WorkflowPopulation ? { pipeline: { workflowFiles: m11WorkflowPopulation.workflowFiles.files, semgrepGap: m11WorkflowPopulation.semgrepGap, findings: shownRows.filter(isPipelineFinding) } } : {}),
+    ...(m11WorkflowPopulation ? { pipeline: { workflowFiles: m11WorkflowPopulation.workflowFiles.files, semgrepGap: m11WorkflowPopulation.semgrepGap, findings: shownRows.filter(isPipelineFinding) } } : { pipelineRows: shownRows.filter(isPipelineFinding) }),
     m1SourcePopulation,
     ...(m1AssessmentGap ? { m1AssessmentGap } : {}),
     ...(m5SourceAssessment ? { m5SourceAssessment } : {}),
     ...("gap" in pii ? { piiGap: pii.gap } : { pii }),
     ...(unwalkableAll.length > 0 ? { unwalkableSources: unwalkableAll.map(({ path, reason }) => ({ path, reason })) } : {}),
-    ...(unreadablePaths.length > 0 ? { unreadablePaths } : {}),
+    ...(unreadablePaths.length > 0 ? { unreadablePaths: namedUnreadable } : {}),
+    ...(countedNames.length > 0 ? { countedUnreadable: countedNames.map((gap) => gap.path) } : {}),
     ...(unfollowed.length > 0 ? { unfollowedPaths: unfollowed.map((alias) => alias.path).sort() } : {}),
     ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
     maskedNames: listedTreeNames(treeNames),

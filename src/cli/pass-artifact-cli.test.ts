@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, ranFromPass, writeNotAssessedRecord } from "../audit-pass-artifact.js";
@@ -206,7 +206,7 @@ describe("the M6 verdict recorders store what the packet left out (GitLab#2942, 
     writeFileSync(join(target, "a.ts"), "export const a = 1;\n");
     symlinkSync("nothing.ts", join(target, "gone.ts"));
     await runCli("src/cli/simplify-scan.ts", [target, "--out", packet]);
-    const lists = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["gone.ts"], scope: { packaged: 1, total: 1 }, population: packetPopulation(["a.ts"], [{ path: "a.ts", source: "export const a = 1;\n" }]) };
+    const lists = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["gone.ts"], scope: { packaged: 1, total: 1 }, population: packetPopulation(["a.ts"], [{ path: "a.ts", source: "export const a = 1;\n" }], []) };
 
     const byRecordPass = join(dir, "m6-omissions-record-pass");
     await runCli("src/cli/record-pass.ts", ["--module", "M6", "--target", target, "--pass", "verdict", "--out", byRecordPass, "--packet-omissions", listed]);
@@ -297,7 +297,7 @@ describe("hotspot-scan --artifacts-dir writes M3.pass.json (#1407, CLI venue)", 
 
   it("the artifact the CLI wrote is read back fresh and derives ran, with the ranked table intact", async () => {
     const stdout = await runCli("src/cli/hotspot-scan.ts", [target, "--report", report, "--artifacts-dir", out]);
-    expect(stdout).toContain("M3 pass artifact →");
+    expect(stdout).toContain(`M3 pass artifact → ${join(out, "M3.pass.json")} (run-audit --artifacts-dir ${out} can read M3 as ran from it when run-audit's own scan fails or prints no ranking table)`);
     expect(existsSync(join(out, "M3.pass.json"))).toBe(true);
 
     const fresh = derives(out, "M3", target);
@@ -309,6 +309,27 @@ describe("hotspot-scan --artifacts-dir writes M3.pass.json (#1407, CLI venue)", 
     const ran = ranFromPass(fresh.artifact, "mech");
     expect(ran.status).toBe("ran");
     expect(ran.findings?.map((f) => f.id)).toContain("M3-TRUCKFACTOR-core/billing.ts");
+  });
+
+  // GitLab #3983: the line must not promise `ran` for a pass run-audit reads as partial. An empty HOME and a PATH with no
+  // vitals_cli.py leave the CLI its reduced tier on any machine.
+  it("says a reduced pass reads partial, not ran, on its own", async () => {
+    const churned = join(dir, "m3-reduced-target");
+    const into = join(dir, "m3-reduced-artifacts");
+    const home = join(dir, "m3-reduced-home");
+    mkdirSync(churned, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    const git = (...args: string[]) => runCommand("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], churned, process.env);
+    await git("init", "-q");
+    for (const source of ["export const a = 1;\n", "export const a = 2;\n"]) {
+      writeFileSync(join(churned, "a.ts"), source);
+      await git("add", ".");
+      await git("commit", "-qm", "change");
+    }
+    const path = (process.env.PATH ?? "").split(delimiter).filter((entry) => !existsSync(join(entry, "vitals_cli.py"))).join(delimiter);
+
+    const stdout = await runCli("src/cli/hotspot-scan.ts", [churned, "--artifacts-dir", into], { HOME: home, PATH: path });
+    expect(stdout).toContain(`M3 pass artifact → ${join(into, "M3.pass.json")} (this pass is reduced: when run-audit's own scan fails or prints no ranking table, on its own it reads M3 as partial, not ran)`);
   });
 
   it("NEGATIVE CONTROL: no artifact reaches the directory until --artifacts-dir names it", async () => {

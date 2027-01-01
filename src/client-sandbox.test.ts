@@ -5,7 +5,7 @@
 // verification seam is in src/fix/verify.test.ts.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:net";
+import { connect, createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +32,19 @@ function fresh(prefix: string): string {
 function write(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
+}
+
+// GitLab #2606: a row may build more than one fixture, so each loopback server is kept in a list and every one is closed
+// when the row ends. Resolves to "ok" while something still listens on the port, and to the error code once it does not.
+function closeAll(servers: Server[]): Promise<void> {
+  return Promise.all(servers.splice(0).map((net) => new Promise<void>((done) => net.close(() => done())))).then(() => undefined);
+}
+function loopbackAnswer(port: number): Promise<string> {
+  return new Promise((done) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.on("connect", () => { socket.destroy(); done("ok"); });
+    socket.on("error", (e: NodeJS.ErrnoException) => done(e.code ?? "error"));
+  });
 }
 
 // GitLab #2523: a stand-in for the target's installed Prisma CLI (a Node program in its node_modules/.bin), and the real
@@ -459,8 +472,8 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
 // One client-code child under the wrapper: a Node program in a made-up checkout that tries each thing the profile takes
 // away and prints what happened.
 describe.runIf(SEATBELT)("sandboxedClientRun, enforced (GitLab #2383)", () => {
-  let server: Server | undefined;
-  afterEach(() => new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; }));
+  const servers: Server[] = [];
+  afterEach(() => closeAll(servers));
 
   const ARGV_MARKER = "zq2383UnitOutsideArgv";
 
@@ -472,9 +485,9 @@ describe.runIf(SEATBELT)("sandboxedClientRun, enforced (GitLab #2383)", () => {
     write(join(checkout, "own.txt"), "own\n");
     write(join(checkout, ".git", "config"), "[core]\n");
     write(join(checkout, "node_modules", ".modules.yaml"), "made-up\n");
-    const net = createServer((socket) => socket.end("made-up-service-2383"));
+    const net = createServer((socket) => { socket.on("error", () => {}); socket.end("made-up-service-2383"); });
     await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
-    server = net;
+    servers.push(net);
     const port = (net.address() as { port: number }).port;
     // KERN_PROCARGS2 (CTL_KERN 1, 49) for every process id, and KERN_PROC_ALL (1, 14, 0): what ps would ask.
     write(join(checkout, "ps.pl"), `use strict;
@@ -521,6 +534,17 @@ function local() {
 `);
     return { base, checkout, port };
   }
+
+  // GitLab #2606: a row that builds two fixtures leaves no listening socket behind, so the second server does not hide the first.
+  it("closes every fixture's server when a row builds two, so neither port still listens", async () => {
+    const first = await fixture();
+    const second = await fixture();
+    expect(await loopbackAnswer(first.port)).toBe("ok");
+    expect(await loopbackAnswer(second.port)).toBe("ok");
+    await closeAll(servers);
+    expect(await loopbackAnswer(first.port)).toBe("ECONNREFUSED");
+    expect(await loopbackAnswer(second.port)).toBe("ECONNREFUSED");
+  });
 
   // Started without blocking: the loopback service the probe connects to is served by this process.
   async function probe(sandbox: ClientSandbox, checkout: string, request: { checkoutIsRunCopy: boolean; network: "none" | "loopback" }): Promise<Record<string, string>> {
@@ -852,8 +876,8 @@ process.stdout.write('-- CreateTable\\nCREATE TABLE "MarkerOnly" (\\n    "id" TE
 // listens on `0.0.0.0:443` in the same job, and that bind does not cover `::1` (GitLab#2566). Nothing listens there, so a
 // connection the profile admits is refused by the kernel (ECONNREFUSED) and one it does not admit by the sandbox (EPERM).
 describe.runIf(SEATBELT)("an install's lifecycle script under the registry network (GitLab #2449)", () => {
-  let server: Server | undefined;
-  afterEach(() => new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; }));
+  const servers: Server[] = [];
+  afterEach(() => closeAll(servers));
 
   async function install(sandbox: ClientSandbox, network: "registry" | "none"): Promise<{ report: Record<string, string>; outsideWritten: boolean }> {
     const base = fresh("harvey-client-sandbox-2449-install-");
@@ -861,7 +885,7 @@ describe.runIf(SEATBELT)("an install's lifecycle script under the registry netwo
     write(join(base, "other-engagement", "secret.txt"), "made-up-other-engagement-2449\n");
     const net = createServer((socket) => { socket.on("error", () => {}); socket.end("made-up-service-2449"); });
     await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
-    server = net;
+    servers.push(net);
     const port = (net.address() as { port: number }).port;
     write(join(checkout, "package.json"), JSON.stringify({ name: "zq-2449-install", version: "1.0.0", private: true, scripts: { postinstall: "node probe.cjs" } }));
     write(join(checkout, "probe.cjs"), `const fs = require("node:fs"); const net = require("node:net"); const dns = require("node:dns"); const os = require("node:os"); const path = require("node:path");

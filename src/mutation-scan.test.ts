@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +33,8 @@ import {
   testSelection,
   testSelectionGapModuleRecord,
   testSelectionGapReason,
+  helperCheckGapReason,
+  helperReader,
   mutationNotRunModuleRecord,
   mutationCommandFailureReason,
   mutationExecutionFailureReason,
@@ -2191,6 +2193,42 @@ describe("test settings that choose files (#3612)", () => {
     ["a quoted environment value with a space", vitest("NODE_OPTIONS=\"--experimental-vm-modules --no-warnings\" jest --config cfg/unit.js"), []],
     ["a command list inside sh -c (#3995)", vitest('sh -c "cd . && mocha checks/*.js"'), []],
     ["a command list inside a wrapper's quoted argument", vitest('concurrently "tsc -w | mocha checks/*.js"'), []],
+    // GitLab #4010: wrappers, script runners, shell files and more launcher spellings.
+    ["c8", vitest("c8 mocha 'checks/*.js'"), []],
+    ["nyc with its own option", vitest("nyc --reporter=html mocha 'checks/*.js'"), []],
+    ["dotenv", vitest("dotenv -- jest --config cfg/unit.js"), []],
+    ["env-cmd with a file", vitest("env-cmd -f .env jest --config cfg/unit.js"), []],
+    ["bunx", vitest("bunx vitest run --config config/unit.mts"), []],
+    ["npx on a wrapper", vitest("npx c8 mocha 'checks/*.js'"), []],
+    ["a wrapper on npx", vitest("c8 npx jest --config cfg/unit.js"), []],
+    ["run-s", { scripts: { test: "run-s unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["npm-run-all", { scripts: { test: "npm-run-all unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["run-p over a starred name", { scripts: { test: "run-p 'unit:*'", "unit:api": "jest --config cfg/unit.js" } }, []],
+    ["more names than run-s is followed through", { scripts: { test: `run-s ${"a ".repeat(17)}`, a: "jest" } }, []],
+    ["a shell file", vitest("sh scripts/test.sh"), [{ path: "scripts/test.sh", text: "#!/bin/sh\nset -e\nexec jest --config cfg/unit.js\n" }]],
+    ["a shell file started by its path", vitest("./scripts/test.sh"), [{ path: "scripts/test.sh", text: "if true; then jest --config cfg/unit.js; fi\n" }]],
+    ["a shell file Harvey does not read", vitest("bash scripts/test.sh"), []],
+    ["the dashed jest option", vitest("jest --test-match '**/*Test.js'"), []],
+    ["the dashed jest regex option", vitest("jest --test-regex 'Test\\.js$'"), []],
+    ["a launcher option with a separate value", vitest("pnpm --reporter silent exec jest --config c.json"), []],
+    ["the package's own folder named", vitest("pnpm -C . exec jest --config c.json"), []],
+    ["npm --prefix . run", { scripts: { test: "npm --prefix . run unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["a single ampersand", vitest("tsc & jest --config c.json"), []],
+    ["round brackets", vitest("(jest --config c.json)"), []],
+    ["a launcher inside sh -c", vitest('sh -c "npx jest --config c.json"'), []],
+    ["npx with a command string", vitest('npx -c "jest --config c.json"'), []],
+    ["npm exec with a command string", vitest('npm exec --call="jest --config c.json"'), []],
+    ["node with an option value before the runner", vitest("node --max-old-space-size 4096 node_modules/.bin/jest --config c.json"), []],
+    ["node on a runner outside node_modules", vitest("node bin/jest.js --config c.json"), []],
+    ["node on vitest's own entry", vitest("node node_modules/vitest/dist/cli.js run --dir checks"), []],
+    ["yarn node on a runner", vitest("yarn node node_modules/.bin/jest --config c.json"), []],
+    ["a one-item negated group", vitest("jest --testMatch '**/!(*.test.js)'"), []],
+    ["a one-item optional group", vitest("jest --testMatch '**/checks/?(*.test.)*.js'"), []],
+    ["a negative lookahead", vitest("jest --testRegex '^(?!.*\\.test\\.).*\\.js$'"), []],
+    ["a negative lookbehind", vitest("jest --testRegex '(?<!\\.test\\.js)$'"), []],
+    ["an unescaped dot before test", vitest("jest --testRegex '.test.js$'"), []],
+    ["only negated globs", vitest("jest --testMatch '!**/*.test.js'"), []],
+    ["an optional slash after a usual folder", vitest("jest --testRegex '/test/?.*\\.js$'"), []],
   ] as const)("cannot say a suite is absent beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toContain("not assessed, not absent");
   });
@@ -2241,6 +2279,20 @@ describe("test settings that choose files (#3612)", () => {
     ["an extglob list after ?(*.)", vitest("jest --testMatch '**/?(*.)@(spec|test).js'"), []],
     ["commands joined by && that choose nothing", vitest("tsc --noEmit && eslint src/ && vitest run"), []],
     ["a quoted environment value before a bare runner", vitest("NODE_OPTIONS=\"--a --b\" jest"), []],
+    // GitLab #4010: the same starts with nothing that chooses a file.
+    ...["c8", "nyc", "dotenv --", "env-cmd", "bunx", "npx", "pnpm --reporter silent exec", "pnpm -C . exec"].map((start) => [`${start} with a bare runner`, vitest(`${start} jest`), []] as const),
+    ["run-s of a bare script", { scripts: { test: "run-s unit", unit: "jest --coverage" } }, []],
+    ["npm-run-all of a bare script", { scripts: { test: "npm-run-all unit", unit: "jest" } }, []],
+    ["npm --prefix . run of a bare script", { scripts: { test: "npm --prefix . run unit", unit: "jest" } }, []],
+    ["another folder's script", { scripts: { test: "npm --prefix web run unit", unit: "jest --config cfg/unit.js" } }, []],
+    ["a shell file with a bare runner", vitest("sh scripts/test.sh"), [{ path: "scripts/test.sh", text: "set -e\n# jest --config x\nexec jest --coverage\n" }]],
+    ["sh -c over a bare runner", vitest('sh -c "npx jest"'), []],
+    ["npx with a bare command string", vitest('npx -c "jest"'), []],
+    ["a bare runner behind an ampersand, in brackets", vitest("(tsc & jest) 2>&1"), []],
+    ["node on a runner outside node_modules, bare", vitest("node bin/jest.js"), []],
+    ["a negated glob beside a usual one", vitest("jest --testMatch '**/*.test.js' '!**/fixtures/**'"), []],
+    ["a one-item negated folder group", vitest("jest --testMatch '**/!(node_modules)/*.test.js'"), []],
+    ["an optional group before a usual ending", vitest("jest --testRegex '(\\.unit)?\\.spec\\.js$'"), []],
   ] as const)("leaves the absent verdict beside %s", (_name, pkg, files) => {
     expect(gap(pkg, [...files])).toBeUndefined();
   });
@@ -2283,6 +2335,14 @@ describe("test settings that choose files (#3612)", () => {
     expect(reads).toBeLessThanOrEqual(20);
   });
 
+  // Bound: names past the follow limit are not matched, and a starred name is matched with no regex of its own.
+  it("reads the package's scripts a bounded number of times for run-s", () => {
+    let listed = 0;
+    const scripts = new Proxy({ test: "run-s 'a*'", a1: "run-s 'a*'", a2: "run-s 'a*'" } as Record<string, string>, { ownKeys: (target) => (listed++, Reflect.ownKeys(target)) });
+    expect(gap({ scripts })).toContain("not assessed, not absent");
+    expect(listed).toBeLessThanOrEqual(20);
+  });
+
   it("keeps the placeholder verdict unless the settings choose files", () => {
     const counted = [{ path: "test/setup.js", text: "globalThis.x = 1;\n" }];
     const real = [{ path: "a.test.js", text: "it('a', () => { expect(add(1, 2)).toBe(3); });\n" }];
@@ -2291,6 +2351,303 @@ describe("test settings that choose files (#3612)", () => {
     expect(gap(vitest("vitest run"), [{ path: "vitest.config.js", text: 'export default { test: { include: ["checks/**"] } };' }], counted)).toContain("test/setup.js");
   });
 
+});
+
+describe("a lone test that checks through a local helper (GitLab #3985)", () => {
+  const CALLS = "const { check } = require('./check');\nit('adds', () => { check(add(1, 2), 3); });\n";
+  const reason = (test: string, files: Record<string, string>, path = "test/pay.test.js") => helperCheckGapReason([{ path, text: test }], (name) => files[name]);
+
+  it.each([
+    ["a destructured assertion", CALLS, { "test/check.js": "const { strictEqual } = require('node:assert');\nexports.check = (a, b) => strictEqual(a, b);\n" }],
+    ["a throwing helper named as a test", CALLS, { "test/check.js": "exports.check = (a, b) => { if (a !== b) throw new Error('no'); };\n" }],
+    ["a default import in TypeScript", "import check from './check.js';\nit('adds', () => check(1));\n", { "test/check.ts": "export default (a) => expect(a).toBe(1);\n" }],
+    ["a call on the require itself", "require('../support').check(1);\n", { "support/index.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
+    ["a helper passed on from outside the test places", "const { check } = require('../support');\ncheck(1);\n", { "support/index.js": "// shim\nexport * from './deeper';\n", "support/deeper.js": "const assert = require('assert');\n" }],
+    ...Object.entries({
+      "two exports on two lines": "export * from './assertions';\nexport * from './render';\n",
+      "two exports on one line": "export * from './render'; export * from './assertions'\n",
+      "an export list over several lines": "export {\n  check,\n  other as more,\n} from './assertions';\n",
+      "an import then an export": "/* shared */\nimport { check } from './assertions';\nexport { check };\n",
+      "an export of a whole file as a name": "export * as checks from './assertions';\n",
+      "a type export beside an export": "export type { Check } from './types';\nexport { check } from './assertions';\n",
+      "an object of requires": "'use strict';\nmodule.exports = {\n  ...require('./render'),\n  check: require('./assertions').check,\n};\n",
+      "names bound from requires": "const { check } = require('./assertions');\nmodule.exports = { check };\n",
+      "an export from a package too": "export * from '@testing-library/react';\nexport * from './assertions';\n",
+    }).map(([name, index]) => [`an index outside the test places: ${name}`, "import { check } from '../test-utils';\ncheck(1);\n", { "test-utils/index.ts": index, "test-utils/assertions.ts": "export const check = (a) => expect(a).toBe(1);\n", "test-utils/render.ts": "export const other = 1;\n", "test-utils/types.ts": "export type Check = number;\n" }] as const),
+    ...["../support/", "../support/.", "../support//"].map((specifier) => [`a folder loaded as \`${specifier}\` beside a file of its name`, `const { check } = require('${specifier}');\ncheck(1);\n`, { "support.js": "exports.check = () => {};\n", "support/index.js": "module.exports = require('./verify');\n", "support/verify.js": "exports.check = (a) => expect(a).toBe(1);\n" }] as const),
+    ["a folder passed on with a slash beside a file of its name", "const { check } = require('../support');\ncheck(1);\n", { "support/index.js": "export * from './lib/';\n", "support/lib.js": "exports.check = () => {};\n", "support/lib/index.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
+    ["a file beside a folder of its name, loaded without the slash", "const { check } = require('../support');\ncheck(1);\n", { "support.js": "exports.check = (a) => expect(a).toBe(1);\n", "support/index.js": "exports.check = () => {};\n" }],
+    ["a helper behind a re-export", CALLS, { "test/check.js": "module.exports = require('./deeper');\n", "test/deeper.js": "const assert = require('assert');\n" }],
+    ["an index of the app over more than 16 files", "const { start } = require('../src');\nstart();\n", { "src/index.js": Array.from({ length: 20 }, (_, i) => `export * from './m${i}';`).join("\n"), ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "module.exports = require('assert');\n"])) }],
+    ["a helper Harvey does not read", CALLS, {}],
+    ["a helper outside the scanned folder", "const { check } = require('../../shared/check');\ncheck(1);\n", {}],
+  ] as const)("is not assessed with %s", (_name, test, files) => {
+    expect(reason(test, files)).toContain("not assessed, not absent");
+  });
+
+  it.each([
+    ["no import", "it('x', () => { add(1, 2); });\n", {}],
+    ["a call to the source under test, which throws", "const { add } = require('../src/pay');\nit('x', () => { add(1, 2); });\n", { "src/pay.js": "exports.add = (a, b) => { if (!a) throw new Error('a'); return a + b; };\n" }],
+    ["a helper with no check", CALLS, { "test/check.js": "exports.check = () => {};\n" }],
+    ["an app of many modules behind its entry", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": Array.from({ length: 20 }, (_, i) => `const m${i} = require('./m${i}');`).join("\n"), ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "module.exports = 1;\n"])) }],
+    ["more than 16 modules of the app loaded by the test", `${Array.from({ length: 20 }, (_, i) => `const m${i} = require('../src/m${i}');`).join("\n")}\nit('x', () => { ${Array.from({ length: 20 }, (_, i) => `m${i}();`).join("")} });\n`, Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "module.exports = () => 1;\n"]))],
+    ["a deeper module of the app that imports assert", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "const db = require('./db');\nexports.start = () => db;\n", "src/db.js": "const assert = require('assert');\nmodule.exports = assert;\n" }],
+    ["a module of the app that loads a file Harvey does not list", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "const client = require('../generated/client');\nexports.start = () => client;\n" }],
+    ["a passed-on module of the app that is not listed", "const { start } = require('../src/app');\nit('starts', () => { start(); });\n", { "src/app.js": "module.exports = require('../generated/client');\n" }],
+    ["two files of the app that pass each other on", "const { start } = require('../src/a');\nit('starts', () => { start(); });\n", { "src/a.js": "module.exports = require('./b');\n", "src/b.js": "module.exports = require('./a');\n" }],
+    ["an app file that loads and then does something", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "const db = require('./db');\ndb.connect();\nmodule.exports = { start: () => db };\n", "src/db.js": "require('assert');\n" }],
+    ["an app file too long to be a list of exports", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": `${"// line\n".repeat(10_000)}module.exports = require('./db');\n`, "src/db.js": "require('assert');\n" }],
+    ["an app file nested past what the parser takes", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": `module.exports = ${"{a:".repeat(20_000)}`, "src/db.js": "require('assert');\n" }],
+    ["an app file the parser throws on", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "@log\nawait init();\n" }],
+    ["an app object made by a call", "const { start } = require('../src/app');\nstart();\n", { "src/app.js": "module.exports = { db: require('./db')(), start: () => 1 };\n", "src/db.js": "require('assert');\n" }],
+    ["an import that is never used", "const { check } = require('./check');\nit('x', () => {});\n", { "test/check.js": "exports.check = (a) => expect(a).toBe(1);\n" }],
+  ] as const)("is still a placeholder with %s", (_name, test, files) => {
+    expect(reason(test, files)).toBeUndefined();
+  });
+
+  // 538-R2-2: the work is bounded by the files, however the loads spell them.
+  it("reads and looks into each file once, under any spelling", () => {
+    const reads: string[] = [];
+    const specifiers = Array.from({ length: 600 }, (_, i) => `${i % 2 ? "../src" : `../x${i % 7}/../src`}/${"./".repeat(i % 40)}app${["", ".js", ".cjs", ".mjs"][i % 4]}`);
+    const test = `${specifiers.map((specifier) => `require('${specifier}').start();`).join("\n")}\n`;
+    const files: Record<string, string> = { "src/app.js": "exports.start = () => 1;\n" };
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: test }], (path) => (reads.push(path), files[path]))).toBeUndefined();
+    expect(reads.length).toBe(new Set(reads).size);
+    expect(reads.filter((path) => path in files)).toEqual(["src/app.js"]);
+    // The candidates of one file, whatever the number of spellings.
+    expect(reads.length).toBeLessThanOrEqual(50);
+  });
+
+  it("walks a ring of files that pass each other on once", () => {
+    let reads = 0;
+    const files: Record<string, string> = { "src/a.js": "module.exports = require('./b');\n", "src/b.js": "export * from './a.js';\nexport * from './b.js';\n" };
+    expect(helperCheckGapReason([{ path: "test/pay.test.js", text: "require('../src/a').go();\nrequire('../src/b.js').go();\n" }], (path) => (reads++, files[path]))).toBeUndefined();
+    expect(reads).toBeLessThanOrEqual(60);
+  });
+
+  // 538-S2-2: one coarse CPU ceiling, since backtracking happens inside one call. Read from each word of the run, this
+  // text took seconds.
+  it.each(["assert", "test"])("reads a long run of dotted `%s` words once", (word) => {
+    const text = `${`${word}.`.repeat(60_000)}x`;
+    expect(cpuMsPerPass(() => isPlaceholderSpec(text))).toBeLessThan(2_000);
+    expect(isCensusTestFile("test/a.js", text)).toBe(false);
+  });
+
+  // One budget on files and text, whatever reaches them: a helper chain, a chain of files that pass each other on, a
+  // tree of them, or a few large ones. Running out leaves the answer open.
+  const PAY = "test/pay.test.js";
+  const chained = (prefix: string, line: (next: number) => string) => {
+    const seen = new Set<string>();
+    const read = (path: string): string | undefined => {
+      const at = new RegExp(`^${prefix}/n(\\d+)\\.js$`).exec(path);
+      if (at) seen.add(path);
+      return at ? line(Number(at[1])) : undefined;
+    };
+    return { read, examined: () => seen.size };
+  };
+  it.each([
+    ["a chain of helpers", "test", (n: number) => `require('./n${n + 1}');\n`],
+    ["a chain of files that pass each other on", "src", (n: number) => `module.exports = require('./n${n + 1}');\n`],
+    ["a tree of files that pass others on", "src", (n: number) => `export * from './n${2 * n + 1}';\nexport * from './n${2 * n + 2}';\n`],
+  ])("leaves the answer open past the file budget: %s", (_name, folder, line) => {
+    const run = chained(folder, line);
+    expect(helperCheckGapReason([{ path: PAY, text: `require('${folder === "test" ? "." : "../src"}/n0').go();\n` }], run.read)).toContain("loads more files, or larger ones, than Harvey follows");
+    expect(run.examined()).toBeLessThanOrEqual(65);
+  });
+
+  it("leaves the answer open past the text budget", () => {
+    const run = chained("test", (n) => `require('./n${n + 1}');\n${"// pad\n".repeat(200_000)}`);
+    expect(helperCheckGapReason([{ path: PAY, text: "require('./n0').go();\n" }], run.read)).toContain("larger ones");
+    expect(run.examined()).toBeLessThanOrEqual(4);
+  });
+
+  // The classes of input the search meets, each with the direction its answer takes.
+  const CHECKS = "exports.check = (a) => expect(a).toBe(1);\n";
+  const HELPER = { "support/checks.js": CHECKS };
+  const LONG = Array.from({ length: 60 }, (_, i) => `  name${i},`).join("\n");
+  const INDEX = "const { check } = require('../test-utils');\ncheck(1);\n";
+  const index = (text: string) => ({ "test-utils/index.ts": text, "test-utils/assertions.ts": CHECKS });
+  const OPEN: readonly (readonly [string, string, Record<string, string>])[] = [
+    ["load: a bare require", "require('../support/checks');\n", HELPER],
+    ["load: a side-effect import", "import '../support/checks';\n", HELPER],
+    ["load: an import clause over 300 characters", `import {\n${LONG}\n} from '../support/checks';\nname1();\n`, HELPER],
+    ["load: a second declarator", "const a = 1, h = require('../support/checks');\nit('x', () => h.check(a));\n", HELPER],
+    ["load: a require passed as an argument", "describe('pay', require('../support/checks'));\n", HELPER],
+    ["load: an unbound dynamic import", "await import('../support/checks');\n", HELPER],
+    ["load: a dynamic import with then", "import('../support/checks').then((m) => m.check(1));\n", HELPER],
+    ["load: import equals", "import h = require('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: a template specifier", "const h = require(`../support/checks`);\nh.check(1);\n", HELPER],
+    ["load: a later assignment", "let h;\nh = require('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: a name used only by spread", "const h = require('../support/checks');\nrun({ ...h });\n", HELPER],
+    ["load: bound unused once, and required again", "const h = require('../support/checks');\nrequire('../support/checks');\n", HELPER],
+    ["load: jest.requireActual", "const h = jest.requireActual('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: vi.importActual", "const h = await vi.importActual('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: vi.importActual with a type", "const h = await vi.importActual<typeof import('./x')>('../support/checks');\nh.check(1);\n", HELPER],
+    ["load: a comment before the path", "const h = await import(/* @vite-ignore: a longer comment than the pattern allows */ '../support/checks.js');\nh.check(1);\n", HELPER],
+    ["load: a line comment before the path", "const h = require(\n  // the shared one\n  '../support/checks');\nh.check(1);\n", HELPER],
+    ["load: requireActual in a followed helper", "require('./h').go();\n", { "test/h.js": "module.exports = jest.requireActual('../support/checks');\n", ...HELPER }],
+    ["load: a comment before the path in a followed helper", "require('./h').go();\n", { "test/h.js": "const c = require(/* the shared checks, kept apart */ '../support/checks');\nmodule.exports = c;\n", ...HELPER }],
+    ["load: after a regular expression holding a quote", "const q = /'/;\nconst h = jest.requireActual('../support/checks');\nh.check(q);\n", HELPER],
+    ["load: after a template with a substitution", "const a = `x ${1} y`;\nconst h = jest.requireActual('../support/checks');\nh.check(a);\n", HELPER],
+    ["load: a commented-out unused binding beside a real one", "// const h = require('../support/checks');\njest.requireActual('../support/checks');\n", HELPER],
+    ["load: a path given to a helper call", "require(path.join(__dirname, '../support/checks'));\n", HELPER],
+    ["layout: a main naming a folder", "require('../support');\n", { "support/package.json": '{"main":"lib"}', "support/lib/index.js": CHECKS }],
+    ["layout: a main naming a folder beside an index with no check", "require('../support');\n", { "support/package.json": '{"main":"./lib/"}', "support/lib/index.js": CHECKS, "support/index.js": "exports.x = 1;\n" }],
+    ["layout: a main naming nothing that was read, beside an index", "require('../support');\n", { "support/package.json": '{"main":"dist/x.js"}', "support/index.js": "exports.x = 1;\n" }],
+    ["layout: a main longer than a path", "require('../support');\n", { "support/package.json": JSON.stringify({ main: `${"./".repeat(3_000)}index.js` }), "support/index.js": "exports.x = 1;\n" }],
+    ["load: a call on the require, on the next line", "const h = require('../support/checks')\n(app);\n", HELPER],
+    ["specifier: climbing out", "require('../../shared/checks');\n", HELPER],
+    ["specifier: backslashes", "require('..\\\\support\\\\checks');\n", HELPER],
+    ["specifier: a query", "import h from '../support/checks.js?v=1';\nh();\n", HELPER],
+    ["specifier: over 300 characters", `require('../${"a/../".repeat(70)}support/checks');\n`, HELPER],
+    ["spelling: .mjs for .mts", "require('../support/checks.mjs');\n", { "support/checks.mts": CHECKS }],
+    ["layout: .js beside .ts, the check in the .ts", "require('../support/checks');\n", { "support/checks.js": "exports.x = 1;\n", "support/checks.ts": CHECKS }],
+    ["layout: a stale .js beside the .ts it is spelled as", "require('../support/checks.js');\n", { "support/checks.js": "exports.x = 1;\n", "support/checks.ts": CHECKS }],
+    ["layout: a file beside a folder", "require('../support');\n", { "support.js": "exports.x = 1;\n", "support/index.js": CHECKS }],
+    ["layout: a folder's package.json main", "require('../support');\n", { "support/package.json": '{"main":"lib/x.js"}', "support/lib/x.js": CHECKS }],
+    ["layout: a main beside an index with no check", "require('../support');\n", { "support/package.json": '{"main":"lib/x"}', "support/lib/x.js": CHECKS, "support/index.js": "exports.x = 1;\n" }],
+    ["layout: a package.json that does not parse", "require('../support');\n", { "support/package.json": "{", "support/index.js": "exports.x = 1;\n" }],
+    ["layout: declarations only", "require('../support/checks');\n", { "support/checks.d.ts": "export declare const c: number;\n" }],
+    ["pass-on: a byte order mark and a shebang", INDEX, index("\uFEFF#!/usr/bin/env node\nexport * from './assertions';\n")],
+    ["pass-on: 17 re-exports, one with the check", INDEX, { ...Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`test-utils/m${i}.ts`, i === 3 ? CHECKS : "export const x = 1;\n"])), "test-utils/index.ts": Array.from({ length: 17 }, (_, i) => `export * from './m${i}';`).join("\n") }],
+    ["parser: an overflow on marks the screen takes", INDEX, index(`module.exports = ${"a=".repeat(30_000)}a;\n`)],
+  ];
+  // Read as a suite that is absent. The second group are limits the client text names.
+  const ABSENT: readonly (readonly [string, string, Record<string, string>])[] = [
+    ["a bound name never used", "const h = require('../support/checks');\nit('x', () => {});\n", HELPER],
+    ["an imported name never used", "import { check } from '../support/checks';\nit('x', () => {});\n", HELPER],
+    ["a path alias", "import { check } from '@/support/checks';\ncheck(1);\n", HELPER],
+    ["a path built as the test runs", "require(path.join(__dirname, '..', 'support', 'checks'));\n", HELPER],
+    ["a string that names no load", "const parts = '1.2'.split('.');\nconst where = './notes';\n", HELPER],
+    ["a library whose main names a folder, loaded by its test", "const lib = require('..');\nlib.pay(1);\n", { "package.json": '{"main":"lib"}', "lib/index.js": "exports.pay = (n) => n;\n" }],
+    ["pass-on: a declaration beside the export", INDEX, index("export * from './assertions';\nexport const VERSION = '1';\n")],
+    ["pass-on: a compiled barrel", INDEX, index("tslib.__exportStar(require('./assertions'), exports);\n")],
+    ["pass-on: a wrapped require", INDEX, index("module.exports = Object.freeze(require('./assertions'));\n")],
+    ["hostile: nested async calls", INDEX, index(`module.exports = ${"async(a=".repeat(40)}1${")".repeat(40)};\nexport * from './assertions';\n`)],
+    ["hostile: a decorator before await", INDEX, index("@log await\nexport * from './assertions';\n")],
+    ["hostile: a long property chain", INDEX, { "test-utils/index.ts": `module.exports = require('./plain')${".b".repeat(30_000)};\n`, "test-utils/plain.ts": "export const x = 1;\n" }],
+    ["hostile: a chain of names over the text limit", INDEX, index(`module.exports = a${".b".repeat(40_000)};\nexport * from './assertions';\n`)],
+    ["hostile: nesting past the depth the screen takes", INDEX, index(`module.exports = ${"{a:".repeat(20_000)}`)],
+    ["a check written in a form Harvey does not know", "const h = require('../support/checks');\nh(t);\n", { "support/checks.js": "module.exports = (t) => { t.equal(add(1, 2), 3); };\n" }],
+  ];
+  const search = (test: string, files: Record<string, string>) => helperCheckGapReason([{ path: PAY, text: test }], (path) => files[path]);
+
+  it.each(OPEN)("leaves the answer open: %s", (_name, test, files) => {
+    expect(search(test, files)).toContain("not assessed, not absent");
+  });
+
+  it.each(ABSENT)("reads the suite as absent: %s", (_name, test, files) => {
+    expect(cpuMsPerPass(() => search(test, files))).toBeLessThan(2_000);
+    expect(search(test, files)).toBeUndefined();
+  });
+
+  // Neither a further load nor a further file beside the one loaded may turn an open answer into an absent suite.
+  it.each(OPEN)("stays open with a load and a file added: %s", (_name, test, files) => {
+    // A file beside one that is there; a load with no file at all is left as it is.
+    const beside = ["support/checks", "support/index"].filter((base) => `${base}.js` in files || `${base}.ts` in files).map((base) => [`${base}.cts`, "exports.x = 1;\n"]);
+    const more = { ...files, "test/extra.js": "exports.x = 1;\n", ...Object.fromEntries(beside) };
+    expect(search(`require('./extra').go();\n${test}`, more)).toContain("not assessed, not absent");
+  });
+
+  it.each(OPEN)("stays open with only a comment added: %s", (_name, test, files) => {
+    const commented = (text: string) => `${text.replace(/(["'`])(?=\.{1,2}\/)/g, "/* a note, well past twenty characters */ $1")}\n// a note\n`;
+    expect(search(commented(test), Object.fromEntries(Object.entries(files).map(([path, text]) => [path, path.endsWith(".json") ? text : commented(text)])))).toContain("not assessed, not absent");
+  });
+
+  // 538-R5-3: a folder is resolved and its package.json parsed once, and every file read is charged.
+  it("parses a large package.json once, however the folder is spelled", () => {
+    const manifest = JSON.stringify({ main: "index.js", pad: "x".repeat(3_800_000) });
+    const files: Record<string, string> = { "d/package.json": manifest, "d/index.js": "exports.x = 1;\n" };
+    const test = Array.from({ length: 5_000 }, (_, i) => `require('../${`x${i % 50}/../`.repeat(1 + (i % 3))}d${"/.".repeat(i % 2)}${"/".repeat(i % 7)}').go();`).join("\n");
+    let reads = 0;
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect(cpuMsPerPass(() => helperCheckGapReason([{ path: PAY, text: test }], (path) => (reads++, files[path])))).toBeLessThan(2_000);
+      parse.mockClear();
+      reads = 0;
+      expect(helperCheckGapReason([{ path: PAY, text: test }], (path) => (reads++, files[path]))).toBeUndefined();
+      expect(parse.mock.calls.filter(([text]) => text === manifest).length).toBe(1);
+      expect(reads).toBeLessThanOrEqual(50);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  // 538-S6-1: an expression with no end was re-read to the end of its line at every slash after it.
+  const UNENDED = "x=/)[".repeat(80_000);
+  it.each([
+    ["the lone test", `require('./h');\n${UNENDED}\n`, { "test/h.js": "exports.x = 1;\n" }],
+    ["a followed helper", "require('./h');\n", { "test/h.js": UNENDED }],
+  ])("reads a long line of unended expressions once, in %s", (_where, test, files) => {
+    let reason: string | undefined;
+    expect(cpuMsPerPass(() => (reason = search(test, files)))).toBeLessThan(2_000);
+    expect(reason).toContain("could not finish reading");
+  });
+
+  // A `/'/` after such an expression, left unread, would open a string that swallows the load on the same line.
+  it.each([
+    ["through requireActual", "jest.requireActual('../support/checks');"],
+    ["behind a comment", "require(/* the shared ones */ '../support/checks');"],
+  ])("does not lose a load %s after an unended expression on its line", (_name, load) => {
+    expect(search(`x=/)[;y=/'/;${load}\n`, HELPER)).toContain("not assessed, not absent");
+  });
+
+  // A very long `main` was joined into every candidate path of every load, which is where the time went.
+  it("does not follow a very long main, however many loads name its folder", () => {
+    const files: Record<string, string> = { "d/package.json": JSON.stringify({ main: "ab/".repeat(1_200_000) }), "d/index.js": "exports.x = 1;\n" };
+    const test = Array.from({ length: 80 }, (_, i) => `require('../d${"/.".repeat(i)}').go();`).join("\n");
+    const run = () => helperCheckGapReason([{ path: PAY, text: test }], (path) => files[path]);
+    expect(cpuMsPerPass(run)).toBeLessThan(2_000);
+    expect(run()).toContain("did not read");
+  });
+
+  it("leaves the answer open, after a bounded number of reads, past many large manifests", () => {
+    const manifest = JSON.stringify({ main: "../shared.js", pad: "x".repeat(1_000_000) });
+    const read: string[] = [];
+    const test = Array.from({ length: 1_500 }, (_, i) => `require('../d${i}').go();`).join("\n");
+    expect(helperCheckGapReason([{ path: PAY, text: test }], (path) => (read.push(path), path === "shared.js" ? "exports.x = 1;\n" : path.endsWith("/package.json") ? manifest : undefined))).toContain("larger ones");
+    expect(read.filter((path) => path.endsWith("package.json")).length).toBeLessThanOrEqual(5);
+    expect(read.length).toBeLessThanOrEqual(300);
+  });
+
+  it.each([
+    ["a read that throws", () => { throw Object.assign(new Error("EISDIR"), { code: "EISDIR" }); }],
+    ["a read that answers no text", () => null as unknown as string],
+    ["a read that answers nothing", () => undefined],
+  ])("answers, and leaves the answer open, on %s", (_name, read) => {
+    expect(search("require('../support/checks');\n", {})).toContain("did not read");
+    expect(helperCheckGapReason([{ path: PAY, text: "require('../support/checks');\n" }], read)).toContain("not assessed, not absent");
+  });
+
+  it("says when it could not finish, apart from a file it did not read", () => {
+    const thrown = () => { throw new Error("a bug"); };
+    expect(helperCheckGapReason([{ path: PAY, text: "require('../support/checks');\n" }], thrown)).toContain("Harvey could not finish reading the files it loads");
+  });
+
+  it("answers from a deep caller stack", () => {
+    const deep = (n: number): string | undefined => (n ? deep(n - 1) : search(INDEX, index(`module.exports = require('./assertions')${".b".repeat(20_000)};\n`)));
+    expect(deep(3_000)).toContain("not assessed, not absent");
+  });
+
+  // The one read the command, the planner and the runner share: a listed, regular file inside the root, and not huge.
+  it("reads only a listed file inside the root, within the size the search examines", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-helper-read-"));
+    const outside = mkdtempSync(join(tmpdir(), "harvey-helper-out-"));
+    try {
+      writeFileSync(join(root, "a.js"), "a");
+      writeFileSync(join(root, "big.js"), "x".repeat(4 * 1024 * 1024 + 1));
+      writeFileSync(join(outside, "o.js"), "o");
+      symlinkSync(join(outside, "o.js"), join(root, "out.js"));
+      mkdirSync(join(root, "dir.js"));
+      const read = helperReader(root, new Set(["a.js", "big.js", "out.js", "dir.js"]));
+      expect(read("a.js")).toBe("a");
+      expect(read("unlisted.js")).toBeUndefined();
+      for (const path of ["big.js", "out.js", "dir.js"]) expect(() => read(path), path).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });
 
 // The command itself, for what only it prints: its stderr, its record and the falsifier it hands the reader.
@@ -2337,6 +2694,58 @@ describe("the not-assessed record of the command (#3612)", () => {
       expect(exit()).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #3985: mocha in the package, and mocha at the repository root, which used to draw M8-04.
+  it.each(["own", "root"] as const)("reports a gap for a lone test that checks through a helper, the runner in the %s manifest", (where) => {
+    const mocha = { devDependencies: { mocha: "^11.0.0" } };
+    const root = project({
+      "package.json": JSON.stringify({ name: "shop", private: true, ...(where === "root" ? { workspaces: ["packages/*"], scripts: { test: "mocha" }, ...mocha } : {}) }),
+      "packages/a/package.json": JSON.stringify({ name: "a", scripts: { test: "mocha" }, ...mocha }),
+      "packages/a/test/pay.test.js": "const check = require('./check');\nit('adds', () => { check(add(1, 2), 3); });\n",
+      "packages/a/test/check.js": "const { strictEqual } = require('assert');\nmodule.exports = (a, b) => strictEqual(a, b);\n",
+    });
+    try {
+      mkdirSync(join(root, ".git"));
+      const out = join(root, "m8.json");
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", join(root, "packages/a"), "--detect-only", "--out", out], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: unknown; moduleRecord: { note: string } };
+      expect(artifact.finding).toBeUndefined();
+      expect(artifact.moduleRecord.note).toMatch(/^Not assessed, not absent: the only test file \(test\/pay\.test\.js\).*uses a local file that may hold its checks/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // 538-S1-1: a root-scoped run has started the client's command, so the row for the helper carries what that run did.
+  it("records a failed root-scoped run beside the helper gap", () => {
+    const root = project({
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["apps/*"], scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "apps/web/package.json": JSON.stringify({ name: "web", scripts: { test: "mocha" }, devDependencies: { mocha: "^11.0.0" } }),
+      "apps/web/src/index.js": "exports.add = (a, b) => a + b;\n",
+      "apps/web/test/pay.test.js": "const check = require('./check');\nit('adds', () => { check(1, 1); });\n",
+      "apps/web/test/check.js": "const { strictEqual } = require('assert');\nmodule.exports = (a, b) => strictEqual(a, b);\n",
+      "node_modules/.bin/stryker": "#!/usr/bin/env node\nprocess.stderr.write('stub stryker ran'); process.exit(1);\n",
+      "node_modules/@stryker-mutator/core/package.json": "{}",
+      "node_modules/@stryker-mutator/vitest-runner/package.json": "{}",
+    });
+    try {
+      mkdirSync(join(root, ".git"));
+      chmodSync(join(root, "node_modules/.bin/stryker"), 0o755);
+      const out = join(root, "m8.json");
+      const run = spawnSync("node_modules/.bin/tsx", ["src/cli/mutation-scan.ts", join(root, "apps/web"), "--out", out], { cwd: ROOT, encoding: "utf8" });
+      expect(run.status).toBe(0);
+      expect(run.stderr).toContain("stub stryker ran");
+      const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: unknown; clientSandbox?: unknown; executionReceipt?: unknown; moduleRecord: { note: string } };
+      expect(artifact.finding).toBeUndefined();
+      expect(artifact.clientSandbox).toBeDefined();
+      expect(artifact.executionReceipt).toBeDefined();
+      expect(artifact.moduleRecord.note).toMatch(/^Not assessed, not absent: the only test file .*Attempted a root-scoped run \(#655\) but could not complete it/s);
+      expect(artifact.moduleRecord.note).toContain("Client-code sandbox");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

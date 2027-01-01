@@ -144,7 +144,33 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     "npm-run-args": started("npm run unit -- --config cfg/unit.js", "jest", { unit: "jest" }),
     "after-and": started("tsc --noEmit && jest --config cfg/unit.js", "jest"),
     "quoted-list": started('sh -c "cd . && mocha checks/*.js"', "jest"),
+    // GitLab #4010: a wrapper, a script runner and a shell file of the package.
+    "c8": started("c8 jest --config cfg/unit.js", "jest"),
+    "run-s": started("run-s unit", "jest", { unit: "jest --config cfg/unit.js" }),
+    "shell-file": { manifest: { scripts: { test: "sh scripts/test.sh" }, devDependencies: { jest: "*" } }, files: { "checks/payTest.js": TEST, "scripts/test.sh": "exec jest --config cfg/unit.js\n" } },
   };
+
+  // GitLab #3985: the real nested command, which raises M8-00 for a lone placeholder it is sent to.
+  it.each(["jest", "mocha"] as const)("reads not assessed, with no M8-00 or M8-04, for a %s member whose lone test checks through a helper", (runner) => {
+    const member = (files: Record<string, string>) => ({ manifest: { scripts: { test: runner }, devDependencies: { [runner]: "*" } }, files });
+    const target = monorepo({
+      helped: member({ "test/pay.test.js": "const check = require('./check');\nit('adds', () => { check(add(1, 2), 3); });\n", "test/check.js": "const { strictEqual } = require('assert');\nmodule.exports = (a, b) => strictEqual(a, b);\n" }),
+      smoke: member({ "test/pay.test.js": "const { add } = require('../src/pay.js');\nit('adds', () => { add(1, 2); });\n" }),
+      // 538-R1-1: a lone smoke test over an app of many modules, one of which imports assert.
+      big: member({ "test/pay.test.js": "const app = require('../src/app.js');\nit('starts', () => { app.start(); });\n", "src/app.js": `${Array.from({ length: 20 }, (_, i) => `require('./m${i}');`).join("\n")}\nexports.start = () => 1;\n`, ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "require('assert');\n"])) }),
+    }, { devDependencies: {} });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage: folder(), cliPath: join(ROOT, "src/cli/mutation-scan.ts") });
+    logged.mockRestore();
+    const rows = artifact.workspaces as Row[];
+    const findings = artifact.findings as { id: string; location: string; evidence: string }[];
+    const absent = (name: string) => findings.filter((f) => /^M8-0[04]/.test(f.id) && `${f.location} ${f.evidence}`.includes(name === "smoke" ? "test/pay.test.js" : "packages/helped"));
+    const helped = rows.find((row) => row.id === "workspace:packages/helped")!;
+    expect([helped.state, helped.receipts, absent("helped")]).toEqual(["tests-not-assessed", [], []]);
+    expect(helped.reason).toMatch(/^Not assessed, not absent: the only test file .*uses a local file that may hold its checks/);
+    expect(findings.filter((f) => /^M8-0[04]/.test(f.id)).map((f) => f.evidence)).toEqual([expect.stringContaining("placeholder"), expect.stringContaining("placeholder")]);
+    expect(rows.find((row) => row.id === "workspace:packages/big")!.state).not.toBe("tests-not-assessed");
+  });
 
   it("reads not assessed, with no nested command, for each spelling of a pattern or a runner start (#3995, #3996)", () => {
     for (const order of [Object.entries(SPELLED), Object.entries(SPELLED).reverse()]) {
