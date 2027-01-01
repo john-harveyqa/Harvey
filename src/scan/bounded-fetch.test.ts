@@ -85,6 +85,33 @@ const UNREAD_LOADERS: Record<string, string> = {
   "src/cli/review-scope.ts": "import() of the rating module (src/review-scope-rating.ts, with the src/review-scope.ts and src/local-verify.ts it imports) of a pull request's base, compiled from that commit's verified blobs and served from memory by module hooks, to rate the pull request by the base's rule set beside the running one (GitLab #2833, #2837); the rule code reads git objects, not the network",
 };
 
+// GitLab #4045: the guard asks several questions of every tracked source, and a parse and a walk of the tree
+// for each put the whole-tree test near its time limit. One walk keeps the nodes a question below reads, in
+// forEachChild's order. Only the last file's tree is held, so a file's questions share it without holding
+// every tree in the worker's heap. Path and text both key it: either alone would answer for another file.
+// A question about another kind of node adds it here, or it finds nothing and its own rows fail.
+const READ_KINDS = new Set([
+  ts.SyntaxKind.VariableDeclaration, ts.SyntaxKind.BindingElement, ts.SyntaxKind.Parameter, ts.SyntaxKind.CallExpression, ts.SyntaxKind.NewExpression,
+  ts.SyntaxKind.ElementAccessExpression, ts.SyntaxKind.ImportDeclaration, ts.SyntaxKind.ExportDeclaration, ts.SyntaxKind.ImportEqualsDeclaration,
+]);
+interface Parsed { sf: ts.SourceFile; nodes: ts.Node[] }
+let lastParsed: Parsed | undefined;
+let parses = 0;
+function parse(path: string, text: string): Parsed {
+  if (lastParsed?.sf.fileName !== path || lastParsed.sf.text !== text) {
+    const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+    const nodes: ts.Node[] = [];
+    const visit = (node: ts.Node): void => {
+      if (READ_KINDS.has(node.kind) || (ts.isIdentifier(node) && node.text === "require")) nodes.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    lastParsed = { sf, nodes };
+    parses += 1;
+  }
+  return lastParsed;
+}
+
 /** The callee is `fetch`/`fetchImpl` or an alias of one, however it is reached: member access, element
  *  access with a literal, parentheses, a type assertion, `??`/`||`/`&&`/comma, a conditional, `.call` or
  *  `.apply`, or a function `.bind` made from one. */
@@ -112,38 +139,35 @@ function fetchLike(node: ts.Expression, aliases: ReadonlySet<string>): boolean {
 
 /** Names in this file that hold a fetch: a variable initialized from one, a destructured `fetch`/`fetchImpl`,
  *  or a parameter typed `typeof fetch`. Repeated until no new name appears, so an alias of an alias counts. */
-function fetchAliases(sf: ts.SourceFile): Set<string> {
+function fetchAliases({ sf, nodes }: Parsed): Set<string> {
   const aliases = new Set<string>();
   for (let size = -1; size !== aliases.size;) {
     size = aliases.size;
-    const visit = (node: ts.Node): void => {
+    for (const node of nodes) {
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && fetchLike(node.initializer, aliases)) aliases.add(node.name.text);
       if (ts.isBindingElement(node) && ts.isIdentifier(node.name)) {
         const key = node.propertyName && ts.isIdentifier(node.propertyName) ? node.propertyName.text : node.name.text;
         if (FETCH_NAMES.has(key)) aliases.add(node.name.text);
       }
       if (ts.isParameter(node) && ts.isIdentifier(node.name) && node.type && /^typeof\s+(globalThis\.)?fetch$/.test(node.type.getText(sf))) aliases.add(node.name.text);
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
+    }
   }
   return aliases;
 }
 
 /** Every call that reaches fetch other than through boundedFetch, as `path:line`. */
 export function bareFetchCalls(path: string, text: string): string[] {
-  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-  const aliases = fetchAliases(sf);
+  const parsed = parse(path, text);
+  const { sf, nodes } = parsed;
+  const aliases = fetchAliases(parsed);
   const found: string[] = [];
-  const visit = (node: ts.Node): void => {
+  for (const node of nodes) {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const reflected = ts.isPropertyAccessExpression(callee) && callee.expression.getText(sf) === "Reflect" && callee.name.text === "apply" && node.arguments[0] !== undefined && fetchLike(node.arguments[0], aliases);
       if (fetchLike(callee, aliases) || reflected) found.push(`${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+  }
   return found;
 }
 
@@ -157,10 +181,10 @@ const loaderCall = (node: ts.CallExpression): boolean =>
   || (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "require");
 
 function rawClientImports(path: string, text: string): string[] {
-  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const { sf, nodes } = parse(path, text);
   const found: string[] = [];
   const at = (node: ts.Node): string => `${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
-  const visit = (node: ts.Node): void => {
+  for (const node of nodes) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier) && RAW_CLIENT_MODULES.has(node.moduleSpecifier.text)) {
       const clause = node.importClause;
       const bindings = clause?.namedBindings;
@@ -179,9 +203,7 @@ function rawClientImports(path: string, text: string): string[] {
       const name = ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : "";
       if (NETWORK_CONSTRUCTORS.has(name)) found.push(at(node));
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+  }
   return found;
 }
 
@@ -189,10 +211,10 @@ const networkReads = (path: string, text: string): string[] => [...bareFetchCall
 
 /** Module loads whose module the source text does not name (GitLab #2230), as `path:line`. */
 function unreadLoaders(path: string, text: string): string[] {
-  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const { sf, nodes } = parse(path, text);
   const found: string[] = [];
   const at = (node: ts.Node): string => `${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
-  const visit = (node: ts.Node): void => {
+  for (const node of nodes) {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const specifier = node.arguments[0];
@@ -212,9 +234,7 @@ function unreadLoaders(path: string, text: string): string[] {
       const member = ts.isPropertyAccessExpression(parent) && (parent.name === node || (parent.expression === node && parent.name.text === "resolve"));
       if (!called && !declared && !member) found.push(at(node));
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+  }
   return found;
 }
 
@@ -228,8 +248,8 @@ function importClosure(entries: readonly string[], read: (path: string) => strin
     const text = read(file);
     if (text === undefined) continue;
     seen.add(file);
-    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-    const visit = (node: ts.Node): void => {
+    const { nodes } = parse(file, text);
+    for (const node of nodes) {
       const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
         : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0]
           : undefined;
@@ -239,9 +259,7 @@ function importClosure(entries: readonly string[], read: (path: string) => strin
           if (read(candidate) !== undefined) { pending.push(candidate); break; }
         }
       }
-      ts.forEachChild(node, visit);
-    };
-    visit(sf);
+    }
   }
   return [...seen].sort();
 }
@@ -252,10 +270,11 @@ function connectedTierReadProblems(files: readonly string[], read: (path: string
   const problems: string[] = [];
   for (const file of files) {
     if (file === BOUNDED_FETCH) continue;
-    const loads = unreadLoaders(file, read(file) ?? "");
+    const text = read(file) ?? "";
+    const loads = unreadLoaders(file, text);
     if (loads.length > 0 && !(file in loaders)) problems.push(...loads.map((at) => `${at}: a module load whose module the source text does not name (createRequire, a computed import() or require(), and the like), not classified`));
     if (loads.length === 0 && file in loaders) problems.push(`${file}: classified as an unread module load, but it has none (stale)`);
-    const reads = networkReads(file, read(file) ?? "");
+    const reads = networkReads(file, text);
     if (closure.has(file)) {
       if (reads.length > 0 && !(file in closureExceptions)) problems.push(...reads.map((at) => `${at}: a network read in the connected-tier closure that does not go through boundedFetch`));
       if (reads.length === 0 && file in closureExceptions) problems.push(`${file}: a closure exception for a file that makes no network read (stale)`);
@@ -364,6 +383,7 @@ describe("connected-tier probes read a response only through boundedFetch (GitLa
       ["import { createClient } from '@supabase/supabase-js';", true],
       ["const https = module.require('node:https');", true],
       ["import https = require('node:https');", true],
+      ["export { connect } from 'node:net';", true],
     ] as const)("counts a connection-opening import of a raw client module, or a network constructor, as a network read: %s", (source, read) => {
       const [files, getText] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/x.ts": source });
       expect(connectedTierReadProblems(files, getText, {}, {}, {})).toHaveLength(read ? 1 : 0);
@@ -412,6 +432,23 @@ describe("connected-tier probes read a response only through boundedFetch (GitLa
     it("follows a .cjs specifier to its .cts source, as a .js one to its .ts", () => {
       const [, read] = tree({ "src/scan/supabase.ts": "import { x } from './helper.cjs'; export const y = x;", "src/scan/helper.cts": "export const x = 1;", "src/cli/perf-scan.ts": "" });
       expect(importClosure(CONNECTED_TIER_ENTRIES, read)).toContain("src/scan/helper.cts");
+    });
+
+    // GitLab #4045: several files in one run, so a tree shared between a file's questions is never another file's.
+    it.each([["src/a.ts", "src/b.ts", "src/c.ts"], ["src/c.ts", "src/b.ts", "src/a.ts"]])("answers for each file of one run from its own path and text, parsing it once (%s first)", (...order) => {
+      const text: Record<string, string> = { "src/a.ts": "fetch('u');", "src/b.ts": "fetch('u');", "src/c.ts": "const load = createRequire(x);", "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "" };
+      const before = parses;
+      const problems = connectedTierReadProblems(order, (path) => text[path], {}, {}, {});
+      expect(problems.map((p) => p.split(": ")[0]).sort()).toEqual(["src/a.ts:1", "src/b.ts:1", "src/c.ts:1"]);
+      // Two for the closure's entries, one for each file.
+      expect(parses - before).toBe(2 + order.length);
+      // The same path with another text is another tree.
+      expect(bareFetchCalls(order[2]!, "\nfetch('u');")).toEqual([`${order[2]}:2`]);
+    });
+
+    it("follows a re-export into the closure, as an import", () => {
+      const [, read] = tree({ "src/scan/supabase.ts": "export * from './helper.js';", "src/scan/helper.ts": "export const x = 1;", "src/cli/perf-scan.ts": "" });
+      expect(importClosure(CONNECTED_TIER_ENTRIES, read)).toContain("src/scan/helper.ts");
     });
 
     it("reports a stale classification", () => {

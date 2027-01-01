@@ -45,11 +45,7 @@ in the code under test — is wasted work when the machine was simply busy.
 
 This host runs the local GitLab runners (the heavy jobs, the third-party
 corpus campaigns and the macOS sandbox tests) and concurrent sessions across
-repositories, all on 10 cores. Since 2026-12-09 no Harvey test runs on it by
-hand: the light suite runs in the hosted `verify` job on GitHub (`CLAUDE.md`,
-"Verification"). The measurements below predate that rule, from local
-`pnpm verify` runs; they are why a failure on this host is read against its
-load. MEASURED 2026-10-17:
+repositories, all on 10 cores. Since 2026-12-09 the light suite's test evidence is the hosted `verify` job on GitHub, and a test runs on this host by hand only where a local run adds value (`CLAUDE.md`, "Verification"). The measurements below are from local `pnpm verify` runs made before that date; they are why a failure on this host is read against its load. MEASURED 2026-10-17:
 `secret-spawn-guard.test.ts` timed out at 30000ms under load **29.98** while
 an AoP `pnpm verify` ran in another checkout — 41.6s and 68.7s under that
 load, **6.9s** with the machine free, 196/196 passing, no code change

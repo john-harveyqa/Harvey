@@ -79,10 +79,13 @@ function tableEdition(manifest: string, table: string): { value: string } | { wo
   let current = "";
   for (const raw of manifest.split(/\r?\n/)) {
     const line = stripComment(raw).trim();
-    const header = /^(\[\[?)\s*([^\]]+?)\s*\]\]?$/.exec(line);
+    // The name is trimmed in code (GitLab #4264): whitespace quantifiers around a lazy name backtracked without
+    // bound on a long run inside the brackets, which lone-CR blank lines make.
+    const header = /^(\[\[?)([^\]]+)\]\]?$/.exec(line);
     if (header !== null) {
       // An array-of-tables entry ([[bin]]) is not the table of the same name: its keys are its own.
-      current = header[1] === "[[" ? `[[${header[2] ?? ""}]]` : (header[2] ?? "");
+      const name = (header[2] ?? "").trim();
+      current = header[1] === "[[" ? `[[${name}]]` : name;
       continue;
     }
     if (current !== table) continue;
@@ -107,7 +110,8 @@ function manifestAbove(start: string): { dir: string; text: string } | undefined
 /** The edition Cargo would build `absFile` under, or undefined when no manifest names one. */
 function declaredEdition(absFile: string): string | undefined {
   const crate = manifestAbove(dirname(absFile));
-  if (crate === undefined || !/^\s*\[\s*package\s*\]/m.test(crate.text)) return undefined;
+  // Only the header's own line may precede it (GitLab #4264): `^\s*` rescanned a run of blank lines from every line.
+  if (crate === undefined || !/^[^\S\n\r\u2028\u2029]*\[\s*package\s*\]/m.test(crate.text)) return undefined;
   let edition = tableEdition(crate.text, "package");
   if (edition !== undefined && "workspace" in edition) {
     const root = manifestAbove(dirname(crate.dir));
