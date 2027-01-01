@@ -75,7 +75,7 @@ import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
 import { toSarif } from "../sarif.js";
 import { loadValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
-import type { Finding } from "../findings.js";
+import type { Finding, MaskedName } from "../findings.js";
 import type { DependencyAdvisoryRollup } from "../quick-scan-dependency-rollup.js";
 
 // What a quick-scan SARIF export does and does not cover. Stated in the export itself because a
@@ -770,8 +770,9 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
 
 // GitLab#4095: the rows' sentences with the tree's recorded names masked, for the free report, which assembles no document.
 // Locations stay as held: the report counts and groups by them, and prints each by its own rule.
-function withTreeNames({ names }: ReturnType<typeof treeSecretNames>): (rows: readonly Finding[]) => Finding[] {
-  const step = printedNames([], [...names].map(([name, shown]) => ({ name, shown })));
+const listedTreeNames = ({ names }: ReturnType<typeof treeSecretNames>): MaskedName[] => [...names].map(([name, shown]) => ({ name, shown }));
+function withTreeNames(tree: ReturnType<typeof treeSecretNames>): (rows: readonly Finding[]) => Finding[] {
+  const step = printedNames([], listedTreeNames(tree));
   return (rows) => rows.map((row) => {
     const { location, ...sentences } = row;
     const masked = step(sentences);
@@ -871,6 +872,7 @@ async function main(): Promise<void> {
       mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs, inPlace: unstaged.inPlace },
       m1SourcePopulation,
       m1AssessmentGap,
+      maskedNames: listedTreeNames(treeNames),
     });
     writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap);
     return;
@@ -1013,6 +1015,7 @@ async function main(): Promise<void> {
     ...(unreadablePaths.length > 0 ? { unreadablePaths } : {}),
     ...(unfollowed.length > 0 ? { unfollowedPaths: unfollowed.map((alias) => alias.path).sort() } : {}),
     ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
+    maskedNames: listedTreeNames(treeNames),
   });
 
   writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap, m11WorkflowPopulation);

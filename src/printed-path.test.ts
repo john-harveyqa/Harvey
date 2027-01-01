@@ -1091,6 +1091,24 @@ describe.each(SENTENCE_SHAPES)("a name only a sentence mentions, holding %s", (_
   });
 });
 
+// GitLab#4155: the scorecard runs its own detectors, and a title of theirs can be the only place that names a folder.
+describe("the free report's JSON scorecard masks a folder only an unused import's title names", () => {
+  it.each(
+    [`password ${VALUE}`, `password=${VALUE}`].flatMap((name) => [
+      [name, `../lib/${name}/data.json`, `lib/${name}/data.json`],
+      [name, name, `${name}/index.json`],
+    ]),
+  )("%s, imported as %s", (_name, specifier, file) => {
+    const root = tree({ "package.json": `{"name":"x"}`, "src/a.ts": `import data from "${specifier}";\nexport const a = 1;\n`, [file]: "{}\n" });
+    const [command, ...args] = tsxArgs("quick-scan.ts", ["--dir", root, "--json"]);
+    const json = execFileSync(command!, args, { cwd: REPO, encoding: "utf8", stdio: "pipe" });
+    const parsed = JSON.parse(json.slice(json.indexOf("{"))) as { scorecard: { dimensions: { evidence?: { examples: { title: string }[] } }[] } };
+    const titles = parsed.scorecard.dimensions.flatMap((d) => d.evidence?.examples ?? []).map((e) => e.title);
+    expect(titles.filter((title) => title.startsWith("Unused import"))).toEqual([expect.stringContaining("REDACTED")]);
+    expect(json).not.toContain(VALUE);
+  });
+});
+
 // A row that moved is compared with what the detector prints today, and a reviewed migration with the key a prior document
 // stored: both need the stored sentences to be the producer's.
 describe("recording the names leaves every comparison of stored text as it was", () => {
