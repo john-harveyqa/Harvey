@@ -1543,7 +1543,7 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     } finally {
       child.kill();
     }
-  }, 60_000);
+  });
 
   it("starts gh outside the checkout, naming the repository with GH_REPO, with no HARVEY_* variable", () => {
     const client = plantClient();
