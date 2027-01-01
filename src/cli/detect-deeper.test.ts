@@ -120,3 +120,74 @@ describe("detect-deeper's session is read-only (GitLab #2263, #1985)", () => {
     expect(driver.statements).toHaveLength(1);
   });
 });
+
+// GitLab #1245: the seam where a function the classifier cleared was dropped before the authorization review.
+describe("detect-deeper hands every unproved function to the authorization review (GitLab #1245)", () => {
+  const write = "UPDATE profiles SET role = 'admin' WHERE id = target;";
+  const rows = [
+    { name: "promote_audited", body: `BEGIN INSERT INTO audit (actor) VALUES (auth.uid()); ${write} END;` },
+    { name: "read_own", body: "SELECT * FROM records WHERE owner_id = auth.uid();" },
+    { name: "touch_others", body: "UPDATE profiles SET seen = true WHERE id <> auth.uid();" },
+    { name: "promote_checked", body: `BEGIN IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin') THEN RAISE EXCEPTION 'no'; END IF; ${write} END;` },
+    { name: "read_others", body: "SELECT * FROM records WHERE owner_id <> auth.uid();" },
+  ];
+  const run = async (functions: typeof rows) => {
+    const { runDetectDeeper } = await import("./detect-deeper.js");
+    const sql = {
+      unsafe: async (text: string) => (text.includes("prosecdef")
+        ? functions.map(({ name, body }) => ({ schema: "public", name, arg_names: ["target", "p_tenant_id"], full_definition: `CREATE FUNCTION public.${name}() AS $function$${body}$function$`, exposed_to: ["authenticated"] }))
+        : []),
+    };
+    const { definer, findings } = await runDetectDeeper(sql as unknown as Parameters<typeof runDetectDeeper>[0]);
+    return {
+      verdicts: definer.map((v) => [v.function, v.verdict]),
+      flagged: findings.filter((f) => /^M1-DEF-\d/.test(f.id)).map((f) => [f.id, f.location]),
+      review: findings.filter((f) => f.id.startsWith("M1-DEF-AUTHZ-")).map((f) => [f.id, f.location]),
+    };
+  };
+
+  it("keeps each function's name, place and verdict, and reviews the two unchecked writes", async () => {
+    const verdicts = [
+      ["public.promote_audited", "ambiguous"],
+      ["public.read_own", "ok"],
+      ["public.touch_others", "ambiguous"],
+      ["public.promote_checked", "ok"],
+      ["public.read_others", "ambiguous"],
+    ];
+    expect(await run(rows)).toEqual({ verdicts, flagged: [], review: [["M1-DEF-AUTHZ-01", "public.promote_audited"], ["M1-DEF-AUTHZ-02", "public.touch_others"]] });
+    expect(await run([...rows].reverse())).toEqual({ verdicts: [...verdicts].reverse(), flagged: [], review: [["M1-DEF-AUTHZ-01", "public.touch_others"], ["M1-DEF-AUTHZ-02", "public.promote_audited"]] });
+  });
+
+  // Each of these had a finding before GitLab #1245, and none names the caller in a way that limits the rows.
+  it("keeps the findings for a list the caller sent, a signed-in test, a labelled EXIT and SQL in a condition", async () => {
+    const functions = [
+      { name: "bulk_promote", body: "UPDATE public.profiles p SET role = 'admin' FROM unnest(target) AS x(id) WHERE p.id = x.id;" },
+      { name: "bulk_delete", body: "DELETE FROM public.members WHERE id IN (SELECT x FROM unnest(target) x);" },
+      { name: "exit_label", body: "<<chk>> BEGIN IF target = 'x' THEN EXIT chk; END IF; RAISE EXCEPTION 'no'; END chk; UPDATE public.profiles SET role = 'admin' WHERE id = target;" },
+      { name: "in_condition", body: "BEGIN IF dblink_exec('main', format('update public.profiles set role = 1 where id = %L', target)) = 'UPDATE 1' THEN RETURN; END IF; END;" },
+      { name: "too_deep", body: `UPDATE public.profiles SET role = 'admin' WHERE id = ${"lower(".repeat(8_000)}target${")".repeat(8_000)} AND auth.uid() IS NOT NULL;` },
+    ];
+    const { verdicts, review } = await run(functions);
+    expect(review.map(([, name]) => name)).toEqual(functions.map((f) => `public.${f.name}`));
+    expect(verdicts.map(([, verdict]) => verdict)).not.toContain("ok");
+    const signedIn = await run([{ name: "read_tenant", body: "BEGIN IF auth.uid() IS NULL THEN RAISE EXCEPTION 'no'; END IF; RETURN QUERY SELECT * FROM public.records WHERE tenant_id = p_tenant_id; END;" }]);
+    expect(signedIn.flagged).toEqual([["M1-DEF-01", "public.read_tenant"]]);
+  });
+
+  it("clears a cast inside a subselect, and reviews a check against a list the caller sent", async () => {
+    const update = "UPDATE public.profiles SET role = 'admin' WHERE id = target;";
+    expect(await run([
+      { name: "listed", body: `BEGIN IF auth.uid() NOT IN (SELECT u.id FROM unnest(target) u(id)) THEN RAISE EXCEPTION 'no'; END IF; ${update} END;` },
+      { name: "read_cast", body: "SELECT * FROM documents WHERE tenant_id = p_tenant_id AND owner_id = (SELECT auth.uid()::text);" },
+      { name: "listed_row", body: "UPDATE public.profiles t SET role = 'admin' FROM jsonb_to_recordset(target) x(who uuid, id uuid) WHERE t.id = x.id AND auth.uid() IN (x.who);" },
+    ])).toEqual({
+      verdicts: [["public.listed", "ambiguous"], ["public.read_cast", "ok"], ["public.listed_row", "ambiguous"]],
+      flagged: [],
+      review: [["M1-DEF-AUTHZ-01", "public.listed"], ["M1-DEF-AUTHZ-02", "public.listed_row"]],
+    });
+  });
+
+  it("reviews nothing when the database has no such function", async () => {
+    expect(await run([])).toEqual({ verdicts: [], flagged: [], review: [] });
+  });
+});

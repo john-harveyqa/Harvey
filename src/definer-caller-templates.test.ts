@@ -1,0 +1,172 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { checkTemplates } from "./definer-caller-templates.js";
+import { classifyDefinerFunction, classifyDefinerFunctions, type DefinerFunction } from "./definer-classifier.js";
+import { definerReviewFindings, needsAuthzReview } from "./definer-review.js";
+import { parseDefinerFunctions } from "./migration-sql-parse.js";
+
+// GitLab #1245: a body is cleared only when it matches one of four exact patterns.
+
+const ARGS = ["p_who", "p_id"];
+const fn = (body: string, exposedTo = ["authenticated"], argNames = ARGS): DefinerFunction => ({ schema: "public", name: "f", argNames, exposedTo, body });
+const judged = (body: string) => [classifyDefinerFunction(fn(body)).verdict, needsAuthzReview(fn(body))];
+
+const UPDATE = "UPDATE public.profiles SET role = 'admin' WHERE id = p_id;";
+const ROLE = "id = auth.uid() AND role = 'admin'";
+const guard = (select: string) => `BEGIN IF NOT EXISTS (${select}) THEN RAISE EXCEPTION 'no'; END IF; ${UPDATE} END;`;
+const guardOn = (where: string) => guard(`SELECT 1 FROM public.profiles WHERE ${where}`);
+
+describe("the four patterns clear what they name", () => {
+  it.each([
+    ["T1, an update", "UPDATE public.profiles SET name = p_who, updated_at = now() WHERE id = auth.uid();"],
+    ["T1, a delete with an alias and a subselect", "DELETE FROM public.sessions s WHERE (SELECT auth.uid()) = s.user_id AND s.id = p_who RETURNING s.id;"],
+    ["R1, a read", "BEGIN RETURN QUERY SELECT d.id, count(*) FROM public.docs d WHERE d.owner_id = auth.uid() GROUP BY d.id ORDER BY d.id LIMIT 10; END;"],
+    ["R2, a test", "SELECT EXISTS (SELECT 1 FROM public.members WHERE user_id = auth.uid() AND org_id = p_id);"],
+    ["G1, a role literal", guardOn(ROLE)],
+    ["G1, a flag, after a signed-in test", `BEGIN IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sign in'; END IF; ${guardOn("id = auth.uid() AND is_admin").slice(6)}`],
+    ["G1, a list of roles and IS NULL", "BEGIN IF auth.uid() IS NULL OR NOT EXISTS (SELECT 1 FROM public.members m WHERE m.user_id = auth.uid() AND m.role IN ('owner', 'admin') LIMIT 1) THEN RAISE EXCEPTION 'no'; END IF; DELETE FROM public.members WHERE id = p_id; END;"],
+  ])("%s", (_, body) => {
+    expect(judged(body)).toEqual(["ok", false]);
+  });
+
+  it("gives a T1 write behind a condition no row, and does not call the whole body proven", () => {
+    expect(judged("BEGIN IF p_id IS NOT NULL THEN DELETE FROM public.sessions WHERE user_id = auth.uid(); END IF; END;")).toEqual(["ambiguous", false]);
+  });
+});
+
+describe("a body that matches no pattern gets a review row", () => {
+  it.each([
+    ["T1 with OR", "UPDATE public.profiles SET role = 'admin' WHERE id = auth.uid() OR id = p_id;"],
+    ["T1 with OR behind a second condition", "UPDATE public.profiles SET role = 'admin' WHERE id = auth.uid() AND active OR true;"],
+    ["T1 on a parameter", "UPDATE public.profiles SET role = 'admin' WHERE p_who = auth.uid();"],
+    ["T1 with a join", "UPDATE public.profiles SET role = 'admin' FROM x WHERE x.owner = auth.uid();"],
+    ["T1 that calls a function of its own", "UPDATE public.profiles SET role = public.wipe(p_id) WHERE id = auth.uid();"],
+    ["a new row", "INSERT INTO public.members (user_id, org_id, role) VALUES (auth.uid(), p_who, 'admin');"],
+    ["G1 with no role condition", guardOn("id = auth.uid()")],
+    ["G1 over a count, which always returns a row", guard(`SELECT count(*) FROM public.profiles WHERE ${ROLE}`)],
+    ["G1 with HAVING, which returns a row over no rows", guard(`SELECT 1 FROM public.profiles WHERE ${ROLE} HAVING true`)],
+    ["G1 grouped by nothing", guard(`SELECT 1 FROM public.profiles WHERE ${ROLE} GROUP BY ()`)],
+    ["G1 ordered by an aggregate", guard(`SELECT 1 FROM public.profiles WHERE ${ROLE} ORDER BY count(*)`)],
+    ["G1 on a temporary table", guard(`SELECT 1 FROM pg_temp.admins WHERE ${ROLE}`)],
+    ["G1 after a write", `BEGIN ${UPDATE} ${guardOn(ROLE).slice(6)}`],
+    ["G1 whose error is caught", guardOn(ROLE).replace("END;", "EXCEPTION WHEN OTHERS THEN NULL; END;")],
+    ["a write behind a comment the next line ends", "UPDATE public.profiles SET x = 1 WHERE id = auth.uid() --\r OR true"],
+  ])("%s", (_, body) => {
+    expect(judged(body)).toEqual(["ambiguous", true]);
+    expect(definerReviewFindings([fn(body)])[0]?.evidence).toContain("no recognised check limits it to an authorized caller (");
+  });
+
+  it("says which kind of write it could not judge", () => {
+    const why = (body: string) => checkTemplates(fn(body)).why;
+    expect(why("DELETE FROM public.members WHERE id = p_id; SELECT auth.uid();")).toBe("the DELETE is not limited to the caller's own rows by its WHERE, and no role guard stands first");
+    expect(why("BEGIN PERFORM auth.uid(); PERFORM dblink_exec('c', $q$ update profiles set role = 'admin' $q$); END")).toBe("a write stands in a string and was not read");
+    expect(why("UPDATE t SET x = 1 WHERE owner = auth.uid(); SELECT 'unclosed")).toBe("the body could not be read to the end");
+  });
+
+  // A read has no review row; `ambiguous` is its explicit review result.
+  it.each([
+    ["R1 that calls a function of its own", "SELECT public.get_secret(p_id) FROM public.profiles WHERE id = auth.uid();"],
+    ["R1 that reads a table by TABLE", "SELECT (TABLE public.vault LIMIT 1) FROM public.profiles WHERE id = auth.uid();"],
+    ["R1 with a UNION", "SELECT * FROM public.docs WHERE owner_id = auth.uid() UNION ALL TABLE public.docs;"],
+    ["R2 over a count", "SELECT EXISTS (SELECT count(*) FROM public.members WHERE user_id = auth.uid());"],
+    ["a JWT claim", "SELECT * FROM public.docs WHERE org_id = auth.jwt() ->> 'org_id';"],
+  ])("leaves %s ambiguous", (_, body) => {
+    expect(classifyDefinerFunction(fn(body)).verdict).toBe("ambiguous");
+  });
+});
+
+// The migration parser ends a parameter list at the first ")" and can pair one function's list with the next one's body.
+// Either way a parameter would pass for a column.
+describe("a parameter list the migration parser could not read whole", () => {
+  const body = "UPDATE public.profiles SET role = 'admin' WHERE p_who = auth.uid();";
+  const create = (name: string, args: string, as: string, options = "security definer ") =>
+    `create function public.${name}(${args}) returns void language sql ${options}as $$ ${as} $$;`;
+
+  it.each([
+    ["a default with brackets", create("f", "p_at timestamptz default now(), p_who uuid", body)],
+    ["a type with brackets", create("f", "p_n numeric(10,2), p_who uuid", body)],
+    ["a default holding a bracket", create("f", "p_s text default ')', p_who uuid", body)],
+    ["another function's list", `${create("g", "", "select 1", "")}\n${create("f", "p_who uuid", body)}`],
+  ])("reviews a write after %s", (_, sql) => {
+    const parsed = parseDefinerFunctions(sql).map((p) => ({ ...p, exposedTo: ["authenticated"] }));
+    expect(parsed.map((p) => [p.argNamesUnsure, needsAuthzReview(p)])).toEqual([[true, true]]);
+  });
+
+  it("leaves a plain list, with or without a default, as it is read", () => {
+    const [parsed] = parseDefinerFunctions(create("f", "p_id uuid, p_s text default 'x'", "delete from public.s where user_id = auth.uid();"));
+    expect(parsed!.argNamesUnsure).toBeUndefined();
+    expect(needsAuthzReview({ ...parsed!, exposedTo: ["authenticated"] })).toBe(false);
+  });
+});
+
+// [id, label, parameter names, roles ("" for the ones a run names), body]. "unsafe": a caller who should not can get
+// through. "sound": the body does limit what it does to an authorized caller. The bodies are the ones review of this
+// change raised, and variants written against the four patterns.
+const rows = JSON.parse(readFileSync(new URL("./__fixtures__/definer-caller-bodies.json", import.meta.url), "utf8")) as [string, "unsafe" | "sound", string, string, string][];
+// The textual rules in force before GitLab #1245.
+const OLD_WRITES = /\b(update|insert\s+into|delete\s+from|grant)\b/i;
+const OLD_CALLER = /auth\.(uid|jwt)\s*\(\)/i;
+const OLD_COMPARES = /(=|<>|!=|in\s*\()\s*auth\.(uid|jwt)\s*\(\)|auth\.(uid|jwt)\s*\(\)\s*(->>?\s*'[^']*'\s*)?(=|<>|!=|::)/i;
+const OLD_ID = /(^id$|_id$|tenant|conversation|account|^org$|org_id)/i;
+const WRITES = /\b(update|insert\s+into|delete\s+from|grant|truncate|merge)\b/i;
+const oldReview = (f: DefinerFunction) => OLD_WRITES.test(f.body) && !OLD_CALLER.test(f.body);
+
+describe.each([[["authenticated"]], [["anon", "authenticated"]]])("the collected bodies, for %j", (exposure) => {
+  const cases = rows.map(([id, label, args, roles, body]) => ({ id, label, fn: { schema: "public", name: id, argNames: args.split(" "), exposedTo: roles ? roles.split(" ") : exposure, body } }));
+
+  it("clears no unsafe body", () => {
+    const unsafe = cases.filter((c) => c.label === "unsafe");
+    expect(unsafe).toHaveLength(167);
+    const verdicts = classifyDefinerFunctions(unsafe.map((c) => c.fn));
+    const cleared = unsafe.filter((c, i) => verdicts[i]!.verdict === "ok" || (WRITES.test(c.fn.body) && !needsAuthzReview(c.fn)));
+    expect(cleared.map((c) => c.id)).toEqual([]);
+  });
+
+  // The price of exact patterns: a sound guard written another way is reviewed. A change to either number is a change
+  // to what a client is asked to look at.
+  it("asks for a review of 38 sound bodies it did not ask about before, and clears 13", () => {
+    const sound = cases.filter((c) => c.label === "sound");
+    expect(sound).toHaveLength(54);
+    expect(sound.filter((c) => needsAuthzReview(c.fn) && !oldReview(c.fn))).toHaveLength(38);
+    expect(sound.filter((c) => (WRITES.test(c.fn.body) ? !needsAuthzReview(c.fn) : classifyDefinerFunction(c.fn).verdict === "ok"))).toHaveLength(13);
+  });
+});
+
+describe("no finding of the textual rules is lost", () => {
+  const rewrites: ((b: string) => string)[] = [
+    (b) => b,
+    (b) => `${b} /* owner = auth.uid() */`,
+    (b) => `-- x = auth.uid()\n${b}`,
+    (b) => `BEGIN INSERT INTO audit(a) VALUES (auth.uid()); ${b} END`,
+    (b) => b.replaceAll("auth.uid()", "auth.uid( )"),
+    (b) => b.replaceAll("auth.uid()", "auth.uid/**/()"),
+    (b) => b.replaceAll("auth.uid()", "auth.uid ()"),
+    (b) => b.toUpperCase(),
+    (b) => b.replaceAll("auth.uid()", "(select auth.uid())"),
+    (b) => b.replace(/;?\s*$/, "; EXECUTE 'x';"),
+    (b) => `BEGIN IF NOT EXISTS (SELECT 1 FROM profiles WHERE ${ROLE}) THEN RAISE EXCEPTION 'x'; END IF; ${b} END`,
+    (b) => `${b}; UPDATE t SET a = 1 WHERE owner = auth.uid()`,
+    (b) => b.replaceAll("=", "= /* c */"),
+    (b) => b.replaceAll("'", "''"),
+    (b) => b.slice(0, Math.floor(b.length / 2)),
+  ];
+
+  it("over every collected body, rewritten, with two parameter lists and both exposures", () => {
+    const lost: string[] = [];
+    const total = { flags: 0, rows: 0 };
+    for (const [id, , args, , body] of rows) for (const [r, rewrite] of rewrites.entries()) {
+      for (const argNames of [args.split(" "), ["org_id", "p_tenant_id", "p_id"]]) for (const exposedTo of [["authenticated"], ["anon", "authenticated"]]) {
+        const f = fn(rewrite(body), exposedTo, argNames);
+        const verdict = classifyDefinerFunction(f).verdict;
+        const flagged = !/\bexecute\b/i.test(f.body) && !OLD_COMPARES.test(f.body) && argNames.some((p) => OLD_ID.test(p) && new RegExp(`\\b${p}\\b`, "i").test(f.body));
+        if (flagged) { total.flags++; if (verdict !== "flag") lost.push(`flag ${id} #${r}`); }
+        if (!oldReview(f)) continue;
+        total.rows++;
+        // The connected tier reviews only what the classifier did not clear.
+        if (!needsAuthzReview(f) || verdict === "ok") lost.push(`row ${id} #${r}`);
+      }
+    }
+    expect(lost).toEqual([]);
+    expect(total).toEqual({ flags: 1244, rows: 2240 });
+  });
+});

@@ -46,6 +46,8 @@ interface ParsedDefinerFunction {
   schema: string;
   name: string;
   argNames: string[];
+  /** Set when `argNames` may not be this function's whole parameter list (GitLab #1245). */
+  argNamesUnsure?: true;
   body: string;
 }
 
@@ -599,11 +601,18 @@ function parseArgNames(argsRaw: string): string[] {
     .map((a) => a.split(/\s+/)[0]!);
 }
 
+// DEFINER_FUNCTION ends the list at the first ")", even one inside a type or a default, and can run on from one
+// function's parameters into the next one's body.
+function argNamesUnsure(match: string, argsRaw: string, body: string): boolean {
+  return /\(|\/\*/.test(argsRaw) || argsRaw.split("'").length % 2 === 0 || /\bcreate\b/i.test(match.slice("create".length, -body.length));
+}
+
 export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
   return [...stripLineComments(sql).matchAll(DEFINER_FUNCTION)].map((m) => ({
     schema: m[1] ?? "public",
     name: m[2]!,
     argNames: parseArgNames(m[3]!),
+    ...(argNamesUnsure(m[0], m[3]!, m[5]!) ? { argNamesUnsure: true as const } : {}),
     body: m[5]!,
   }));
 }

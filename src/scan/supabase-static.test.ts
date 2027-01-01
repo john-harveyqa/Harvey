@@ -18,6 +18,8 @@ import {
   inferAuthMethodsFromSource,
   type TenancyOverride,
 } from "./supabase-static.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 
 describe("checkMigrationRlsCommandCoverage", () => {
   let root: string;
@@ -769,6 +771,89 @@ end;
 $$;`,
     });
     expect(checkMigrationDefinerAuthz(dir)).toEqual([]);
+  });
+
+  // GitLab #1245: rows made from the caller's own list are not the caller's rows, and a body nested too deep to follow is reviewed.
+  it.each([
+    ["UPDATE FROM unnest", "update public.profiles p set role = 'admin' from unnest(ids) as x(id) where p.id = x.id;"],
+    ["UPDATE FROM jsonb_to_recordset", "update public.profiles p set role = r.role from jsonb_to_recordset(ids) as r(id uuid, role text) where p.id = r.id;"],
+    ["DELETE with IN over unnest", "delete from public.members where id in (select x from unnest(ids) x);"],
+    ["INSERT over jsonb_array_elements", "insert into public.members (user_id) select v from jsonb_array_elements_text(ids) v;"],
+    ["WITH, then UPDATE", "with w as (select x from unnest(ids) x) update public.profiles set role = 'admin' where id in (select x from w);"],
+    ["a write after a labelled EXIT", "<<chk>> begin if ids is null then exit chk; end if; raise exception 'no'; end chk; update public.profiles set role = 'admin' where id = ids;"],
+    ["SQL run inside a condition", "begin if dblink_exec('main', format('update public.profiles set role = 1 where id = %L', ids)) = 'UPDATE 1' then return; end if; end;"],
+    ["calls nested 8,000 deep", `update public.profiles set role = 'admin' where id = ${"lower(".repeat(8_000)}ids${")".repeat(8_000)} and auth.uid() is not null;`],
+  ])("flags %s", (_, body) => {
+    const dir = writeMigrations({ "0001_secdef.sql": `create or replace function public.bulk(ids uuid)\nreturns void language plpgsql security definer set search_path = public as $$\n${body}\n$$;` });
+    expect(checkMigrationDefinerAuthz(dir).map((f) => f.id)).toEqual(["SB-DEFINER-AUTHZ-public.bulk(ids)@0001_secdef.sql"]);
+  });
+
+  // GitLab #1245: comparing the caller with something the caller sent says nothing, however the value got there. Each file
+  // holds the functions of one guard beside checked ones.
+  describe("a check against what the caller sent", () => {
+    const queries = [
+      "select p_who", "select u.id from unnest(p_whos) u(id)", "select id from unnest(p_whos) id where id is not null", "select * from unnest(p_whos)",
+      "select x.who from jsonb_to_recordset(p_json) x(who uuid, org uuid)", "select (e->>'who')::uuid from jsonb_array_elements(p_json) e", "values (p_who)",
+      "select x::uuid from regexp_split_to_table(p_text, ',') x", "select max(u.id) from unnest(p_whos) u(id)",
+      "select p_who from public.profiles where id = auth.uid()", "select p_who from public.members m where m.role = 'admin'", "select p_who as user_id from public.members m where m.user_id = auth.uid() and m.role = 'admin'",
+      "select coalesce(p_who, m.user_id) from public.members m where m.role = 'admin'", "select case when m.role = 'admin' then p_who end from public.members m where m.org = p_org",
+      "with w as (select p_who as id) select id from w", "with a as (select unnest(p_whos) as id), b as (select id from a) select b.id from b where b.id is not null",
+      "with w as (select p_who as id from public.profiles where id = auth.uid()) select w.id from w", "select d.id from (select p_who as id) d", "select d.id from (select p_who as id from public.profiles where id = auth.uid()) d where d.id is not null",
+      "select u.id from unnest(p_whos) u(id) join public.members m on m.org = p_org where m.role = 'admin'", "select u.id from public.members m, unnest(p_whos) u(id) where m.role = 'admin'",
+      "select m.user_id from public.members m where m.role = 'admin' union select p_who", "select id from (values (p_who)) v(id)", "select (p_json->>'who')::uuid",
+    ];
+    const write = "update public.profiles set role = 'admin' where id = p_target;";
+    const guards: [string, (query: string) => string][] = [
+      ["not in", (q) => `begin if auth.uid() not in (${q}) then raise exception 'no'; end if; ${write} end;`],
+      ["not (in)", (q) => `begin if not (auth.uid() in (${q})) then raise exception 'no'; end if; ${write} end;`],
+      ["is distinct from", (q) => `begin if auth.uid() is distinct from (${q}) then raise exception 'no'; end if; ${write} end;`],
+      ["turned round", (q) => `begin if (${q}) <> auth.uid() then raise exception 'no'; end if; ${write} end;`],
+      ["any", (q) => `begin if not (auth.uid() = any (${q})) then raise exception 'no'; end if; ${write} end;`],
+      ["the checked branch", (q) => `begin if auth.uid() in (${q}) then ${write} end if; end;`],
+      ["case", (q) => `begin case when auth.uid() in (${q}) then null; else raise exception 'no'; end case; ${write} end;`],
+      ["the write's where", (q) => `begin update public.profiles set role = 'admin' where id = p_target and auth.uid() in (${q}); end;`],
+      ["into", (q) => `declare v uuid; begin v := (${q}); if v is distinct from auth.uid() then raise exception 'no'; end if; ${write} end;`],
+      ["a loop", (q) => `declare v uuid; begin for v in ${q} loop if v = auth.uid() then ${write} end if; end loop; end;`],
+      ["exists", (q) => `begin if not exists (select 1 from (${q}) q(id) where q.id = auth.uid() and q.id is not null) then raise exception 'no'; end if; ${write} end;`],
+      ["exists over with", (q) => `begin if not exists (with q as (${q}) select 1 from q join public.members m on m.org = p_org where q.id = auth.uid() and m.role = 'admin') then raise exception 'no'; end if; ${write} end;`],
+      ["the row to write", (q) => `begin update public.profiles set role = 'admin' where id = (${q}) and auth.uid() is not null; end;`],
+      ["the rows to write", (q) => `begin perform auth.uid(); delete from public.members where user_id in (${q}); end;`],
+      ["a helper of PostgreSQL's own", (q) => `begin if not array_contains(array(${q}), auth.uid()) then raise exception 'no'; end if; ${write} end;`],
+    ];
+    const definer = (name: string, body: string): string =>
+      `create or replace function public.${name}(p_target uuid, p_who uuid, p_whos uuid[], p_json jsonb, p_text text, p_org uuid)\nreturns void language plpgsql security definer set search_path = public as $$\n${body}\n$$;`;
+    const signedIn = (body: string): string => body.replace("begin ", "begin if auth.uid() is null then raise exception 'sign in'; end if; ");
+    const checked = [
+      definer("checked_owner", `begin if auth.uid() is distinct from (select p.owner_id from public.profiles p where p.id = p_target) then raise exception 'no'; end if; ${write} end;`),
+      definer("checked_admin", `begin if auth.uid() is null or auth.uid() not in (select user_id from public.members where role = 'admin') then raise exception 'no'; end if; ${write} end;`),
+    ];
+
+    const roleChecked = definer("checked_role", `begin if not exists (select 1 from public.members where user_id = auth.uid() and role = 'admin') then raise exception 'no'; end if; ${write} end;`);
+
+    // The two other checks are sound and reviewed all the same: no pattern names them. The role guard is the one cleared
+    // function of each file, so a verdict that leaked to or from it would show.
+    it.each(guards)("is reviewed: %s", (_, guard) => {
+      const unchecked = queries.map((q, i) => definer(`unchecked_${i}`, signedIn(guard(q))));
+      const names = (files: string[]): string[] => {
+        const found = checkMigrationDefinerAuthz(writeMigrations({ "0001_secdef.sql": files.join("\n") })).map((f) => /public\.(\w+)\(/.exec(f.location)![1]!);
+        rmSync(root, { recursive: true, force: true });
+        return found;
+      };
+      const expected = ["checked_owner", ...queries.map((_q, i) => `unchecked_${i}`), "checked_admin"];
+      expect(names([checked[0]!, roleChecked, ...unchecked, checked[1]!])).toEqual(expected);
+      expect(names([checked[1]!, ...[...unchecked].reverse(), roleChecked, checked[0]!])).toEqual([...expected].reverse());
+    });
+  });
+
+  it("does not end the registered scan on a body nested 8,000 deep, and reports it", () => {
+    const dir = writeMigrations({ "0001_secdef.sql": promoteToAdmin.replace("= target_user_id", `= ${"lower(".repeat(8_000)}target_user_id${")".repeat(8_000)} and auth.uid() is not null`) });
+    const context = new MechanicalScanContext(dir);
+    try {
+      const { findings } = runRegisteredConfigurationDetectors({ context });
+      expect(findings.map((f) => f.id)).toContain("SB-DEFINER-AUTHZ-public.promote_to_admin(target_user_id)@0001_secdef.sql");
+    } finally {
+      context.dispose();
+    }
   });
 
   it("clears a SECURITY DEFINER function that only READS — no privileged write to escalate with", () => {
