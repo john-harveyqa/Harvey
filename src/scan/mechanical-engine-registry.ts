@@ -206,6 +206,14 @@ const EXTERNAL_MECHANICAL_PRODUCER_OWNERS: Readonly<Record<string, ExternalMecha
   ["src/scan/import-graph-scope.ts#importGraphNotAssessedRows", {
     bridgeFile: "src/scan/import-graph-scope.ts", bridgeExport: "importGraphNotAssessedRows", runnerFile: "src/cli/static-detect.ts", selfBridge: true,
   }],
+  // GitLab#4095: assembly's account of its own name masking, built from the name listing and the prior document's name list.
+  // Neither reads a file of the target's source for a defect, so neither is a detector of runMechanicalScanDetailed.
+  ["src/scan/path-identity-coverage.ts#nameListingDisclosure", {
+    bridgeFile: "src/scan/path-identity-coverage.ts", bridgeExport: "nameListingDisclosure", runnerFile: "src/audit-replay-delivery.ts", selfBridge: true,
+  }],
+  ["src/scan/path-identity-coverage.ts#priorNamesDisclosure", {
+    bridgeFile: "src/scan/path-identity-coverage.ts", bridgeExport: "priorNamesDisclosure", runnerFile: "src/audit-replay-delivery.ts", selfBridge: true,
+  }],
   ["src/scan/corpus-module-classification.ts#m10FindingsFromSchema", {
     bridgeFile: "src/scan/corpus-module-classification.ts", bridgeExport: "m10FindingsFromSchema", runnerFile: "src/cli/corpus-drift.ts", selfBridge: true,
   }],

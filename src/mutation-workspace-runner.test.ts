@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ vi.mock("./source-copy.js", async (original) => {
   return { ...real, copyFilteredSourceTree: (...args: Parameters<typeof real.copyFilteredSourceTree>) => { real.copyFilteredSourceTree(...args); afterCopy.run(args[1]); } };
 });
 
+const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const dirs: string[] = [];
 const folder = (): string => {
   const made = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-3401-")));
@@ -270,5 +271,32 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
   it("stops a jest member with a Stryker configuration and nothing to run", () => {
     const result = scan(monorepo({ empty: { manifest: SELECTED.settings.manifest, files: STRYKER("jest") } }));
     expect([result.row("empty").state, result.absent, result.row("empty").receipts]).toEqual(["tests-not-assessed", [], []]);
+  });
+});
+
+// GitHub PR 494: an empty detail read as no dry-run failure, so M8-03 was not emitted.
+describe("a dry run whose failure names nothing but terminal controls", () => {
+  it("is still reported as M8-03, with a detail", () => {
+    const target = folder();
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "stryker.config.json": JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }),
+      "src/add.ts": "export const add = (a: number, b: number) => a + b;\n",
+      "src/add.test.ts": "import { it, expect } from 'vitest';\nimport { add } from './add';\nit('adds', () => { expect(add(1, 2)).toBe(3); });\n",
+      // A stand-in Stryker whose errored list holds erase line, cursor to column 1 and a stray string terminator.
+      "node_modules/.bin/stryker": `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify("ERROR StrykerJS One or more tests resulted in an error:\n\t\x1b[2K\x1b[1G\x1b\\\nERROR StrykerJS Something went wrong in the initial test run\n")});\nprocess.exit(1);\n`,
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text, { mode: 0o755 });
+    }
+    const out = join(folder(), "m8.json");
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    const run = spawnSync(join(ROOT_DIR, "node_modules/.bin/tsx"), [join(ROOT_DIR, "src/cli/mutation-scan.ts"), target, "--out", out], { cwd: ROOT_DIR, encoding: "utf8" });
+    vi.unstubAllEnvs();
+    expect(run.status, run.stderr).toBe(0);
+    const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: { id: string; evidence: string } };
+    expect(artifact.finding?.id, run.stderr).toBe("M8-03");
+    expect(artifact.finding!.evidence).toContain("First failure: initial test run failed.");
   });
 });
