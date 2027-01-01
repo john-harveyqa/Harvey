@@ -1,0 +1,141 @@
+{
+  "vitals": "0.2.0",
+  "history": "b80b740780bf6dc66b3dd091889f45e53207cbbcaeb7eac39ccdb712ea38422c",
+  "report": {
+    "mode": "full",
+    "repo_info": {
+      "total_commits": 26,
+      "contributors": 7
+    },
+    "file_health": {
+      "lib/mongo.ts": 7.2,
+      "lib/reports/monthly.ts": 5.2,
+      "lib/reports/weekly.ts": 5.2,
+      "lib/util/web.ts": 6.1
+    },
+    "hotspots": [
+      {
+        "file_path": "lib/reports/monthly.ts",
+        "health": 5.2,
+        "role": "core",
+        "centrality": 6,
+        "churn_data": {
+          "changes": 6,
+          "lines_added": 74,
+          "lines_removed": 0,
+          "author_count": 3,
+          "last_change": "end-9d"
+        },
+        "churn_label": "MED",
+        "complexity_score": 58,
+        "coupling_strength": 1,
+        "changes": 6,
+        "risk_score": 63.4
+      },
+      {
+        "file_path": "lib/reports/weekly.ts",
+        "health": 5.2,
+        "role": "core",
+        "centrality": 6,
+        "churn_data": {
+          "changes": 6,
+          "lines_added": 74,
+          "lines_removed": 0,
+          "author_count": 3,
+          "last_change": "end-9d"
+        },
+        "churn_label": "MED",
+        "complexity_score": 58,
+        "coupling_strength": 1,
+        "changes": 6,
+        "risk_score": 63.4
+      },
+      {
+        "file_path": "lib/util/web.ts",
+        "health": 6.1,
+        "role": "core",
+        "centrality": 6,
+        "churn_data": {
+          "changes": 6,
+          "lines_added": 71,
+          "lines_removed": 0,
+          "author_count": 3,
+          "last_change": "end-9d"
+        },
+        "churn_label": "MED",
+        "complexity_score": 32,
+        "coupling_strength": 1,
+        "changes": 6,
+        "risk_score": 51.5
+      },
+      {
+        "file_path": "lib/mongo.ts",
+        "health": 7.2,
+        "role": "core",
+        "centrality": 0,
+        "churn_data": {
+          "changes": 13,
+          "lines_added": 44,
+          "lines_removed": 0,
+          "author_count": 7,
+          "last_change": "end-2d"
+        },
+        "churn_label": "HIGH",
+        "complexity_score": 49,
+        "coupling_strength": 0,
+        "changes": 13,
+        "risk_score": 36.4
+      }
+    ],
+    "coupling": [
+      {
+        "file_a": "app/actions.ts",
+        "file_b": "lib/billing/webhook-events.ts",
+        "co_changes": 6,
+        "coupling_strength": 1,
+        "total_a": 6,
+        "total_b": 6
+      },
+      {
+        "file_a": "app/actions.ts",
+        "file_b": "lib/reports/monthly.ts",
+        "co_changes": 6,
+        "coupling_strength": 1,
+        "total_a": 6,
+        "total_b": 6
+      },
+      {
+        "file_a": "app/actions.ts",
+        "file_b": "lib/reports/weekly.ts",
+        "co_changes": 6,
+        "coupling_strength": 1,
+        "total_a": 6,
+        "total_b": 6
+      },
+      {
+        "file_a": "app/actions.ts",
+        "file_b": "lib/util/data.ts",
+        "co_changes": 6,
+        "coupling_strength": 1,
+        "total_a": 6,
+        "total_b": 6
+      },
+      {
+        "file_a": "app/actions.ts",
+        "file_b": "lib/util/web.ts",
+        "co_changes": 6,
+        "coupling_strength": 1,
+        "total_a": 6,
+        "total_b": 6
+      }
+    ],
+    "knowledge_risk": [],
+    "provenance": {
+      "has_data": false
+    },
+    "trends": null,
+    "overall_health": 5.8,
+    "files_analyzed": 287,
+    "scope": null
+  }
+}
