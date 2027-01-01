@@ -1257,6 +1257,10 @@ describe("a fetched commit is in the tree only once a command names it (GitLab #
     ["another branch, its output sent to a variable", `${FETCH}\ngit checkout develop >> "$GITHUB_OUTPUT"\nmake`],
     ["another branch beside the fetch's own", `${FETCH}:pr\ngit checkout develop\nmake`],
     ["a branch written by a fetch of the base", `${FETCH}\ngit fetch origin develop:other\ngit checkout other\nmake`],
+    ["nothing, by a merge-base of FETCH_HEAD", `${FETCH}\ngit merge-base origin/main FETCH_HEAD\nmake`],
+    ["nothing, by a reset to FETCH_HEAD that keeps the files", `${FETCH}\ngit reset FETCH_HEAD\nmake`],
+    ["nothing, by a soft reset to FETCH_HEAD", `${FETCH}\ngit reset --soft FETCH_HEAD\nmake`],
+    ["some paths of FETCH_HEAD", `${FETCH}\ngit checkout FETCH_HEAD -- docs\nmake`],
   ])("reports review when the checkout is of %s", (_name, run) => {
     expect(deciders(job(run))).toEqual([["code-execution"]]);
   });
@@ -1264,6 +1268,8 @@ describe("a fetched commit is in the tree only once a command names it (GitLab #
   it.each([
     ["the fetch's branch", `${FETCH}:pr\ngit checkout pr\nmake`],
     ["FETCH_HEAD", `${FETCH}\ngit checkout FETCH_HEAD\nmake`],
+    ["FETCH_HEAD, by a hard reset", `${FETCH}\ngit reset --hard FETCH_HEAD\nmake`],
+    ["every path of FETCH_HEAD", `${FETCH}\ngit checkout FETCH_HEAD -- .\nmake`],
     ["FETCH_HEAD, merged", `${FETCH}\ngit checkout develop\ngit merge FETCH_HEAD\nmake`],
     ["the pull request's ref, pulled", `${FETCH}\ngit pull origin refs/pull/\${{ github.event.issue.number }}/head\nmake`],
     ["gh pr checkout", `${FETCH}\ngh pr checkout 1\nmake`],

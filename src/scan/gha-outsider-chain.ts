@@ -904,6 +904,9 @@ function checkoutTest(tree: Tree, steps: readonly Step[], event: OutsiderEvent):
   };
   return (git) => !!git && CHANGES_WORKING_TREE.test(git.verb) && cached(answers, git, () => {
     const { names, prefixes } = (written ??= read());
+    // `merge-base` only prints, a reset short of `--hard` leaves the files alone, and paths behind `--` take only those.
+    if (/^-\w/.test(git.args) || (git.verb === "reset" && !/(^|\s)--(?:hard|merge|keep)(\s|$)/.test(git.args))) return false;
+    if (/\s--\s+(?!\.\/?\s*$)\S/.test(git.args)) return false;
     // Where output goes and the paths behind `--` name no commit, and `--source=` does.
     const args = git.args.replace(/(^|\s)(?:\d*|&)(?:>>?|<)[&|]?\s*(?:"[^"]*"|'[^']*'|\S+)/g, "$1").replace(/\s--\s.*$/s, "").replace(/(^|\s)--source=/g, "$1");
     if (!tree.spend(args.length)) return false;
