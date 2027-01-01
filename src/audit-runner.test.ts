@@ -3289,7 +3289,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
   it("M6 reads ran when a fresh verdict artifact exists — the one thing that clears its never-run alarm", async () => {
     // Note: no --llm flag. A recorded verdict is evidence; the flag is not.
     const record = { unreadable: [], notRegular: [], outsideTarget: [], unresolved: [], scope: { packaged: 1, total: 1 }, population: packetPopulation(["src/a.ts"], [{ path: "src/a.ts", source: "a" }]) };
-    const contents = { files: [["src/a.ts", packetDigest("a")]], unlisted: [] };
+    const contents = { files: [["src/a.ts", packetDigest("a")]], unlisted: [], taken: ["src/a.ts"] };
     const withExamined = withPass("M6", { pass: "verdict", packetOmissions: record });
     const passOnly = withExamined.readArtifact!;
     expect((await status(AUDIT_RUNNERS, { ...withExamined, readArtifact: (p) => (p.endsWith("M6.contents.json") ? contents : p.endsWith("M6.examined.json") ? ["src/a.ts"] : passOnly(p)) }, "M6"))?.status).toBe("ran");
