@@ -54,6 +54,36 @@ describe("the workspace runner's mirror of installed packages (#3401)", () => {
   });
 });
 
+// GitLab #4258: the nested command's install is held to the tool deadline, which the client-child allowlist drops.
+describe("the operator's tool deadline in the nested mutation command (#4258)", () => {
+  it("is handed to it", () => {
+    const target = folder();
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["packages/*"] }),
+      "packages/a/package.json": JSON.stringify({ name: "a", scripts: { test: "jest" }, devDependencies: { jest: "^30.0.0" } }),
+      "packages/a/src/pay.js": "module.exports = 1;\n",
+      "packages/a/src/pay.test.js": "it('pays', () => { expect(require('./pay')).toBe(1); });\n",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text);
+    }
+    const tools = folder();
+    const record = join(tools, "deadline");
+    const standIn = join(tools, "nested.mjs");
+    writeFileSync(standIn, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(record)}, String(process.env.HARVEY_TOOL_DEADLINE_SECONDS));\n`);
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "417");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      runMutationWorkspaces(planMutationWorkspaces(target), { storage: folder(), cliPath: standIn });
+    } finally {
+      logged.mockRestore();
+      vi.unstubAllEnvs();
+    }
+    expect(readFileSync(record, "utf8")).toBe("417");
+  });
+});
+
 describe("an untested workspace member whose package.json holds only a runner preset (#3612)", () => {
   it("stops at no tests with its own no-suite finding, and starts no nested command", () => {
     const target = folder();

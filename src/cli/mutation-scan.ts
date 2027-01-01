@@ -107,7 +107,7 @@
 // Stryker runs against the copy instead of the target itself whenever there's something to rewrite.
 
 import "./sync-stdio.js";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -135,8 +135,8 @@ import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterrupt
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
 import { DescendantTree } from "../process-tree.js";
-import { type Leftover, leftoversNote, ownRunGroup } from "../client-run-group.js";
-import { ownedRunSync, type SuiteRun } from "../client-run-sync.js";
+import { type Leftover, leftoverNote, leftoversNote, ownRunGroup } from "../client-run-group.js";
+import { ownedRunSync, runFailure, type SuiteRun } from "../client-run-sync.js";
 import type { RunGroupEnd } from "../run-group-end.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecrets, safeNativeDiagnostic } from "../secret-redact.js";
 import { commandReceiptSucceeded, createCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
@@ -262,7 +262,7 @@ function recordUnreadable(root: string, absolute: string, directory: boolean): b
 // GitLab #4000: a FIFO, socket or device (or a link to one) is set aside by the lister, so no walk opens it, and is
 // named for M8-SPECIAL-00. `keepSpecial` is the pristine census, which only stats it.
 const specialPaths = new Set<string>();
-// Manifests in folders over the target, which M8-SPECIAL-00 states apart from the paths in it.
+// Manifests outside the target (a folder over it, or a linked package), which M8-SPECIAL-00 states apart from the paths in it.
 const specialAbove = new Set<string>();
 function listFolder(root: string, dir: string, keepSpecial = false): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
@@ -802,6 +802,18 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
 }
 
 /**
+ * The install of a host with no client-code sandbox, in the checkout. GitLab #4258: it leads a process group of its own,
+ * so a lifecycle script it leaves running, or is waiting on at the deadline, ends with it. Throws when it did not succeed.
+ */
+function installInPlace(bin: string, args: readonly string[], cwd: string): void {
+  const run = ownedRunSync(bin, args, { cwd, env: clientChildEnv(process.env), suite: {}, passOutput: true, timeoutMs: toolDeadlineMs(30 * 60) });
+  const left = leftoverNote("the install", [run.end]);
+  if (left) console.error(left);
+  const failure = runFailure(run);
+  if (failure !== undefined) throw new Error(`the install ${failure}${left ? `; ${left}` : ""}`);
+}
+
+/**
  * GitLab #2449: the Stryker packages --install adds, installed from `appCopy` (the target's folder in the copy of its install
  * root that stageStrykerSource made inside the run's recorded work folder) under the client-code sandbox with the registry
  * network; the install may write the whole copy. Undefined when they installed; otherwise M8's not-assessed reason,
@@ -1241,7 +1253,7 @@ function attemptRootScopedRun(rootSuite: { root: string; levels: number; reason:
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     console.error(`#655/#1284: installing ${missingPkgs.join(" + ")} into the workspace root at ${rootName} (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"], timeout: toolDeadlineMs(30 * 60), killSignal: "SIGKILL" }));
+      withRestoredManifest(rootSuite.root, rootPm, () => installInPlace(bin, args, rootSuite.root));
     } catch (err) {
       return { degradeReason: `could not install ${missingPkgs.join(" + ")} at the workspace root (${bin} ${args.join(" ")} failed: ${clientFailureExcerpt((err as Error).message, 200, [targetDir, rootSuite.root])})` };
     }
@@ -2559,7 +2571,7 @@ if (!reportPath && !effectiveConfigPath) {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     console.error(`#513/#1284: installing ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest([managerRoot, targetDir], targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"], timeout: toolDeadlineMs(30 * 60), killSignal: "SIGKILL" }));
+      withRestoredManifest([managerRoot, targetDir], targetPm, () => installInPlace(bin, args, targetDir));
     } catch (err) {
       degradeExit(`could not install ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")} failed: ${(err as Error).message.slice(0, 200)})${managerNote ? `. ${managerNote}` : ""}`);
     }

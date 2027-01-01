@@ -340,10 +340,59 @@ function findingBuilders(program: ts.Program, fileNames: readonly string[]): { p
 // Writes indexed before the walk, over every first-party file, by the name written (no type is
 // computed here): writes to a local or a property, values put into a collection, and call sites. A
 // candidate's symbol is resolved only when the trail reaches a declaration of that name. One index
-// serves every analysis of a program.
+// serves every analysis of a program. The walk of each file is kept with the parsed file, which the
+// programs share (PARSED), so a later program walks only the files it parsed itself (GitLab #4257).
 type Write = { target: ts.Node; value: ts.Expression };
-interface WriteIndex { writesByName: Map<string, Write[]>; callsByName: Map<string, ts.CallExpression[]> }
+// `targets`, `writesTo` and `callsTo` keep what the program's checker answered, so the next analysis of the
+// same program does not resolve the same writes and calls again (GitLab #4257).
+interface WriteIndex { writesByName: Map<string, Write[]>; callsByName: Map<string, ts.CallExpression[]>; targets: Map<Write, ts.Symbol[]>; writesTo: Map<ts.Node, ts.Expression[]>; callsTo: Map<ts.Node, ts.CallExpression[]> }
 const WRITE_INDEXES = new WeakMap<ts.Program, WriteIndex>();
+/** One file's writes and calls, each by name, in the order they are written. */
+interface FileWrites { writes: (readonly [string, Write])[]; calls: (readonly [string, ts.CallExpression])[] }
+const FILE_WRITES = new WeakMap<ts.SourceFile, FileWrites>();
+function fileWrites(file: ts.SourceFile): FileWrites {
+  const made = FILE_WRITES.get(file);
+  if (made) return made;
+  const writes: FileWrites["writes"] = [];
+  const calls: FileWrites["calls"] = [];
+  const writtenName = (target: ts.Expression): { name: string; at: ts.Node } | undefined => {
+    const left = unwrap(target);
+    if (ts.isIdentifier(left)) return { name: left.text, at: left };
+    if (ts.isPropertyAccessExpression(left)) return { name: left.name.text, at: left.name };
+    if (ts.isElementAccessExpression(left) && ts.isStringLiteralLike(left.argumentExpression)) return { name: left.argumentExpression.text, at: left.argumentExpression };
+    return undefined;
+  };
+  const index = (node: ts.Node): void => {
+    if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(node.operatorToken.kind)) {
+      const written = writtenName(node.left);
+      if (written) writes.push([written.name, { target: written.at, value: node.right }]);
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const property of node.properties) {
+        if (!(ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))) continue;
+        writes.push([propertyName(property.name), { target: property, value: ts.isPropertyAssignment(property) ? property.initializer : property.name }]);
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      if (ts.isPropertyAccessExpression(node.expression) && COLLECTION_WRITE.test(node.expression.name.text)) {
+        const written = writtenName(node.expression.expression);
+        if (written) for (const argument of node.arguments) writes.push([written.name, { target: written.at, value: argument }]);
+      }
+      const callee = node.expression;
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      if (name !== undefined) calls.push([name, node]);
+      // `readSync(fd, buffer)` / `read(fd, buffer, …)` write file text into the buffer.
+      const buffer = (name === "readSync" || name === "read") && node.arguments[1] ? writtenName(node.arguments[1]) : undefined;
+      if (buffer) writes.push([buffer.name, { target: buffer.at, value: node }]);
+    }
+    ts.forEachChild(node, index);
+  };
+  index(file);
+  const found = { writes, calls };
+  FILE_WRITES.set(file, found);
+  return found;
+}
+
 function writeIndex(program: ts.Program, files: readonly ts.SourceFile[]): WriteIndex {
   const made = WRITE_INDEXES.get(program);
   if (made) return made;
@@ -354,42 +403,12 @@ function writeIndex(program: ts.Program, files: readonly ts.SourceFile[]): Write
     if (list) list.push(value);
     else map.set(key, [value]);
   };
-  const writtenName = (target: ts.Expression): { name: string; at: ts.Node } | undefined => {
-    const left = unwrap(target);
-    if (ts.isIdentifier(left)) return { name: left.text, at: left };
-    if (ts.isPropertyAccessExpression(left)) return { name: left.name.text, at: left.name };
-    if (ts.isElementAccessExpression(left) && ts.isStringLiteralLike(left.argumentExpression)) return { name: left.argumentExpression.text, at: left.argumentExpression };
-    return undefined;
-  };
   for (const file of files) {
-    const index = (node: ts.Node): void => {
-      if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken].includes(node.operatorToken.kind)) {
-        const written = writtenName(node.left);
-        if (written) add(writesByName, written.name, { target: written.at, value: node.right });
-      }
-      if (ts.isObjectLiteralExpression(node)) {
-        for (const property of node.properties) {
-          if (!(ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))) continue;
-          add(writesByName, propertyName(property.name), { target: property, value: ts.isPropertyAssignment(property) ? property.initializer : property.name });
-        }
-      }
-      if (ts.isCallExpression(node)) {
-        if (ts.isPropertyAccessExpression(node.expression) && COLLECTION_WRITE.test(node.expression.name.text)) {
-          const written = writtenName(node.expression.expression);
-          if (written) for (const argument of node.arguments) add(writesByName, written.name, { target: written.at, value: argument });
-        }
-        const callee = node.expression;
-        const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
-        if (name !== undefined) add(callsByName, name, node);
-        // `readSync(fd, buffer)` / `read(fd, buffer, …)` write file text into the buffer.
-        const buffer = (name === "readSync" || name === "read") && node.arguments[1] ? writtenName(node.arguments[1]) : undefined;
-        if (buffer) add(writesByName, buffer.name, { target: buffer.at, value: node });
-      }
-      ts.forEachChild(node, index);
-    };
-    index(file);
+    const { writes, calls } = fileWrites(file);
+    for (const [name, write] of writes) add(writesByName, name, write);
+    for (const [name, call] of calls) add(callsByName, name, call);
   }
-  const index = { writesByName, callsByName };
+  const index: WriteIndex = { writesByName, callsByName, targets: new Map(), writesTo: new Map(), callsTo: new Map() };
   WRITE_INDEXES.set(program, index);
   return index;
 }
@@ -461,15 +480,14 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
     });
   };
 
-  const { writesByName, callsByName } = writeIndex(program, files);
+  const { writesByName, callsByName, targets, writesTo: writesMemo, callsTo: callsMemo } = writeIndex(program, files);
   // The symbols a write lands on: a local or property symbol, and for an object literal property also the
   // property of the type the literal is checked against.
-  const targetMemo = new Map<Write, ts.Symbol[]>();
   const writeTargets = (write: Write): ts.Symbol[] => {
-    let found = targetMemo.get(write);
+    let found = targets.get(write);
     if (!found) {
       found = computeTargets(write);
-      targetMemo.set(write, found);
+      targets.set(write, found);
     }
     return found;
   };
@@ -490,7 +508,6 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
     const symbol = unalias(checker.getSymbolAtLocation(write.target));
     return symbol ? [symbol] : [];
   };
-  const writesMemo = new Map<ts.Node, ts.Expression[]>();
   const writesTo = (declaration: ts.Declaration, name: string): ts.Expression[] => {
     let found = writesMemo.get(declaration);
     if (!found) {
@@ -499,12 +516,18 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
     }
     return found;
   };
-  const callsTo = (declaration: ts.Node, name: string): ts.CallExpression[] =>
-    (callsByName.get(name) ?? []).filter((call) => {
-      const callee = call.expression;
-      const symbol = unalias(checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : callee));
-      return symbol?.declarations?.includes(declaration as ts.Declaration) ?? false;
-    });
+  const callsTo = (declaration: ts.Node, name: string): ts.CallExpression[] => {
+    let found = callsMemo.get(declaration);
+    if (!found) {
+      found = (callsByName.get(name) ?? []).filter((call) => {
+        const callee = call.expression;
+        const symbol = unalias(checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : callee));
+        return symbol?.declarations?.includes(declaration as ts.Declaration) ?? false;
+      });
+      callsMemo.set(declaration, found);
+    }
+    return found;
+  };
   const declaredName = (declaration: ts.Node): string | undefined => {
     const name = (declaration as ts.NamedDeclaration).name;
     return name && (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isPrivateIdentifier(name) || ts.isComputedPropertyName(name) || ts.isNumericLiteral(name)) ? propertyName(name as ts.PropertyName) : undefined;

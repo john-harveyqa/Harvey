@@ -504,8 +504,7 @@ your own `glab` login. GitLab drops a job's artifacts after 14 days, so fetch fi
      that records another failed file is visible only to compare.
   6. tools/harvey-tsx src/heavy-test-plan.mjs --event schedule --max-shards <the matrix width in .gitlab-ci.yml>, and
      pnpm test:file src/heavy-test-plan.test.ts: the budget guard reads the new weights and the shard limit.
-The 2026-12-06 window reproduces with --since 2026-11-22T00:00:00Z --until 2026-12-06T00:00:00Z
---split src/cli/quick-scan-inventory.test.ts=19, from the copy of its artifacts kept on the shared Mac.
+The committed window reproduces with --since 2026-12-19T00:00:00Z --until 2027-01-01T11:00:00Z --split src/evidence-source-text.test.ts=87, from the copy of its artifacts kept on the shared Mac.
 
 The recovered hosted-provider controls were not observable. Two concrete controlled jobs avoid
 replacing them with checkboxes: security:semgrep-ast runs pinned Semgrep over the product source and
