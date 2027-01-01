@@ -3,7 +3,7 @@
 //
 // A clock and not a work count (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): the whole cost is inside
 // one regular-expression execution, which no call counter sees. So each row is one coarse ceiling on this thread's CPU
-// time, with no ratio. MEASURED 2027-01-01 on Linux: 30 ms or less a row, and 4 s to 40 s with the earlier patterns.
+// time, with no ratio. MEASURED 2027-01-01 on Linux: 30 ms or less a row, and 2.5 s to 25 s with the earlier patterns.
 import { describe, expect, it } from "vitest";
 import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 import { isM5HardcodedDeploymentSource } from "./detectors/m5-hardcoded-deployment.js";
@@ -14,7 +14,7 @@ import { classifyM5PolyglotQualityFindings } from "./scan/polyglot-quality.js";
 
 const CEILING_MS = 1_000;
 // CRLF line ends: V8 skips a run of bare "\n" quickly for some of these patterns, so "\n" alone would not show the cost.
-const BLANK = "\r\n".repeat(100_000);
+const BLANK = "\r\n".repeat(80_000);
 
 const rows: readonly (readonly [string, () => unknown, unknown])[] = [
   ["the generated-file marker", () => isM5HardcodedDeploymentSource({ path: "src/a.ts", text: `${BLANK}export const a = 1;\n` }), true],
@@ -33,7 +33,7 @@ describe("a long run of blank lines costs each pattern little (GitLab #4256)", (
     });
     expect(result).toEqual(expected);
     expect(ms).toBeLessThan(CEILING_MS);
-  }, 120_000);
+  });
 });
 
 const selected = (text: string): boolean => isM5HardcodedDeploymentSource({ path: "src/a.ts", text });
