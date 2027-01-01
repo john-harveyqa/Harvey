@@ -196,10 +196,10 @@ const NAMED_OBJECT = /[a-z_"]/iy;
 const ROLE_GRANT = /\s+(?:"\w+"|\w+)(?:\s*,\s*(?:"\w+"|\w+))*\s+to\s+/iy;
 const ALTER_HEAD = /\balter\s+(function|routine|schema)\b/gi;
 
-// GitLab #3860: whether a migration holds a way of reaching a function that the ordered reading of grants and revokes
-// does not follow: a grant it cannot read or that runs from a string or a body, a grant to a role it does not know, a
-// role given to a client role, a rename, a move, a new owner or a rollback. `code` has the comments blanked and
-// `topLevel` also every string and dollar quote. Anything unsure answers yes.
+// GitLab #3860: true where the migrations may give a function back after its revokes by some other route than a grant
+// read in order: a grant written another way or run from a string or a body, a grant to an unlisted role, a role given
+// to a client role, a rename, a move, a new owner or a rollback. `code` has the comments blanked and `topLevel` also
+// every string and dollar quote. A doubtful statement counts as true.
 export function mayRestoreExecute(code: string, topLevel: string): boolean {
   if (/\brollback\b/i.test(topLevel)) return true;
   const readable = new Set(
