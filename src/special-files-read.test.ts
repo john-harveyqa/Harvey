@@ -4,7 +4,7 @@
 // a preload that logs every open of an entry that is not a regular file, blocking or not.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -738,7 +738,8 @@ describe("a git child that never ends is stopped and reported (GitLab #4089)", (
   it.each<[string, () => string, string[][]]>([
     ["a loose ref", looseRefPipe, [["rev-parse", "HEAD"], ["status", "--porcelain"], ["log", "-1", "--format=%H"]]],
     ["the work tree's .gitignore", () => { const root = committed(); plantPipe(root, ".gitignore"); return root; }, [["status", "--porcelain"], ["ls-files", "--others", "--exclude-standard"]]],
-    ["the work tree's .gitattributes", () => { const root = committed(); plantPipe(root, ".gitattributes"); return root; }, [["status", "--porcelain"], ["log", "--numstat"]]],
+    // An unchanged file's stat lets `status` skip its content, and then it reads no attributes (hosted run of this test).
+    ["the work tree's .gitattributes", () => { const root = committed(); plantPipe(root, ".gitattributes"); utimesSync(join(root, "src/b.ts"), 0, 0); return root; }, [["status", "--porcelain"], ["log", "--numstat"]]],
     ["a nested .git/HEAD", () => tree({}, ["sub/.git/HEAD"], [], committed()), [["status", "--porcelain"], ["ls-files", "--others", "--exclude-standard"]]],
   ])("each command git waits on beside a pipe at %s is refused by name, and the listing beside it still answers", (_title, make, commands) => {
     const repo = make();
