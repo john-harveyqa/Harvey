@@ -2160,11 +2160,25 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       if (MAKES_TEXT.test(callee) && !moduleNames(e.getSourceFile()).has(callee) && !declared.has(callee)) return asText(contents(e, depth));
       // A step on the caller's own data: `ctx.session.user.id.trim()`, `ctx.session.user.projects.map(…)`.
       if (ts.isPropertyAccessExpression(e.expression)) {
+        // `Promise.resolve(ctx.session).then((s) => …)`: the callback is given a caller who may be missing.
+        const settled = e.expression.name.text === "then" ? sameValue(e.expression.expression) : undefined;
+        if (settled && (isAbsent(settled) || isUnprovenWhole(settled))) return only("unsure");
         const of = next(e.expression.expression);
         if ([...of].every((g) => g === "caller" || g === "missing") && of.has("caller") && trail(e.expression.expression)) return skips(e) ? union([only("caller"), only("missing")]) : only("caller");
       }
     }
     return contents(e, depth);
+  };
+  // What `e` holds, followed through consts, `Promise.resolve` and the like.
+  const sameValue = (e0: ts.Expression): ts.Expression => {
+    let e = unwrap(e0);
+    for (let i = 0; i < MAX_VALUE_DEPTH; i++) {
+      const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
+      const inner = b && b.prop === undefined ? b.init : ts.isCallExpression(e) && SAME_VALUE.test(calleeName(e.expression) ?? "") ? e.arguments[0] : undefined;
+      if (!inner) break;
+      e = unwrap(inner);
+    }
+    return e;
   };
   // Text made of undefined is "undefined", and a number NaN: nobody's id.
   const asText = (g: Given): Given => new Set([...g].map((x) => (x === "unsure" ? "nobody" : x)));

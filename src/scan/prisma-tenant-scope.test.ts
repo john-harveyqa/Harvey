@@ -1033,6 +1033,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "out of Object.assign": [`const who = Object.assign({}, { id: ${ID} }); ${by("who.id")}`],
       "out of a JSON copy": [`const who = JSON.parse(JSON.stringify({ id: ${ID} })); ${by("who.id")}`],
       "an awaited Promise.resolve": [by(`await Promise.resolve(${ID})`)],
+      "an awaited Promise.resolve, and a callback": [by("await Promise.resolve(ctx.session).then((s) => s?.user?.id)")],
       "a helper that returns it": [by(`same(${ID})`), "!m", "const same = (x) => x;"],
       "a helper that reads the session": [by("idOf(ctx.session)"), "!m", "const idOf = (s) => s?.user?.id;"],
       "a function called where it is written": [by(`(() => ${ID})()`)],
