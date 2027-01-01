@@ -45,7 +45,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { isSpecialFile, readByteEntriesSafe, readRegularFileText, statSafe } from "./fs-walk.js";
-import { gitRefusalSummary, withoutClientText } from "./scan/git-refusal.js";
+import { gitRefusalSummary, pushLineWithoutClientText, withoutClientText } from "./scan/git-refusal.js";
 import { redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { REMOVED_BY_LINE, redactTerminalLine, redactTerminalText } from "./terminal-controls.js";
 
@@ -512,7 +512,8 @@ function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes:
 function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }, destination: readonly string[] = []): Error {
   const first = failure.stderr.trim() || failure.note || "git failed without a diagnostic";
   const exit = failure.status === undefined || failure.status === null ? failure.signal ?? "no status" : failure.status;
-  // `apply` runs only in Harvey's own clone, on Harvey's own diff, and names that diff's files, not the client's `.git`.
+  // `apply` runs only in Harvey's own clone, on Harvey's own diff, whose files its message names. It also reads the
+  // client's tracked .gitattributes there and can quote it (GitLab #4276).
   const printable = label === "apply" ? failure.stderr.trim() : withoutClientText(failure.stderr, fixedText(repo), label);
   const summary = (label === "push" ? pushSummary(failure.stderr, repo, destination) : undefined) ?? gitRefusalSummary(printable || first, repo);
   const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${summary}`), { code: failure.status ?? failure.signal });
@@ -531,11 +532,13 @@ function fixedText(repo: string): ReadonlySet<string> {
 // (git 2.54.0): a refused ref prints `To <url>` and then ` ! [rejected] <src> -> <branch> (fetch first)`; ssh prints its
 // own reason (`Permission denied (publickey).`, an unknown host) before git's generic `fatal: Could not read from remote
 // repository.`; a hook decline prints the hook's `remote:` lines before ` ! [remote rejected] … (pre-receive hook
-// declined)`. So no one line is picked: every line but the `To <url>` header and the empty or rule-only `remote:` lines is
-// kept, each with its escapes and control characters removed and through the same summary as any git refusal (so no URL
-// credential or local path prints), joined on one line. Past PUSH_SUMMARY_LIMIT characters the ` ! ` status lines are
-// kept and the rest is cut from the end, which says so.
+// declined)`. So no one line is picked: every line is read but the `To <url>` header, git's `hint:` advice and the empty
+// or rule-only `remote:` lines. Each has its escapes and control characters removed and goes through
+// pushLineWithoutClientText (GitLab #4160) and then the same summary as any git refusal (so no URL credential or local
+// path prints), joined on one line. Past PUSH_SUMMARY_LIMIT characters the ` ! ` status lines are kept and the rest is
+// cut from the end, which says so.
 const PUSH_SUMMARY_LIMIT = 600;
+const UNPRINTED = "[a line Harvey does not print]";
 /**
  * GitLab #4160: the push URL as git writes it, longest first: as it is, without its user part, each with and without a
  * trailing slash. An scp-like `user@host:path` loses its user the same way.
@@ -549,14 +552,19 @@ function destinationForms(url: string, path: string): readonly string[] {
 function pushSummary(stderr: string, repo: string, destination: readonly string[]): string | undefined {
   const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
   const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
-  // GitLab #4160: the push URL is the client's `.git/config` text, replaced wherever git or the server writes it.
+  // Second layer: what is left of the push URL in a server's or curl's own words is replaced where it is spelled as here.
   const hidden = (line: string): string => destination.reduce((text, form) => text.replaceAll(form, form.startsWith("'") ? "'[withheld]'" : "[withheld]"), line);
-  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(hidden(line), repo)));
+  const shown = (line: string): string => {
+    if (line === "" || /^(?:To \S|hint:)/.test(line) || /^remote:[\s=*-]*$/.test(line)) return "";
+    const printable = pushLineWithoutClientText(line);
+    return printable === undefined ? UNPRINTED : gitRefusalSummary(hidden(printable), repo);
+  };
+  const summary = byLine((line) => shown(line.trim()));
   // The summary of a line redacts it by itself, so each line is given to it as git wrote it.
   return redactTerminalText(stderr, { redact: (text) => text, read: redacted }, { removes: REMOVED_BY_LINE, within: redacted, rewrite: summary, cut: pushExcerpt }) || undefined;
 }
 function pushExcerpt(summaries: string): string {
-  const lines = summaries.split("\n").filter((line) => line !== "");
+  const lines = summaries.split("\n").filter((line) => line !== "").filter((line, at, all) => line !== UNPRINTED || all[at - 1] !== UNPRINTED);
   const whole = lines.join(" | ");
   if (whole.length <= PUSH_SUMMARY_LIMIT) return whole;
   const status = lines.filter((line) => line.startsWith("! "));
@@ -1681,6 +1689,8 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
   const urls = pushUrls.length > 0 ? pushUrls : values("remote.origin.url");
   if (urls.length !== 1) throw new Error(`client-git: the checkout's remote "origin" names ${urls.length === 0 ? "no" : "more than one"} push URL; Harvey pushes a fix branch to exactly one`);
   const url = urls[0]!;
+  // git prints a push error a line at a time, with `?` for a control character, and decodes `%XX` before it sends a path.
+  if (/[\p{Cc}\u2028\u2029]|%(?:[01][0-9A-Fa-f]|7[Ff])/u.test(url)) throw new Error("client-git: the checkout's remote \"origin\" push URL holds a line break or other control character, written out or percent-encoded; Harvey pushes to no such URL");
   const host = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url)) {
     let parsed: URL | undefined;

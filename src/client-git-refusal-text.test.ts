@@ -2,9 +2,10 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { inspect } from "node:util";
 import ts from "typescript";
+import { deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { readAiAuthorshipHistory } from "./ai-authorship-history.js";
 import { runClientGit, runClientGitAsync } from "./client-git.js";
@@ -200,6 +201,11 @@ describe("a git refusal prints nothing a client wrote under .git (GitLab #4160)"
     ["a date format", "fatal: unknown date format Zq4160Marker", "fatal: unknown date format [withheld]"],
     ["a wording Harvey does not know", "error: Zq4160Marker is a new message of some later git: .git/index", "error: git log gave a message Harvey does not print, because it can quote files the client wrote"],
     ["a line with no severity", "Zq4160Marker says something", "fatal: git log gave a message Harvey does not print, because it can quote files the client wrote"],
+    ["a later line, when the first is not a wording", "Zq4160Marker says something\nfatal: index file corrupt", "fatal: index file corrupt"],
+    ["an index entry's format", "error: unknown index entry format 0x45450000", "error: unknown index entry format 0x[withheld]"],
+    ["a pack index of a later version", "error: index file /elsewhere/objects/pack/Zq4160Marker.idx is version 9 and is not supported by this binary (try upgrading GIT to a newer version)", "error: index file (pack index) is version 9 and is not supported by this binary (try upgrading GIT to a newer version)"],
+    ["a failed mapping", "fatal: mmap failed: No such device", "fatal: mmap failed: No such device"],
+    ["a pack folder git does not open", "error: unable to open object pack directory: .git/objects/pack: Permission denied", "error: unable to open object pack directory: (local path): Permission denied"],
   ])("%s", (_what, stderr, printed) => {
     expect(withoutClientText(stderr, new Set(["/repo", "/repo/.git/commondir"]), "log")).toBe(printed);
   });
@@ -257,8 +263,47 @@ describe("a damaged repository's refusal says what stopped the read (GitLab #416
       overwrite(index, Buffer.concat([body, createHash("sha1").update(body).digest()]));
       return dir;
     }],
+    ["a truncated pack", LOG, "error: packfile (pack) does not match index", () => {
+      const dir = repository();
+      const pack = packed(dir, ".pack");
+      const bytes = readFileSync(pack).subarray(0, -10);
+      overwrite(pack, bytes);
+      return dir;
+    }],
+    ["an index of a later version", ["ls-files", "-z"], "error: bad index version 9", () => {
+      const dir = repository();
+      const index = join(dir, ".git", "index");
+      const bytes = readFileSync(index);
+      bytes[7] = 9;
+      overwrite(index, bytes);
+      return dir;
+    }],
+    ["a gitfile that names no path", LOG, "fatal: no path in gitfile: (repo-wide)/.git", () => { const dir = repository(); overwrite(join(dir, ".git"), "gitdir: \n"); return dir; }],
+    ["a gitfile too large to be one", LOG, "fatal: too large to be a .git file: '(repo-wide)/.git'", () => { const dir = repository(); overwrite(join(dir, ".git"), "x".repeat(2 * 1024 * 1024)); return dir; }],
+    ["a configuration that includes itself", LOG, "fatal: exceeded maximum include depth (10) while including", () => { const dir = repository(); git(dir, "config", "include.path", "config"); return dir; }],
+    ["an exclude file that is a folder", ["ls-files", "--others", "--exclude-standard"], "fatal: cannot use .git/info/exclude as an exclude file", () => {
+      const dir = repository();
+      const exclude = join(dir, ".git", "info", "exclude");
+      rmSync(exclude, { force: true });
+      mkdirSync(exclude, { recursive: true });
+      return dir;
+    }],
   ] as const)("%s", (_what, args, expected, arrange) => {
     expect(printed(arrange(), [...args])).toBe(expected);
+  });
+
+  // A file where the object's folder was: nobody opens the object, whatever user runs the suite.
+  it("names an object git does not open, and why", () => {
+    const dir = repository();
+    const folder = dirname(looseObject(dir, "HEAD"));
+    overwrite(folder, "");
+    expect(printed(dir, LOG)).toMatch(/^error: unable to open loose object [0-9a-f]{40}: Not a directory$/);
+  });
+
+  it("names an object whose header is too long", () => {
+    const dir = repository();
+    overwrite(looseObject(dir, "HEAD"), deflateSync(Buffer.from(`commit ${"1".repeat(40)}\0x`)));
+    expect(printed(dir, LOG)).toMatch(/^error: header for [0-9a-f]{40} too long, exceeds 32 bytes$/);
   });
 
   // The value ends git's first line like the key git names after it; the words are the client's.

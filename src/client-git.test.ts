@@ -2,7 +2,7 @@
 // that keeps every other git child out of one.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, extname, join, parse, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1476,6 +1476,59 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     } finally {
       child.kill();
     }
+  });
+
+  // GitLab #4160: the address git quotes is the client's text in whatever spelling git or the operator's own rewrite
+  // rules made of it, so it is withheld by where it stands in git's words and not by its value.
+  const pushRefused = (client: PushClient, fix = fixOf(client)): Error & { stderr: unknown } => {
+    let thrown: unknown;
+    try { withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix)); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(Error);
+    return thrown as Error & { stderr: unknown };
+  };
+
+  it.each(["insteadOf", "pushInsteadOf"])("withholds an address the operator's %s rule rewrote to ssh", (rule) => {
+    const client = pushClient((remote) => `https://harvey.invalid${remote}`);
+    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, `[url "ssh://rewritten.invalid/"]\n\t${rule} = https://harvey.invalid/\n`);
+    expect(withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fixOf(client)))).toEqual({ pushed: true });
+    const failure = pushRefused(client, fixOf(client, "1764720000 +0000"));
+    expect(String(failure.stderr), "git quotes the rewritten address").toContain(`failed to push some refs to 'ssh://rewritten.invalid${client.remote}'`);
+    expect(failure.message).toContain("error: failed to push some refs to '[withheld]'");
+    expect(failure.message).not.toContain(client.remote);
+  });
+
+  it.each([
+    ["a path git rewrites before it sends it", (): string => "ssh://harvey.invalid/~Zq4160Marker/app.git", /fatal: '\[withheld\]' does not appear to be a git repository/],
+    ["a second @ in the user part", (): string => "https://a@Zq4160Marker@127.0.0.1:1/app.git", /fatal: unable to access '\[withheld\]': /],
+  ])("withholds the address for %s", (_what, url, kept) => {
+    const client = pushClient(url);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr), "git quotes it").toContain("Zq4160Marker");
+    expect(failure.message).toMatch(kept);
+    expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  it("prints no line of a failed push that is not a wording it knows", () => {
+    const client = pushClient(sshUrl);
+    const ssh = join(client.remote, "..", "talking-ssh");
+    writeFileSync(ssh, "#!/bin/sh\nprintf 'Zq4160Marker in words of its own\\nand Zq4160Marker again\\nERROR: Permission to Zq4160Marker/app.git denied to Zq4160Marker.\\n' >&2\nexit 255\n");
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    const failure = pushRefused(client);
+    expect(failure.message).toContain("[a line Harvey does not print] | ERROR: Permission to [withheld] denied to [withheld]. | fatal: Could not read from remote repository.");
+    expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  it.each([
+    ["a line break", "https://127.0.0.1:1/Zq4160\nMarker/app.git"],
+    ["a control character", "https://127.0.0.1:1/Zq4160\x01Marker/app.git"],
+    ["a percent-encoded line break", "ssh://harvey.invalid/app%0Aremote:%20Zq4160Marker"],
+  ])("pushes to no URL that holds %s, and says so without the URL", (_what, url) => {
+    const client = pushClient(() => url);
+    const failure = (): unknown => withEnv(client.operator, () => pushClientCommit(client.repo, client.base, { baseline: client.base, diff: FIX_DIFF, message: "m\n", date: "0 +0000" }, "harvey/fix/F-2413"));
+    expect(failure).toThrow(/holds a line break or other control character/);
+    expect(failure).not.toThrow(/Zq4160/);
+    expect(client.ran()).toEqual([]);
   });
 
   // 461-R2-1: ssh prints its own reason before git's generic `fatal: Could not read from remote repository.`, and a hook

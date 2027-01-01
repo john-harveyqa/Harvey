@@ -224,6 +224,7 @@ const MESSAGES: readonly string[] = [
   "detected dubious ownership in repository at '{path}'",
   "'{path}' does not appear to be a git repository",
   "not a git repository (or any of the parent directories): .git",
+  "Not a git repository. Use --no-index to compare two paths outside a working tree",
   "not a git repository (or any parent up to mount point {path})",
   "not a git repository: '{path}'",
   "not a git repository: {path}",
@@ -282,7 +283,265 @@ const MESSAGES: readonly string[] = [
   "could not fetch {own} from promisor remote",
   "transport '{value}' not allowed",
   "{value} is not a valid attribute name: {path}:{int}",
+  "packfile {path} does not match index",
+  "bad index version {int}",
+  "unknown index entry format 0x{value}",
+  "index file {path} is version {int} and is not supported by this binary (try upgrading GIT to a newer version)",
+  "header for {own} too long, exceeds {int} bytes",
+  "cannot use {path} as an exclude file",
+  // From here, the die, error and warning calls of git 2.43.0's source (setup, config, object, pack, index, ref, commit,
+  // tree, tag, attribute, ignore, mailmap, commit-graph and multi-pack-index files) that a read can reach; those of git's
+  // writing commands are not listed.
+  "no path in gitfile: {path}",
+  "too large to be a .git file: '{path}'",
+  "error reading {path}",
+  "error opening '{path}': {reason}",
+  "failed to stat '{path}': {reason}",
+  "cannot use bare repository '{path}' (safe.bareRepository is '{value}')",
+  "problem with core.sharedRepository filemode value (0{value}).",
+  "core.bare and core.worktree do not make sense",
+  "unable to set up work tree using invalid config",
+  "this operation must be run in a work tree",
+  "exceeded maximum include depth ({int}) while including",
+  "could not expand include path '{path}'",
+  "relative config includes must come from files",
+  "remote URLs cannot be configured in file directly or indirectly included by includeIf.hasconfig:remote.*.url",
+  "invalid config format: {value}",
+  "key does not contain a section: {value}",
+  "key does not contain variable name: {value}",
+  "invalid key: {value}",
+  "invalid section name '{value}'",
+  "bad zlib compression level {value}",
+  "bad pack compression level {value}",
+  "abbrev length out of range: {value}",
+  "missing value for '{key}'",
+  "failed to expand user dir in: '{value}'",
+  "'{value}' for '{key}' is not a valid timestamp",
+  "invalid value for variable {key}",
+  "ignoring unknown core.fsync component '{value}'",
+  "ignoring unknown core.fsyncMethod value '{value}'",
+  "must be one of nothing, matching, simple, upstream or current",
+  "unable to load config blob object '{value}'",
+  "unable to resolve config blob '{value}'",
+  "reference '{value}' does not point to a blob",
+  "unknown error occurred while reading the configuration files",
+  "unable to parse command-line config",
+  "refusing to work with overly long line in '{path}' on line {int}",
+  "invalid config file {path}",
+  "unable to mmap '{path}': {reason}",
+  "fstat on {path} failed: {reason}",
+  "object directory {path} does not exist; check .git/objects/info/alternates",
+  "{path}: ignoring alternate object stores, nesting too deep",
+  "unable to read alternates file: {reason}",
+  "corrupt loose object '{own}'",
+  "garbage at end of loose object '{own}'",
+  "unable to parse {own} header",
+  "unable to unpack header of {path}",
+  "unable to parse header of {path}",
+  "unable to unpack contents of {path}",
+  "unable to mmap {path}: {reason}",
+  "invalid object type",
+  "replacement {own} not found for {own}",
+  "packed object {own} (stored in {path}) is corrupt",
+  "hash mismatch for {path} (expected {own})",
+  "non-monotonic index {path}",
+  "wrong index v1 file size in {path}",
+  "wrong index v2 file size in {path}",
+  "pack too large for current definition of off_t in {path}",
+  "packfile {path} index unavailable",
+  "packfile {path} not a regular file",
+  "packfile {path} size changed",
+  "file {path} is far too short to be a packfile",
+  "packfile {path} is version {int} and not supported (try upgrading GIT to a newer version)",
+  "packfile {path} claims to have {int} objects while index indicates {int} objects",
+  "packfile {path} signature is unavailable",
+  "packfile {path} cannot be accessed",
+  "packfile {path} cannot be mapped: {reason}",
+  "error reading from {path}: {reason}",
+  "offset beyond end of packfile (truncated pack?)",
+  "offset before end of packfile (broken .idx?)",
+  "offset before start of pack index for {path} (corrupt index?)",
+  "offset beyond end of pack index for {path} (truncated index?)",
+  "bad object header",
+  "failed to apply delta",
+  "bad packed object CRC for {own}",
+  "unknown object type {int} at offset {int} in {path}",
+  "could not find object at offset {int} in pack {path}",
+  "failed to validate delta base reference at offset {int} from {path}",
+  "failed to read delta base object {own} at offset {int} from {path}",
+  "failed to unpack compressed delta at offset {int} from {path}",
+  "reverse-index file {path} is too small",
+  "reverse-index file {path} is corrupt",
+  "reverse-index file {path} has unknown signature",
+  "reverse-index file {path} has unsupported version {int}",
+  "reverse-index file {path} has unsupported hash id {int}",
+  "bad index file sha1 signature",
+  "malformed name field in the index, near path '{value}'",
+  "unordered stage entries in index",
+  "multiple stage entries for merged file '{value}'",
+  "unordered stage entries for '{value}'",
+  "{path}: cannot stat the open index: {reason}",
+  "broken index, expect {own} in {path}, got {own}",
+  "could not freshen shared index '{path}'",
+  "index.version set, but the value is invalid.",
+  "invalid IEOT version {int}",
+  "unable to open git dir: {path}: {reason}",
+  "unable to read tree entries {own}",
+  "bad tree-ish {own}",
+  "corrupt link extension (too short)",
+  "corrupt delete bitmap in link extension",
+  "corrupt replace bitmap in link extension",
+  "garbage at the end of link extension",
+  "position for delete {int} exceeds base index size {int}",
+  "position for replacement {int} exceeds base index size {int}",
+  "too many replacements ({int} vs {int})",
+  "entry {int} is marked as both replaced and deleted",
+  "corrupt link extension, entry {int} should have zero length name",
+  "corrupt link extension, entry {int} should have non-zero length name",
+  "bad graft data: {value}",
+  "duplicate graft data: {value}",
+  "could not parse {own}",
+  "cannot read commit object {own}",
+  "bad tree pointer in commit {own}",
+  "bad tree pointer {own} in commit {own}",
+  "bad parents in commit {own}",
+  "bad parent {own} in commit {own}",
+  "bad graft parent {own} in commit {own}",
+  "commit {own} exists in commit-graph but not in the object database",
+  "unable to parse commit {own}",
+  "Object {own} not a commit",
+  "bad replace ref name: {value}",
+  "duplicate replace ref: {value}",
+  "replace depth too high for object {own}",
+  "ignoring overly long attributes line {int}",
+  "cannot fstat gitattributes file '{path}': {reason}",
+  "ignoring overly large gitattributes file '{path}'",
+  "ignoring overly large gitattributes blob '{value}'",
+  "could not open directory '{path}': {reason}",
+  "your sparse-checkout file may have issues: pattern '{value}' is repeated",
+  "disabling cone pattern matching",
+  "unrecognized pattern: '{value}'",
+  "unrecognized negative pattern: '{value}'",
+  "index file corrupt in repo {path}",
+  "commit-graph file is too small",
+  "commit-graph file is too small to hold {int} chunks",
+  "commit-graph is missing the OID Fanout chunk",
+  "commit-graph is missing the OID Lookup chunk",
+  "commit-graph is missing the Commit Data chunk",
+  "commit-graph fanout values out of order",
+  "commit-graph oid table and fanout disagree on size",
+  "commit-graph oid fanout chunk is wrong size",
+  "commit-graph commit data chunk is wrong size",
+  "commit-graph generations chunk is wrong size",
+  "commit-graph changed-path index chunk is too small",
+  "commit-graph signature {value} does not match signature {value}",
+  "commit-graph version {value} does not match version {value}",
+  "commit-graph hash version {value} does not match version {value}",
+  "commit-graph has no base graphs chunk",
+  "commit-graph base graphs chunk is too small",
+  "commit-graph chain does not match",
+  "commit-graph chain file too small",
+  "invalid commit-graph chain: line '{value}' not a hash",
+  "unable to find all commit-graph files",
+  "invalid commit position. commit-graph is likely corrupt",
+  "commit-graph requires overflow generation data but has none",
+  "commit-graph overflow generation data is too small",
+  "commit-graph extra-edges pointer out of bounds",
+  "could not find commit {own}",
+  "unable to get type of object {own}",
+  "multi-pack-index OID fanout is of the wrong size",
+  "multi-pack-index OID lookup chunk is the wrong size",
+  "multi-pack-index object offset chunk is the wrong size",
+  "multi-pack-index file {path} is too small",
+  "multi-pack-index signature 0x{value} does not match signature 0x{value}",
+  "multi-pack-index version {int} not recognized",
+  "multi-pack-index hash version {int} does not match version {int}",
+  "multi-pack-index required pack-name chunk missing or corrupted",
+  "multi-pack-index required OID fanout chunk missing or corrupted",
+  "multi-pack-index required OID lookup chunk missing or corrupted",
+  "multi-pack-index required object offsets chunk missing or corrupted",
+  "multi-pack-index pack-name chunk is too short",
+  "multi-pack-index pack names out of order: '{value}' before '{value}'",
+  "multi-pack-index large offset out of bounds",
+  "multi-pack-index reverse-index chunk is the wrong size",
+  "invalid object type \"{value}\"",
+  "object {own} is a {value}, not a {value}",
+  "object {own} has unknown type id {int}",
+  "unable to parse object: {own}",
+  "hash mismatch {own}",
+  "too-short tree file",
+  "exceeded maximum allowed tree depth",
+  "Object {own} not a tree",
+  "Object {own} not a tag",
+  "bad tag",
+  "bad tag pointer to {own} in {own}",
+  "unknown tag type '{value}' in {own}",
+  "{own} is unknown object",
+  "Invalid symlink '{path}': {reason}",
+  "The empty string is not a valid path",
+  "unable to open mailmap at {path}: {reason}",
+  "unable to read mailmap object at {value}",
+  "mailmap is not a blob: {value}",
+  "ignoring dangling symref {value}",
+  "ignoring broken ref {value}",
+  "log for ref {value} has gap after {value}",
+  "log for ref {value} unexpectedly ended on {value}",
+  "log for {value} is empty",
+  "loose refname is dangerous: {value}",
+  "packed refname is dangerous: {value}",
+  "error ummapping packed-refs file {path}: {reason}",
+  "couldn't stat {path}: {reason}",
+  "Duplicated ref: {value}",
+  "Duplicated ref, and SHA1s don't match: {value}",
+  "Reference directory conflict: {value}",
+  "{value} does not point to a valid object!",
+  "missing object referenced by '{value}'",
+  "invalid parent position {int}",
+  "unable to get sha1 of object {int} in {path}",
+  "{own} {value} is not a commit!",
+  "Negative patterns are ignored in git attributes",
+  // Before "{path}: {reason}", which would take their own words for a path.
+  "unable to open loose object {own}: {reason}",
+  "mmap failed: {reason}",
+  "unable to open object pack directory: {path}: {reason}",
+  "unable to open {path}: {reason}",
   "{path}: {reason}",
+];
+
+// A failed push also carries what ssh, curl and the server wrote, and quotes the push URL, which is the client's text, in
+// whatever spelling git or the operator's url rewrites made of it. So what stands where git puts the URL is withheld
+// whatever it holds, and a line that is none of these wordings, a `remote:` line or a status line is not printed.
+//   {any}     kept as written: curl's, ssh's or the server's reason (GitLab #4267 tracks the host name and server text)
+//   {methods} ssh's list of authentication methods
+const PUSH_MESSAGES: readonly string[] = [
+  "error: failed to push some refs to '{value}'",
+  "fatal: unable to access '{value}': {any}",
+  "fatal: repository '{value}' not found",
+  "fatal: Authentication failed for '{value}'",
+  "fatal: could not read Username for '{value}': {any}",
+  "fatal: could not read Password for '{value}': {any}",
+  "fatal: '{value}' does not appear to be a git repository",
+  "fatal: url contains a newline in its {value}",
+  "fatal: credential url cannot be parsed: {value}",
+  "fatal: Could not read from remote repository.",
+  "Please make sure you have the correct access rights",
+  "and the repository exists.",
+  "fatal: the remote end hung up unexpectedly",
+  "fatal: The remote end hung up unexpectedly",
+  "send-pack: unexpected disconnect while reading sideband packet",
+  "error: RPC failed; {any}",
+  "error: remote unpack failed: {any}",
+  "error: cannot run {value}: {reason}",
+  "fatal: unable to fork",
+  "fatal: transport '{value}' not allowed",
+  "fatal: ssh variant 'simple' does not support setting port",
+  "ssh: {any}",
+  "Host key verification failed.",
+  "{value}: Permission denied ({methods}).",
+  "Connection closed by {value} port {int}",
+  "Connection reset by {value} port {int}",
+  "ERROR: Repository not found.",
+  "ERROR: Permission to {value} denied to {value}.",
 ];
 
 // The keys git 2.43.0 names when a command Harvey runs refuses their value.
@@ -317,10 +576,14 @@ const SLOTS: Readonly<Record<string, (text: string, known: ReadonlySet<string>) 
   unit: (text) => (text === "invalid unit" || text === "out of range" ? text : undefined),
   reason: (text) => (isGitReason(text, 0) ? text : undefined),
   zlib: (text) => (ZLIB_REASONS.has(text) ? text : undefined),
+  any: (text) => text,
+  methods: (text) => (/^[a-z0-9,-]+$/.test(text) ? text : undefined),
 };
 
 // Fixed words and slot names, in turn: ["bad object ", "own", ""].
-const WORDINGS = MESSAGES.map((message) => message.split(/\{(value|path|key|own|int|unit|reason|zlib)\}/));
+const inParts = (message: string): string[] => message.split(/\{(value|path|key|own|int|unit|reason|zlib|any|methods)\}/);
+const WORDINGS = MESSAGES.map(inParts);
+const PUSH_WORDINGS = PUSH_MESSAGES.map(inParts);
 
 /** `text` as the wording `parts` prints it, or undefined when it is not that wording. One search per fixed part, from the end. */
 function asWording(parts: readonly string[], text: string, known: ReadonlySet<string>, whole: boolean): string | undefined {
@@ -347,16 +610,36 @@ function asWording(parts: readonly string[], text: string, known: ReadonlySet<st
 
 const SEVERITY = /^(?:fatal|error|warning): /;
 
-/** The first line of `git <command>`'s stderr, as Harvey may print it. */
+/**
+ * `git <command>`'s stderr as Harvey may print it: its first line, or when that is none of the wordings, the first later
+ * one that is.
+ */
 export function withoutClientText(stderr: string, known: ReadonlySet<string>, command: string): string {
-  const [line, ...rest] = stderr.split("\n").map((each) => each.trim()).filter(Boolean);
-  if (line === undefined) return "";
-  const severity = SEVERITY.exec(line)?.[0] ?? "";
-  const text = line.slice(severity.length);
-  const whole = rest.every((each) => SEVERITY.test(each));
-  for (const parts of WORDINGS) {
-    const printed = asWording(parts, text, known, whole);
-    if (printed !== undefined) return `${severity}${printed}`;
+  const lines = stderr.split("\n").map((each) => each.trim()).filter(Boolean);
+  if (lines.length === 0) return "";
+  // A key is taken as git's own only when no line after it lacks a severity word.
+  let continued = lines.length;
+  while (continued > 0 && SEVERITY.test(lines[continued - 1]!)) continued--;
+  for (const [at, line] of lines.entries()) {
+    const severity = SEVERITY.exec(line)?.[0] ?? "";
+    const text = line.slice(severity.length);
+    for (const parts of WORDINGS) {
+      const printed = asWording(parts, text, known, at + 1 >= continued);
+      if (printed !== undefined) return `${severity}${printed}`;
+    }
   }
-  return `${severity || "fatal: "}git ${command} gave a message Harvey does not print, because it can quote files the client wrote`;
+  return `${SEVERITY.exec(lines[0]!)?.[0] ?? "fatal: "}git ${command} gave a message Harvey does not print, because it can quote files the client wrote`;
+}
+
+const REF_STATUS = /^! \[(?:rejected|remote rejected|remote failure)\] +[0-9a-f]{40,64} -> [^ ]+ \(/;
+const NOTHING_KNOWN: ReadonlySet<string> = new Set();
+
+/** One trimmed line of a failed push's stderr as Harvey may print it, or undefined when it is not to be printed. */
+export function pushLineWithoutClientText(line: string): string | undefined {
+  if (line.startsWith("remote:") || (REF_STATUS.test(line) && line.endsWith(")"))) return line;
+  for (const parts of PUSH_WORDINGS) {
+    const printed = asWording(parts, line, NOTHING_KNOWN, true);
+    if (printed !== undefined) return printed;
+  }
+  return undefined;
 }
