@@ -15,7 +15,7 @@
 // TOUCHES: src/journey-run-plan.ts src/journey-run.ts src/disposable-target.ts
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
-import { isSpecialFile, readRegularFileText } from "./fs-walk.js";
+import { isCostlyLink, isSpecialFile, readRegularFileText } from "./fs-walk.js";
 import { adapterById } from "./journey-adapter-registry.js";
 import { parseStaticConfig, type StaticValue } from "./journey-discovery.js";
 import type { JourneyCommand, JourneyInventoryV2, JourneyProjectId, JourneySuite, JourneySuiteId, JourneyTestId } from "./journey-schema.js";
@@ -232,7 +232,7 @@ function dependencyCheck(root: string, cwd: string, adapterId: JourneySuite["ada
       const relative = posix.join(directory, "node_modules", name, "package.json");
       checked.push(relative);
       const absolute = join(root, ...relative.split("/"));
-      // GitLab #4000: a FIFO here is not an installed package, as the `test -f` falsifier below also has it.
+      // GitLab #4000: a FIFO here is not an installed package, as the `test -f` falsifier below also has it; nor is a link too long to follow.
       if (!existsSync(absolute) || isSpecialFile(absolute)) continue;
       let version: string | null = null;
       try { version = String((JSON.parse(readRegularFileText(absolute)) as { version?: unknown }).version ?? "") || null; } catch { version = null; }
@@ -244,7 +244,11 @@ function dependencyCheck(root: string, cwd: string, adapterId: JourneySuite["ada
     packages,
     checked,
     // Exits 0 exactly when the check above would find a package: any one manifest it looked for.
-    falsifier: [...new Set(checked)].map((path) => `test -f '${path.replace(/'/g, "'\\''")}'`).join(" || "),
+    falsifier: [...new Set(checked)].map((path) => {
+      const quoted = `'${path.replace(/'/g, "'\\''")}'`;
+      // A link too long to follow is not read (GitLab#4079), so only a file in its place counts.
+      return isCostlyLink(join(root, ...path.split("/"))) ? `{ test -f ${quoted} && ! test -L ${quoted}; }` : `test -f ${quoted}`;
+    }).join(" || "),
     readinessStageId: `stage:${workspaceId}:install`,
   };
 }

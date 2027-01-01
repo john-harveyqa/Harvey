@@ -9,7 +9,7 @@ import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, shownTimestamp } from "./audi
 import { runAudit, toOutcome, type AuditRunResult, type ModuleRunner, type ProbeReport, type ProbeResult } from "./audit-runner.js";
 import { validateEffectivenessSectionV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import type { ReportMeta, TestQuality } from "./findings.js";
-import { readEntriesLstatSafe, readRegularFileText } from "./fs-walk.js";
+import { COSTLY_LINK_REASON, isCostlyLink, readEntriesLstatSafe, readRegularFileText } from "./fs-walk.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, parseReadinessBuiltBundleRetainedSourceV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleRetainedSourceV1 } from "./audit-built-bundle-evidence.js";
 import { validateReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-catalog.js";
@@ -178,6 +178,7 @@ function treeDigest(root: string, paths = ["."]): string {
     const rel = relative(root, path).replaceAll("\\", "/");
     if (stat.isSymbolicLink()) {
       const link = readlinkSync(path);
+      if (isCostlyLink(path)) throw new Error(`Replay refuses symlink ${rel}: ${COSTLY_LINK_REASON}. Remove it or point it at a file inside the target.`);
       let destination: string;
       try { destination = realpathSync.native(path); }
       catch { throw new Error(`Replay refuses symlink ${rel} -> ${link}: it dangles or loops, so its content cannot be part of the snapshot. Remove it or point it at a file inside the target.`); }

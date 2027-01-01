@@ -368,7 +368,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     if (refused.size) {
       // Named as the target holds them; one above the copy has no such name.
       for (const [path, name] of refused) specialManifests.push(manifestUnder(copy, path, name));
-      return stop("discovery-failed", "A package.json that finding the installed tooling reads is not a regular file, so the tooling was not resolved (M8-SPECIAL-00 says which)");
+      return stop("discovery-failed", "A package.json that finding the installed tooling reads is not a regular file, or is a link too long to follow, so the tooling was not resolved (M8-SPECIAL-00 says which)");
     }
     versions.push({ name: "node", version: process.version });
     // Make each selected package's installed tooling reachable from the repository execution root.

@@ -21,7 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cloneClientRepository, gitMetadataRefusal, lazyFetchRefusal, runClientGit } from "./client-git.js";
 import type { CoverageClass, Finding } from "./findings.js";
-import { isUnreadablePathError, pathIsTooLong, realPathUnanswered, statSafe } from "./fs-walk.js";
+import { COSTLY_LINK_REASON, isCostlyLink, isUnreadablePathError, pathIsTooLong, realPathUnanswered, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
 import { gitProbeRefusal } from "./scan/git-probe.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
@@ -368,6 +368,11 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
       // that entry is removed first (it is no link, so nothing is followed; its parent is the clone's, top-down).
       if (entry.isSymbolicLink()) {
         if (lstatSync(destination, { throwIfNoEntry: false })) rmSync(destination, { recursive: true, force: true });
+        // GitLab#4079: an over-long link chain is neither followed nor copied, and is named.
+        if (isCostlyLink(source)) {
+          declinedLinks.push({ path: rel.split(sep).join("/"), reason: COSTLY_LINK_REASON });
+          return false;
+        }
         let real: string;
         try {
           real = realpathSync.native(source);
@@ -426,7 +431,9 @@ function sealScratchTree(scratchRepo: string, tracked: readonly string[]): Unass
   const realClone = realpathSync.native(scratchRepo);
   const removed = new Map<string, string>();
   const insideDirs = new Set<string>(["."]);
+  // An over-long link chain is not resolved either, and is removed like one that leaves (GitLab#4079).
   const resolvesOutside = (path: string): boolean => {
+    if (isCostlyLink(path)) return true;
     try {
       return isOutside(realClone, realpathSync.native(path));
     } catch (error) {
@@ -453,8 +460,9 @@ function sealScratchTree(scratchRepo: string, tracked: readonly string[]): Unass
       const entry = lstatAt(current);
       if (!entry) return;
       if (entry.isSymbolicLink() && resolvesOutside(current)) {
+        const reason = isCostlyLink(current) ? COSTLY_LINK_REASON : OUTSIDE_REASON;
         unlinkSync(current);
-        removed.set(parts.join("/"), OUTSIDE_REASON);
+        removed.set(parts.join("/"), reason);
         return;
       }
     }

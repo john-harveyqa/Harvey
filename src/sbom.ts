@@ -36,7 +36,7 @@ import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml } fro
 import parseSpdxExpression from "spdx-expression-parse";
 import { resolvePnpmLockfileMerges } from "./client-workspace-yaml.js";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
-import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, isCostlyLink, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { hideDottedPasswdAfter, hideDottedPasswdUntilStable, redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests, type SearchGaps } from "./workspaces.js";
@@ -1803,7 +1803,8 @@ function holdsNoInstalledPackage(root: string, refused?: (name: string, entry: {
       for (const entry of entries) {
         const name = entry.name.toLowerCase();
         const installed = next.installed || name === "node_modules";
-        const target = entry.isSymbolicLink ? statSafe(entry.path) : undefined;
+        // A link too long to follow is not asked what it leads to (GitLab#4079), and counts as one to a folder.
+        const target = entry.isSymbolicLink && !isCostlyLink(entry.path) ? statSafe(entry.path) : undefined;
         const linkedFolder = entry.isSymbolicLink && (target === undefined || target.isDirectory());
         if (installed && linkedFolder) return false;
         if (next.installed && name === "package.json") return false;

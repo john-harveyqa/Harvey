@@ -7,7 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
 import { errorCause, foreignText, renderClientText, reportFrame, type ClientText, type ReportFrame } from "./client-path-text.js";
-import { isUnreadablePathError, pathIsTooLong, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, realPathUnanswered, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { COSTLY_LINK_REASON, isCostlyLink, isSpecialFile, isUnreadablePathError, pathIsTooLong, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, realPathUnanswered, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
 import { lineRest } from "./line-rest.js";
 import { aliasReason, childName, FolderNames, leadsUp, linkLookup, spellings, type Step, type TreeEntry, type TreeFolder } from "./source-links.js";
@@ -52,6 +52,8 @@ interface RawGap {
 export interface UnfollowedLink {
   path: string;
   reason: string;
+  /** GitLab#4079: its chain is too long to follow, so where it leads was not asked. */
+  costly?: true;
   /** The path of every link on that name where it lies on disk, this one last: the paths Git may track. */
   links: readonly string[];
 }
@@ -227,6 +229,8 @@ interface TargetReads {
   classify(path: string): CompilerPathKind;
   /** The first component of `path` that is a link out of the boundary, if any. */
   escapingLink(path: string): string | undefined;
+  /** Set once the walk of the tree meets a costly link (GitLab#4079); the compiler's file listings then go through Harvey's. */
+  holdsCostlyLink?: true;
 }
 
 function targetReads(boundary: string): TargetReads {
@@ -263,7 +267,7 @@ function targetReads(boundary: string): TargetReads {
       if (leaves === undefined) {
         leaves = false;
         try {
-          if (lstatSync(current).isSymbolicLink()) leaves = !pathIsInside(realRoot, realpathSync.native(current));
+          if (lstatSync(current).isSymbolicLink()) leaves = isCostlyLink(current) || !pathIsInside(realRoot, realpathSync.native(current));
         } catch (error) {
           leaves = realPathUnanswered(error, current) || "absent";
         }
@@ -456,7 +460,10 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
       if ((keptIncludes?.length ?? 0) < (includes?.length ?? 0) || (keptExcludes?.length ?? 0) < (excludes?.length ?? 0)) unapplied?.({ holder: undefined });
       if (keptIncludes?.length === 0 && includes!.length > 0) return [];
       try {
-        return sys.readDirectory(directory, extensions, keptExcludes, keptIncludes, depth).filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
+        const listed = reads.holdsCostlyLink
+          ? listedByPattern(reads, directory, extensions, keptExcludes, keptIncludes, depth)
+          : sys.readDirectory(directory, extensions, keptExcludes, keptIncludes, depth);
+        return listed.filter((path) => !["link", "unreadable"].includes(reads.classify(path)));
       } catch (error) {
         // Many patterns together can pass what a regular expression holds; the error quotes every one, under the
         // operator's absolute path (GitLab #3941).
@@ -470,6 +477,33 @@ function heldCompilerReads(reads: TargetReads, meter: (path: string) => void, un
       return reads.classify(path) !== "dependency" && reads.inside(path) && !reads.inside(real) ? path : real;
     },
   };
+}
+
+// GitLab#4079: TypeScript's own `readDirectory` follows every link its patterns reach, whatever following it costs. This is
+// the same matcher (`matchFiles`, which `sys.readDirectory` calls; not in the public types) over listings that leave a
+// costly link out.
+function listedByPattern(reads: TargetReads, directory: string, extensions: readonly string[] | undefined, excludes: readonly string[] | undefined, includes: readonly string[] | undefined, depth: number | undefined): string[] {
+  const compiler = typescript() as typeof TS & {
+    matchFiles: (path: string, extensions: readonly string[] | undefined, excludes: readonly string[] | undefined, includes: readonly string[] | undefined, useCaseSensitiveFileNames: boolean, currentDirectory: string, depth: number | undefined, entries: (path: string) => { files: string[]; directories: string[] }, realpath: (path: string) => string) => string[];
+  };
+  const entries = (path: string): { files: string[]; directories: string[] } => {
+    const found = { files: [] as string[], directories: [] as string[] };
+    try {
+      // Nothing listed through a refused link is kept, and each step through it walks its whole chain (GitLab#4094).
+      if (reads.classify(path || ".") === "link") return found;
+      for (const entry of readEntriesSafe(path || ".").entries) {
+        if (entry.isDirectory) found.directories.push(entry.name);
+        else if (!isSpecialFile(entry.path)) found.files.push(entry.name);
+      }
+    } catch {
+      return { files: [], directories: [] };
+    }
+    found.files.sort();
+    found.directories.sort();
+    return found;
+  };
+  const sys = compiler.sys;
+  return compiler.matchFiles(directory, extensions, excludes, includes, sys.useCaseSensitiveFileNames, process.cwd(), depth, entries, (path) => sys.realpath?.(path) ?? path);
 }
 
 function readJsonc(path: string, read: (path: string) => string): { value?: Record<string, unknown>; cause?: ClientText } {
@@ -1361,14 +1395,29 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     // it, with EACCES. It is recorded as unreadable and the walk goes on; scan-scope names it in M1-UNREAD-00.
     let listing: ReturnType<typeof readEntriesSafe>;
     try {
-      listing = only ? { entries: [only], dangling: [] } : readEntriesSafe(join(root, within));
+      listing = only ? { entries: [only], dangling: [], costly: [] } : readEntriesSafe(join(root, within));
     } catch (error) {
       if (!isUnreadablePathError(error)) throw error;
       unlisted.add(folder);
       return;
     }
     // A link to nothing is not among the entries, so a tsconfig that is one would be taken for none.
+    // GitLab#4079: not followed, so what it names is not known and no walk below reads through it. It may lead into a
+    // folder a config names as output, whose files would then be taken for compiler output, so it is unheld too.
+    for (const name of listing.costly) {
+      // GitLab#4079: first, whatever the name: TypeScript's own listing follows every link a config's include reaches.
+      reads.holdsCostlyLink = true;
+      // The names the entry loop below leaves out.
+      if (Object.hasOwn(alwaysExcluded, name)
+        || exclusions[childName(home, name)]?.kind === "dependency"
+        || (pnpm && [".pnpm-store", ".pnpm"].includes(name))) continue;
+      appendTo(unheld, folder, name);
+      // An entry, as a link that leaves the tree is, so every name the folder has answers for it.
+      folder.entries.set(name, { name, link: false, outside: "folder", costly: true });
+    }
+    const unfollowedCostly = new Set(listing.costly);
     for (const held of listing.dangling) {
+      if (unfollowedCostly.has(held)) continue;
       if (TSCONFIG_NAME.test(held)) appendTo(unheld, folder, held);
       if (pathIsTooLong(join(root, childName(within, held)))) leaveOpen(folder, held, "link");
     }
@@ -1447,10 +1496,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const pathRoom = openedByLink.length > 0 && pathIsTooLong(`${resolve(root)}/${"./".repeat(700)}`) ? 1000 : 4000;
   // Only the system knows where a name ends: macOS counts what a link says it leads to with the rest of the name, and
   // what one link leads to can pass others. It is asked wherever a name could be refused.
-  const refused = (name: string, links: number): boolean => {
+  const refused = (name: string, links: number, look: (path: string) => unknown = statSafe): boolean => {
     if (links < 2 && Math.max(rootBytes, longestLink) + Buffer.byteLength(name) < pathRoom) return false;
     try {
-      return statSafe(join(root, name)) === undefined;
+      return look(join(root, name)) === undefined;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === "ENAMETOOLONG";
     }
@@ -1628,7 +1677,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (plan.cause) gaps.push({ path: configLabel, cause: ["TypeScript effective configuration is incomplete: ", ...plan.cause] });
     for (const link of plan.refusedLinks ?? []) {
       const linkLabel = posix(relative(root, link));
-      gaps.push({ kind: "source-alias", path: linkLabel, cause: ["Source alias ", at(linkLabel), " resolves outside the selected source tree; its external population is not assessed"] });
+      const why = isCostlyLink(link) ? ` was not followed: ${COSTLY_LINK_REASON}` : " resolves outside the selected source tree; its external population is not assessed";
+      gaps.push({ kind: "source-alias", path: linkLabel, cause: ["Source alias ", at(linkLabel), why] });
     }
     const declaredAt = plan.outputDeclaredAt ? posix(relative(root, plan.outputDeclaredAt)) : configLabel;
     const reason = `TypeScript compiler output declared by ${declaredAt}`;
@@ -1897,9 +1947,12 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     return false;
   };
+  // A name that ends at an over-long link is looked at, not followed.
+  const refusedAt = (entry: TreeEntry, name: string, links: number): boolean =>
+    refused(name, links, entry.costly ? (path) => lstatSync(path, { throwIfNoEntry: false }) : statSafe);
   for (const folder of allFolders) {
     // A folder only links reach can be recorded at a name too long for what it holds, where another name opens it.
-    const unseen = folder.home === folder.path ? [] : [...folder.entries.values()].filter((entry) => entry.outside && !entry.at && refused(childName(folder.home, entry.name), 2));
+    const unseen = folder.home === folder.path ? [] : [...folder.entries.values()].filter((entry) => entry.outside && !entry.at && refusedAt(entry, childName(folder.home, entry.name), 2));
     if (unseen.length > 0) {
       // Each link asked about by a name counts with the folders entered (GitLab #4103): uncounted, 400 links under 2,048
       // names of one folder were 819,200 asks while the search counted 12,310.
@@ -1911,7 +1964,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         for (const each of wanted) {
           if (asked >= allowed) return false;
           asked++;
-          if (!refused(childName(name, each.name), 2)) each.at = childName(name, each.name);
+          if (!refusedAt(each, childName(name, each.name), 2)) each.at = childName(name, each.name);
         }
         wanted = wanted.filter((each) => !each.at);
         return wanted.length > 0;
@@ -1966,7 +2019,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         const reached = lookup.next(step, entry.name);
         // Each link a followed name passes has added a route to it. A name the system opens nothing by is not listed: knip
         // stops with an error on a pattern that is too long for a path.
-        if (refused(reached.name, reached.routes.length - (entry.outside ? 0 : 1))) continue;
+        if (refusedAt(entry, reached.name, reached.routes.length - (entry.outside ? 0 : 1))) continue;
         if (entry.link || entry.outside || reached.alias) {
           if (reached.directory !== undefined) directories[reached.name] = reached.directory;
           if (reached.file !== undefined) files[reached.name] = reached.file;
@@ -1997,7 +2050,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       const entry = part.up.folder?.entries.get(name);
       if (part === step || entry?.link) links.unshift(childName(part.up.folder!.path, name));
     }
-    return { path: step.name, reason: aliasReason(alias, step.name).join(""), links };
+    return { path: step.name, reason: aliasReason(alias, step.name).join(""), links, ...(alias === "costly" ? { costly: true as const } : {}) };
   };
   const links: UnfollowedLinks = {
     at: (path) => {

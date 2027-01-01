@@ -111,8 +111,9 @@ describe("listingSpeller (GitLab #3998)", () => {
     });
     expect(listed).toEqual([root]);
     // One stat for each name the listing lacks, however many links ask for it, one for each of the folder's 22 entries, and
-    // one for each of the two links stepped into.
-    expect(disk.stats).toBe(names.length + names.length + 2 + 2);
+    // one for each of the two links stepped into, and two more for each to ask how long its chain is (GitLab#4079): one by
+    // the listing and one by the step into it.
+    expect(disk.stats).toBe(names.length + names.length + 2 + 2 + 2 * 2);
   });
 
   // GitLab #3998 (489-S3-1): many index entries under one deep chain of folders.

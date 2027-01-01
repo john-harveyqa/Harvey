@@ -15,7 +15,7 @@ import { runClientGit } from "../client-git.js";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { CLONE_FILE_LIMIT, type CloneComparison, type CloneSource, type ComparedToken } from "../clone-evidence.js";
 import { credentialFileName, dotenvFileName } from "../credential-name.js";
-import { boundedGlobFileSystem, readFileInside, readRegularFileText, RefusedTargetFileError, statSafe } from "../fs-walk.js";
+import { boundedGlobFileSystem, isCostlyLink, readFileInside, readRegularFileText, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { type IgnoredCredentialFiles, JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 import { braceSpellingBound, MAX_PATTERN_SPELLINGS } from "./glob-spelling-bound.js";
@@ -294,6 +294,8 @@ function comparedTokens(name: string, text: string, how: CloneComparison): reado
  * and every clone is hidden, where dropping it would leave its values unchecked.
  */
 function insideTarget(scanDir: string, name: string): boolean {
+  // GitLab#4079: not resolved, and listed like a name realpath throws for, since its read is refused too.
+  if (isCostlyLink(join(scanDir, name))) return true;
   let real: string;
   try {
     real = realpathSync.native(join(scanDir, name));

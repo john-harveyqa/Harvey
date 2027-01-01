@@ -14,6 +14,7 @@ import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
 import { attachSourceExcerpts } from "./source-excerpt.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
+import { resolveScanScope } from "./scan-scope.js";
 
 // GitLab #3102: every rule has a row that fires and a row of the safe shape beside it, in the same run, so a rule
 // that fired on everything (or on nothing) fails here.
@@ -226,6 +227,24 @@ describe("what the parser does not resolve is disclosed with a class and a count
     expect(findings.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(false);
     expect(findings.find((f) => f.id === "COMPOSE-SCOPE-00")).toBeUndefined();
     expect(findings.find((f) => f.id === "COMPOSE-OUTSIDE-00")?.evidence).toContain("a link that leads out of the audited folder");
+  });
+});
+
+// 522-S4-1: a base file inside the project behind a link too long to follow is not one outside it.
+describe("a base file behind a link too long to follow", () => {
+  it("is classed inside, with that reason", () => {
+    const root = tree({ "compose.yaml": `include:\n  - ./linked/base.yml\nservices:\n  a:\n${SAFE}`, "shared/base.yml": "services: {}\n" });
+    symlinkSync(`${"./".repeat(300)}shared`, join(root, "linked"));
+    const scope = resolveScanScope(root);
+    try {
+      const made = new MechanicalScanContext(scope.scanDir, scope);
+      contexts.push(made);
+      const findings = checkComposeFiles(made);
+      expect(findings.find((f) => f.id === "COMPOSE-OUTSIDE-00")).toBeUndefined();
+      expect(findings.find((f) => f.id === "COMPOSE-UNREAD-00")?.evidence).toContain("runs through a link whose chain is longer than 256 path steps");
+    } finally {
+      scope.cleanup();
+    }
   });
 });
 

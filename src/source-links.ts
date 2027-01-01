@@ -1,6 +1,7 @@
 // GitLab #3908: the folders of an audited tree, each held once, and the links between them. A folder that links reach
 // has as many names as there are routes to it, so a fact is recorded at one name and a name asked for is translated to
 // where the fact is. Nothing here reads the disk: the source inventory's walk builds the folders.
+import { COSTLY_LINK_REASON } from "./fs-walk.js";
 
 export interface TreeEntry {
   name: string;
@@ -11,6 +12,8 @@ export interface TreeEntry {
   file?: string;
   /** It leads out of the tree, or nothing says where, and is not followed. */
   outside?: "folder" | "file";
+  /** Not followed because its chain is too long (GitLab#4079): what it leads to was not asked. `outside` is "folder", which over-covers. */
+  costly?: true;
   /** The name it was opened by, where the name its folder is recorded at does not open it: its row is written there. */
   at?: string;
   /** A folder that is `outside` only because its own path is longer than the system allows. */
@@ -64,15 +67,15 @@ export interface Step {
   /** The reason this very name is left out as a folder, or as a file. */
   directory?: string;
   file?: string;
-  /** Set where a walk stops at this name, because the link leads out or back. */
-  alias?: "outside" | "cycle";
+  /** Set where a walk stops at this name, because the link leads out or back, or is too long to follow. */
+  alias?: "outside" | "cycle" | "costly";
   /** Every name from the root to this one that is left out as a folder. */
   leftOut: ReadonlyArray<{ path: string; reason: string }>;
 }
 
-export const aliasReason = (alias: "outside" | "cycle", name: string): readonly [string, string, string] => alias === "outside"
-  ? ["Source alias ", name, " resolves outside the selected source tree; its external population is not assessed"]
-  : ["Source directory alias ", name, " forms a cycle; its recursive population is not assessed"];
+export const aliasReason = (alias: "outside" | "cycle" | "costly", name: string): readonly [string, string, string] => alias === "cycle"
+  ? ["Source directory alias ", name, " forms a cycle; its recursive population is not assessed"]
+  : ["Source alias ", name, alias === "outside" ? " resolves outside the selected source tree; its external population is not assessed" : ` was not followed: ${COSTLY_LINK_REASON}`];
 
 export function childName(parent: string, name: string): string {
   return parent === "." ? name : `${parent}/${name}`;
@@ -119,7 +122,7 @@ export function linkLookup(root: TreeFolder, records: Records): { next(step: Ste
       dependency ||= record?.kind === "dependency";
       route.dependency ||= dependency;
       const stops = !route.walked ? undefined
-        : entry?.outside ? "outside" as const
+        : entry?.outside ? (entry.costly ? "costly" as const : "outside" as const)
           : folder && (passedAt >= route.since || (route.from !== undefined && within(folder.path, route.from))) ? "cycle" as const : undefined;
       if (stops) {
         route.walked = false;

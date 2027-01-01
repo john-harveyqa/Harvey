@@ -22,6 +22,7 @@
 // deployment. So the findings are reported in full in their own non-grading category (src/quick-scan.ts), the way
 // CI pipeline hygiene is, and each one says what changes if the file only starts a local stack.
 
+import { LINK_STEP_LIMIT } from "../fs-walk.js";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { isAlias, isMap, isPair, isScalar, isSeq, LineCounter, parseDocument, Scalar, type CollectionTag, type Document, type Node as YamlNode } from "yaml";
@@ -764,6 +765,8 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
       const base = entry.replace(/\/+$/, "");
       return resolved === base || resolved.startsWith(`${base}/`);
     };
+    // GitLab#4079: where an over-long link leads was not asked, so nothing is said to be outside.
+    if (target.unfollowedLinks?.at(resolved)?.costly) return { cause: "inside", reason: `the path as written is inside the audited project, but it runs through a link whose chain is longer than ${LINK_STEP_LIMIT} path steps, the most Harvey follows, so where it leads was not asked (listed in M1-ALIAS-00)` };
     const special = target.unassessedAliases?.find((alias) => alias.kind === "special-file" && within(alias.path));
     if (special) return { cause: "inside", reason: "inside the audited project, but it is a FIFO, socket or device the scan did not open (listed in M1-ALIAS-00)" };
     if (target.unassessedAliases?.some((alias) => alias.kind === "left-out" && within(alias.path))) return { cause: "inside", reason: "inside the audited project, but the scan left out the link on that path for what it names (listed in M1-ALIAS-00)" };

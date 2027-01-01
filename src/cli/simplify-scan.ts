@@ -45,7 +45,7 @@ const notRegular = new Set<string>();
 // no content from outside the target reaches the packet, and each is named instead.
 const outsideTarget = new Set<string>();
 // GitLab #2923: source-extension and package.json links the audit could not resolve at all (they point at nothing, or at
-// a place it may not search). Not known to be outside the target, so kept apart from `outsideTarget`; none is read.
+// a place it may not search), and every link whose chain is too long to follow (GitLab#4079). Not known to be outside the target, so kept apart from `outsideTarget`; none is read.
 const unresolved = new Set<string>();
 // Folder links back to a folder the walk is already inside (`self -> .`), which made it list each file again at every
 // level of `self/self/...` (32 copies of one file on macOS, MEASURED 2026-12-13). Their files are in the packet under
@@ -185,7 +185,9 @@ function indicatorReads(rel: string, isDirectory: boolean): boolean {
 }
 function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
-    const { entries, dangling } = readEntriesSafe(dir);
+    const { entries, dangling, costly } = readEntriesSafe(dir);
+    // GitLab#4079: a link not followed may name a folder, so it is named whatever it is called.
+    for (const name of costly) if (!DEPENDENCY_DIRS.has(name)) unresolved.add(targetRelative(join(dir, name)));
     for (const name of dangling) if (!DEPENDENCY_DIRS.has(name) && isSourceName(name) && indicatorReads(targetRelative(join(dir, name)), false)) unresolved.add(targetRelative(join(dir, name)));
     return entries;
   } catch (error) {
@@ -342,7 +344,7 @@ if (!manifests.length) {
 if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit could not list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().map(printedPath).join(", ")} (GitLab #2571, #2597); the packet says so.`);
 if (notRegular.size) console.error(`M6: NOT REVIEWED — ${notRegular.size} file(s) are not regular files (a named pipe or a device), not opened: ${[...notRegular].sort().map(printedPath).join(", ")} (GitLab #2597); the packet says so.`);
 if (outsideTarget.size) console.error(`M6: NOT REVIEWED — ${outsideTarget.size} link(s) resolve outside the target (a name ending in / is a folder), not followed or read: ${[...outsideTarget].sort().map(printedPath).join(", ")} (GitLab #2596); the packet says so.`);
-if (unresolved.size) console.error(`M6: NOT REVIEWED — ${unresolved.size} link(s) could not be resolved (they point at nothing, or somewhere the audit may not search), not read: ${[...unresolved].sort().map(printedPath).join(", ")} (GitLab #2923); the packet says so.`);
+if (unresolved.size) console.error(`M6: NOT REVIEWED — ${unresolved.size} link(s) could not be resolved (they point at nothing, somewhere the audit may not search, or through a link chain longer than the audit follows), not read: ${[...unresolved].sort().map(printedPath).join(", ")} (GitLab #2923); the packet says so.`);
 const built = buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, totalSourceFiles, [...unreadable].sort(), [...notRegular].sort(), [...outsideTarget].sort(), [...loops].sort(), [...unresolved].sort());
 const packet = renderPacket(built);
 if (hotspotsPath) {

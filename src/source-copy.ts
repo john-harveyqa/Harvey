@@ -4,7 +4,7 @@ import {
   readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded } from "./fs-walk.js";
+import { COSTLY_LINK_REASON, DIRECTORY_ENTRY_LIMIT, isCostlyLink, isUnreadablePathError, pathIsTooLong, readNamesBounded } from "./fs-walk.js";
 import { printedPath } from "./scan/evidence-label.js";
 
 export class SourceCopyError extends Error {
@@ -150,6 +150,10 @@ export function copyFilteredSourceTree(
   const leftOut = new Map<string, string>();
   const excludedTarget = "symbolic link to a file or folder the scan excludes";
   const canonicalTarget = (src: string, path: string, onMissing?: (reason: string) => void): string | undefined => {
+    if (isCostlyLink(src)) {
+      onMissing?.(`symbolic link that was not followed: ${COSTLY_LINK_REASON}`);
+      return undefined;
+    }
     let real: string;
     try {
       real = realpathSync.native(src);
@@ -199,7 +203,7 @@ export function copyFilteredSourceTree(
     if (!onLeftOutLink || !included(path.split("/").slice(0, -1).join("/"))) return;
     let real: string;
     try {
-      if (!lstatSync(src).isSymbolicLink()) return;
+      if (!lstatSync(src).isSymbolicLink() || isCostlyLink(src)) return;
       real = realpathSync.native(src);
     } catch {
       // The selector already leaves this path out, so failing to resolve it (a missing, looping, refused or over-long

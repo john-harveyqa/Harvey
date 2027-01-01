@@ -260,6 +260,12 @@ function recordUnreadable(root: string, absolute: string, directory: boolean): b
 const specialPaths = new Set<string>();
 // Manifests in folders over the target, which M8-SPECIAL-00 states apart from the paths in it.
 const specialAbove = new Set<string>();
+// Those of either set that are links too long to follow (GitLab#4079).
+const specialLongLinks = new Set<string>();
+const nameSpecialManifest = (named: ReturnType<typeof manifestUnder>): void => {
+  (named.above ? specialAbove : specialPaths).add(named.path);
+  if (named.longLink) specialLongLinks.add(named.path);
+};
 function listFolder(root: string, dir: string, keepSpecial = false): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
     return readEntriesSafe(dir).entries.filter((entry) => {
@@ -324,10 +330,11 @@ function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
   const output = withCopyGaps(unnoted);
   const disclosure = unreadableDisclosure([...unreadablePaths].sort(), [...unreadableOutside].sort());
   const wide = wideDirectoryDisclosure([...wideFolders].map(([path, reason]) => ({ path, reason })));
-  const special = specialFileRow([...specialPaths], "M8-SPECIAL-00", "mutation-scan", heldCredentials(), [...specialAbove]);
+  const special = specialFileRow([...specialPaths], "M8-SPECIAL-00", "mutation-scan", heldCredentials(), [...specialAbove], specialLongLinks);
   if (disclosure === undefined && wide === undefined && special === undefined) return output;
   const specialCount = specialPaths.size + specialAbove.size;
-  const specialNote = special && `Not assessed: ${specialCount} entr${specialCount === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not read by mutation testing (M8-SPECIAL-00).`;
+  const orLong = specialLongLinks.size > 0 ? (specialCount === 1 ? ", or is a link too long to follow," : ", or are links too long to follow,") : "";
+  const specialNote = special && `Not assessed: ${specialCount} entr${specialCount === 1 ? `y that is not a regular file${orLong} was` : `ies that are not regular files${orLong} were`} not read by mutation testing (M8-SPECIAL-00).`;
   const note = [disclosure?.note, wide?.note, specialNote].filter(Boolean).join(" ");
   const record = output.moduleRecord as { note?: unknown } | undefined;
   // `noSuite` says the verdict is complete; with a folder unread it is not, so the flag is dropped and the row reads partial.
@@ -608,8 +615,7 @@ function readTypeScriptVersionAt(pkgPath: string): string | undefined {
 function manifestsAreRegular(fromDir: string, name: string): boolean {
   const special = specialManifestOnLookup(fromDir, name);
   if (special === undefined) return true;
-  const named = manifestUnder(targetDir, special, name);
-  (named.above ? specialAbove : specialPaths).add(named.path);
+  nameSpecialManifest(manifestUnder(targetDir, special, name));
   return false;
 }
 
@@ -1138,7 +1144,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
     const storage = allocateMutationWorkspaceStorage(join(scratchRoot(), "workspaces-"));
     const forwarded = [...(concurrency ? ["--concurrency", concurrency] : []), ...(incremental ? ["--incremental"] : []), ...(install ? ["--install"] : []), ...(hotspotsPath ? ["--hotspots", resolve(hotspotsPath)] : [])];
     const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });
-    for (const manifest of (output.specialManifests as ReturnType<typeof manifestUnder>[] | undefined) ?? []) (manifest.above ? specialAbove : specialPaths).add(manifest.path);
+    for (const manifest of (output.specialManifests as ReturnType<typeof manifestUnder>[] | undefined) ?? []) nameSpecialManifest(manifest);
     assertTreePristine(pristine, "#1285");
     output.targetTreeUntouched = { pristine: true, scratchDir: storage, note: `${args.includes("--plan") ? "Plan-only; no workspace commands executed." : "Invoked workspace commands used disposable source copies."} Original source, configurations and existing reports passed the complete target snapshot assertion.` };
     // GitLab #2522, 455-R2-1: the run's sandbox state as a whole. The workspace runner's own vitest (discovery, baseline)

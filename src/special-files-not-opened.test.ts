@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isSpecialFile, manifestUnder, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
@@ -187,6 +187,37 @@ describe("the other ways to such an entry, and its name in print (GitLab #4000)"
     expect(scan("mutation-scan", target).findings.find((finding) => finding.id === "M8-SPECIAL-00")?.evidence).toContain(pipe);
   });
 
+  it("M8 refuses a manifest that is a long link, says why, and does not ask Node to resolve past it (GitLab#4079)", () => {
+    const target = mkdtempSync(join(work, "long-"));
+    const manifestPath = "node_modules/@stryker-mutator/core/package.json";
+    plant(target, { "package.json": manifest("n"), "stryker.config.json": config, "src/a.ts": "export const a = 1;\n", "src/a.test.ts": "import { a } from './a';\ntest('a', () => { expect(a).toBe(1); });\n" }, ["pipe"]);
+    mkdirSync(join(target, dirname(manifestPath)), { recursive: true });
+    symlinkSync(`${"./".repeat(300)}../../../pipe`, join(target, manifestPath));
+    const output = scan("mutation-scan", target);
+    const evidence = output.findings.find((finding) => finding.id === "M8-SPECIAL-00")?.evidence;
+    expect(evidence).toContain(manifestPath);
+    expect(evidence).toContain("longer than 256 path steps");
+    expect(output.moduleRecord?.note).toContain("too long to follow");
+  });
+
+  it("the journey run plan counts a manifest that is a long link as not installed, and its falsifier agrees (GitLab#4079)", () => {
+    const target = mkdtempSync(join(work, "long-journey-"));
+    plant(target, { "package.json": manifest("j", { scripts: { e2e: "playwright test" }, devDependencies: { "@playwright/test": "1.0.0" } }), "e2e/home.spec.ts": "import { test } from '@playwright/test';\ntest('home', async ({ page }) => { await page.goto('/'); });\n", "store.json": manifest("@playwright/test") }, []);
+    mkdirSync(join(target, "node_modules/@playwright/test"), { recursive: true });
+    symlinkSync(`${"./".repeat(300)}../../../store.json`, join(target, "node_modules/@playwright/test/package.json"));
+    const script = `
+      import { discoverJourneyInventory } from "./src/journey-discovery.ts";
+      import { planJourneyRun } from "./src/journey-run-plan.ts";
+      import { spawnSync } from "node:child_process";
+      const root = ${JSON.stringify(target)};
+      const plan = planJourneyRun(discoverJourneyInventory(root), { root, repeatEach: 1 });
+      process.stdout.write(JSON.stringify(plan.tasks.map(({ dependencies }) => [dependencies.status, spawnSync("sh", ["-c", dependencies.falsifier], { cwd: root }).status])));
+    `;
+    const run = step(["--input-type=module", "-e", script]);
+    expect(run.status, run.stderr.slice(-2000)).toBe(0);
+    expect(run.stdout).toBe('[["missing",1]]');
+  });
+
   it("the workspace runner names such a manifest and states that the tooling was not resolved", () => {
     const target = join(work, "ws-native");
     plant(target, workspace, ["node_modules/vitest/package.json"]);
@@ -292,7 +323,9 @@ describe("a manifest Node reaches past a nearer one (GitLab #4000)", () => {
 // The helper against Node's own resolver, asked from <root>/a/b. Where Node waits, the helper must name an entry.
 describe("the manifest check covers every lookup Node waits on (GitLab #4000)", () => {
   const good = JSON.stringify({ name: "p", main: "i.js" });
-  interface Layout { files?: Record<string, string>; pipes?: string[]; dirs?: string[]; links?: Record<string, string>; name?: string }
+  // `long` links are chains over the limit Harvey follows (GitLab#4079), each to a path under the root or to a device that
+  // is already there; `named` says the check must refuse, whether or not Node waits.
+  interface Layout { files?: Record<string, string>; pipes?: string[]; dirs?: string[]; links?: Record<string, string>; long?: Record<string, string>; name?: string; named?: true }
   const OUTER = "node_modules/p/package.json";
   const near = "a/node_modules/p";
   const LAYOUTS: Record<string, Layout> = {
@@ -312,6 +345,11 @@ describe("the manifest check covers every lookup Node waits on (GitLab #4000)", 
     "a nearer file where the package folder goes": { files: { [near]: "" }, pipes: [OUTER] },
     "a nearer whole package": { files: { [`${near}/package.json`]: good, [`${near}/i.js`]: "" }, pipes: [OUTER] },
     "no pipe at all": { files: { [OUTER]: good, "node_modules/p/i.js": "" } },
+    "a long link to a pipe": { pipes: ["pipe"], long: { [`${near}/package.json`]: "pipe" }, named: true },
+    // The null device, not the zero device: Node would read the zero device without end.
+    "a long link to a device": { long: { [`${near}/package.json`]: "/dev/null" }, named: true },
+    "a long link as the folder's own manifest": { pipes: ["pipe"], long: { "a/b/package.json": "pipe" }, named: true },
+    "a long link to a regular file": { files: { "store.json": good }, long: { [`${near}/package.json`]: "store.json" }, named: true },
   };
 
   it.each(Object.entries(LAYOUTS))("%s", (title, layout) => {
@@ -324,11 +362,16 @@ describe("the manifest check covers every lookup Node waits on (GitLab #4000)", 
       mkdirSync(dirname(join(root, path)), { recursive: true });
       symlinkSync(join(root, to), join(root, path));
     }
+    for (const [path, to] of Object.entries(layout.long ?? {})) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      symlinkSync(`/${"./".repeat(300)}${resolve(root, to).slice(1)}`, join(root, path));
+    }
     const name = layout.name ?? "p";
     const waits = [name, `${name}/package.json`].some((request) =>
       spawnSync(process.execPath, ["-e", "try { require('node:module').createRequire(process.argv[1]).resolve(process.argv[2]) } catch {}", join(root, "a/b/x.js"), request], { timeout: 4_000, killSignal: "SIGKILL" }).status === null);
     const named = specialManifestOnLookup(join(root, "a/b"), name);
     expect(waits && named === undefined, `Node waits: ${waits}; the check names: ${named}`).toBe(false);
+    if (layout.named) expect(named).toBeDefined();
     // Recorded so a change to Node's lookup shows: the check may refuse more than Node waits on, never less.
     console.log(`layout|${title}|waits=${waits}|named=${named !== undefined}`);
   });

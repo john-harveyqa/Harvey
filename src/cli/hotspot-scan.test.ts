@@ -352,6 +352,19 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     expect(existsSync(join(cache, "M3.pass.json"))).toBe(false);
   });
 
+  // 522-S4-1: a link too long to follow is named with its own reason, not dropped.
+  it("names a tracked source file that is a link too long to follow in M3-ALIAS-00", () => {
+    const { target, cache, home } = zeroRankedTarget((tree) => {
+      writeFileSync(join(tree, "src", "real.ts"), "export const a = 2;\n");
+      rmSync(join(tree, "src", "app.ts"));
+      symlinkSync(`${"./".repeat(300)}real.ts`, join(tree, "src", "app.ts"));
+    });
+    const run = runCli([target, "--history-cache", cache], home);
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toMatch(/^ {2}M3-ALIAS-00: .*src\/app\.ts \(its link chain is longer than 256 path steps/m);
+    expect(run.stdout).not.toContain("resolves outside");
+  });
+
   it("exits 0 and states the rows on stdout when nothing is ranked and no export was asked", () => {
     const { target, cache, home } = zeroRankedTarget(linkOut);
     const run = runCli([target, "--history-cache", cache], home);

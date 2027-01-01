@@ -31,7 +31,7 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats, type BigIntStats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -147,6 +147,130 @@ export function statSafe(path: string | Buffer): Stats | undefined {
   }
 }
 
+// GitLab#4079: a repository under 1 MB can hold links whose targets are chains of thousands of path steps, and every system
+// call that follows one walks the whole chain again (Node's realpath, about the square of it). A link is followed only when
+// the whole chain is short; a longer one is left unfollowed by every walk, and named. A real link takes a handful of steps.
+export const LINK_STEP_LIMIT = 256;
+// The kernel's own limit on the links in one resolution: past it the stat fails with ELOOP, so the chain names nothing.
+const LINK_HOP_LIMIT = 40;
+export const COSTLY_LINK_REASON = `its link chain is longer than ${LINK_STEP_LIMIT} path steps, the most Harvey follows, so nothing was read through it`;
+
+/**
+ * Whether `path` is a symbolic link whose chain takes more than LINK_STEP_LIMIT path steps to follow: every step of every
+ * target on the way, links inside a target included. Answered with lstat and readlink alone, at most that many of each, and
+ * a first target longer than the limit answers after one read. A chain that fails part-way is as short as it got. Only the
+ * last name of `path` is judged: a walk never goes below a link it did not follow. Names are held as bytes (latin1).
+ * For a path that client text names, step by step, use namedThroughCostlyLink.
+ */
+export function isCostlyLink(path: string | Buffer, judge?: LinkJudge): boolean {
+  const at = Buffer.from(path).toString("latin1");
+  try {
+    if (judge !== undefined) return judgedLink(at, lstatSync(Buffer.from(at, "latin1"), { bigint: true }), judge);
+    return lstatSync(Buffer.from(at, "latin1")).isSymbolicLink() && costlyChain(at);
+  } catch {
+    // The call that follows fails the same way, and reports it.
+    return false;
+  }
+}
+
+// `own` is the lstat of `at` (latin1). A link with one name is one link in one folder, so its verdict holds for as long as
+// the judge does.
+function judgedLink(at: string, own: BigIntStats, judge: LinkJudge): boolean {
+  if (!own.isSymbolicLink()) return false;
+  const key = own.nlink === 1n ? `${own.dev}:${own.ino}` : undefined;
+  const known = key === undefined ? undefined : judge.links.get(key);
+  if (known !== undefined) return known;
+  const costly = costlyChain(at);
+  if (key !== undefined) judge.links.set(key, costly);
+  return costly;
+}
+
+// Whether following the link `at` (latin1) passes the limit.
+function costlyChain(at: string): boolean {
+  const call = (name: string): Buffer => Buffer.from(name, "latin1");
+  let link = at;
+  let folder = dirname(at);
+  let folderIsReal = false;
+  let steps = 0;
+  const pending: string[] = [];
+  try {
+    for (let hops = 1; hops <= LINK_HOP_LIMIT; hops++) {
+      const target = readlinkSync(call(link), { encoding: "buffer" }).toString("latin1");
+      const parts = target.split("/");
+      steps += parts.length;
+      if (steps > LINK_STEP_LIMIT) return true;
+      pending.push(...parts.reverse());
+      if (isAbsolute(target)) {
+        folder = sep;
+        folderIsReal = true;
+      }
+      let next: string | undefined;
+      while (next === undefined) {
+        const part = pending.pop();
+        if (part === undefined) return false;
+        if (part === "" || part === ".") continue;
+        if (part === "..") {
+          // `..` leaves the real folder, not the spelling the caller reached it by.
+          if (!folderIsReal) folder = realpathSync.native(call(folder), { encoding: "buffer" }).toString("latin1");
+          folderIsReal = true;
+          folder = dirname(folder);
+          continue;
+        }
+        const child = join(folder, part);
+        // Past PATH_MAX lstat answers nothing, and the system would still follow what is there.
+        if (child.length >= 4096) return true;
+        if (lstatSync(call(child)).isSymbolicLink()) next = child;
+        else folder = child;
+      }
+      link = next;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** What one piece of work has already judged: links by identity, and path prefixes by spelling. Never kept beyond that work. */
+export interface LinkJudge {
+  readonly links: Map<string, boolean>;
+  readonly steps: Map<string, "plain" | "absent" | "costly">;
+}
+export const linkJudge = (): LinkJudge => ({ links: new Map(), steps: new Map() });
+
+/**
+ * The first step of `rel` below `root` that is a link too long to follow, or undefined. It stops at the first step the
+ * system answers nothing for, since nothing can be followed past it, so a long name that is not there costs one look.
+ */
+function costlyStepOf(root: string, rel: string, judge: LinkJudge): string | undefined {
+  const base = root.endsWith(sep) ? root : `${root}${sep}`;
+  for (let from = 0; ;) {
+    const slash = rel.indexOf(sep, from);
+    const end = slash === -1 ? rel.length : slash;
+    const prefix = `${base}${rel.slice(0, end)}`;
+    let known = judge.steps.get(prefix);
+    if (known === undefined) {
+      try {
+        // Looked at as bytes, as every look of this judge is.
+        const at = Buffer.from(prefix);
+        known = judgedLink(at.toString("latin1"), lstatSync(at, { bigint: true }), judge) ? "costly" : "plain";
+      } catch {
+        known = "absent";
+      }
+      judge.steps.set(prefix, known);
+    }
+    if (known === "costly") return prefix;
+    if (known === "absent" || slash === -1) return undefined;
+    from = slash + 1;
+  }
+}
+
+/** Whether `path`, as the system would be handed it, runs through or ends at a link too long to follow. */
+export function namedThroughCostlyLink(root: string, path: string, judge: LinkJudge = linkJudge()): boolean {
+  const base = root.endsWith(sep) ? root : `${root}${sep}`;
+  // Sliced, not `relative()`: that drops a link written before a `..`. Outside the root only the last name is judged.
+  return path.startsWith(base) ? costlyStepOf(root, path.slice(base.length), judge) !== undefined : isCostlyLink(path, judge);
+}
+
 /** EACCES or EPERM: the operating system refused the process access (GitLab #1800, #2152). */
 function isPermissionError(error: unknown): boolean {
   return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
@@ -180,6 +304,11 @@ export class RefusedTargetFileError extends Error {
    * environment census reads this file's top level, and its grammar admits a class that extends Error directly.
    */
   limit?: number;
+  /**
+   * Why a read was refused, for a reader that words the three apart. A reader asks this field, never the message: it leads
+   * out of the root (or nothing says where), it is not a regular file, or its link chain is too long to follow.
+   */
+  kind?: "outside" | "not-regular" | "costly";
 }
 
 /**
@@ -271,7 +400,8 @@ function leavesRoot(realRoot: string, real: string): boolean {
  */
 export function readBytesInside(root: string, path: string, maxBytes = settingsBound(path)): Buffer {
   const realRoot = realpathSync.native(root);
-  const outside = (): RefusedTargetFileError => new RefusedTargetFileError("not read: it resolves outside the scanned target");
+  const outside = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError("not read: it resolves outside the scanned target"), { kind: "outside" as const });
+  if (namedThroughCostlyLink(root, path)) throw Object.assign(new RefusedTargetFileError(`not read: ${COSTLY_LINK_REASON}`), { kind: "costly" as const });
   let real: string;
   try {
     real = realpathSync.native(path);
@@ -302,8 +432,12 @@ export function readRegularFileBytes(path: string): Buffer {
 
 const NOT_REGULAR = "not read: it is not a regular file (a FIFO, socket or device)";
 
-/** A FIFO, socket or device, or a link to one (GitLab #4000): an open by name can wait on it for ever, so a walk sets it aside. */
+/**
+ * A FIFO, socket or device, or a link to one (GitLab #4000): an open by name can wait on it for ever, so a walk sets it aside.
+ * A link too long to follow (GitLab#4079) is answered the same way: what it leads to was not asked, so it is not to be opened.
+ */
 export function isSpecialFile(path: string): boolean {
+  if (isCostlyLink(path)) return true;
   let info: Stats | undefined;
   try {
     info = statSafe(path);
@@ -347,7 +481,8 @@ function isRegularFile(path: string): boolean {
  * path of `root` too because Node answers with real paths. Outside it, `above`, and no folder name read from the disk is
  * kept (GitLab #4041): `node_modules/<name>/package.json` for the package asked for, else (a scope manifest) `package.json`.
  */
-export function manifestUnder(root: string, manifest: string, name: string): { path: string; above: boolean } {
+export function manifestUnder(root: string, manifest: string, name: string): { path: string; above: boolean; longLink?: true } {
+  const longLink = isCostlyLink(manifest) ? { longLink: true as const } : {};
   const under = (from: string, to: string): string | undefined => {
     const named = relative(from, to).split(sep).join("/");
     return named === ".." || named.startsWith("../") || isAbsolute(named) ? undefined : named;
@@ -360,11 +495,13 @@ export function manifestUnder(root: string, manifest: string, name: string): { p
     }
   };
   const inside = under(root, manifest) ?? under(real(root), manifest) ?? under(real(root), join(real(dirname(manifest)), basename(manifest)));
-  if (inside !== undefined) return { path: inside, above: false };
+  if (inside !== undefined) return { path: inside, above: false, ...longLink };
   const asked = join("node_modules", name, "package.json");
   const installed = [asked, join(asked, "package.json")].some((end) => manifest.endsWith(`${sep}${end}`));
-  return { path: installed ? asked.split(sep).join("/") : "package.json", above: true };
+  return { path: installed ? asked.split(sep).join("/") : "package.json", above: true, ...longLink };
 }
+
+const notRegular = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(NOT_REGULAR), { kind: "not-regular" as const });
 
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
 // refused as well (!431 fix round 2: a file a sandboxed child wrote).
@@ -377,18 +514,18 @@ function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: 
   } catch {
     before = undefined;
   }
-  if (before && !before.isFile()) throw new RefusedTargetFileError(NOT_REGULAR);
+  if (before && !before.isFile()) throw notRegular();
   let descriptor: number;
   try {
     descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
   } catch (error) {
     // GitLab #4000: a socket is refused at the open itself (ENXIO on Linux, EOPNOTSUPP on macOS), before fstat can say so.
-    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new RefusedTargetFileError(NOT_REGULAR);
+    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw notRegular();
     throw error;
   }
   try {
     const stat = fstatSync(descriptor);
-    if (!stat.isFile()) throw new RefusedTargetFileError(NOT_REGULAR);
+    if (!stat.isFile()) throw notRegular();
     if (maxBytes === undefined) return readFileSync(descriptor);
     const tooLarge = (): RefusedTargetFileError => Object.assign(new RefusedTargetFileError(`not read: it is larger than ${maxBytes} bytes`), { limit: maxBytes });
     if (stat.size > maxBytes) throw tooLarge();
@@ -422,14 +559,22 @@ export function isDirectorySafe(path: string): boolean {
 // M1-EXT-00 counts them so the omission is stated instead of chosen silently. A link whose target the audit may not
 // reach (EACCES through a directory it may not search) is one too (GitLab #2218): before, that one link's error failed
 // the listing of the whole directory, and every readable sibling went unread under it.
+// `costly` (GitLab#4079): the names among `dangling` that were not followed because their chain is over LINK_STEP_LIMIT,
+// for a caller that says why.
 // `undecodable`: see listEntries.
-export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[] } {
+export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[]; costly: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
+  const costly: string[] = [];
   for (const e of listEntries(dir, undecodable)) {
     const path = join(dir, e.name);
     if (!e.isSymbolicLink()) {
       entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
+      continue;
+    }
+    if (isCostlyLink(path)) {
+      dangling.push(e.name);
+      costly.push(e.name);
       continue;
     }
     let st: Stats | undefined;
@@ -441,7 +586,7 @@ export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): 
     if (st) entries.push({ name: e.name, path, isDirectory: st.isDirectory(), ...(st.isDirectory() ? { isLink: true as const } : {}) });
     else dangling.push(e.name);
   }
-  return { entries, dangling };
+  return { entries, dangling, costly };
 }
 
 // The names-only form, for the call sites that filter by extension and then read. Those are just as
@@ -499,7 +644,7 @@ export function listingSpeller(root: string, list: (folder: string) => string[] 
     try {
       const entry = lstatSync(path, { bigint: true });
       if (!entry.isSymbolicLink()) below = folderFor(objectOf(entry), path);
-      else {
+      else if (!isCostlyLink(path)) {
         below = folders.get(objectOf(statSync(path, { bigint: true })));
         if (!below) {
           const target = readlinkSync(path);

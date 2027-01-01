@@ -783,6 +783,16 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       expect(result.sidecar).toMatchObject({ target: repo, unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["gone.js"] });
     });
 
+    it("names a folder link whose chain is too long to follow, by any name (GitLab#4079)", () => {
+      const repo = target();
+      symlinkSync("./".repeat(300) + "src", join(repo, "long-folder"));
+      const result = run(repo);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.sidecar).toMatchObject({ unresolved: ["long-folder"] });
+      expect(result.packet).toContain("or through a link chain longer than the audit follows");
+      expect(result.packet).not.toContain("long-folder/a.ts");
+    });
+
     it("names nothing as unresolved on a target with no such link", () => {
       const repo = target();
       const result = run(repo);
