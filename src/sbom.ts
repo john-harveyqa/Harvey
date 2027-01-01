@@ -32,9 +32,9 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
-import { parse as parseYaml, parseAllDocuments, stringify as stringifyYaml } from "yaml";
+import { isMap, isScalar, LineCounter, parse as parseYaml, parseAllDocuments, stringify as stringifyYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
-import { resolvePnpmLockfileMerges } from "./client-workspace-yaml.js";
+import { pnpmAliasesPastBounds, resolvePnpmLockfileMerges } from "./client-workspace-yaml.js";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
@@ -825,6 +825,10 @@ interface ParsedLock {
   uncomparable: UncomparableCopy[];
   /** pnpm source entries that record a release version: components, not missing entries, in a lockfile osv-scanner is not run on. */
   sourceComponents: number;
+  /** GitLab#4166: pnpm entries that state another name or version than their key. Each is listed under its key AND counted in `unmatched`. */
+  conflicting?: string[];
+  /** Why a pnpm lockfile's YAML value was not used: its entries were read line by line, which can leave some out. */
+  notRead?: PnpmUnread;
 }
 
 interface DependencySource {
@@ -1423,11 +1427,53 @@ function pnpmPackageLines(text: string): [number, string][] {
   return lines.slice(start, end === -1 ? undefined : end);
 }
 
+type PnpmUnread = "syntax" | "aliases";
+
+// One sentence for every cause of an "aliases" refusal, some of which a file with no alias can meet.
+const PNPM_ALIASES_REFUSED = "its YAML aliases or structure are outside what Harvey reads";
+
+/**
+ * One document's YAML value and the line of each `packages:` key, or why it gives no value. The splitter
+ * hands a project document over as given, which can have an empty document before it or another after it, so the
+ * first one that holds a value is read.
+ */
+function pnpmYaml(text: string): { value: unknown; keyLines: Map<string, number>; refused?: undefined } | { value?: undefined; refused: PnpmUnread } {
+  const counter = new LineCounter();
+  try {
+    // 563-S2-1: the options the alias walk was written for. With known tags on, the library resolves anchors the walk skips.
+    const documents = [...parseAllDocuments(text, { lineCounter: counter, schema: "core", resolveKnownTags: false })];
+    if (documents.some((document) => document.errors.length > 0)) return { refused: "syntax" };
+    // 563-S1-1: the value shares each aliased string, and every row built from it writes the string out again.
+    if (pnpmAliasesPastBounds(documents)) return { refused: "aliases" };
+    for (const document of documents) {
+      const value: unknown = document.toJS();
+      if (value === null) continue;
+      const packages = document.get("packages", true);
+      const keyLines = new Map<string, number>(isMap(packages)
+        ? packages.items.flatMap(({ key }): [string, number][] => isScalar(key) && key.range ? [[String(key.value), counter.linePos(key.range[0]).line]] : [])
+        : []);
+      return { value, keyLines };
+    }
+    return { value: null, keyLines: new Map() };
+  } catch (error) {
+    // The library has its own bound on how often one anchor is used.
+    return { refused: error instanceof Error && error.message.startsWith("Excessive alias count") ? "aliases" : "syntax" };
+  }
+}
+
+// GitLab#4156: read from the YAML value, so an entry written inline, in flow style or at another indent is still an entry.
+function pnpmYamlEntries({ value, keyLines }: Extract<ReturnType<typeof pnpmYaml>, { refused?: undefined }>): { key: string; line: number; fields: Record<string, unknown> }[] {
+  if (!isRecord(value) || !isRecord(value.packages)) return [];
+  return Object.entries(value.packages).map(([key, raw]) => ({ key, line: keyLines.get(key) ?? 1, fields: isRecord(raw) ? raw : {} }));
+}
+
+// How many entries that contradict their own key a note names before it counts the rest.
+const PNPM_CONFLICTS_NAMED = 10;
+
 // pnpm-lock.yaml, `packages:` section only. Three key shapes across lockfile versions:
 //   v5: /braces/2.3.2:      v6: /braces@2.3.2:      v9: 'braces@2.3.2':
-// Parsed by line rather than with a YAML dependency (adding one is an operator decision, and the
-// section's grammar is this narrow). pnpm carries no license field, but every entry's
-// `resolution: {integrity: …}` is the same SRI hash package-lock records (#1079).
+// pnpm carries no license field, but every entry's `resolution: {integrity: …}` is the same SRI hash
+// package-lock records (#1079).
 // pnpm's own packages are listed with the project's; importers, links and ranges come from the project's document alone.
 export function parsePnpmLock(text: string): ParsedLock {
   const [project, env = ""] = pnpmLockfileDocuments(text);
@@ -1438,11 +1484,11 @@ export function parsePnpmLock(text: string): ParsedLock {
   // An importer selection with no string version names no package, so it is counted rather than skipped (#1363).
   let unresolvedSelections = 0;
   const uncomparable: UncomparableCopy[] = [];
-  // The parsed document, or undefined when the YAML does not parse (pnpmLockfileVersion then scans the lines).
-  let document: unknown;
+  // No value when the YAML does not parse or is refused: pnpmLockfileVersion then scans the lines, and so does the entry reader.
+  const yaml = [project, env].map((text) => pnpmYaml(text));
+  const document = yaml[0]?.value;
   try {
-    const lock: unknown = parseYaml(project);
-    document = lock;
+    const lock = document;
     if (isRecord(lock)) {
       const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
       for (const [importerPath, rawImporter] of Object.entries(importers)) {
@@ -1519,7 +1565,9 @@ export function parsePnpmLock(text: string): ParsedLock {
   // never do (MEASURED 2026-12-09 on lockfiles pnpm 7.33.7, 8.15.9 and 9.15.9 wrote); YAML that does not parse has no
   // shape and is read as below 9, so a pnpm 5 or 6 tarball key whose path is one segment is not read as `@scope/name`.
   const lockfileVersion = pnpmLockfileVersion(document, project) ?? pnpmLockfileVersion(undefined, env) ?? (isRecord(document) && Object.hasOwn(document, "snapshots") ? 9 : 0);
-  for (const [index, line] of [project, env].flatMap(pnpmPackageLines)) {
+  // A document that is YAML is read from its value below (GitLab#4156). This line reader, which takes block style
+  // alone, is for one that is not.
+  for (const [index, line] of [project, env].flatMap((text, part) => yaml[part]!.refused ? pnpmPackageLines(text) : [])) {
     if (sourceEntry && /^\s{4}\S/.test(line)) {
       sourceEntry.version = /^\s{4}version:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1] ?? sourceEntry.version;
       const named = /^\s{4}name:\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line)?.[1];
@@ -1552,6 +1600,32 @@ export function parsePnpmLock(text: string): ParsedLock {
     }
   }
   closeSourceEntry();
+  // GitLab#4166: a registry-key entry can state another name or version under its key, which pnpm 8.15.9 installs
+  // instead (MEASURED 2026-12-31). The key's coordinate stays listed, so its advisories are still checked, and the
+  // entry is counted as unread, because what it states is not.
+  const conflicting = new Map<string, number>();
+  for (const { key: written, line, fields } of yaml.flatMap((held) => held.refused ? [] : pnpmYamlEntries(held))) {
+    const resolution = isRecord(fields.resolution) ? fields.resolution : {};
+    const key = pnpmRegistryKey(`  '${written}':`, lockfileVersion);
+    if (key) {
+      out.set(`${key.name}@${key.version}`, { name: key.name, version: key.version, ...(typeof resolution.integrity === "string" ? { integrity: resolution.integrity } : {}) });
+      // Lockfile 5's key can carry a peer suffix after `_`, which a `version:` line does not repeat. A null states nothing.
+      if ((fields.name != null && fields.name !== key.name) || (fields.version != null && fields.version !== key.version && fields.version !== key.version.split("_")[0])) {
+        conflicting.set(`${key.name}@${lockfileVersionForReport(key.version)}`, line);
+      }
+      continue;
+    }
+    const loose = /^\/?(@?[^@\s]+(?:\/[^@\s]+)?)@(.+)$/.exec(written);
+    // A tarball key's text before its first `@` is a user name or password (`@user+password@host/…`), not a package.
+    const looseName = loose?.[1] !== undefined && validPackageName(loose[1]) ? loose[1] : undefined;
+    sourceEntry = { name: looseName, spec: loose?.[2] === undefined ? undefined : stripTrailingComment(loose[2], "("), key: written.replace(/^\//, ""), line };
+    // A name is printed, so only a package name is taken as one.
+    if (fields.name != null) sourceEntry.name = typeof fields.name === "string" && validPackageName(fields.name) ? fields.name : undefined;
+    if (typeof fields.version === "string") sourceEntry.version = fields.version;
+    sourceEntry.source = [resolution.tarball, resolution.repo, resolution.directory].find((held) => typeof held === "string");
+    closeSourceEntry();
+  }
+  unmatched += conflicting.size;
   for (const { name, selected, declaredAliasName, malformedAlias } of selectedPackages.values()) {
     const alias = npmAliasTarget(stripTrailingComment(selected, "("));
     const selectedName = alias?.name ?? declaredAliasName ?? name;
@@ -1567,7 +1641,11 @@ export function parsePnpmLock(text: string): ParsedLock {
   }
   const printed = reportVersions(copies);
   for (const copy of copies) copy.component.version = printed(copy.name, copy.raw);
-  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(project), uncomparable, sourceComponents };
+  const refusals = yaml.flatMap((held, part) => held.refused && [project, env][part] !== "" ? [held.refused] : []);
+  const notRead = refusals.includes("aliases") ? "aliases" : refusals[0];
+  return { components: [...out.values()], installations: [...installations.values()], licenseOrigins: [...out.values()].map((component) => ({ component, explicitName: true })), unresolvedLockAliases: [], unmatched, ranges: pnpmRanges(project), uncomparable, sourceComponents,
+    conflicting: [...conflicting].map(([identity, line]) => `${identity} (pnpm-lock.yaml ${lineOf} ${line})`),
+    ...(notRead ? { notRead } : {}) };
 }
 
 // yarn.lock — both the v1 format (`braces@^2.3.1:` / `  version "2.3.2"`) and Berry's
@@ -1910,6 +1988,8 @@ export function collectDependencies(dir: string, only?: string, judgeEmpty = onl
     let unresolvedLockAliases: UnresolvedLockAlias[] = [];
     let unmatched = 0;
     let sourceComponents = 0;
+    let conflicting: string[] = [];
+    let notRead: PnpmUnread | undefined;
     let parseError: string | undefined;
     let ranges = unreadRangeSource(file, file === "package-lock.json" ? "package-lock" : file === "pnpm-lock.yaml" ? "pnpm" : "yarn",
       `${file} is present but could not be parsed; its declaration ranges are not assessed.`);
@@ -1921,7 +2001,8 @@ export function collectDependencies(dir: string, only?: string, judgeEmpty = onl
     }
     if (text !== undefined) {
       try {
-        ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges, sourceComponents } = parse(text));
+        ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges, sourceComponents, conflicting = [], notRead } = parse(text));
+        if (notRead === "aliases") parseError = PNPM_ALIASES_REFUSED;
       } catch (err) {
         // Only Harvey's own refusals are plain Errors; a parser's quotes the lockfile (GitLab#3712).
         if ((err as Error).constructor === Error) parseError = renderClientText([(err as Error).message], reportFrame(dir));
@@ -1934,7 +2015,15 @@ export function collectDependencies(dir: string, only?: string, judgeEmpty = onl
       // #1079: a parser that resolved SOME entries and skipped others is exactly the
       // partial-presented-as-whole case. Say how many were missed rather than calling it complete
       // because the array was non-empty.
-      if (unmatched > 0) {
+      if (unmatched > 0 || notRead) {
+        const unnamed = conflicting.length - PNPM_CONFLICTS_NAMED;
+        const conflictNote = conflicting.length > 0
+          ? ` ${conflicting.length} of them state${conflicting.length === 1 ? "s" : ""} a name or version other than ${conflicting.length === 1 ? "its" : "their"} key: ${conflicting.slice(0, PNPM_CONFLICTS_NAMED).join(", ")}${unnamed > 0 ? `, and ${unnamed} more` : ""}. The key's name and version are listed; what the entry states instead, which pnpm 8 installs, is not.`
+          : "";
+        const gap = [
+          ...(unmatched > 0 ? [`${file} was parsed, but ${unmatched} of ${components.length + unmatched - conflicting.length} entries could not be resolved to a name and version and are MISSING from this BOM.${conflictNote}`] : []),
+          ...(notRead ? [`${file} was not read as YAML because ${notRead === "aliases" ? PNPM_ALIASES_REFUSED : "it does not parse"}, so its entries were read line by line and some can be MISSING from this BOM.`] : []),
+        ].join(" ");
         return {
           components,
           installations,
@@ -1944,7 +2033,7 @@ export function collectDependencies(dir: string, only?: string, judgeEmpty = onl
           completeness: "incomplete",
           rangeScopes,
           note:
-            `${file} was parsed, but ${unmatched} of ${components.length + unmatched} entries could not be resolved to a name and version and are MISSING from this BOM. ${sourceNote ? `${sourceNote} ` : ""}` +
+            `${gap} ${sourceNote ? `${sourceNote} ` : ""}` +
             "Treat the component list as partial: an absent component here means unlisted, not absent from the project.",
         };
       }
