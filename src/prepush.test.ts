@@ -63,6 +63,11 @@ describe("pnpm prepush", () => {
     expect(leftOut.join()).toContain("the effectiveness digest");
   });
 
+  it("gives the source-text file a 60 s test budget and no other file one (GitLab #4033)", () => {
+    const vitestRuns = planChecks(REPO, "abc123").checks.filter((check) => check.argv.includes("vitest"));
+    expect(vitestRuns.map((check) => check.argv.slice(4))).toEqual([["src/secret-spawn-guard.test.ts"], ["src/recorded-reasons.test.ts"], ["src/evidence-source-text.test.ts", "--testTimeout=60000"]]);
+  });
+
   it("names only fast files that ci/gitlab/push-time-gates.json lists as required", () => {
     const listed = loadPushTimeGates(REPO).wholeTreeTestFiles.map((file) => file.path);
     expect(FAST_GATE_FILES.filter((path) => !listed.includes(path))).toEqual([]);
