@@ -45,6 +45,19 @@ export function parseWorkflowYaml(text: string): WorkflowValue | { problem: stri
     if (wrongAt.length > 0) return { problem: `a YAML syntax error at line ${counter.linePos(Math.min(...wrongAt)).line}` };
     const targets = aliasTargets(doc);
     let nodes = 0;
+    let keys = 0;
+    // One string for each node, however many aliases expand it: a long binary or collection would be built every time.
+    const texts = new Map<unknown, string>();
+    const textOf = (node: { value: unknown }): string => {
+      let text = texts.get(node);
+      if (text === undefined) texts.set(node, (text = String(node.value)));
+      return text;
+    };
+    // A key that is not a single value names nothing this check looks up, so it is given a short name of its own.
+    const keyOf = (key: unknown): string => {
+      const node = isAlias(key) ? targets.get(key) : key;
+      return isScalar(node) ? textOf(node) : `(collection key ${++keys})`;
+    };
     const lineOf = (node: unknown): number => counter.linePos((node as YamlNode | null)?.range?.[0] ?? 0).line;
     const convert = (node: unknown, depth: number): WorkflowValue => {
       if (++nodes > MAX_NODES || depth > MAX_DEPTH) throw new PastBound();
@@ -56,13 +69,13 @@ export function parseWorkflowYaml(text: string): WorkflowValue | { problem: stri
         for (const { key, value } of node.items) {
           const keyLine = lineOf(key);
           const converted = value === null ? { line: keyLine, keyLine } : convert(value, depth + 1);
-          map.set(isScalar(key) ? String(key.value) : String(key), { ...converted, keyLine });
+          map.set(keyOf(key), { ...converted, keyLine });
         }
         return { ...at, map };
       }
       if (isSeq(node)) return { ...at, items: node.items.map((item) => convert(item, depth + 1)) };
       if (!isScalar(node) || node.value === null) return at;
-      return { ...at, text: String(node.value), block: node.type === "BLOCK_LITERAL" };
+      return { ...at, text: textOf(node), block: node.type === "BLOCK_LITERAL" };
     };
     return convert(doc.contents, 0);
   } catch (error) {

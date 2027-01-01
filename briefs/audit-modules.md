@@ -309,10 +309,27 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   approval setting for fork pull requests or the workflow it follows, and a job with no `permissions:` block on the
   default token permission: each is review tier and names what decides it. An `actions/checkout` release that refuses
   a fork's code on those two triggers breaks the chain unless the step sets `allow-unsafe-pr-checkout: true`.
-  It is also review tier when no later command certainly runs the fetched files, when an `if:` condition or an access
-  check of the job or of a job it needs is not settled, and when the checkout names its repository as plain text.
+  It is also review tier when an `if:` condition of the job, the step or a job it needs is not settled, when the
+  checkout names its repository as plain text, and in the two cases below.
+- **Running the contributor's files:** the chain is firm only when a later command is one the check knows runs files
+  of the checkout: a package manager or build tool on a subcommand that runs the project's scripts or builds (npm,
+  pnpm, yarn and bun; `pip` installing a local path or a requirements file; pipenv, poetry, pdm, hatch, uv, cargo,
+  `go run`, `test` and `generate`, mvn, gradle, dotnet, bundle, composer, mix, swift, make and the like, `docker
+  build` and `compose build`), a test runner, an interpreter given a file, a path such as `./x`, or a step that uses
+  a local action. Every other command leaves that link open. So does a command the shell may not reach: one under an
+  `if`, `case`, loop, function or heredoc, after `||`, after `&&` behind a command that may fail, after a bare test
+  or an `exit`, or outside the checkout. A `run:` script is read as a POSIX shell script, whatever `shell:` says.
+- **An access check the files may not show:** the chain is review tier when a step of a job it needs, or a step of
+  its own job before the first command sure to run the files, names a permission or membership lookup or the
+  author's association, or may be a check whose code is not read: an action outside `actions/` and `github/` (or
+  `github/command`) other than a short list of setup actions, a local action that is not composite or is nested past
+  four levels, a repository script run by name, a script that can end the job on purpose (`exit`, `false`, a bare
+  test), a script or `actions/github-script` step given who started the run that does more than print, or an
+  `actions/github-script` step that can fail the job. A package script or make target run there is not read for a
+  check.
 - **What the joined finding does not resolve:** a workflow file not read in full, a reusable workflow that was not
-  read, a third-party action, a ref the files do not settle, an artifact of another run, and a job past the bound
+  read, a third-party action, a composite action nested past four levels, a ref the files do not settle, an artifact
+  of another run, and a job past the bound
   on the steps and text one run reads are counted with file
   and line in `CI-GHA-OUTSIDER-00`, which makes M11 partial. Shapes it has no reading of (another event, code
   fetched without `actions/checkout`, git or `gh pr checkout`, a personal or app token as the write credential;

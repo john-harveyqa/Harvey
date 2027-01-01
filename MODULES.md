@@ -397,7 +397,9 @@ link on their own.
 M11 findings are reported in full and counted in no grade; the report states why.
 
 **Confidence of the joined finding:** firm only when every link is written in the workflow files, which in
-practice means a job started by `issue_comment`. A `pull_request_target` or `workflow_run` chain is
+practice means a job started by `issue_comment` that then runs a command known to run the checkout's files (a
+package manager, a build tool, a script of the repository), outside any shell condition, with no step ahead of it
+that may be an unread access check. A `pull_request_target` or `workflow_run` chain is
 review-level and names the repository setting that decides it.
 
 **What it cannot see:** M11 reads workflow files directly inside `.github/workflows`, from source. A workflow

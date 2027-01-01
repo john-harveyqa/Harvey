@@ -29,6 +29,7 @@ import { distinctPrinted, redactedPath } from "./evidence-label.js";
 import { NO_PERMISSIONS_TAXONOMY, WRITE_ALL_TAXONOMY } from "./gha-permissions.js";
 import { ignoresNeeds, outsiderReach, sourceOf, type OutsiderEvent, type OutsiderTrigger, type RefSource } from "./gha-expression.js";
 import { MAX_WORKFLOW_BYTES, parseWorkflowYaml, type WorkflowValue } from "./gha-workflow-yaml.js";
+import { leavesCheckout, runsTreeFiles, shellStatements } from "./gha-shell.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 import { CI_PIPELINE_CATEGORY } from "./semgrep.js";
 
@@ -102,8 +103,11 @@ const MAX_FETCHES = 50;
 const MAX_WORK = 10_000_000;
 // One job run costs this much of it, which also bounds reusable workflows that call one another many times over.
 const WORK_PER_JOB_RUN = 5000;
+// A statement is matched against several patterns, so it costs more than its characters.
+const WORK_PER_STATEMENT = 16;
 const MAX_ACTION_PATH = 500;
 const MAX_WRITE_SCOPES = 100;
+const MAX_ID_JOB = 200;
 
 type ValueMap = ReadonlyMap<string, WorkflowValue>;
 type Texts = Pick<ReadonlyMap<string, string>, "get">;
@@ -121,7 +125,7 @@ function cached<K, V>(map: { get(key: K): V | undefined; set(key: K, value: V): 
 // Masked before the 80-character cut, so the cut never leaves part of a secret. The input is cut first: a workflow can
 // repeat a megabyte value in every job by alias, and the credential patterns read all they are given.
 const MAX_QUOTED_INPUT = 4000;
-const quote = (text: string): string => `\`${redactedPath(text.replace(/[\s`]+/g, " ").trim().slice(0, MAX_QUOTED_INPUT)).slice(0, 80)}\``;
+const quote = (text: string): string => `\`${redactedPath(text.slice(0, MAX_QUOTED_INPUT).replace(/[\s`]+/g, " ").trim()).slice(0, 80)}\``;
 const fileOf = (location: string): string => location.replace(/:\d+$/, "");
 const lineOf = (location: string): number => Number(/:(\d+)$/.exec(location)?.[1] ?? 0);
 /** `file` or `file:line` as a row prints it: the file is masked alone, so a mask never takes the line number with it. */
@@ -133,6 +137,12 @@ const scalars = (value: WorkflowValue | undefined): string[] =>
 const TEXT_MAPS = new WeakMap<ValueMap, ReadonlyMap<string, string>>();
 const textMap = (value: WorkflowValue | undefined): ReadonlyMap<string, string> =>
   cached(TEXT_MAPS, value?.map ?? NO_VALUES, () => new Map([...(value?.map ?? NO_VALUES)].flatMap(([key, entry]) => (entry.text === undefined ? [] : [[key, entry.text] as [string, string]]))));
+const JOB_LISTS = new WeakMap<ValueMap, readonly (readonly [string, WorkflowValue])[]>();
+/** The first `MAX_JOBS` jobs, listed once however many callers read the workflow. */
+const jobList = (jobs: ValueMap): readonly (readonly [string, WorkflowValue])[] => cached(JOB_LISTS, jobs, () => [...jobs].slice(0, MAX_JOBS));
+const USES_INPUT = 4000;
+/** A step's `uses:`, cut before it is trimmed: a workflow can repeat a megabyte value in every step by alias. */
+const usesOf = (step: ValueMap): string => (step.get("uses")?.text ?? "").slice(0, USES_INPUT).trim();
 const DEFAULTS = new WeakMap<ValueMap, ReadonlyMap<string, string>>();
 /** The `default:` of each declared input of a reusable workflow or an action. */
 const inputDefaults = (inputs: WorkflowValue | undefined): ReadonlyMap<string, string> =>
@@ -151,6 +161,10 @@ class Tree {
   readonly gateJobs = new WeakMap<ValueMap, GateJob>();
   readonly accessSteps = new WeakMap<ValueMap, boolean>();
   readonly accessTexts = new Map<string, boolean>();
+  readonly actorTexts = new Map<string, boolean>();
+  readonly actorMaps = new WeakMap<ValueMap, boolean>();
+  readonly unreadSteps = new WeakMap<Step, { why: string | undefined }>();
+  readonly tokens = new WeakMap<WorkflowValue, Token>();
   readonly secretNames = new WeakMap<WorkflowValue, ReadonlyMap<string, number>>();
   readonly secretTexts = [new Map<string, [string, number][]>(), new Map<string, [string, number][]>()] as const;
   upstream?: ReadonlyMap<string, Upstream>;
@@ -218,11 +232,15 @@ interface Token {
   writes?: { scope: string; at: string }[];
 }
 
-function tokenOf(value: WorkflowValue | undefined, file: string): Token | undefined {
-  if (value?.text !== undefined) return { writes: value.text.trim() === "write-all" ? [{ scope: "write-all", at: `${file}:${value.keyLine}` }] : [] };
-  if (!value?.map) return undefined;
+function tokenOf(tree: Tree, value: WorkflowValue | undefined, file: string): Token | undefined {
+  if (value === undefined || (value.text === undefined && !value.map)) return undefined;
+  return cached(tree.tokens, value, () => readToken(value, file));
+}
+
+function readToken(value: WorkflowValue, file: string): Token {
+  if (value.text !== undefined) return { writes: value.text.length < 100 && value.text.trim() === "write-all" ? [{ scope: "write-all", at: `${file}:${value.keyLine}` }] : [] };
   // GitHub has under twenty scopes, so the cut keeps whether there is a write and bounds comparing two blocks.
-  return { writes: [...value.map].flatMap(([scope, entry]) => (entry.text === "write" ? [{ scope, at: `${file}:${entry.keyLine}` }] : [])).slice(0, MAX_WRITE_SCOPES) };
+  return { writes: [...value.map!].flatMap(([scope, entry]) => (entry.text === "write" ? [{ scope, at: `${file}:${entry.keyLine}` }] : [])).slice(0, MAX_WRITE_SCOPES) };
 }
 
 /** A called workflow keeps at most what its caller holds. */
@@ -252,6 +270,8 @@ interface JobRun {
   gates: Gate[];
   /** Everything a secret this job receives can be written in. */
   secretScopes: { value: WorkflowValue; file: string }[];
+  /** The workflow's or the job's `env` names whoever started the run. */
+  givenActor: boolean;
   /** A reusable workflow the job calls and the check did not read. */
   unread?: { at: string; uses: string; inTree: boolean };
 }
@@ -280,13 +300,26 @@ function resolved(tree: Tree, text: string, env: Texts, inputs: Texts, shell = f
   return current;
 }
 
+const NAMES_ACTOR = /\b(?:github\.(?:actor(?:_id)?|triggering_actor|event\.(?:sender|(?:comment|issue|review|pull_request)\.(?:user|author_association)))\b|GITHUB_(?:TRIGGERING_)?ACTOR|GITHUB_EVENT_PATH|context\.(?:actor|payload\.(?:sender|(?:comment|issue|pull_request)\.(?:user|author_association))))/i;
+
+function namesActor(tree: Tree, text: string): boolean {
+  return cached(tree.actorTexts, text, () => {
+    tree.spend(text.length);
+    return NAMES_ACTOR.test(text);
+  });
+}
+/** Whether any value of an `env` or `with` names whoever started the run; read once however many jobs or steps hold it. */
+const anyNamesActor = (tree: Tree, value: WorkflowValue | undefined): boolean =>
+  cached(tree.actorMaps, value?.map ?? NO_VALUES, () => [...textMap(value).values()].some((text) => namesActor(tree, text)));
+
 function jobRuns(tree: Tree, file: string, root: ValueMap, caller?: JobRun, depth = 0): JobRun[] {
   const jobs = root.get("jobs")?.map ?? NO_VALUES;
   const workflowEnv = root.get("env");
-  return [...jobs].slice(0, MAX_JOBS).flatMap(([id, value]): JobRun[] => {
+  if (jobs.size > MAX_JOBS) tree.note("workflow-not-read", file, () => ({ location: redactedPath(file), reason: `only the first ${MAX_JOBS} of the workflow's ${jobs.size} jobs were read` }));
+  return jobList(jobs).flatMap(([id, value]): JobRun[] => {
     const job = value.map;
     if (!job || !tree.spend(WORK_PER_JOB_RUN)) return [];
-    const own = tokenOf(job.get("permissions"), file) ?? tokenOf(root.get("permissions"), file);
+    const own = tokenOf(tree, job.get("permissions"), file) ?? tokenOf(tree, root.get("permissions"), file);
     const run: JobRun = {
       name: caller ? `${caller.name}.${id}` : id,
       file,
@@ -295,6 +328,7 @@ function jobRuns(tree: Tree, file: string, root: ValueMap, caller?: JobRun, dept
       env: layered(layered(NO_TEXTS, textMap(workflowEnv)), textMap(job.get("env"))),
       inputs: caller?.inputs ?? NO_TEXTS,
       token: caller ? capped(own, caller.token) : own ?? {},
+      givenActor: caller?.givenActor === true || anyNamesActor(tree, workflowEnv) || anyNamesActor(tree, job.get("env")),
       gates: [...(caller?.gates ?? []), { jobs, job: id, file }],
       secretScopes: [...(caller?.secretScopes ?? []), { value, file }, ...(workflowEnv ? [{ value: workflowEnv, file }] : [])],
     };
@@ -316,9 +350,16 @@ function calledRuns(tree: Tree, run: JobRun, uses: string, at: string, depth: nu
   const called = calledWorkflow(tree, uses, depth);
   // Whether an outsider's event can start the job is settled with its triggers, so it is only marked here.
   if (!called) return [{ ...run, unread: { at, uses, inTree: uses.startsWith("./") } }];
-  const passed = new Map([...textMap(run.job.get("with"))].map(([name, text]) => [name, resolved(tree, text, run.env, run.inputs)] as const));
+  const passed = passedInputs(tree, run.job.get("with"), run.env, run.inputs);
   const inputs = layered(layered(NO_TEXTS, inputDefaults(called.root.get("on")?.map?.get("workflow_call")?.map?.get("inputs"))), passed);
   return jobRuns(tree, called.path, called.root, { ...run, inputs }, depth + 1);
+}
+
+/** The `with:` values a call passes, with the caller's `env` and `inputs` written in. */
+function passedInputs(tree: Tree, value: WorkflowValue | undefined, env: Texts, inputs: Texts): ReadonlyMap<string, string> {
+  const given = textMap(value);
+  if (!tree.spend(given.size)) return new Map();
+  return new Map([...given].map(([name, text]) => [name, resolved(tree, text, env, inputs)] as const));
 }
 
 interface Step {
@@ -330,6 +371,12 @@ interface Step {
   conditions: { text: string; at: string }[];
   /** A `uses: ./…` step: the action's files are the checked-out tree's. */
   local: boolean;
+  /** A composite action in the tree whose steps were followed. */
+  followed: boolean;
+  /** A composite action nested deeper than this check follows. */
+  cut: boolean;
+  /** An `env` or `with` on the way to the step names whoever started the run. */
+  givenActor: boolean;
 }
 
 /** The composite action a local `uses:` names, when the tree holds it. */
@@ -343,11 +390,13 @@ function compositeAction(tree: Tree, uses: string): { path: string; root: ValueM
   return undefined;
 }
 
-function stepsOf(tree: Tree, run: Pick<Step, "file" | "env" | "inputs" | "conditions">, steps: WorkflowValue | undefined, depth = 0): Step[] {
+function stepsOf(tree: Tree, run: Pick<Step, "file" | "env" | "inputs" | "conditions" | "givenActor">, steps: WorkflowValue | undefined, depth = 0): Step[] {
+  if (tree.stepBudget < 0) return [];
   return (steps?.items ?? []).flatMap((item): Step[] => {
-    if (!item.map || (tree.stepBudget -= 1) < 0) return [];
+    // An item that is no mapping costs the same, so a long list of them is read once and not again for every job.
+    if ((tree.stepBudget -= 1) < 0 || !item.map) return [];
     const condition = item.map.get("if");
-    const uses = item.map.get("uses")?.text ?? "";
+    const uses = usesOf(item.map);
     const step: Step = {
       value: item.map,
       file: run.file,
@@ -356,11 +405,16 @@ function stepsOf(tree: Tree, run: Pick<Step, "file" | "env" | "inputs" | "condit
       inputs: run.inputs,
       conditions: condition?.text === undefined ? run.conditions : [...run.conditions, { text: condition.text, at: `${run.file}:${condition.keyLine}` }],
       local: uses.startsWith("./"),
+      followed: false,
+      cut: false,
+      givenActor: run.givenActor || anyNamesActor(tree, item.map.get("env")) || anyNamesActor(tree, item.map.get("with")),
     };
-    const action = step.local && depth < MAX_CALL_DEPTH ? compositeAction(tree, uses) : undefined;
-    if (!action) return [step];
-    const passed = new Map([...textMap(item.map.get("with"))].map(([name, text]) => [name, resolved(tree, text, step.env, step.inputs)] as const));
-    const inside = { file: action.path, env: step.env, inputs: layered(layered(NO_TEXTS, inputDefaults(action.root.get("inputs"))), passed), conditions: step.conditions };
+    const action = step.local ? compositeAction(tree, uses) : undefined;
+    step.followed = action !== undefined && depth < MAX_CALL_DEPTH;
+    step.cut = action !== undefined && !step.followed;
+    if (!action || !step.followed) return [step];
+    const passed = passedInputs(tree, item.map.get("with"), step.env, step.inputs);
+    const inside = { file: action.path, env: step.env, inputs: layered(layered(NO_TEXTS, inputDefaults(action.root.get("inputs"))), passed), conditions: step.conditions, givenActor: step.givenActor };
     return [step, ...stepsOf(tree, inside, action.root.get("runs")?.map?.get("steps"), depth + 1)];
   });
 }
@@ -384,18 +438,66 @@ function conditionPassage(tree: Tree, conditions: Step["conditions"], event: Out
 
 const ACCESS_CHECK = /author_association|getCollaboratorPermission|collaborators\/|\/memberships\/|orgs\/[^\n]{1,100}?\/members\/|(?:get|check)Membership|user-permission|team-member|org-member|permission-check|check-permission/i;
 
-function accessCheck(tree: Tree, steps: readonly { value: ValueMap; file: string; line: number }[]): OpenLink[] {
+// GitHub's own actions other than `github/command`, and these setup actions, are taken to let every run through: each
+// installs a tool or signs in to a registry, and none takes an input that limits who may start the job. Any other
+// action may be the job's access check, and its code is not read.
+const SETUP_ACTIONS = /^(?:pnpm\/action-setup|oven-sh\/setup-bun|denoland\/setup-deno|ruby\/setup-ruby|shivammathur\/setup-php|dtolnay\/rust-toolchain|gradle\/actions\/setup-gradle|docker\/setup-buildx-action|docker\/setup-qemu-action|docker\/login-action)@/i;
+const SCRIPT_STOPS = /setFailed|\bthrow\b|process\.exit/;
+
+/** Why a step's script may stop the job, from its first `upTo` commands. */
+function scriptGate(tree: Tree, step: Step, upTo?: number): string | undefined {
+  const commands = commandsOf(tree, step).slice(0, upTo);
+  if (!tree.spend(commands.length)) return undefined;
+  if (commands.some(({ script }) => script)) return "runs a script of the repository, which was not read";
+  if (commands.some(({ stops }) => stops)) return "can end the job on purpose";
+  const named = step.givenActor || namesActor(tree, step.value.get("run")?.text ?? "");
+  return named && commands.some(({ quiet }) => !quiet) ? "is given who started the run and can fail" : undefined;
+}
+
+/** Why a step may be an access check that the files do not show; undefined when it is not one. */
+function unreadGate(tree: Tree, step: Step): string | undefined {
+  return cached(tree.unreadSteps, step, () => {
+    const uses = usesOf(step.value);
+    if (uses === "") return { why: scriptGate(tree, step) };
+    const unread = { why: `uses the action ${quote(uses)}, which was not read` };
+    if (step.local) return step.followed ? { why: undefined } : unread;
+    if (/^actions\/github-script@/i.test(uses)) {
+      const script = step.value.get("with")?.map?.get("script")?.text ?? "";
+      tree.spend(script.length);
+      return { why: step.givenActor || namesActor(tree, script) || SCRIPT_STOPS.test(script) ? "runs a script that may end the job" : undefined };
+    }
+    const known = (/^(actions|github)\//i.test(uses) && !/^github\/command[@/]/i.test(uses)) || SETUP_ACTIONS.test(uses);
+    return known ? { why: undefined } : unread;
+  }).why;
+}
+
+function namesAccessCheck(tree: Tree, value: ValueMap): boolean {
   const checks = (text: string): boolean => cached(tree.accessTexts, text, () => {
     tree.spend(text.length);
     return ACCESS_CHECK.test(text);
   });
-  const step = steps.find(({ value }) => tree.spend(1) && cached(tree.accessSteps, value, () => ["uses", "run", "with"].some((key) => {
+  return cached(tree.accessSteps, value, () => ["uses", "run", "with"].some((key) => {
     const entry = value.get(key);
     return [entry?.text ?? "", ...textMap(entry).values()].some(checks);
-  })));
-  if (!step) return [];
-  const at = `${step.file}:${step.line}`;
-  return [{ decider: "access-check", at, reason: `the access check in the step at ${place(at)}, which may stop the job for an outsider` }];
+  }));
+}
+
+/**
+ * The first step that checks who started the run, or that may do so without the files showing it. `fetch` is a step of
+ * which only the commands before the fetch are a gate.
+ */
+function accessCheck(tree: Tree, steps: readonly Step[], fetch?: { index: number; command?: number }): OpenLink[] {
+  for (const [index, step] of steps.entries()) {
+    if (!tree.spend(1)) break;
+    const checked = namesAccessCheck(tree, step.value);
+    let why: string | undefined;
+    if (!checked) why = index !== fetch?.index ? unreadGate(tree, step) : fetch.command === undefined ? undefined : scriptGate(tree, step, fetch.command);
+    if (!checked && why === undefined) continue;
+    const at = `${step.file}:${step.line}`;
+    const reason = checked ? `the access check in the step at ${place(at)}, which may stop the job for an outsider` : `whether the step at ${place(at)} is an access check that stops the job for an outsider: it ${why}`;
+    return [{ decider: "access-check", at, reason }];
+  }
+  return [];
 }
 
 /** What a job's own text says about passing it, read once however many events and jobs ask. */
@@ -437,7 +539,10 @@ function neededChecks(tree: Tree, job: ValueMap, file: string, event: OutsiderEv
   if (uses?.text === undefined) {
     const gate = gateJob(tree, job, file);
     if (gate.checks) return gate.checks;
-    const steps = stepsOf(tree, { file, env: NO_TEXTS, inputs: NO_TEXTS, conditions: [] }, job.get("steps"));
+    const workflowEnv = tree.mapping(file)?.get("env");
+    const env = layered(layered(NO_TEXTS, textMap(workflowEnv)), textMap(job.get("env")));
+    const givenActor = anyNamesActor(tree, workflowEnv) || anyNamesActor(tree, job.get("env"));
+    const steps = stepsOf(tree, { file, env, inputs: NO_TEXTS, conditions: [], givenActor }, job.get("steps"));
     const checks = accessCheck(tree, steps);
     // A job whose steps were cut at the step bound may check access past the cut.
     if (checks.length === 0 && tree.stepBudget < 0) {
@@ -452,7 +557,7 @@ function neededChecks(tree: Tree, job: ValueMap, file: string, event: OutsiderEv
   const open: OpenLink[] = [];
   let jobs = 0;
   let skipped = 0;
-  for (const value of [...(called.root.get("jobs")?.map ?? NO_VALUES).values()].slice(0, MAX_JOBS)) {
+  for (const [, value] of jobList(called.root.get("jobs")?.map ?? NO_VALUES)) {
     if (!value.map || !tree.spend(1)) continue;
     jobs += 1;
     const own = ownPassage(tree, gateJob(tree, value.map, called.path), event);
@@ -563,22 +668,31 @@ interface Fetch {
   what: string;
   /** Position in the job's steps. */
   index: number;
+  /** Position of a script fetch among its step's commands. */
+  command?: number;
   open: OpenLink[];
 }
 
 const GIT = /^git\s+(?:-[Cc]\s+\S+\s+|(?!-[Cc]\s)-\S+\s+)*(fetch|pull|checkout|switch|merge|reset|clone|worktree|cherry-pick|rebase|restore|remote)\b(.*)$/s;
 const CHANGES_WORKING_TREE = /^(checkout|switch|merge|reset|worktree|cherry-pick|rebase|restore)$/;
-const NOT_RUNNING_CODE = /^(?:(?:git|gh|echo|cd|set|exit|fi|done|export|printf|true|esac)\b|[})])/;
-// A `${{ }}` expression does not nest, so the search for its end stops at the next one.
-const EXPRESSION = String.raw`\$\{\{(?:(?!\$\{\{|\}\})[^\n]){0,1000}\}\}`;
-const SCRIPT_PARTS = new RegExp(`${EXPRESSION}|&&|\\|\\||[;|]|[^$&|;]+|.`, "g");
+const EXPRESSION = String.raw`\$\{\{(?:(?!\$\{\{|\}\})[^\n])*\}\}`;
 const SCRIPT_WORDS = new RegExp(`(?:${EXPRESSION}|\\S)+`, "g");
+// A statement that only prints, posts a comment or sets a variable is no check of who started the run.
+const QUIET = /^(?:(?:echo|printf|export|set|cd|mkdir|true)\b|gh\s+(?:pr|issue)\s+comment\b)/;
+const REPOSITORY_SCRIPT = /^(?:(?:bash|sh|zsh|node|python3?|ruby|perl|php|pwsh|tsx|ts-node|source|\.)\s+|(?:bun|deno)\s+run\s+)?(?:\.\/|[\w.-]+\/|\S+\.(?:sh|bash|[cm]?[jt]s|py|rb|pl|php|ps1)\b)/;
 
 /** One statement of a `run:` script. */
 interface Command {
   at: string;
-  /** Running it can run files of the working tree. */
+  /** It is known to run files of the working tree. */
   runs: boolean;
+  /** Set when the shell does not reach it in every run: the link that says so. */
+  unsure?: OpenLink;
+  /** It can end the step on purpose. */
+  stops: boolean;
+  /** It runs a file of the repository by name, whose code is not read. */
+  script: boolean;
+  quiet: boolean;
   git?: { verb: string; args: string };
   prCheckout: boolean;
   download: boolean;
@@ -589,32 +703,26 @@ function commandsOf(tree: Tree, step: Step): Command[] {
   return cached(tree.commands, step, () => {
     const run = step.value.get("run");
     if (run?.text === undefined || !tree.spend(run.text.length)) return [];
-    const out: Command[] = [];
-    const lines = run.text.split("\n");
-    for (let index = 0; index < lines.length; index += 1) {
-      const at = `${step.file}:${run.block ? run.line + 1 + index : run.keyLine}`;
-      const pieces = [lines[index]!];
-      while (pieces.at(-1)!.endsWith("\\") && index + 1 < lines.length) {
-        pieces.push(`${pieces.pop()!.slice(0, -1)} `, lines[++index]!);
-      }
-      const joined = pieces.join("");
-      if (/^\s*#/.test(joined)) continue;
-      let command = "";
-      const push = (): void => {
-        const text = command.trim().replace(/^(?:(?:then|do|else|if|sudo)\s+|[!({]\s*|\w+=\S*\s+)+(?=\S)/, "");
-        command = "";
-        if (!text) return;
-        const read = resolved(tree, text, step.env, step.inputs, true);
-        const git = GIT.exec(read);
-        out.push({ at, runs: !NOT_RUNNING_CODE.test(read), ...(git ? { git: { verb: git[1]!, args: git[2]! } } : {}), prCheckout: /^gh\s+pr\s+checkout\b/.test(read), download: /^gh\s+run\s+download\b/.test(read) });
+    const elsewhere = leavesCheckout((step.value.get("working-directory")?.text ?? "").slice(0, MAX_QUOTED_INPUT));
+    const statements = shellStatements(run.text);
+    if (!tree.spend(statements.length * WORK_PER_STATEMENT)) return [];
+    return statements.map(({ text, line, conditional, stops }): Command => {
+      const at = `${step.file}:${run.block ? run.line + 1 + line : run.keyLine}`;
+      const read = resolved(tree, text, step.env, step.inputs, true);
+      const git = GIT.exec(read);
+      const runs = runsTreeFiles(read.match(SCRIPT_WORDS) ?? []);
+      const unsure = conditional || elsewhere
+        ? cached(tree.conditionLinks, `shell ${at}`, (): OpenLink => ({ decider: "condition", at, reason: `whether the command at ${place(at)} runs, because it sits under a shell condition, loop, function or heredoc, follows a command that may fail or end the script, or runs outside the checkout` }))
+        : undefined;
+      return {
+        at, runs, stops, ...(unsure ? { unsure } : {}),
+        script: REPOSITORY_SCRIPT.test(read),
+        quiet: QUIET.test(read),
+        ...(git ? { git: { verb: git[1]!, args: git[2]! } } : {}),
+        prCheckout: /^gh\s+pr\s+checkout\b/.test(read),
+        download: /^gh\s+run\s+download\b/.test(read),
       };
-      for (const part of joined.match(SCRIPT_PARTS) ?? []) {
-        if (/^(&&|\|\||[;|])$/.test(part)) push();
-        else command += part;
-      }
-      push();
-    }
-    return out;
+    });
   });
 }
 
@@ -634,7 +742,7 @@ const UNDECIDED_REF: Record<"branch" | "unknown", string> = {
   branch: "names the contributor's branch without the contributor's repository, so which repository the branch is read from decides whose code it is",
   unknown: "takes the ref from a value computed while the workflow runs",
 };
-const nothingRuns = (at: string): OpenLink => ({ decider: "code-execution", at, reason: `whether anything after the checkout at ${place(at)} runs the contributor's files, because no later step of the job runs a command` });
+const nothingRuns = (at: string): OpenLink => ({ decider: "code-execution", at, reason: `whether anything after the checkout at ${place(at)} runs the contributor's files, because no later command of the job is one this check knows to run them` });
 
 /** The open links on the way to a command that runs files; undefined when none does. The way with the fewest wins. */
 type Route = readonly OpenLink[] | undefined;
@@ -651,7 +759,8 @@ interface Later {
 const NOTHING_LATER: Later = { runs: undefined, changedThenRuns: undefined, changes: false };
 
 /** `later` with one more command in front of it, reached past the `open` links. */
-function before(later: Later, command: Pick<Command, "runs" | "git">, open: readonly OpenLink[]): Later {
+function before(later: Later, command: Pick<Command, "runs" | "git" | "unsure">, reached: readonly OpenLink[]): Later {
+  const open = command.unsure ? joinedLinks(reached, [command.unsure]) : reached;
   const changes = CHANGES_WORKING_TREE.test(command.git?.verb ?? "");
   return {
     runs: command.runs ? fewest(later.runs, open) : later.runs,
@@ -691,6 +800,7 @@ function scriptFetches(tree: Tree, steps: readonly Step[], index: number, event:
   if (!tree.spend(commands.length)) return [];
   const found: (Omit<Fetch, "open"> & { command: number; verb?: string })[] = [];
   commands.forEach(({ git, prCheckout, download, at }, position) => {
+    if (tree.spent) return;
     if (event.trigger === "workflow_run" && download) tree.note("artifact", at, () => ({ location: place(at), job, reason: ARTIFACT }));
     if (git) tree.spend(git.args.length);
     const source = git ? gitSource(git.args, event, scan.forkRemote) : prCheckout ? "contributor" : "base";
@@ -708,11 +818,12 @@ function scriptFetches(tree: Tree, steps: readonly Step[], index: number, event:
   for (let at = commands.length - 1; at >= 0; at -= 1) from[at] = before(from[at + 1]!, commands[at]!, []);
   return found.map(({ command, verb, ...fetch }) => {
     if (fetch.source !== "contributor") return { ...fetch, open: [] };
+    const unsure = commands[command]!.unsure;
     const later = from[command + 1]!;
     const notInTree = verb === "fetch" && !later.changes;
     const route = verb === "fetch" && later.changes ? later.changedThenRuns : later.runs;
     const open: OpenLink[] = notInTree ? [{ decider: "code-execution", at: fetch.at, reason: `whether the commit fetched at ${place(fetch.at)} is ever put in the working tree, because no later command checks it out` }] : [];
-    return { ...fetch, open: [...open, ...(route ?? [nothingRuns(fetch.at)])] };
+    return { ...fetch, command, open: [...(unsure ? [unsure] : []), ...open, ...(route ?? [nothingRuns(fetch.at)])] };
   });
 }
 
@@ -783,7 +894,11 @@ const ARTIFACT = "the job downloads an artifact of the workflow run that started
 function noteAction(tree: Tree, step: Step, uses: string, event: OutsiderEvent, job: string): void {
   const at = `${step.file}:${step.value.get("uses")!.keyLine}`;
   if (/^actions\/download-artifact@/i.test(uses) && event.trigger === "workflow_run" && step.value.get("with")?.map?.has("run-id")) tree.note("artifact", at, () => ({ location: place(at), job, reason: ARTIFACT }));
-  if (/^(actions|github)\//i.test(uses) || (step.local && compositeAction(tree, uses))) return;
+  if (step.cut) {
+    tree.note("action", at, () => ({ location: place(at), job, reason: `the composite action ${quote(uses)} is nested deeper than the ${MAX_CALL_DEPTH} levels this check follows, so its steps were not read` }));
+    return;
+  }
+  if (/^(actions|github)\//i.test(uses) || step.followed) return;
   tree.note("action", at, () => ({ location: place(at), job, reason: `the job runs the action ${quote(uses)}, whose own code decides whether it fetches the contributor's branch` }));
 }
 
@@ -791,6 +906,12 @@ interface Chain {
   event: Trigger;
   fetch: Fetch;
   open: OpenLink[];
+}
+
+function surelyRuns(tree: Tree, step: Step, event: OutsiderEvent): boolean {
+  if (conditionPassage(tree, step.conditions, event)?.length !== 0) return false;
+  const commands = commandsOf(tree, step);
+  return tree.spend(commands.length) && (step.local || commands.some(({ runs, unsure }) => runs && !unsure));
 }
 
 function chainFor(tree: Tree, run: JobRun, steps: readonly Step[], event: Trigger): Chain | undefined {
@@ -801,9 +922,10 @@ function chainFor(tree: Tree, run: JobRun, steps: readonly Step[], event: Trigge
   const found: Fetch[] = [];
   const opaque: [Step, string][] = [];
   steps.forEach((step, index) => {
+    if (tree.spent) return;
     const reached = conditionPassage(tree, step.conditions, event);
     if (!reached) return;
-    const uses = step.value.get("uses")?.text?.trim() ?? "";
+    const uses = usesOf(step.value);
     const isCheckout = /^actions\/checkout@/i.test(uses);
     if (uses && !isCheckout) opaque.push([step, uses]);
     if (scan.fetchesLeft <= 0) return;
@@ -822,21 +944,45 @@ function chainFor(tree: Tree, run: JobRun, steps: readonly Step[], event: Trigge
     decider: "default-token-permission", at,
     reason: DEFAULT_TOKEN_REASON,
   }];
-  const open = [...event.open, ...gates.flatMap((gate) => gate!), ...accessCheck(tree, steps.slice(0, fetch.index + 1)), ...fetch.open, ...defaultToken];
+  // A check between the checkout and the first command sure to run the files gates the chain like one before it.
+  let runs = fetch.index + 1;
+  while (runs < steps.length && tree.spend(1) && !surelyRuns(tree, steps[runs]!, event)) runs += 1;
+  const open = [...event.open, ...gates.flatMap((gate) => gate!), ...accessCheck(tree, steps.slice(0, runs), fetch), ...fetch.open, ...defaultToken];
   return { event, fetch, open: [...new Map(open.map((link) => [link.reason, link])).values()] };
 }
 
 const EVERY_SECRET = "every secret of the repository";
 const DEFAULT_TOKEN_REASON = "the repository's default token permission (repository or organisation Settings, Actions, General, Workflow permissions), which applies because no `permissions:` block covers the job";
 
+/** Where each `${{ }}` expression of a text starts and ends, however long it is and over however many lines. */
+function expressionSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  const end = /'[^']*'|\}\}/g;
+  for (let from = text.indexOf("${{"); from >= 0; ) {
+    end.lastIndex = from + 3;
+    let found = end.exec(text);
+    while (found && found[0] !== "}}") found = end.exec(text);
+    spans.push([from, found?.index ?? text.length]);
+    from = found ? text.indexOf("${{", found.index + 2) : -1;
+  }
+  return spans;
+}
+
 /** The secrets one text names, each with the line of the text it is on. */
 function secretsInText(tree: Tree, text: string, condition: boolean): [string, number][] {
   return cached(tree.secretTexts[condition ? 1 : 0], text, () => {
     if (!tree.spend(text.length)) return [];
-    return text.split("\n").flatMap((line, index) => {
-      const expressions = condition ? [line] : line.match(new RegExp(EXPRESSION, "g")) ?? [];
-      return expressions.flatMap((expression) => [...expression.matchAll(/(?<![\w.'-])secrets\b(?:\.([A-Za-z_]\w*)|\[\s*'([^']+)'\s*\])?/g)].map((match) => [match[1] ?? match[2] ?? EVERY_SECRET, index] as [string, number]));
-    });
+    const named: [string, number][] = [];
+    let line = 0;
+    // The next line break is kept, so many names on one long line do not each search for it again.
+    let newline = text.indexOf("\n");
+    for (const [start, end] of condition ? [[0, text.length] as const] : expressionSpans(text)) {
+      for (const match of text.slice(start, end).matchAll(/(?<![\w.'-])secrets\b(?:\s*\.\s*([A-Za-z_][\w-]*)|\s*\[\s*'([^']+)'\s*\])?/gi)) {
+        for (; newline >= 0 && newline < start + match.index; newline = text.indexOf("\n", newline + 1)) line += 1;
+        named.push([match[1] ?? match[2] ?? EVERY_SECRET, line]);
+      }
+    }
+    return named;
   });
 }
 
@@ -887,7 +1033,8 @@ function chainFinding(id: string, run: JobRun, chain: Chain, secrets: readonly [
   const secretsOnly = readOnly(run);
   const firm = open.length === 0;
   const scopes: string[] = [];
-  for (const { scope, at } of writes ?? []) scopes.push(`${quote(scope === "write-all" ? scope : `${scope}: write`)} (${place(at)})`);
+  // Only the ten that are printed are built: one job can hold `MAX_WRITE_SCOPES`, and every finding would pay for each.
+  for (const { scope, at } of (writes ?? []).slice(0, 10)) scopes.push(`${quote(scope === "write-all" ? scope : `${scope}: write`)} (${place(at)})`);
   const named: string[] = [];
   for (const [name, at] of secrets.slice(0, 10)) named.push(`${name === EVERY_SECRET ? EVERY_SECRET : quote(name)} (${place(at)})`);
   // The default-permission sentence is this file's own, and the credential patterns would read "token permission" in it.
@@ -897,7 +1044,7 @@ function chainFinding(id: string, run: JobRun, chain: Chain, secrets: readonly [
   const token = secretsOnly
     ? "The job's GITHUB_TOKEN has no write permission, so this finding is about the secrets, not about write access to the repository."
     : writes
-      ? `(3) Token: the job's GITHUB_TOKEN holds ${listed(scopes)}.`
+      ? `(3) Token: the job's GITHUB_TOKEN holds ${listed(scopes, writes.length)}.`
       : `(3) Token: no \`permissions:\` block covers the job (${place(`${run.file}:${run.line}`)}), so its GITHUB_TOKEN has the repository's default permission.`;
   const gains = secretsOnly ? "with the secrets the job is given" : writes ? "with the job's write-scoped token" : "with the repository's default token permission";
   return mechanicalFinding({
@@ -934,7 +1081,6 @@ export function assessOutsiderChains(target: string | AdmittedFiles): OutsiderCh
     result.jobsExamined += Math.min(jobCount, MAX_JOBS);
     const triggers = triggersOf(tree, root, file);
     if (triggers.length === 0) continue;
-    if (jobCount > MAX_JOBS) tree.note("workflow-not-read", file, () => ({ location: redactedPath(file), reason: `only the first ${MAX_JOBS} of the workflow's ${jobCount} jobs were read` }));
     for (const run of jobRuns(tree, file, root)) {
       if (tree.spent) break;
       const secrets = secretsOf(tree, run);
@@ -946,14 +1092,14 @@ export function assessOutsiderChains(target: string | AdmittedFiles): OutsiderCh
         }
         continue;
       }
-      const steps = stepsOf(tree, { file: run.file, env: run.env, inputs: run.inputs, conditions: [] }, run.job.get("steps"));
+      const steps = stepsOf(tree, { file: run.file, env: run.env, inputs: run.inputs, conditions: [], givenActor: run.givenActor }, run.job.get("steps"));
       // An event judged after the bound was reached was read in part, so what it says is dropped and the file is noted.
       const chain = triggers.flatMap((event) => {
         const judged = tree.spent ? undefined : chainFor(tree, run, steps, event);
         return judged && !tree.spent && tree.spend(judged.open.reduce((sum, { reason }) => sum + reason.length, 0)) ? [judged] : [];
       }).sort((a, b) => a.open.length - b.open.length)[0];
       if (!chain) continue;
-      const findingId = `CI-GHA-OUTSIDER-${readOnly(run) ? "SECRETS" : "CHAIN"}-${redactedPath(posix.basename(file))}-${redactedPath(run.name).replace(/[^\w.-]/g, "_")}`;
+      const findingId = `CI-GHA-OUTSIDER-${readOnly(run) ? "SECRETS" : "CHAIN"}-${redactedPath(posix.basename(file))}-${redactedPath(run.name.slice(0, MAX_QUOTED_INPUT)).slice(0, MAX_ID_JOB).replace(/[^\w.-]/g, "_")}`;
       result.findings.push(chainFinding(findingId, run, chain, [...secrets]));
       result.chains.push({
         findingId,
@@ -1033,18 +1179,27 @@ const CHECKOUT_RULE = /(?:^|\.)pull-request-target-code-checkout$/;
  */
 export function linkOutsiderChains(findings: readonly Finding[]): Finding[] {
   const pipeline = findings.filter(({ category }) => category === OUTSIDER_CHAIN_CLASS.category);
+  const tokenRows = pipeline.filter(({ taxonomy }) => taxonomy === WRITE_ALL_TAXONOMY || taxonomy === NO_PERMISSIONS_TAXONOMY);
+  // Semgrep's rows by the file a chain would print, so each is masked once and not once for every chain.
+  const checkoutRows = new Map<string, Finding[]>();
+  for (const row of pipeline) {
+    if (!CHECKOUT_RULE.test(row.taxonomy)) continue;
+    const file = redactedPath(fileOf(row.location));
+    const rows = checkoutRows.get(file);
+    if (rows) rows.push(row);
+    else checkoutRows.set(file, [row]);
+  }
+  for (const rows of checkoutRows.values()) rows.sort((a, b) => lineOf(b.location) - lineOf(a.location));
   return findings.map((chain) => {
     if (chain.category !== OUTSIDER_CHAIN_CLASS.category || (chain.taxonomy !== OUTSIDER_CHAIN_CLASS.writeTaxonomy && chain.taxonomy !== OUTSIDER_CHAIN_CLASS.secretsTaxonomy)) return chain;
     const cites = (text: string, file: string): boolean => chain.evidence.includes(`${text}(${file}:`);
-    const token = pipeline.filter(({ taxonomy, location }) =>
+    const token = tokenRows.filter(({ taxonomy, location }) =>
       (taxonomy === WRITE_ALL_TAXONOMY && cites("`write-all` ", fileOf(location)))
       || (taxonomy === NO_PERMISSIONS_TAXONOMY && chain.evidence.includes("no `permissions:` block covers the job") && cites("", fileOf(location))));
-    // Semgrep's match starts at the step, whose `ref:` line is the chain's location.
-    const checkout = pipeline
-      // The chain prints its file masked; Semgrep's row names it as the tree holds it.
-      .filter(({ taxonomy, location }) => CHECKOUT_RULE.test(taxonomy) && redactedPath(fileOf(location)) === fileOf(chain.location) && lineOf(location) <= lineOf(chain.location))
-      .sort((a, b) => lineOf(b.location) - lineOf(a.location))
-      .slice(0, 1);
+    // Semgrep's match starts at the step, whose `ref:` line is the chain's location. The chain prints its file masked;
+    // Semgrep's row names it as the tree holds it.
+    const near = checkoutRows.get(fileOf(chain.location))?.find(({ location }) => lineOf(location) <= lineOf(chain.location));
+    const checkout = near ? [near] : [];
     const parts: string[] = [];
     for (const { id, location } of token) parts.push(`${redactedPath(id)} (the token's permission, ${place(location)})`);
     for (const { id, location } of checkout) parts.push(`${redactedPath(id)} (the checkout, ${place(location)})`);

@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Alias, parseDocument } from "yaml";
+import { Alias, parseDocument, YAMLMap } from "yaml";
 import type { Finding } from "../findings.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { assessOutsiderChains, checkOutsiderChain, linkOutsiderChains, OUTSIDER_CHAIN_CLASS } from "./gha-outsider-chain.js";
 import { checkWorkflowPermissions } from "./gha-permissions.js";
+import { shellStatements } from "./gha-shell.js";
 import { redactedPath } from "./evidence-label.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
@@ -167,6 +168,15 @@ describe("the rows that report one link of a chain on their own", () => {
     expect(rows["CI-GHA-OUTSIDER-CHAIN-w.yml-a"]).toMatch(/CI-GHA-WRITE-ALL-w\.yml .* and SEM-1 /);
     expect(rows["CI-GHA-OUTSIDER-CHAIN-w.yml-b"]).toMatch(/^Also reported as a row of its own: SEM-2 /);
     expect(rows["CI-GHA-OUTSIDER-CHAIN-x.yml-a"]).toMatch(/^Also reported as a row of its own: CI-GHA-WRITE-ALL-x\.yml /);
+  });
+
+  it("masks the path of each of Semgrep's rows once, however many chains there are", () => {
+    const jobs = Array.from({ length: 20 }, (_, index) => job(`j${index}`, "{ contents: write }")).join("");
+    const chains = checkOutsiderChain(workflow(`on: pull_request_target\njobs:\n${jobs}`));
+    const others = Array.from({ length: 30 }, (_, index) => ({ ...checkoutRow(".github/workflows/other.yml", index + 1), id: `SEM-${index}` }));
+    vi.mocked(redactedPath).mockClear();
+    linkOutsiderChains([...chains, ...others]);
+    expect(vi.mocked(redactedPath).mock.calls.filter(([text]) => text === ".github/workflows/other.yml")).toHaveLength(30);
   });
 
   it("says nothing when no other row reports a link", () => {
@@ -672,9 +682,361 @@ ${"      - run: *s\n".repeat(times)}`, { ".github/workflows/x.yml": "on: issue_c
     expect(assessment.unresolved.map(({ reason }) => reason)).toContainEqual(expect.stringContaining("bound"));
   });
 
+  it("builds only the ten write scopes a finding prints", () => {
+    const scopes = Array.from({ length: 100 }, (_, index) => `s${index}: write`).join(", ");
+    const jobs = Array.from({ length: 20 }, (_, index) => `  j${index}: { steps: [{ run: gh pr checkout 1 && make }] }\n`).join("");
+    vi.mocked(redactedPath).mockClear();
+    const findings = checkOutsiderChain(workflow(`on: issue_comment\npermissions: { ${scopes} }\njobs:\n${jobs}`));
+    expect(findings).toHaveLength(20);
+    expect(findings[0]!.evidence).toContain("and 90 more");
+    expect(vi.mocked(redactedPath).mock.calls.filter(([text]) => /^s\d+: write$/.test(text))).toHaveLength(200);
+  });
+
+  it("does not build a collection key's text again for each alias", () => {
+    const entries = Array.from({ length: 200 }, (_, index) => `k${index}: v`).join(", ");
+    const toString = vi.spyOn(YAMLMap.prototype, "toString");
+    const { workflowsExamined, unresolved } = assessOutsiderChains(workflow(`x: &m\n  ? { ${entries} }\n  : 1\n  ? [a, b]\n  : 2\nlist: [${"*m,".repeat(500)}]\non: push\n`));
+    expect([workflowsExamined.length, unresolved]).toEqual([1, []]);
+    expect(toString).not.toHaveBeenCalled();
+    toString.mockRestore();
+  });
+
+  it("builds a binary value's text once for all its aliases", () => {
+    const joined = vi.spyOn(Uint8Array.prototype, "toString");
+    const byteJoins = vi.spyOn(Buffer.prototype, "toString");
+    assessOutsiderChains(workflow(`x: &b !!binary ${"QUJD".repeat(100)}\nlist: [${"*b,".repeat(500)}]\non: push\n`));
+    expect(joined.mock.calls.length + byteJoins.mock.calls.filter((args) => args.length === 0).length).toBeLessThan(10);
+    joined.mockRestore();
+    byteJoins.mockRestore();
+  });
+
+  it("reads a permissions block once for all the jobs under it", () => {
+    const trim = vi.spyOn(String.prototype, "trim");
+    const blank = " ".repeat(90);
+    const jobs = Array.from({ length: 200 }, (_, index) => `  j${index}: { steps: [] }\n`).join("");
+    assessOutsiderChains(workflow(`on: issue_comment\npermissions: "${blank}"\njobs:\n${jobs}`));
+    expect(trim.mock.contexts.filter((text) => String(text) === blank)).toHaveLength(1);
+    trim.mockRestore();
+  });
+
+  it("does not trim a long uses value for each step and event", () => {
+    const trim = vi.spyOn(String.prototype, "trim");
+    assessOutsiderChains(workflow(`on: [issue_comment, pull_request_target]\npermissions: { contents: write }\njobs:\n  a:\n    steps:\n      - uses: &u "${" ".repeat(100_000)}"\n${"      - uses: *u\n".repeat(50)}`));
+    expect(Math.max(...trim.mock.contexts.map((text) => String(text).length))).toBeLessThanOrEqual(100_000);
+    expect(trim.mock.contexts.filter((text) => String(text).length === 100_000).length).toBeLessThan(5);
+    trim.mockRestore();
+  });
+
+  it("lists a called workflow's jobs once however often it is called", () => {
+    const calls = Array.from({ length: 40 }, (_, index) => `  c${index}: { uses: ./.github/workflows/b.yml }\n`).join("");
+    const many = Array.from({ length: 700 }, (_, index) => `  j${index}: 1\n`).join("");
+    const iterate = vi.spyOn(Map.prototype, Symbol.iterator);
+    assessOutsiderChains(workflow(`on: issue_comment\npermissions: { contents: write }\njobs:\n${calls}`, { ".github/workflows/b.yml": `on: workflow_call\njobs:\n${many}` }));
+    expect(iterate.mock.contexts.filter((map) => (map as Map<string, unknown>).has("j699"))).toHaveLength(1);
+    iterate.mockRestore();
+  });
+
+  it("charges the steps that are no mapping", () => {
+    const { unresolved } = assessOutsiderChains(workflow(`on: issue_comment\npermissions: { contents: write }\njobs:\n  a:\n    steps: [${"x,".repeat(20_001)}]\n`));
+    expect(unresolved).toContainEqual(expect.objectContaining({ reason: expect.stringContaining("not every step was read") }));
+  });
+
+  it("charges each statement of a script, however short", () => {
+    expect(bounded(repeated("          x\n".repeat(2000), 400))).not.toEqual([]);
+  });
+
+  it("reads a needed job's cut steps once, whatever the number of events", () => {
+    const iterate = vi.spyOn(Array.prototype, "flatMap");
+    assessOutsiderChains(workflow(`on: pull_request_target\npermissions: { contents: write }\njobs:\n  build:\n    needs: gate\n    steps: [{ run: gh pr checkout 1 && make }]\n  gate:\n    steps: [${"x,".repeat(25_000)}]\n`));
+    expect(iterate.mock.contexts.filter((items) => (items as unknown[]).length === 25_000)).toHaveLength(1);
+    iterate.mockRestore();
+  });
+
+  it("charges the inputs of each call", () => {
+    const inputs = Array.from({ length: 20_000 }, (_, index) => `i${index}: ""`).join(", ");
+    const calls = Array.from({ length: 450 }, (_, index) => `  c${index}: { uses: ./.github/workflows/b.yml }\n`).join("");
+    const root = workflow(`on: issue_comment\npermissions: { contents: write }\njobs:\n${calls}`, {
+      ".github/workflows/b.yml": `on: workflow_call\njobs: { d: { uses: ./.github/workflows/c.yml, with: { ${inputs} } } }\n`,
+      ".github/workflows/c.yml": "on: workflow_call\njobs: { e: { steps: [{ run: gh pr checkout 1 && make }] } }\n",
+    });
+    expect(bounded(root)).not.toEqual([]);
+  });
+
+  // Each shape made a pass over the script that started again from many places in it.
+  it.each([
+    ["unclosed expressions", "${{ ".repeat(200_000)],
+    ["substitutions behind a long run of brackets", `${"(".repeat(100_000)}${" $(a)".repeat(50_000)}`],
+    ["brackets closing inside a word", `x ${")".repeat(200_000)}y)`],
+    ["open braces before many statements", `${"{ ".repeat(100_000)}${"a;".repeat(100_000)}`],
+    ["many heredocs on one line", `a ${"<<E ".repeat(100_000)}\n${"E\n".repeat(100_000)}`],
+  ])("reads %s once", (_name, text) => {
+    const started = performance.now();
+    shellStatements(text);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("counts the lines of many names on one long line once", () => {
+    const search = vi.spyOn(String.prototype, "indexOf");
+    assessOutsiderChains(workflow(`on: issue_comment\npermissions: { contents: read }\njobs:\n  a:\n    steps:\n      - run: echo\n        env: { T: "\${{ ${"secrets.A ".repeat(500)}}}\\n" }\n`));
+    expect(search.mock.calls.filter(([needle]) => needle === "\n").length).toBeLessThan(100);
+    search.mockRestore();
+  });
+
+  it("reads an env map once however often its workflow is called", () => {
+    const env = Array.from({ length: 5000 }, (_, index) => `E${index}: v`).join(", ");
+    const calls = Array.from({ length: 100 }, (_, index) => `  c${index}: { uses: ./.github/workflows/b.yml }\n`).join("");
+    const spread = vi.spyOn(Map.prototype, "values");
+    assessOutsiderChains(workflow(`on: issue_comment\npermissions: { contents: write }\njobs:\n${calls}`, { ".github/workflows/b.yml": `on: workflow_call\nenv: { ${env} }\njobs: { e: { steps: [{ run: make }] } }\n` }));
+    expect(spread.mock.contexts.filter((map) => (map as Map<string, unknown>).has("E4999")).length).toBeLessThanOrEqual(2);
+    spread.mockRestore();
+  });
+
   it("joins a long run of continued lines once", () => {
     const started = performance.now();
     checkOutsiderChain(workflow(pr("issue_comment", `    steps:\n      - run: |\n${"          a \\\n".repeat(60_000)}          b\n`)));
     expect(performance.now() - started).toBeLessThan(5000);
+  });
+});
+
+const commentScript = (run: string): string => workflow(`on: issue_comment
+permissions: { contents: write }
+jobs:
+  a:
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${COMMENT_REF}" }
+      - run: |
+${run.split("\n").map((line) => `          ${line}`).join("\n")}
+`);
+
+describe("only a command known to run the checkout's files makes a chain firm (GitLab #3500 review 0-R2-1)", () => {
+  it.each([
+    "SHA=$(git rev-parse HEAD)\necho $SHA",
+    "SHA=abc",
+    '[ -f package.json ] && echo ok',
+    "test -d src",
+    "cat VERSION",
+    "ls -la",
+    "jq .version package.json",
+    "grep -q x y",
+    "mkdir -p out",
+    "sleep 5",
+    "curl -X POST https://example.com",
+    "git log -1 | head -1",
+    "npm view left-pad version",
+    "pip install requests",
+    "npm install -g serverless",
+    "node --version",
+    "bash -c 'echo hi'",
+    'gh pr comment 1 --body "built\nmake the rest by hand"',
+    "gh pr comment 1 --body 'built; make it'",
+    "echo done # ; make",
+    "for f in a b; do\n  make $f\ndone",
+    "while read line; do make; done < list",
+    'case "$X" in\n  a) make ;;\nesac',
+    'if [ "$DEPLOY" = yes ]; then\n  make\nfi',
+    'if [ -n "$X" ]; then npm ci; fi',
+    '[ "$DEPLOY" = yes ] && make',
+    '[ "$DEPLOY" = yes ] || exit 0\nmake',
+    'test "$DEPLOY" = yes\nmake',
+    'grep -q deploy flags && make',
+    "git diff --quiet && make",
+    "false || make",
+    "deploy() {\n  make\n}",
+    "cat <<EOF\nmake\nEOF",
+    "cd /tmp\nmake",
+    "bash /opt/build.sh",
+    "npm ci --ignore-scripts",
+    "yarn --ignore-scripts",
+    "npm test --if-present",
+    "bash -n build.sh",
+    "node -e 'x'",
+    "grep -q deploy flags\nmake",
+    "git diff --quiet\nmake",
+    "echo 'unclosed\nmake",
+  ])("%j does not", (run) => {
+    const [finding] = checkOutsiderChain(commentScript(run));
+    expect(finding!.precisionTier).toBe("review");
+    expect(finding!.title).toContain("may run");
+  });
+
+  it.each([
+    "npm ci && npm test",
+    "pnpm install --frozen-lockfile\npnpm build",
+    "yarn",
+    "bun run build",
+    "make -j4",
+    "pip install -r requirements.txt",
+    "python -m pip install -e .",
+    "python scripts/build.py",
+    "poetry install",
+    "cargo test",
+    "go test ./...",
+    "mvn -B package",
+    "./gradlew build",
+    "dotnet build",
+    "bundle install",
+    "composer install",
+    "docker build -t x .",
+    "docker compose -f compose.yml build",
+    "./x",
+    "scripts/build.sh",
+    "bash build.sh",
+    "bash -e build.sh",
+    "npm run build --ignore-scripts",
+    "sudo make",
+    "CI=true NODE_ENV=test npm test",
+    "cd app && npm ci",
+    "OUT=$(npm run build)",
+    'echo "built $(make -s version)"',
+    "timeout 10m make",
+    "npm ci || exit 1\nnpm test",
+    "ls\nmake",
+    "echo \"it's fine\"\nmake",
+    "# don't\nmake",
+  ])("%j does", (run) => {
+    expect(deciders(commentScript(run))).toEqual([[]]);
+  });
+
+  it("names the shell condition as what is open, at the command's line", () => {
+    const { chains } = assessOutsiderChains(commentScript('if [ "$X" ]; then\n  make\nfi'));
+    expect(chains[0]!.decidedBy).toMatchObject([{ decider: "condition", at: ".github/workflows/w.yml:10" }]);
+  });
+
+  it("is open on a fetch and on a checkout of it that sit under a shell condition", () => {
+    const FETCH = "git fetch origin refs/pull/${{ github.event.issue.number }}/head";
+    for (const run of [`if [ "$X" ]; then ${FETCH}; fi\ngit checkout FETCH_HEAD\nmake`, `${FETCH}\n[ "$X" ] && git checkout FETCH_HEAD\nmake`]) {
+      expect(deciders(workflow(pr("issue_comment", `    steps:\n      - run: |\n${run.split("\n").map((line) => `          ${line}`).join("\n")}\n`)))).toEqual([["condition"]]);
+    }
+  });
+
+  it("is open in a working directory outside the checkout", () => {
+    expect(deciders(workflow(pr("issue_comment", checkoutThen(COMMENT_REF, "      - run: make\n        working-directory: /tmp/x\n"))))).toEqual([["condition"]]);
+  });
+
+  it("reads a long ref expression as undecided rather than as the base", () => {
+    const long = `\${{ github.event.pull_request.head.sha ${"|| ''".repeat(300)} }}`;
+    const root = workflow(pr("issue_comment", `    steps:\n      - run: |\n          git checkout ${long}\n          make\n`));
+    expect(assessOutsiderChains(root).unresolved).toMatchObject([{ kind: "checkout-ref" }]);
+  });
+});
+
+describe("a step whose code was not read may be the access check (GitLab #3500 review 0-R2-2)", () => {
+  const steps = (before: string, between = ""): string => `    steps:
+${before}      - uses: actions/checkout@v4
+        with: { ref: "${COMMENT_REF}" }
+${between}      - run: make
+`;
+  const inline = (before: string, between = "", extra: Record<string, string> = {}): string => workflow(pr("issue_comment", steps(before, between)), extra);
+  const needed = (before: string, extra: Record<string, string> = {}): string => workflow(`on: issue_comment
+permissions: { contents: write }
+jobs:
+  authorize:
+    steps:
+${before}  build:
+    needs: authorize
+${checkoutThen(COMMENT_REF)}`, extra);
+  const script = (run: string, more = ""): string => `      - run: ${JSON.stringify(run)}\n${more}`;
+
+  it.each([
+    "prince-chrismc/check-actor-permissions-action@v3",
+    "scherermichael-oss/action-has-permission@1",
+    "sushichop/action-repository-permission@v2",
+    "github/command@v1",
+    "acme/authorize@v1",
+    "docker://acme/gate:1",
+    "./.github/actions/authorize",
+  ])("%s, inline or in a needed job", (uses) => {
+    const step = `      - uses: ${uses}\n`;
+    const local = { ".github/actions/authorize/action.yml": "runs: { using: node20, main: index.js }\n" };
+    // Between the checkout and the build a local action is the contributor's own file, which running it executes.
+    const between = uses.startsWith("./") ? [] : [inline("", step, local)];
+    for (const root of [inline(step, "", local), needed(step, local), ...between]) {
+      const [finding] = checkOutsiderChain(root);
+      expect(deciders(root)).toEqual([["access-check"]]);
+      expect(finding!.evidence).toContain("was not read");
+    }
+  });
+
+  it.each([
+    ["a repository script", script("./ci/authorize.sh ${{ github.actor }}")],
+    ["an interpreted repository script", script("node .github/scripts/gate.js")],
+    ["an exit on who commented", script('if [ "${{ github.event.comment.user.login }}" != alice ]; then exit 1; fi')],
+    ["a test of the actor", script('[ "$WHO" = alice ]', "        env: { WHO: \"${{ github.actor }}\" }\n")],
+    ["a lookup of the actor", script("gh api repos/o/r/teams/core/members | grep ${{ github.actor }}")],
+    ["the runner's own actor variable", script('grep -qx "$GITHUB_ACTOR" .github/maintainers')],
+    ["a conditional exit", script('test -n "$ENABLED" || exit 1')],
+    ["a step condition and an exit", script("exit 1", "        if: github.actor != 'alice'\n")],
+    ["a github-script step that fails the job", "      - uses: actions/github-script@v7\n        with: { script: \"if (context.actor !== 'alice') core.setFailed('no')\" }\n"],
+  ])("%s, inline or in a needed job", (_name, step) => {
+    expect(deciders(inline(step))).toEqual([["access-check"]]);
+    expect(deciders(needed(step))).toEqual([["access-check"]]);
+  });
+
+  it("is read in the fetching step ahead of the fetch", () => {
+    const root = workflow(pr("issue_comment", "    steps:\n      - run: |\n          ./ci/authorize.sh\n          gh pr checkout 1\n          make\n"));
+    expect(deciders(root)).toEqual([["access-check"]]);
+  });
+
+  it.each([
+    ["a GitHub action", "      - uses: actions/setup-node@v4\n"],
+    ["a listed setup action", "      - uses: pnpm/action-setup@v4\n      - uses: oven-sh/setup-bun@v2\n      - uses: docker/setup-buildx-action@v3\n"],
+    ["a message naming the actor", script('echo "started by ${{ github.actor }}" && gh pr comment 1 --body ${{ github.actor }}')],
+    ["a script naming no one", script("node --version")],
+    ["a composite action that only prints", "      - uses: ./.github/actions/say\n"],
+  ])("leaves a chain firm after %s", (_name, step) => {
+    const extra = { ".github/actions/say/action.yml": "runs:\n  using: composite\n  steps:\n    - run: echo hi\n" };
+    // The local action of the last row runs the base branch's files, before the contributor's code is there.
+    expect(deciders(inline(step, "", extra))).toEqual([[]]);
+    expect(deciders(needed(step, extra))).toEqual([[]]);
+  });
+
+  it("is not looked for after the first command that runs the files", () => {
+    expect(deciders(inline("", "      - run: npm ci\n      - uses: acme/report@v1\n"))).toEqual([[]]);
+  });
+});
+
+describe("no shape is dropped in silence (GitLab #3500 second review)", () => {
+  const nested = (levels: number): Record<string, string> => Object.fromEntries(Array.from({ length: levels }, (_, index) => [
+    `.github/actions/a${index}/action.yml`,
+    index === levels - 1
+      ? "runs:\n  using: composite\n  steps:\n    - run: gh pr checkout 1 && make\n"
+      : `runs:\n  using: composite\n  steps:\n    - uses: ./.github/actions/a${index + 1}\n`,
+  ]));
+  const using = workflow.bind(null, pr("issue_comment", "    steps:\n      - uses: ./.github/actions/a0\n"));
+
+  it("follows four composite actions and notes a fifth", () => {
+    expect(checkOutsiderChain(using(nested(4)))).toMatchObject([{ id: "CI-GHA-OUTSIDER-CHAIN-w.yml-build" }]);
+    for (const levels of [5, 6]) {
+      const { findings, unresolved } = assessOutsiderChains(using(nested(levels)));
+      expect(findings).toEqual([]);
+      expect(unresolved).toMatchObject([{ kind: "action", location: ".github/actions/a3/action.yml:4", reason: expect.stringContaining("nested deeper") }]);
+    }
+  });
+
+  it("notes a called workflow's jobs past the bound", () => {
+    const jobs = Array.from({ length: 501 }, (_, index) => `  j${index}: { steps: [{ run: echo }] }\n`).join("");
+    const { unresolved } = assessOutsiderChains(workflow("on: issue_comment\npermissions: { contents: write }\njobs: { c: { uses: ./.github/workflows/b.yml } }\n", { ".github/workflows/b.yml": `on: workflow_call\njobs:\n${jobs}` }));
+    expect(unresolved).toContainEqual(expect.objectContaining({ location: ".github/workflows/b.yml", reason: "only the first 500 of the workflow's 501 jobs were read" }));
+  });
+
+  const secret = (value: string): string => workflow(`on: issue_comment
+permissions: { contents: read }
+jobs:
+  build:
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${COMMENT_REF}" }
+      - run: make
+        env:
+          T: ${value}
+`);
+  it.each([
+    ["past 1,000 characters", `\${{ ${"'x' != '' && ".repeat(120)}secrets.NPM_TOKEN }}`, 10],
+    ["over several lines", "|\n            ${{\n              secrets.NPM_TOKEN\n            }}", 12],
+    ["after a quoted brace pair", `"\${{ format('{0}}}', secrets.NPM_TOKEN) }}"`, 10],
+  ])("counts a secret named in an expression %s", (_name, value, line) => {
+    const [finding] = checkOutsiderChain(secret(value));
+    expect(finding!.evidence).toContain(`\`NPM_TOKEN\` (.github/workflows/w.yml:${line})`);
   });
 });
