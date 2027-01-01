@@ -23,6 +23,9 @@ import {
   type ProducerExecutionReceipt,
 } from "./producer-execution-receipt.js";
 
+const M3_TIERS = ["full", "reduced", "unranked"] as const;
+export type M3Tier = (typeof M3_TIERS)[number];
+
 // One recorded pass. `target` and `generatedAt` are the two fields the probe checks: it must
 // describe THIS engagement's target and must not be stale. `findings` (optional) lets a pass that
 // produced report-schema findings (e.g. M1's triage output, M6's written verdict) feed them into the
@@ -44,6 +47,8 @@ export interface RecordedPass {
   hotspots?: string[];
   /** Number of current source files ranked by M3; pass receipts require a positive count. */
   rankedCount?: number;
+  /** GitLab #3983: for an M3 vitals pass, which ranking hotspot-scan produced. Absent on a legacy or hand-recorded pass. */
+  tier?: M3Tier;
   /** A measured M8 table travels with the pass, not only with a fresh mutation invocation. */
   testQuality?: TestQuality;
   /** Actual executions that produced this pass. Absence is legacy evidence, never effectiveness liveness. */
@@ -196,6 +201,7 @@ function recordDefect(record: PassArtifact, module: AuditModule, now: number): {
     const { hotspots, rankedCount } = record as { hotspots?: unknown; rankedCount?: unknown };
     if (hotspots !== undefined && !(Array.isArray(hotspots) && hotspots.every((path) => typeof path === "string"))) return { what: "its hotspot list is not a list of file paths" };
     if (rankedCount !== undefined && typeof rankedCount !== "number") return { what: "its ranked-file count is not a number" };
+    if (delivered.some((pass) => pass.tier !== undefined && !M3_TIERS.includes(pass.tier))) return { what: "its ranking tier is not one of full, reduced or unranked" };
   }
   if (FOLDED_MODULES.has(module)) {
     if (delivered.some((pass) => pass.testQuality !== undefined && !recordedTestQualityFits(pass.testQuality))) return { what: "its test-quality table does not fit the report's format" };
@@ -347,6 +353,20 @@ export const rejectedPassLabel = (pass: RecordedPass, now: number): string => {
   return `${passLabel(pass)} [stale beyond ${MAX_PASS_AGE_MS / (24 * 60 * 60 * 1000)}-day window]`;
 };
 
+// GitLab #3983: a pass hotspot-scan wrote before the tier was a field states it in the summary it generated, in this exact shape.
+const LEGACY_M3_SUMMARY_TIER = /^\d+ file\(s\) ranked, (reduced tier \(vitals unavailable\)|unranked \(complexity-only\)), \d+ finding\(s\)$/;
+const recordedM3Tier = (pass: RecordedPass): M3Tier | undefined => {
+  if (pass.tier || typeof pass.summary !== "string") return pass.tier;
+  const label = LEGACY_M3_SUMMARY_TIER.exec(pass.summary)?.[1];
+  return label ? (label.startsWith("reduced") ? "reduced" : "unranked") : undefined;
+};
+
+// The tier that limits what a slot's fresh M3 passes show: none when any of them holds a full ranking.
+export function limitedM3Tier(artifact: PassArtifact, now: number): Exclude<M3Tier, "full"> | undefined {
+  const tiers = passSlotCensus(artifact, now).fresh.map(recordedM3Tier);
+  return tiers.includes("full") ? undefined : tiers.find((tier) => tier !== undefined);
+}
+
 // The `ran` outcome a probe returns when a fresh pass artifact proves the out-of-orchestrator work
 // happened. Carries the findings of EVERY fresh pass in the slot (#1522 — before the slot
 // accumulated, a second recorded tier deleted the first one's findings on its way in) and names any
@@ -377,6 +397,7 @@ export function buildPassArtifact(parts: {
   hotspotFocus?: boolean;
   hotspots?: string[];
   rankedCount?: number;
+  tier?: M3Tier;
   testQuality?: TestQuality;
   producerExecutionReceipts?: readonly ProducerExecutionReceipt[];
   inputKind?: "recorded-advisor-input";
@@ -404,6 +425,7 @@ export function buildPassArtifact(parts: {
     ...(parts.hotspotFocus !== undefined ? { hotspotFocus: parts.hotspotFocus } : {}),
     ...(parts.hotspots?.length ? { hotspots: parts.hotspots } : {}),
     ...(parts.rankedCount !== undefined ? { rankedCount: parts.rankedCount } : {}),
+    ...(parts.tier ? { tier: parts.tier } : {}),
     ...(parts.testQuality ? { testQuality: parts.testQuality } : {}),
     ...(producerExecutionReceipts?.length ? { producerExecutionReceipts } : {}),
     ...(parts.inputKind ? { inputKind: parts.inputKind } : {}),

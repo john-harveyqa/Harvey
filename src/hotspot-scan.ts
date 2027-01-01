@@ -645,9 +645,9 @@ export function crossReferenceHotspots(findings: Finding[], report: VitalsReport
 // of the #416 read (findFreshPass reads M3.pass.json). A pure function so the round trip is tested
 // without spawning the CLI (hotspot-scan.test.ts): the CLI just calls this with what it already
 // computed, then writePassArtifact. `tier` records which of the three CLI tiers (full vitals,
-// reduced #807, unranked #1075) produced the findings, since the pass artifact carries no field for
-// it and a bare finding count can't distinguish "0 hotspots, full vitals, clean repo" from "0
-// hotspots, vitals unavailable".
+// reduced #807, unranked #1075) produced the findings, since a bare finding count can't distinguish
+// "0 hotspots, full vitals, clean repo" from "0 hotspots, vitals unavailable". The M3 probe reads it
+// (GitLab #3983).
 export function buildM3PassArtifact(params: {
   targetDir: string;
   findings: Finding[];
@@ -666,6 +666,7 @@ export function buildM3PassArtifact(params: {
     findings: params.findings,
     hotspots: params.hotspots,
     rankedCount: params.rankedCount,
+    tier: params.tier,
   });
 }
 
