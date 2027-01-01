@@ -19,13 +19,14 @@ vi.mock("./semgrep.js", async (importOriginal) => ({
 }));
 
 const { assembleEngagementDocument } = await import("../audit-report.js");
+const { AUDIT_MODULES } = await import("../audit-coverage.js");
 const { renderFidelityBreaches } = await import("../render-fidelity.js");
 const { buildHtml } = await import("../../report-template/render.mjs");
 const { esc } = await import("../../report-template/sections.mjs");
 const { runMechanicalScanDetailed } = await import("./mechanical.js");
 const { MechanicalScanContext } = await import("./mechanical-context.js");
 const { MECHANICAL_DETECTORS } = await import("./mechanical-detector-registry.js");
-const { BUILD_FOLDER_ROW_ID, checkBuildNamedFolders, NAME_SELECTOR_DETECTOR, SOURCE_VIEW_DETECTORS } = await import("./build-folder-scope.js");
+const { BUILD_FOLDER_CONFIG_ROW_ID, BUILD_FOLDER_SOURCE_ROW_ID, checkBuildNamedFolders, NAME_SELECTOR_DETECTOR, SOURCE_VIEW_DETECTORS } = await import("./build-folder-scope.js");
 
 const SRC = fileURLToPath(new URL("..", import.meta.url));
 const made: string[] = [];
@@ -183,7 +184,7 @@ const meta: ReportMeta = {
 };
 
 const PAY = "export async function pay(req: any, db: any) { return db.invoice.findUnique({ where: { id: req.query.id } }); }\n";
-const rows = (findings: readonly Finding[]): Finding[] => findings.filter((finding) => finding.id === BUILD_FOLDER_ROW_ID);
+const rows = (findings: readonly Finding[]): Finding[] => findings.filter((finding) => finding.id === BUILD_FOLDER_SOURCE_ROW_ID || finding.id === BUILD_FOLDER_CONFIG_ROW_ID);
 const scan = async (files: Record<string, string>) => runMechanicalScanDetailed({ dir: tree(files), skipNetworkChecks: true });
 
 describe("authored source under dist/ is named in the report", () => {
@@ -196,19 +197,27 @@ describe("authored source under dist/ is named in the report", () => {
       "build/db/policies.sql": "create table t (id int);\n",
       "coverage/docker-compose.yml": "services: {}\n",
     });
-    const [row, ...more] = rows(result.findings);
+    const [source, configuration, ...more] = rows(result.findings);
     expect(more).toEqual([]);
-    expect(row).toMatchObject({ severity: "Info", category: "Coverage", coverageClass: "core-not-run" });
-    for (const part of ["dist/", "packages/build/", "dist/pay.ts", "packages/build/jobs/charge.ts", "build/db/policies.sql", "coverage/docker-compose.yml", "bola-owner", "pg-idor", "webhook-signature", "prisma-tenant-scope", "compose-misconfiguration"]) {
-      expect(row!.evidence).toContain(part);
-    }
+    expect(source).toMatchObject({ id: "M1-BUILDDIR-00", severity: "Info", category: "Coverage", coverageClass: "core-not-run" });
+    expect(configuration).toMatchObject({ id: "M1-BUILDDIR-CONFIG-00", coverageClass: "core-not-run" });
+    for (const part of ["dist/", "packages/build/", "dist/pay.ts", "packages/build/jobs/charge.ts", "build/db/policies.sql", "bola-owner", "pg-idor", "webhook-signature", "prisma-tenant-scope"]) expect(source!.evidence).toContain(part);
+    for (const part of ["coverage/docker-compose.yml", "compose-misconfiguration"]) expect(configuration!.evidence).toContain(part);
 
     const document = assembleEngagementDocument([{ module: "M1", status: "ran", detail: "ran M1" }], { connected: false, dynamic: false, llm: false }, result.findings, meta);
     const html = buildHtml(document);
-    expect(html).toContain(esc(row!.evidence));
+    for (const row of [source!, configuration!]) {
+      expect(html).toContain(esc(row.evidence));
+      expect(renderFidelityBreaches(document, html.replace(esc(row.evidence), "")).length).toBeGreaterThan(0);
+    }
     expect(renderFidelityBreaches(document, html)).toEqual([]);
-    expect(renderFidelityBreaches(document, html.replace(esc(row!.evidence), "")).length).toBeGreaterThan(0);
-  }, 120_000);
+  });
+
+  it("moves the tenant-isolation claim for unread source, and not for unread configuration files alone", async () => {
+    const cover = async (files: Record<string, string>): Promise<string> => assembleEngagementDocument(AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: "ran" })), { connected: true, dynamic: true, llm: true }, rows((await scan(files)).findings), { ...meta, tenantIsolation: "Verified — tenants isolated" }).meta.tenantIsolation;
+    expect(await cover({ "src/a.ts": "export const a = 1;\n", "coverage/docker-compose.yml": "services: {}\n" })).toBe("Verified — tenants isolated");
+    expect(await cover({ "src/a.ts": "export const a = 1;\n", "dist/pay.ts": PAY })).not.toBe("Verified — tenants isolated");
+  });
 
   it.each([
     ["a tree with no such folder", { "src/pay.ts": PAY }],
@@ -216,11 +225,18 @@ describe("authored source under dist/ is named in the report", () => {
     ["a dist/ that holds only a minified bundle", { "src/pay.ts": PAY, "dist/assets/app.min.js": `var a=1;${"a=a+1;".repeat(2000)}\n` }],
   ])("writes no row for %s", async (_label, files: Record<string, string>) => {
     expect(rows((await scan(files)).findings)).toEqual([]);
-  }, 120_000);
+  });
 });
 
 describe("checkBuildNamedFolders", () => {
   const row = (files: Record<string, string>): Finding => checkBuildNamedFolders(new MechanicalScanContext(tree(files)))[0]!;
+
+  it("writes the same rows whatever order the folders were made in", () => {
+    const files = { "dist/pay.ts": PAY, "build/Dockerfile": "FROM node\n", "src/a.ts": PAY, "a/coverage/b.py": "x = 1\n" };
+    const read = (entries: [string, string][]) => checkBuildNamedFolders(new MechanicalScanContext(tree(Object.fromEntries(entries))));
+    expect(read(Object.entries(files).reverse())).toEqual(read(Object.entries(files)));
+    expect(read(Object.entries(files)).map((finding) => finding.id)).toEqual(["M1-BUILDDIR-00", "M1-BUILDDIR-CONFIG-00"]);
+  });
 
   it("leaves the module assessed when the unread share and count are both within bounds, and not otherwise", () => {
     const many = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/f${i}.ts`, "export const a = 1;\n"]));
