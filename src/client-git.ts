@@ -1792,11 +1792,15 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
     // error is (refusal), so neither reaches the operator's terminal through an uncaught throw.
     const timeout = deadlineMs();
     // The operator's url.<base>.insteadOf rules can turn an https URL, where an encoded slash in the login is harmless,
-    // into an ssh one, where git decodes it and hands ssh part of the login as the host. git reports the URL it will use.
-    const listed = run([...PUSH_CONFIG, "--no-pager", "-C", clone, "remote", "-v"], env).split("\n");
-    const used = listed.find((line) => line.startsWith(`${remote}\t`) && line.endsWith(" (push)"))?.slice(remote.length + 1, -" (push)".length);
-    if (used === undefined) throw new Error("client-git: git did not report the URL it would push to, so Harvey does not push");
-    if (sshEncodedSlash(used)) throw new Error("client-git: the URL git would push to for the checkout's remote \"origin\", after your url.<base>.insteadOf rules, is an ssh URL with a slash percent-encoded where its user name or password stands, so ssh would take part of that for the host; Harvey pushes to no such URL");
+    // into an ssh one, where git decodes it and hands ssh part of the login as the host. A rule keeps the rest of the URL,
+    // so only a URL holding %2F is asked about. `remote get-url` refuses a remote configured only in the environment;
+    // `remote -v` lists it (MEASURED on git 2.43.0).
+    if (/%2f/i.test(url)) {
+      const listed = run([...PUSH_CONFIG, "--no-pager", "-C", clone, "remote", "-v"], env).split("\n");
+      const used = listed.find((line) => line.startsWith(`${remote}\t`) && line.endsWith(" (push)"))?.slice(remote.length + 1, -" (push)".length);
+      if (used === undefined) throw new Error("client-git: git did not report the URL it would push to, so Harvey does not push");
+      if (sshEncodedSlash(used)) throw new Error("client-git: the URL git would push to for the checkout's remote \"origin\", after your url.<base>.insteadOf rules, is an ssh URL with a slash percent-encoded where its user name or password stands, so ssh would take part of that for the host; Harvey pushes to no such URL");
+    }
     try {
       execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", remote, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
     } catch (error) {
