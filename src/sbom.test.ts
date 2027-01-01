@@ -1816,7 +1816,7 @@ describe("a pnpm entry that states another package than its key (GitLab#4166)", 
 
 describe("a pnpm lockfile whose aliases expand past the bounds (563-S1-1)", () => {
   const LONG = `1.0.0-${"a".repeat(100_000)}`;
-  const REASON = "it repeats more through YAML aliases than Harvey expands (10000 values or 256 KiB of text)";
+  const REASON = "its YAML aliases or structure are outside what Harvey reads";
   const source = (i: number, version: string): string[] => [`  s${i}@https://example.com/${i}.tgz:`, `    name: s${i}`, `    version: ${version}`, `    resolution: {tarball: https://example.com/${i}.tgz}`];
   const shared = (...first: string[]): string => pnpmFile("9.0", ...first, ...source(0, `&v ${LONG}`), ...Array.from({ length: 89 }, (_, i) => source(i + 1, "*v")).flat());
 
@@ -1837,6 +1837,30 @@ describe("a pnpm lockfile whose aliases expand past the bounds (563-S1-1)", () =
       return buildHtml(assembleEngagementDocument([{ module: "M3", status: "ran", detail: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta));
     });
     expect(html).toContain(REASON);
+  });
+
+  // 563-S2-1: a short anchor, set again to a long string inside a tagged list, which the walk must see as the parser does.
+  const tagged = (directive: string[], tag: string): string => [
+    ...directive, "lockfileVersion: '9.0'", "x: &v 1.0.0", `y: ${tag}`, `  - k: &v ${LONG}`, "packages:",
+    ...Array.from({ length: 90 }, (_, i) => source(i, "*v")).flat(), "",
+  ].join("\n");
+
+  it.each<[string, string[], string]>([
+    ["an !!omap list", [], "!!omap"],
+    ["a !!pairs list", [], "!!pairs"],
+    ["an !!omap list in a %YAML 1.1 file", ["%YAML 1.1", "---"], "!!omap"],
+  ])("is refused when an anchor is redefined inside %s", (_shape, directive, tag) => {
+    const text = tagged(directive, tag);
+    const [parsed, sbom] = withPnpmLock(text, (dir) => [parsePnpmLock(text), JSON.stringify(buildSbom(dir).bom)] as const);
+    expect(parsed.notRead).toBe("aliases");
+    expect(sbom.length).toBeLessThanOrEqual(text.length);
+  });
+
+  it("states no figure the file does not break, when one short anchor is used 101 times", () => {
+    const text = pnpmFile("9.0", ...source(0, "&v 1.0.0"), ...Array.from({ length: 101 }, (_, i) => source(i + 1, "*v")).flat());
+    const note = withPnpmLock(text, (dir) => collectDependencies(dir)).note;
+    expect(note).toContain(REASON);
+    expect(note).not.toMatch(/10000|256 KiB|repeats more/);
   });
 
   it("does not follow aliased link: values in the importers section", () => {

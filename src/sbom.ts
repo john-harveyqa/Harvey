@@ -34,7 +34,7 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { isMap, isScalar, LineCounter, parse as parseYaml, parseAllDocuments, stringify as stringifyYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
-import { pnpmAliasesPastBounds, resolvePnpmLockfileMerges, WORKSPACE_YAML_MAX_ALIASED, WORKSPACE_YAML_MAX_ALIASED_CHARS } from "./client-workspace-yaml.js";
+import { pnpmAliasesPastBounds, resolvePnpmLockfileMerges } from "./client-workspace-yaml.js";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
@@ -1428,7 +1428,8 @@ function pnpmPackageLines(text: string): [number, string][] {
 
 type PnpmUnread = "syntax" | "aliases";
 
-const PNPM_ALIASES_REFUSED = `it repeats more through YAML aliases than Harvey expands (${WORKSPACE_YAML_MAX_ALIASED} values or ${WORKSPACE_YAML_MAX_ALIASED_CHARS / 1024} KiB of text)`;
+// One sentence for every cause of an "aliases" refusal, some of which a file with no alias can meet.
+const PNPM_ALIASES_REFUSED = "its YAML aliases or structure are outside what Harvey reads";
 
 /**
  * One document's YAML value and the line of each `packages:` key, or why it gives no value. The splitter
@@ -1438,7 +1439,8 @@ const PNPM_ALIASES_REFUSED = `it repeats more through YAML aliases than Harvey e
 function pnpmYaml(text: string): { value: unknown; keyLines: Map<string, number>; refused?: undefined } | { value?: undefined; refused: PnpmUnread } {
   const counter = new LineCounter();
   try {
-    const documents = [...parseAllDocuments(text, { lineCounter: counter })];
+    // 563-S2-1: the options the alias walk was written for. With known tags on, the library resolves anchors the walk skips.
+    const documents = [...parseAllDocuments(text, { lineCounter: counter, schema: "core", resolveKnownTags: false })];
     if (documents.some((document) => document.errors.length > 0)) return { refused: "syntax" };
     // 563-S1-1: the value shares each aliased string, and every row built from it writes the string out again.
     if (pnpmAliasesPastBounds(documents)) return { refused: "aliases" };
