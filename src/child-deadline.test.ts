@@ -16,7 +16,7 @@ import { planMutationWorkspaces } from "./mutation-workspace.js";
 import { probeExec } from "./probe-exec.js";
 import { scanSecrets } from "./scan/secrets.js";
 
-// Stands for a folder the system will not remove, which a test running as root cannot make with permissions.
+// Stands for a folder the system refuses to remove. Permissions do not make one for a test that runs as root.
 const removal = vi.hoisted(() => ({ refuses: undefined as ((path: string) => boolean) | undefined }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();

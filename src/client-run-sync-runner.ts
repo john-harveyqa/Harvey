@@ -25,7 +25,7 @@ function removeScratch(): void {
   try {
     if (scratch.folder !== undefined) rmSync(scratch.folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch {
-    // Harvey tries again when it reads the report; what still cannot be removed is left, and Harvey says so.
+    // Harvey tries again when it reads the report, and says so if the folder stays.
   }
 }
 async function abandon(): Promise<void> {
