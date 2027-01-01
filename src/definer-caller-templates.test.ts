@@ -24,7 +24,7 @@ describe("the four patterns clear what they name", () => {
     ["R2, a test", "SELECT EXISTS (SELECT 1 FROM public.members WHERE user_id = auth.uid() AND org_id = p_id);"],
     ["G1, a role literal", guardOn(ROLE)],
     ["G1, a flag, after a signed-in test", `BEGIN IF auth.uid() IS NULL THEN RAISE EXCEPTION 'sign in'; END IF; ${guardOn("id = auth.uid() AND is_admin").slice(6)}`],
-    ["G1, a list of roles and IS NULL", "BEGIN IF auth.uid() IS NULL OR NOT EXISTS (SELECT 1 FROM public.members m WHERE m.user_id = auth.uid() AND m.role IN ('owner', 'admin') LIMIT 1) THEN RAISE EXCEPTION 'no'; END IF; DELETE FROM public.members WHERE id = p_id; END;"],
+    ["G1, a list of roles and IS NULL", "BEGIN IF auth.uid() IS NULL OR NOT EXISTS (SELECT 1 FROM public.members m WHERE m.user_id = auth.uid() AND m.role IN ('owner', 'admin') LIMIT 1) THEN RAISE EXCEPTION 'no'; END IF; DELETE FROM public.members WHERE banned; END;"],
   ])("%s", (_, body) => {
     expect(judged(body)).toEqual(["ok", false]);
   });
@@ -111,15 +111,83 @@ describe("a role guard and the tenant the function is given", () => {
   it("asks for every tenant used, not one of them", () => {
     const write = "UPDATE public.docs SET org_id = p_to_org WHERE org_id = p_from_org;";
     expect(both(`${admin} AND org_id = p_from_org`, write, ["p_from_org", "p_to_org"])[1]).toBe(true);
-    expect(both(`${admin} AND org_id = p_from_org AND p_to_org = other_org`, write, ["p_from_org", "p_to_org"])[1]).toBe(false);
+    const tied = "UPDATE public.docs SET note = 'x' WHERE org_id = p_from_org AND other_org = p_to_org;";
+    expect(both(`${admin} AND org_id = p_from_org AND p_to_org = other_org`, tied, ["p_from_org", "p_to_org"])[1]).toBe(false);
   });
 
   it.each([
     ["names the tenant", `${admin} AND tenant_id = p_tenant_id`, "UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id;"],
     ["names it the other way round", `${admin} AND p_tenant_id = tenant_id`, "UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id;"],
-    ["is followed by no use of the tenant", admin, "UPDATE public.profiles SET role = 'admin' WHERE id = p_user;"],
+    ["is followed by no parameter", admin, "UPDATE public.profiles SET role = 'member' WHERE banned;"],
+    ["reads the role from the caller's one row", "id = auth.uid() AND role = 'admin'", "UPDATE public.profiles SET role = 'admin' WHERE id = p_user;"],
   ])("clears a guard that %s", (_, where, write) => {
     expect(both(where, write, ["p_tenant_id", "p_user"])).toEqual(["ok", false]);
+  });
+});
+
+// A guard that names a tenant says nothing of a row picked some other way (GitLab #1245).
+describe("a statement after a role guard", () => {
+  const admin = "user_id = auth.uid() AND role = 'admin'";
+  const inOrg = `${admin} AND tenant_id = p_org`;
+  const ARGS_AFTER = ["p_org", "p_doc", "p_user_id"];
+  const judge = (where: string, after: string, declare = "") => {
+    const f = fn(`${declare}BEGIN IF NOT EXISTS (SELECT 1 FROM public.members WHERE ${where}) THEN RAISE EXCEPTION 'no'; END IF; ${after} END;`, ["authenticated"], ARGS_AFTER);
+    return [classifyDefinerFunction(f).verdict === "ok", needsAuthzReview(f)];
+  };
+  const own = "UPDATE public.docs SET note = 'x' WHERE id = p_doc AND tenant_id = p_org;";
+
+  it.each<[string, string, string?]>([
+    ["a write picked by another id", "UPDATE public.docs SET note = 'x' WHERE id = p_doc;"],
+    ["a row moved to the tenant", "UPDATE public.docs SET tenant_id = p_org WHERE id = p_doc;"],
+    ["a row moved out of the tenant", "UPDATE public.docs SET tenant_id = p_doc WHERE tenant_id = p_org;"],
+    ["a membership picked by its user", "UPDATE public.members SET role = 'admin' WHERE user_id = p_user_id;"],
+    ["an OR beside the tenant", "UPDATE public.docs SET note = 'x' WHERE id = p_doc AND tenant_id = p_org OR true;"],
+    ["a tenant assigned again", "p_org := p_doc; UPDATE public.tenants SET note = 'x' WHERE id = p_org;"],
+    ["a tenant assigned again after the write, in a loop", `LOOP ${own} p_org := p_doc; END LOOP;`],
+    ["a tenant read into", `SELECT d.tenant_id INTO p_org FROM public.docs d WHERE d.id = p_doc; ${own}`],
+    ["a tenant read into at the end", `SELECT d.tenant_id FROM public.docs d WHERE d.tenant_id = p_org AND d.open INTO p_org; ${own}`],
+    ["a tenant returned into", `${own.slice(0, -1)} RETURNING tenant_id INTO p_org; ${own}`],
+    ["a tenant that is a loop's variable", "FOR p_org IN SELECT id FROM public.tenants LOOP DELETE FROM public.docs WHERE tenant_id = p_org; END LOOP;"],
+    ["a tenant assigned by position", `$1 := p_doc; ${own}`],
+    ["a new row", "INSERT INTO public.docs (tenant_id) VALUES (p_org);"],
+    ["a write picked by a variable", "DELETE FROM public.docs WHERE id = v;", "DECLARE v uuid := p_doc; "],
+  ])("reviews %s", (_, after, declare) => {
+    expect(judge(inOrg, after, declare)).toEqual([false, true]);
+    expect(judge(admin, after, declare)).toEqual([false, true]);
+  });
+
+  it("reviews a write through a second name for a parameter", () => {
+    expect(judge(inOrg, `o := p_doc; ${own}`, "DECLARE o ALIAS FOR p_org; ")).toEqual([false, true]);
+  });
+
+  it("does not clear a read picked by another id, and asks no row for it", () => {
+    expect(judge(inOrg, "RETURN QUERY SELECT note FROM public.docs WHERE id = p_doc;")).toEqual([false, false]);
+  });
+
+  it("does not take a tenant compared in another form for one the guard names", () => {
+    expect(judge(`${admin} AND tenant_id = p_org::uuid`, own)).toEqual([false, true]);
+    expect(judge("id = auth.uid() AND role = 'admin' AND tenant_id = p_org", "UPDATE public.docs SET note = 'x' WHERE id = p_doc;")).toEqual([false, true]);
+  });
+
+  it.each([
+    ["a write limited to the tenant", own],
+    ["a delete limited to the tenant, then a return", "DELETE FROM public.docs WHERE p_org = tenant_id; RETURN;"],
+    ["a read limited to the tenant", "RETURN QUERY SELECT note FROM public.docs WHERE tenant_id = p_org AND id = p_doc;"],
+    ["a notice and an own-row write", "RAISE NOTICE 'for %', p_org; UPDATE public.profiles SET seen = p_doc WHERE id = auth.uid();"],
+  ])("clears %s", (_, after) => {
+    expect(judge(inOrg, after)).toEqual([true, false]);
+  });
+
+  it.each(["p_company", "p_company_id", "companies"])("reads %s as a tenant after a role from the caller's one row", (name) => {
+    const f = fn(guard(`SELECT 1 FROM public.profiles WHERE ${ROLE}`).replaceAll("p_id", name), ["authenticated"], [name]);
+    expect([classifyDefinerFunction(f).verdict === "ok", needsAuthzReview(f)]).toEqual([false, true]);
+  });
+
+  it("judges each of several functions alone, in either order", () => {
+    const body = (after: string) => `BEGIN IF NOT EXISTS (SELECT 1 FROM public.members WHERE ${inOrg}) THEN RAISE EXCEPTION 'no'; END IF; ${after} END;`;
+    const fns = [fn(body(own), ["authenticated"], ARGS_AFTER), fn(body("UPDATE public.docs SET note = 'x' WHERE id = p_doc;"), ["authenticated"], ARGS_AFTER)];
+    expect(fns.map(needsAuthzReview)).toEqual([false, true]);
+    expect([...fns].reverse().map(needsAuthzReview)).toEqual([true, false]);
   });
 });
 
@@ -171,6 +239,29 @@ describe("a parameter list the migration parser could not read whole", () => {
   ])("reviews a write after %s", (_, sql) => {
     const parsed = parseDefinerFunctions(sql).map((p) => ({ ...p, exposedTo: ["authenticated"] }));
     expect(parsed.map((p) => [p.argNamesUnsure, needsAuthzReview(p)])).toEqual([[true, true]]);
+  });
+
+  // Each of these hid a parameter, or a column of RETURNS TABLE, from the parser.
+  const whole = (args: string, returns = "void", as = "$$", close = as) =>
+    `create function public.f(${args}) returns ${returns} language sql security definer as ${as} ${body} ${close};`;
+  it.each([
+    ["a line comment that a carriage return ends", whole("p_a uuid default null -- x\r , p_who uuid default null\n")],
+    ["an escape string", whole("p_a text default E'\\')', p_who uuid default null, p_z text default ''")],
+    ["a quoted type name with a bracket", whole('p_a public."t)x" default null, p_who uuid default null')],
+    ["dashes in a string after an apostrophe in a comment", `/* don't */\n${whole("p_a text default '--', p_who uuid default null, p_y text default '\n', p_z text default null")}`],
+    ["a carriage return before RETURNS TABLE", whole("p_id uuid", "-- x\r table(owner_ref uuid)\n")],
+    ["a comment before RETURNS TABLE", whole("p_id uuid", "/* -- */ table(owner_ref uuid) /*\n*/")],
+    ["a closing tag in another case", whole("p_who uuid", "void", "$Fx$", "$fx$")],
+  ])("reviews a write after %s", (_, sql) => {
+    const parsed = parseDefinerFunctions(sql).map((p) => ({ ...p, exposedTo: ["authenticated"] }));
+    expect(parsed.map((p) => [p.argNamesUnsure, needsAuthzReview(p)])).toEqual([[true, true]]);
+  });
+
+  it.each([
+    ["line comments", "p_id uuid, -- the row (its id)\r\n  p_s text -- last\n"],
+    ["an array, a qualified type and a signed default", "p_ids uuid[], p_t public.kind = 'a'::public.kind, p_n int default -1, p_c public.t.c%type"],
+  ])("reads a list with %s", (_, args) => {
+    expect(parseDefinerFunctions(whole(args))[0]!.argNamesUnsure).toBeUndefined();
   });
 
   it("leaves a plain list, with or without a default, as it is read", () => {

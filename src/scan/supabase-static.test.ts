@@ -828,7 +828,7 @@ $$;`,
       definer("checked_admin", `begin if auth.uid() is null or auth.uid() not in (select user_id from public.members where role = 'admin') then raise exception 'no'; end if; ${write} end;`),
     ];
 
-    const roleChecked = definer("checked_role", `begin if not exists (select 1 from public.members where user_id = auth.uid() and role = 'admin') then raise exception 'no'; end if; ${write} end;`);
+    const roleChecked = definer("checked_role", `begin if not exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') then raise exception 'no'; end if; ${write} end;`);
 
     // The two other checks are sound and reviewed all the same: no pattern names them. The role guard is the one cleared
     // function of each file, so a verdict that leaked to or from it would show.

@@ -178,13 +178,13 @@ describe("classifyDefinerFunction tells a caller constraint from a mention (GitL
 // over one is a read.
 describe("the caller check's work grows with the body, not with its square (GitLab #1245)", () => {
   const slice = Array.prototype.slice;
-  const reads = (body: string): number => {
+  const reads = (body: string, argNames: string[] = []): number => {
     let count = 0;
     // The proxy also sees the copying: a cut from a wrapped list reads every element it copies.
     const spy = vi.spyOn(Array.prototype, "slice").mockImplementation(function (this: unknown[], ...range: [number?, number?]) {
       return new Proxy(slice.apply(this, range), { get: (list, key, self): unknown => { count++; return Reflect.get(list, key, self); } });
     });
-    try { classifyDefinerFunction({ ...callerScoped, body }); } finally { spy.mockRestore(); }
+    try { classifyDefinerFunction({ ...callerScoped, argNames, body }); } finally { spy.mockRestore(); }
     return count;
   };
 
@@ -205,6 +205,18 @@ describe("the caller check's work grows with the body, not with its square (GitL
   ])("over %s", (_, body) => {
     const [small, large] = [reads(body(1_000)), reads(body(4_000))];
     expect(large).toBeLessThanOrEqual(5 * small + 1_000);
+  });
+
+  // Every parameter a role guard names is looked up in its WHERE, and again in each later statement.
+  const named = (n: number) => Array.from({ length: n }, (_, i) => `org${i}`);
+  const guarded = (n: number, after: string) =>
+    `BEGIN IF NOT EXISTS (SELECT 1 FROM m WHERE u = auth.uid() AND role = 'a' AND ${named(n).map((p) => `${p} = ${p}_c`).reverse().join(" AND ").replace(/(\w+) = (\w+)/g, "$2 = $1")}) THEN RAISE EXCEPTION 'no'; END IF; ${after} END;`;
+  it.each([
+    ["a write that uses them all", (n: number) => guarded(n, "UPDATE t SET a = 1 WHERE b = $1;")],
+    ["many writes after them", (n: number) => guarded(n / 10, "UPDATE t SET a = 1 WHERE b = org0; ".repeat(n / 10))],
+  ])("over thousands of parameters and guard conditions, with %s", (_, body) => {
+    const [small, large] = [1_000, 4_000].map((n) => reads(body(n), named(n)));
+    expect(large!).toBeLessThanOrEqual(5 * small! + 1_000);
   });
 
   // A lazy or greedy wildcard rescans the rest of the text from every place its first word stands, and no count sees it.

@@ -46,7 +46,7 @@ interface ParsedDefinerFunction {
   schema: string;
   name: string;
   argNames: string[];
-  /** Set when `argNames` may not be this function's whole parameter list (GitLab #1245). */
+  /** Set when `argNames` or `body` may not be this function's whole parameter list or body (GitLab #1245). */
   argNamesUnsure?: true;
   body: string;
   /** The body as written, set when `body` differs from it: comment stripping can blank live code (GitLab #1245). */
@@ -593,7 +593,7 @@ export function parseClassifiableColumns(sql: string): ClassifiableColumns {
 }
 
 const DEFINER_FUNCTION =
-  /create\s+(?:or\s+replace\s+)?function\s+(?:(\w+)\.)?(\w+)\s*\(([^)]*)\)[\s\S]*?security\s+definer[\s\S]*?as\s+\$(\w*)\$([\s\S]*?)\$\4\$/gi;
+  /create\s+(?:or\s+replace\s+)?function\s+(?:(\w+)\.)?(\w+)\s*\(([^)]*)\)[\s\S]*?security\s+definer[\s\S]*?as\s+\$(\w*)\$([\s\S]*?)\$\4\$/dgi;
 
 function parseArgNames(argsRaw: string): string[] {
   return argsRaw
@@ -603,12 +603,19 @@ function parseArgNames(argsRaw: string): string[] {
     .map((a) => a.split(/\s+/)[0]!);
 }
 
-// DEFINER_FUNCTION ends the list at the first ")", even one inside a type or a default (a dollar-quoted one hides it),
+// DEFINER_FUNCTION reads text whose comments are already stripped, ends the list at the first ")" wherever it stands,
 // and can run on from one function's parameters into the next one's body. The columns of RETURNS TABLE are variables in
-// the body and are not in the list.
-function argNamesUnsure(header: string, argsRaw: string): boolean {
-  return /\(|\/\*|\$/.test(argsRaw) || argsRaw.split("'").length % 2 === 0 || /\bcreate\b/i.test(header.slice("create".length))
-    || /\btable\b/i.test(header);
+// the body and are not in the list. So this reads the text as written, and a list is read whole only if, without its
+// line comments, it holds names, type names, commas and simple literals and nothing else.
+const PLAIN_LIST = /^[\w\s,.[\]=':%+-]*$/;
+const LONE_CR = /\r(?!\n)/;
+
+function headerUnsure(header: string, argsRaw: string): boolean {
+  // With a quote and a "--" in one list, which of the two is inside the other is not decided here.
+  if (LONE_CR.test(header) || (argsRaw.includes("'") && argsRaw.includes("--"))) return true;
+  const list = argsRaw.replace(/--[^\n]*\n/g, " ");
+  return !PLAIN_LIST.test(list) || list.includes("--") || list.split("'").length % 2 === 0
+    || /\bcreate\b/i.test(header.slice("create".length)) || /\btable\b|\/\*/i.test(header);
 }
 
 export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
@@ -617,11 +624,14 @@ export function parseDefinerFunctions(sql: string): ParsedDefinerFunction[] {
     // Stripping keeps every offset, so the body as written stands where the match found it.
     const end = m.index + m[0].length - (m[4]!.length + 2);
     const rawBody = sql.slice(end - body.length, end);
+    const header = sql.slice(m.index, end - body.length - (m[4]!.length + 2));
+    // The pattern ignores case, so it can end a body at a tag spelled another way than the one that opened it.
+    const unsure = headerUnsure(header, sql.slice(...m.indices![3]!)) || !m[0].endsWith(`$${m[4]!}$`);
     return {
       schema: m[1] ?? "public",
       name: m[2]!,
       argNames: parseArgNames(m[3]!),
-      ...(argNamesUnsure(m[0].slice(0, m[0].length - body.length - 2 * (m[4]!.length + 2)), m[3]!) ? { argNamesUnsure: true as const } : {}),
+      ...(unsure ? { argNamesUnsure: true as const } : {}),
       body,
       ...(rawBody === body ? {} : { rawBody }),
     };
