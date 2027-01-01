@@ -877,6 +877,17 @@ grant execute on function public.dump_users(jsonb, uuid) to anon;`;
     });
   }
 
+  // 435-S2-1: a declaration a DO block executes has every quote doubled.
+  for (const [name, before, names] of [["alone", "", "p_a"], ["after a bracketed type", "p_n numeric(10,2), ", "p_n, p_a"]] as const) {
+    it(`prints no default text for a declaration written inside a string, ${name} (GitLab #3854)`, () => {
+      const parameters = `${before}p_a text default ''-a,plantedValue7788==''`;
+      const inside = (make: typeof reader, fn: string): string => `do $d$ begin execute '${make(fn, parameters).trim().replace(/;$/, "")}'; end $d$;\n`;
+      const rows = delivered(writeMigrations({ "0001.sql": inside(reader, "list_orders") + inside(writer, "set_orders") + anonGrant }));
+      expect(rows.map((f) => f.id).sort()).toEqual([`SB-DEFINER-ANON-GRANT-public.list_orders(${names})`, `SB-DEFINER-AUTHZ-public.set_orders(${names})@0001.sql`]);
+      expect(rows.every((f) => f.location.endsWith(`(${names}))`))).toBe(true);
+    });
+  }
+
   it("prints no character run of any default over generated parameter lists (GitLab #3854)", () => {
     let seed = 3854;
     const pick = <T>(from: readonly T[]): T => { seed = (seed * 1103515245 + 12345) % 2147483648; return from[Math.floor((seed / 2147483648) * from.length)]!; };
