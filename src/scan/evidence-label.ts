@@ -356,9 +356,12 @@ const CARRIED_NAME_MIN = 4;
 // (isMaskedForm). A name this run judges secret prints as this run masks it, or hides more of that. A name it does not judge
 // (a held value this process does not hold) keeps the prior form only when it does not read as prose and is not text Harvey
 // writes, and reaches current rows only when the current tree holds that name. Each kind of refusal is counted apart. `rows`
-// are the finding rows the report will hold.
+// are the finding rows the report will hold. `ownRecord` says `prior` is the list of the document being rewritten, which
+// already prints every entry of it, so a name read as prose stays listed (GitLab#4202). Of a prior audit's list such a name
+// is returned in `unjudgedNames`, for refuseUnmaskedNames.
 export interface PriorNameRefusals { malformed: number; unjudged: number; ownText: number }
-export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSecretNames>, rows: readonly object[] = []): { names: Map<string, string>; priorRowsOnly: Set<string>; refused: PriorNameRefusals; onPriorWord: number } {
+export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSecretNames>, rows: readonly object[] = [], { ownRecord = false } = {}): { names: Map<string, string>; priorRowsOnly: Set<string>; refused: PriorNameRefusals; onPriorWord: number; unjudgedNames: string[] } {
+  const unjudgedNames: string[] = [];
   const names = new Map(tree.names);
   const priorRowsOnly = new Set<string>();
   const refused: PriorNameRefusals = { malformed: prior === undefined || Array.isArray(prior) ? 0 : 1, unjudged: 0, ownText: 0 };
@@ -373,7 +376,11 @@ export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSec
     }
     const current = tree.names.get(name!) ?? (redactSecrets(name!, values) !== name ? redactedPath(name!) : undefined);
     if (current !== undefined) names.set(name!, isMaskedForm(current, shown) ? shown! : current);
-    else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) refused.unjudged++;
+    else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) {
+      if (ownRecord) names.set(name!, shown!);
+      else if (name!.length < CARRIED_NAME_MIN) refused.unjudged++;
+      else unjudgedNames.push(name!);
+    }
     else if (harveys(name!)) refused.ownText++;
     else {
       names.set(name!, shown!);
@@ -381,12 +388,14 @@ export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSec
       if (!tree.entries.has(name!)) priorRowsOnly.add(name!);
     }
   }
-  return { names, priorRowsOnly, refused, onPriorWord };
+  refused.unjudged += unjudgedNames.length;
+  return { names, priorRowsOnly, refused, onPriorWord, unjudgedNames };
 }
 
 // The names among `candidates` (name to printed form) that a text of `document` holds. Only those are recorded: a tree name the
-// document does not mention is not copied into it. One pass over the texts.
-function listedNames(document: object, candidates: ReadonlyMap<string, string>): MaskedName[] {
+// document does not mention is not copied into it. One pass over the texts. With `asWord`, a name counts only where no letter
+// or digit touches it (a percent escape before it aside), and a fixed field holding Harvey's own value is not read.
+function listedNames(document: object, candidates: ReadonlyMap<string, string>, asWord = false): MaskedName[] {
   if (candidates.size === 0) return [];
   const owner = new Map<string, string>();
   for (const name of candidates.keys()) {
@@ -394,13 +403,16 @@ function listedNames(document: object, candidates: ReadonlyMap<string, string>):
     const inId = idForm(name);
     if (inId !== name && inId.length >= MIN_ID_FORM && !owner.has(inId)) owner.set(inId, name);
   }
-  const names = new RegExp(alternatives(owner.keys()), "g");
+  const any = alternatives(owner.keys());
+  const names = asWord ? new RegExp(`(?:(?<![\\p{L}\\p{N}])|(?<=%[0-9A-Fa-f]{2}))(?:${any})(?![\\p{L}\\p{N}])`, "gu") : new RegExp(any, "g");
   const held = new Set<string>();
   const pending: unknown[] = Object.entries(document).filter(([key]) => key !== "maskedNames").map(([, value]) => value);
   while (pending.length > 0) {
     const value = pending.pop();
     if (typeof value === "string") for (const [found] of value.matchAll(names)) held.add(owner.get(found)!);
-    else if (value !== null && typeof value === "object") for (const entry of Object.values(value)) pending.push(entry);
+    else if (value !== null && typeof value === "object") {
+      for (const [key, entry] of Object.entries(value)) if (!(asWord && FIXED_FIELDS.has(key) && typeof entry === "string" && FIXED_VALUES.has(entry))) pending.push(entry);
+    }
   }
   return [...held].sort().flatMap((name) => {
     const shown = candidates.get(name)!;
@@ -408,6 +420,14 @@ function listedNames(document: object, candidates: ReadonlyMap<string, string>):
     const form = isMaskedForm(name, shown) ? shown : MASK_PLACEHOLDER;
     return isMaskedForm(name, form) ? [{ name, shown: form }] : [];
   });
+}
+
+// GitLab#4202: a name the prior audit masked, which reads as prose and which this run does not judge secret, is not listed, since a
+// list entry is blanked wherever its characters occur. A document that holds one as a word is therefore not delivered. The
+// message names none of them.
+export function refuseUnmaskedNames(document: object, unjudgedNames: readonly string[]): void {
+  const held = listedNames(document, new Map(unjudgedNames.map((name) => [name, MASK_PLACEHOLDER])), true).length;
+  if (held > 0) throw new Error(`Delivery refused: ${held} name(s) that the prior audit document masked would print readable. Each reads as ordinary words or numbers, this run does not hold the credential that made it secret, and this report's text holds it. Run again in a process holding the engagement credentials the prior run held, with the prior findings document unedited.`);
 }
 
 // Records on an assembled document the candidate names it holds; a document that holds none has no field.

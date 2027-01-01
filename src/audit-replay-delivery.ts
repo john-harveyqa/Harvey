@@ -17,7 +17,7 @@ import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { statSafe } from "./fs-walk.js";
-import { priorMaskedNames, recordMaskedNames, treeSecretNames } from "./scan/evidence-label.js";
+import { priorMaskedNames, recordMaskedNames, refuseUnmaskedNames, treeSecretNames } from "./scan/evidence-label.js";
 import { nameListingDisclosure, priorNamesDisclosure } from "./scan/path-identity-coverage.js";
 import { effectivenessLedger } from "./effectiveness-report.js";
 import { auditContextDigest } from "./audit-context.js";
@@ -136,6 +136,7 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
   }
   // A carried prior row can name a folder the tree no longer holds, which only the prior document recorded.
   recordMaskedNames(doc, carried.names, carried.priorRowsOnly);
+  refuseUnmaskedNames(doc, carried.unjudgedNames);
   options.check?.(doc);
   const { errors } = validateFindings(doc, options.validationContext);
   return { document: doc, inputs, conservation, comparison, withheld, errors };

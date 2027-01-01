@@ -91,9 +91,10 @@ const PRIOR_NAMES_ID = "M1-NAMES-01";
 export function priorNamesDisclosure({ refused, onPriorWord }: { refused: PriorNameRefusals; onPriorWord: number }): Finding | undefined {
   const unused = (count: number, why: string): string[] => (count > 0 ? [`${count} entries of the prior audit document's name list were not used, because ${why}`] : []);
   const readable = "so such a name may print readable in this report";
+  // GitLab#4202: assembly refuses a report that holds one of these as a word (refuseUnmaskedNames), so a delivered one holds none.
   const reasons = [
     ...unused(refused.malformed, "they are not a masked form of one file or folder name"),
-    ...unused(refused.unjudged, `the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret, ${readable}`),
+    ...unused(refused.unjudged, "the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret; this report's text holds none of those of 4 or more characters as a word, and a shorter one may print readable"),
     ...unused(refused.ownText, `the name also stands in text Harvey itself writes in a report and this run does not judge it secret, ${readable}`),
     ...(onPriorWord > 0 ? [`${onPriorWord} name(s) are masked on the prior audit document's word, which this run does not judge secret itself`] : []),
   ].join("; ");
