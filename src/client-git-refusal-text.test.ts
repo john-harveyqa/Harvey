@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -8,6 +8,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { readAiAuthorshipHistory } from "./ai-authorship-history.js";
 import { runClientGit, runClientGitAsync } from "./client-git.js";
+import { readNamesSafe } from "./fs-walk.js";
 import type { VitalsReport } from "./hotspot-scan.js";
 import { gitProbeRefusal, gitRefusalOf } from "./scan/git-probe.js";
 import { gitRefusalSummary, withoutClientText } from "./scan/git-refusal.js";
@@ -229,7 +230,7 @@ describe("a damaged repository's refusal says what stopped the read (GitLab #416
   const packed = (dir: string, extension: string): string => {
     git(dir, "gc", "-q");
     const folder = join(dir, ".git", "objects", "pack");
-    return join(folder, readdirSync(folder).find((name) => name.endsWith(extension))!);
+    return join(folder, readNamesSafe(folder).find((name) => name.endsWith(extension))!);
   };
   const printed = (dir: string, args: string[]): string => {
     let thrown: unknown;
