@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { isSpecialFile, manifestUnder, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
+import { isSpecialFile, manifestUnder, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "./fs-walk.js";
 import { planMutationWorkspaces } from "./mutation-workspace.js";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
@@ -275,6 +275,14 @@ describe("a manifest Node reaches past a nearer one (GitLab #4000)", () => {
     expect(row?.evidence).not.toContain("%20");
     expect(row?.evidence).not.toContain(outer);
     expect(row?.title).toContain("outside the target");
+    expect(row?.evidence).toContain("This is wrong once `test -f` succeeds on each named path in every folder over the target, and in every folder over the linked package, that has it, and every `package.json` inside the linked package is a regular file.");
+    // The stated check, performed: the named path in the folder over the target is the pipe, so the check is not met and
+    // the row is not wrong. Once that path is a regular file, the check is met (no linked package is in this fixture).
+    const named = join(outer, "node_modules/@stryker-mutator/core/package.json");
+    expect(statSafe(named)?.isFile()).toBe(false);
+    rmSync(named);
+    writeFileSync(named, "{}");
+    expect(statSafe(named)?.isFile()).toBe(true);
     expect(output.moduleRecord?.note).toContain("1 entry that is not a regular file");
   });
 

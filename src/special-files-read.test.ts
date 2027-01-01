@@ -670,10 +670,13 @@ describe("the readiness line for an entry outside the source (GitLab #4020)", ()
   });
 });
 
-/** Every package.json under `dir`, by real folders only (a link is not followed, so each file is listed once). */
+/**
+ * Every package.json under `dir`. readEntriesSafe reports a link to a folder as a folder, so a linked folder is skipped
+ * here: each file is listed once, under the real folder it is in.
+ */
 function packageJsons(dir: string): string[] {
   return readEntriesSafe(dir).entries.flatMap((entry) => {
-    if (entry.isDirectory) return packageJsons(entry.path);
+    if (entry.isDirectory) return entry.isLink === true ? [] : packageJsons(entry.path);
     return basename(entry.path) === "package.json" ? [entry.path] : [];
   });
 }
@@ -697,15 +700,47 @@ describe("a manifest in a linked package outside the target (GitLab #4041)", () 
     expect(run.status, run.stderr.slice(-2000)).toBe(0);
     const row = (JSON.parse(readFileSync(out, "utf8")) as { findings: Row[] }).findings.find((finding) => finding.id === "M8-SPECIAL-00");
     expect(row?.evidence).toContain("Outside the target: a folder over it, a package the target links to, or a folder over that package, holds `package.json`");
-    expect(row?.evidence).toContain("This is wrong once every `package.json` in the linked package, and in every folder over the target or over the linked package that has one, is a regular file.");
+    expect(row?.evidence).toContain("This is wrong once `test -f` succeeds on each named path in every folder over the target, and in every folder over the linked package, that has it, and every `package.json` inside the linked package is a regular file.");
     expect(row?.evidence).not.toContain("private-folder");
-    // The stated check, performed on the fixture: the row is wrong only once every package.json under the tree is a regular
-    // file, and the pipe the package holds (private-folder/package.json) is not one, so the row is not wrong.
-    const manifests = packageJsons(outer);
-    expect(manifests.length).toBeGreaterThan(1);
-    expect(statSafe(join(outer, core, "private-folder/package.json"))?.isFile()).toBe(false);
-    expect(manifests.every((path) => statSafe(path)?.isFile() === true)).toBe(false);
     expect(row?.title).toBe("A package manifest outside the target is not a regular file, so it was not read");
+    // The stated check, performed on the linked package (the row names `package.json`, and no folder over the target or
+    // over the package holds one, so only the package's own manifests decide it). The pipe it holds is not regular, so
+    // the check is not met and the row is not wrong; once that file is regular, every manifest is, and the check is met.
+    const pipe = join(outer, core, "private-folder/package.json");
+    expect(packageJsons(join(outer, core)).every((path) => statSafe(path)?.isFile() === true)).toBe(false);
+    expect(statSafe(pipe)?.isFile()).toBe(false);
+    rmSync(pipe);
+    writeFileSync(pipe, "{}");
+    expect(packageJsons(join(outer, core)).every((path) => statSafe(path)?.isFile() === true)).toBe(true);
+  });
+
+  it("names a manifest in a folder over the linked package, and the stated check tests that path", () => {
+    const outer = mkdtempSync(join(work, "out4090-"));
+    const core = "outside/node_modules/@stryker-mutator/core";
+    tree({
+      "member/package.json": JSON.stringify({ name: "m", version: "1.0.0" }),
+      "member/stryker.config.json": "{\"testRunner\":\"vitest\",\"mutate\":[\"src/a.ts\"]}\n",
+      "member/src/a.ts": "export const a = 1;\n",
+      "member/src/a.test.ts": "import { a } from './a';\ntest('a', () => { expect(a).toBe(1); });\n",
+      [`${core}/package.json`]: JSON.stringify({ name: "@stryker-mutator/core", version: "1.0.0", main: "index.js" }),
+      [`${core}/index.js`]: "",
+    }, ["outside/node_modules/typescript/package.json"], [], outer);
+    mkdirSync(join(outer, "member/node_modules/@stryker-mutator"), { recursive: true });
+    symlinkSync(join(outer, core), join(outer, "member/node_modules/@stryker-mutator/core"));
+    const out = join(mkdtempSync(join(work, "out-")), "out.json");
+    const run = step(["src/cli/mutation-scan.ts", join(outer, "member"), "--out", out]);
+    expect(run.status, run.stderr.slice(-2000)).toBe(0);
+    const row = (JSON.parse(readFileSync(out, "utf8")) as { findings: Row[] }).findings.find((finding) => finding.id === "M8-SPECIAL-00");
+    expect(row?.evidence).toContain("holds `node_modules/typescript/package.json` that is not a regular file");
+    expect(row?.evidence).toContain("This is wrong once `test -f` succeeds on each named path in every folder over the target, and in every folder over the linked package, that has it, and every `package.json` inside the linked package is a regular file.");
+    // The check names `node_modules/typescript/package.json` in the folder over the linked package (outside/): not met
+    // while that path is the pipe; met once it is a regular file, and the linked package's own manifest is regular.
+    const named = join(outer, "outside/node_modules/typescript/package.json");
+    expect(packageJsons(join(outer, core)).every((path) => statSafe(path)?.isFile() === true)).toBe(true);
+    expect(statSafe(named)?.isFile()).toBe(false);
+    rmSync(named);
+    writeFileSync(named, "{}");
+    expect(statSafe(named)?.isFile()).toBe(true);
   });
 });
 

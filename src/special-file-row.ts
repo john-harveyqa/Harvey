@@ -29,7 +29,7 @@ export function specialFileRow(paths: readonly string[], id: string, checks: str
   }
   if (above.length) {
     const named = [...above].sort().slice(0, NAMED).map((path) => `\`${printedTreeName(path, held)}\``).join("; ");
-    sentences.push(`Outside the target: a folder over it, a package the target links to, or a folder over that package, holds ${named} that is not a regular file, so ${checks} did not resolve that package. This is wrong once every \`package.json\` in the linked package, and in every folder over the target or over the linked package that has one, is a regular file.`);
+    sentences.push(`Outside the target: a folder over it, a package the target links to, or a folder over that package, holds ${named} that is not a regular file, so ${checks} did not resolve that package. This is wrong once \`test -f\` succeeds on each named path in every folder over the target, and in every folder over the linked package, that has it, and every \`package.json\` inside the linked package is a regular file.`);
   }
   return { ...row, ...(paths.length ? {} : { title: "A package manifest outside the target is not a regular file, so it was not read" }), evidence: sentences.join(" ") };
 }
