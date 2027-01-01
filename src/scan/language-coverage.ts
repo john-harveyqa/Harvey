@@ -38,7 +38,7 @@ export const UNANALYSED_LANGUAGES: Record<string, string> = {
 };
 
 const NAMED_PATH_LIMIT = 10;
-const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__|target)$/;
+export const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__|target)$/;
 
 interface LanguageHits {
   files: number;
