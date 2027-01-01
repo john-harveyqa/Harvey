@@ -12,9 +12,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { runAudit } from "../audit-runner.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
+import { omitTooLongFolders, readEntriesSafe } from "../fs-walk.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import type { Finding, ReportMeta } from "../findings.js";
 import { runJscpd } from "../scan/duplication.js";
+import { checkPublicDirSensitive, runCrossFileGuardListPass, runViteConfigExplicitPass } from "../scan/semgrep.js";
+import { checkWebExtensionManifest } from "../scan/webext-manifest.js";
 import { productSourceInventoryForTarget } from "../source-inventory.js";
 import { CLI, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
@@ -255,5 +258,104 @@ describe("quick-scan CLI over a directory-link loop (#2617)", () => {
     const report = runJscpd(repo, { timeoutMs: 20_000, sourceFileCount: () => 2, ignoreGlobs: inventory.jscpdIgnoreGlobs }) as { statistics?: { total?: { lines?: number; duplicatedLines?: number } } };
     // src/main.ts and src/other.ts, 7 lines each, read once.
     expect(report.statistics?.total).toMatchObject({ lines: 14, duplicatedLines: 0 });
+  });
+});
+
+// GitLab#4106: each folder links to the next by a 250-byte name, so the names through the links pass the longest path the
+// system opens (1,024 bytes on macOS, 4,096 on Linux) while every real path stays short. The scope copy holds the same links,
+// and quick-scan exited 1 with ENAMETOOLONG when a pass over the copy listed one of those names.
+const LONG = "a".repeat(250);
+const LEVELS = Math.ceil((process.platform === "linux" ? 4096 : 1024) / LONG.length) + 1;
+const folder = (i: number) => `c${String(i).padStart(2, "0")}`;
+const longLinks = (): string => build({
+  files: {},
+  // A real folder in each one, so a walk also meets a folder, not only a link, at a name too long to open.
+  folders: Array.from({ length: LEVELS + 1 }, (_, i) => `${folder(i)}/${"d".repeat(LONG.length)}`),
+  links: Object.fromEntries(Array.from({ length: LEVELS }, (_, i) => [`${folder(i)}/${LONG}`, `../${folder(i + 1)}`])),
+  git: "none",
+});
+
+describe("quick-scan over folder links whose names are too long to open (GitLab#4106)", () => {
+  it("finishes and names what it could not read", async () => {
+    const repo = longLinks();
+    const outputs = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quick-long-links-out-")));
+    dirs.push(outputs);
+    const out = join(outputs, "quick.json");
+    const findingsOut = join(outputs, "raw.json");
+    // No scanner on PATH, as on the hosted runner: with them one run takes minutes. The extension-manifest search walks the
+    // copy either way, and the next test holds the Semgrep file walk.
+    const path = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin";
+    try {
+      await bounded.run([CLI, "--dir", repo, "--json", "--out", out, "--findings-out", findingsOut]);
+    } finally {
+      process.env.PATH = path;
+    }
+
+    const unread = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-UNREAD-00");
+    expect(unread?.evidence).toContain(`${folder(0)}/${LONG}`);
+    const m1 = (JSON.parse(readFileSync(out, "utf8")) as { scorecard: { dimensions: Row[] } }).scorecard.dimensions.find((row) => row.module === "M1")!;
+    expect(m1.scope).toContain("path(s) the audit could not read (c00/");
+  });
+
+  // The two passes over the copy that ended the run, here without the scanners they sit beside.
+  it("lists only what it can open under a root whose too-long names are already named, and throws elsewhere", () => {
+    const repo = longLinks();
+    expect(() => checkWebExtensionManifest(repo)).toThrow(/ENAMETOOLONG/);
+    expect(() => runViteConfigExplicitPass(repo)).toThrow(/ENAMETOOLONG/);
+    const restore = omitTooLongFolders(repo);
+    try {
+      expect(checkWebExtensionManifest(repo)).toEqual([]);
+      expect(runViteConfigExplicitPass(repo)).toEqual({ results: [], scanned: [] });
+      // A short name is still listed.
+      expect(readEntriesSafe(join(repo, "src")).entries.map((entry) => entry.name).sort()).toEqual(["main.ts", "other.ts"]);
+    } finally {
+      restore();
+    }
+    expect(() => checkWebExtensionManifest(repo)).toThrow(/ENAMETOOLONG/);
+  });
+
+  // 557-S1-1: every folder on the way opens and only the files' own paths are too long, so a check that reads nothing but
+  // the name still has to be given them, and a reader has to pass them.
+  it("still lists a file whose own path is too long, so a name under public/ is reported and a reader passes it", () => {
+    const repo = build({ files: {}, folders: ["public"], links: {}, git: "none" });
+    const limit = process.platform === "linux" ? 4096 : 1024;
+    const hops: string[] = [];
+    for (let room = limit - 100 - Buffer.byteLength(join(repo, "public")); room > 1; room -= hops.at(-1)!.length + 1) hops.push("a".repeat(Math.min(250, room - 1)));
+    let from = "public";
+    for (const [i, hop] of hops.entries()) {
+      mkdirSync(join(repo, folder(i)));
+      symlinkSync(`../${folder(i)}`, join(repo, from, hop));
+      from = folder(i);
+    }
+    const secret = `.env.${"s".repeat(195)}`;
+    writeFileSync(join(repo, from, secret), "");
+    writeFileSync(join(repo, from, `${"t".repeat(197)}.ts`), "export const a = 1;\n");
+    const restore = omitTooLongFolders(repo);
+    try {
+      expect(checkPublicDirSensitive(repo).map((finding) => [finding.severity, finding.location])).toEqual([["High", `public/${hops.join("/")}/${secret}`]]);
+      expect(runCrossFileGuardListPass(repo)).toEqual({ results: [], scanned: [] });
+    } finally {
+      restore();
+    }
+  });
+
+  // 557-R1-1: macOS counts what a link says it leads to with the rest of the name, so this name of about 500 bytes is
+  // refused. Linux counts only the name as spelled.
+  it.runIf(process.platform === "darwin")("leaves out a folder refused for what a link on the way says, far short of the limit (macOS counts link text; Linux does not)", () => {
+    const deep = ["p", "q", "r"].map((letter) => letter.repeat(200)).join("/");
+    const repo = build({
+      files: {},
+      folders: [`deep/${deep}`, `c/${"s".repeat(200)}/${"t".repeat(240)}`],
+      links: { y: `deep/${deep}`, [`deep/${deep}/k`]: "../../../../c" },
+      git: "none",
+    });
+    expect(() => checkWebExtensionManifest(repo)).toThrow(/ENAMETOOLONG/);
+    const restore = omitTooLongFolders(repo);
+    try {
+      expect(checkWebExtensionManifest(repo)).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 });

@@ -13,7 +13,8 @@
 // and Survived count against the score — each is a mutant the suite had the opportunity to kill
 // and did not.
 
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { readBytesInside } from "./fs-walk.js";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
@@ -742,8 +743,9 @@ const TEST_SCRIPT_KEY = /^test(:|$)/;
 // suite — it must draw #224's zero-coverage finding, not pass as covered. A single MEANINGFUL
 // spec (proposit's one real vitest spec, multi-tenant-starter's one real RLS test) still counts
 // as a suite: the ruling's threshold is "≤1 placeholder", not "≤1 file".
-const TEST_CASE_RE = /\b(?:it|test)(?:\.\w+)*\s*\(/g;
-const ASSERTION_HEAD_RE = /\b(?:expect|assert(?:\.\w+)*)\s*\(/g;
+// The dotted words after a head are bounded: unbounded, a long `assert.assert.…` run was read again from each of its words.
+const TEST_CASE_RE = /\b(?:it|test)(?:\.\w+){0,8}\s*\(/g;
+const ASSERTION_HEAD_RE = /\b(?:expect|assert(?:\.\w+){0,8})\s*\(/g;
 const CONSTANT_ASSERTION_ARG = /^(?:|true|false|null|undefined|-?\d+(?:\.\d+)?|'[^']*'|"[^"]*"|`[^`]*`)$/;
 
 // First (balanced-paren) argument of the call whose opening parenthesis ends at `from`.
@@ -834,7 +836,7 @@ export function isSuiteTestFile(relPath: string): boolean {
 const TEST_CASE_CALL = /(?<![.\w$])(?:it|test|fit|specify)(?:(?:\.\w+)*\s*\(|(?:\.\w+)*\.each\s*\x60)/;
 // A title and then more arguments: a regular expression's own test() takes one, so it is not read as a test case.
 const TITLE_ARGUMENT = String.raw`\s*\(\s*(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\.|[^\x60\\])*\x60)\s*,`;
-const DOTTED_TEST_CALL = new RegExp(String.raw`\.(?:it|test)(?:\.\w+)*${TITLE_ARGUMENT}`);
+const DOTTED_TEST_CALL = new RegExp(String.raw`\.(?:it|test)(?:\.\w+){0,8}${TITLE_ARGUMENT}`);
 const RUNNER_MODULE = String.raw`["'](?:${[...KNOWN_TEST_RUNNER_DEPS, "@jest/globals", "node:test"].join("|")})["']`;
 const RUNNER_IMPORT = new RegExp(String.raw`(?:\bfrom|\brequire\s*\(|\bimport\s*\(?)\s*${RUNNER_MODULE}`);
 const RUNNER_BINDINGS = [
@@ -871,6 +873,285 @@ function isPlainAssertionScript(file: { path: string; text: string }): boolean {
   return countedByFolderAlone(file.path) && hasLiveAssertion(file.text);
 }
 
+// GitLab #3985: what one lone test's loads are followed through, at most, however they are reached.
+const FOLLOW_FILES = 64;
+const FOLLOW_BYTES = 4 * 1024 * 1024;
+const LOCAL = String.raw`["'\x60](\.{1,2}(?:[/\\][^"'\x60\n]*)?)["'\x60]`;
+const ANY_LOCAL_LOAD = new RegExp(String.raw`(?:\bfrom|\brequire\s{0,20}\(|\bimport\s{0,20}\(?)\s{0,20}${LOCAL}`, "g");
+// The statements that bind names to a load. Only one of these, with none of its names used, drops a load of the test.
+// Every quantifier that could start over is bounded or anchored, so a long run in a scanned file is read once.
+const BINDINGS = [
+  new RegExp(String.raw`(?:^|;)[ \t]*import\s([^;'"\x60()/]{1,300}?)\bfrom\s{0,20}${LOCAL}`, "gm"),
+  new RegExp(String.raw`\b(?:const|let|var)\s{1,20}([\w$]{1,80}|\{[^{}]{0,300}\})\s{0,20}=\s{0,20}(?:await\s{1,20})?(?:require|import)\s{0,20}\(\s{0,20}${LOCAL}\s{0,20}\)(?=[ \t]{0,200}(?:;|\r?\n(?!\s{0,200}[.(\[\x60])|(?![\s\S])))`, "g"),
+];
+const ASSERTION_LIBRARY = /(?:\bfrom|\brequire\s{0,20}\()\s{0,20}["'](?:node:)?(?:assert(?:\/strict)?|chai|expect)["']/;
+const SOURCE_EXTENSIONS = ["js", "ts", "cjs", "mjs", "jsx", "tsx", "cts", "mts"];
+
+// The relative paths a test or helper writes as text where they can load: after `from` or `import`, or as an argument
+// of any call, with any comments between. A bare `.` or `..` is taken only from a loader, as `split('.')` is none.
+// `code` is the text without its comments. Read a token at a time, so no parse runs on client text here.
+function namedLoads(text: string): { named: string[]; code: string } {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, text);
+  const named: string[] = [];
+  const open: ts.SyntaxKind[] = [];
+  const code: string[] = [];
+  let last = ts.SyntaxKind.Unknown;
+  let lastText = "";
+  let callee = "";
+  let unended = false;
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) {
+      code.push(scanner.getTokenText().includes("\n") ? "\n" : " ");
+      continue;
+    }
+    if (token === ts.SyntaxKind.WhitespaceTrivia || token === ts.SyntaxKind.NewLineTrivia) {
+      if (token === ts.SyntaxKind.NewLineTrivia) unended = false;
+      code.push(scanner.getTokenText());
+      continue;
+    }
+    // A `/` after a value divides (or closes a JSX tag); anywhere else it opens a regular expression, quotes and all.
+    const afterValue = last === ts.SyntaxKind.Identifier || (last >= ts.SyntaxKind.FirstLiteralToken && last <= ts.SyntaxKind.LastLiteralToken) ||
+      (last > ts.SyntaxKind.LastFutureReservedWord && last <= ts.SyntaxKind.LastKeyword) || [")", "]", "}", "<", "this", "super", "true", "false", "null"].includes(lastText);
+    if ((token === ts.SyntaxKind.SlashToken || token === ts.SyntaxKind.SlashEqualsToken) && !afterValue) {
+      // An expression with no end is read to the end of its line, so no second one is read on that line. Going on
+      // without reading it could take a quote inside it for a string and lose a load, so the answer is left open.
+      if (unended) throw new Error("a line holds a regular expression with no end and another after it");
+      token = scanner.reScanSlashToken();
+      unended = scanner.isUnterminated();
+    }
+    if (token === ts.SyntaxKind.CloseBraceToken && open.at(-1) === ts.SyntaxKind.TemplateHead) token = scanner.reScanTemplateToken(false);
+    const word = scanner.getTokenText();
+    code.push(word);
+    if (token === ts.SyntaxKind.StringLiteral || token === ts.SyntaxKind.NoSubstitutionTemplateLiteral || token === ts.SyntaxKind.TemplateHead) {
+      const value = scanner.getTokenValue() + (token === ts.SyntaxKind.TemplateHead ? "${}" : "");
+      const loader = lastText === "from" || lastText === "import" || (lastText === "(" && /^(?:require|import|requireActual|importActual)$/.test(callee));
+      const argument = (lastText === "(" || lastText === ",") && open.at(-1) === ts.SyntaxKind.OpenParenToken;
+      if (/^\.{1,2}\//.test(value) ? loader || argument : loader && (value === "." || value === "..")) named.push(value);
+    }
+    if (token === ts.SyntaxKind.OpenParenToken || token === ts.SyntaxKind.OpenBracketToken || token === ts.SyntaxKind.OpenBraceToken || token === ts.SyntaxKind.TemplateHead) open.push(token);
+    else if (token === ts.SyntaxKind.CloseParenToken || token === ts.SyntaxKind.CloseBracketToken || token === ts.SyntaxKind.CloseBraceToken || token === ts.SyntaxKind.TemplateTail) open.pop();
+    if (token === ts.SyntaxKind.OpenParenToken) callee = lastText;
+    last = token;
+    lastText = word;
+  }
+  return { named, code: code.join("") };
+}
+
+// Every relative path a text loads, and how many times: the load pattern and the tokens are read together, so a shape
+// one of them misses is taken from the other.
+function localLoads(text: string): { loads: Map<string, number>; code: string } {
+  const tally = (found: Iterable<string>): Map<string, number> => {
+    const counted = new Map<string, number>();
+    for (const specifier of found) counted.set(specifier, (counted.get(specifier) ?? 0) + 1);
+    return counted;
+  };
+  const { named, code } = namedLoads(text);
+  const loads = tally([...text.matchAll(ANY_LOCAL_LOAD)].map((m) => m[1]!));
+  for (const [specifier, count] of tally(named)) loads.set(specifier, Math.max(count, loads.get(specifier) ?? 0));
+  return { loads, code };
+}
+
+// The local specifiers a test file loads: every one, less those a binding statement gives names that are never used. A
+// load in a shape not recognised here is followed. The file's names are counted once, however many statements it holds.
+function testLoads(text: string): string[] {
+  const counts = (part: string): Map<string, number> => {
+    const found = new Map<string, number>();
+    // A property (`a.check`) is not a use of the name; a spread (`...check`) is.
+    for (const [name] of part.matchAll(/(?<![\w$])(?<!(?<!\.)\.)[\w$]+/g)) found.set(name, (found.get(name) ?? 0) + 1);
+    return found;
+  };
+  const all = counts(text);
+  const { loads, code } = localLoads(text);
+  // The statements are looked for outside comments, so a commented-out one drops no load.
+  for (const pattern of BINDINGS) {
+    for (const [statement, clause, specifier] of code.matchAll(pattern)) {
+      const here = counts(statement);
+      const names = clause!.match(/[\w$]+/g) ?? [];
+      if (names.length && names.every((name) => (all.get(name) ?? 0) <= (here.get(name) ?? 0))) loads.set(specifier!, (loads.get(specifier!) ?? 0) - 1);
+    }
+  }
+  return [...loads].flatMap(([specifier, left]) => (left > 0 ? [specifier] : []));
+}
+
+// A file that passes others on is short and flat; any other is code under test, and is not parsed.
+const PASS_ON_TEXT_LIMIT = 64 * 1024;
+const PASS_ON_DEPTH = 8;
+const PASS_ON_TOKENS: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.Identifier, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.ImportKeyword, ts.SyntaxKind.ExportKeyword, ts.SyntaxKind.DefaultKeyword,
+  ts.SyntaxKind.ConstKeyword, ts.SyntaxKind.LetKeyword, ts.SyntaxKind.VarKeyword, ts.SyntaxKind.CommaToken, ts.SyntaxKind.SemicolonToken,
+  ts.SyntaxKind.DotToken, ts.SyntaxKind.DotDotDotToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.EqualsToken, ts.SyntaxKind.ColonToken,
+]);
+
+// Whether a text holds only the words and marks a list of loads and exports is written with. It is read a token at a
+// time before any parse, because the parser takes exponential time on nested `async` calls and throws on some
+// malformed text.
+function mayOnlyPassOn(text: string): boolean {
+  if (text.length > PASS_ON_TEXT_LIMIT) return false;
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
+  let depth = 0;
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (token === ts.SyntaxKind.OpenBraceToken || token === ts.SyntaxKind.OpenParenToken) {
+      if (++depth > PASS_ON_DEPTH) return false;
+    } else if (token === ts.SyntaxKind.CloseBraceToken || token === ts.SyntaxKind.CloseParenToken) {
+      depth = Math.max(0, depth - 1);
+    } else if (!PASS_ON_TOKENS.has(token)) {
+      // A contextual word (`from`, `as`, `type`, `require`, `module`) is a name here; `async` and `await` are not taken.
+      const contextual = token > ts.SyntaxKind.LastFutureReservedWord && token <= ts.SyntaxKind.LastKeyword;
+      if (!contextual || token === ts.SyntaxKind.AsyncKeyword || token === ts.SyntaxKind.AwaitKeyword) return false;
+    }
+  }
+  return true;
+}
+
+// The local files a file passes on, when passing on is all it does: every statement loads or exports what another file
+// holds, in any number and over any line breaks. Read from the parse tree, so a comment or string that looks like a load
+// is none. A property chain is walked by a loop; object nesting is held by the screen above.
+function passedOn(source: string): string[] {
+  // A byte order mark would keep a shebang after it from being read as one.
+  const text = source.replace(/^\uFEFF/, "");
+  if (!mayOnlyPassOn(text)) return [];
+  const targets = new Set<string>();
+  const specifier = (node: ts.Node | undefined): boolean => {
+    if (!node || !ts.isStringLiteralLike(node)) return false;
+    if (node.text.startsWith(".")) targets.add(node.text);
+    return true;
+  };
+  const root = (node: ts.Expression): ts.Expression => {
+    while (ts.isPropertyAccessExpression(node)) node = node.expression;
+    return node;
+  };
+  const required = (node: ts.Expression): boolean => {
+    const call = root(node);
+    return ts.isCallExpression(call) && call.expression.getText() === "require" && call.arguments.length === 1 && specifier(call.arguments[0]);
+  };
+  // What may be handed on: a require, a name, or an object of these.
+  const value = (node: ts.Expression): boolean => {
+    const base = root(node);
+    if (ts.isIdentifier(base) || required(base)) return true;
+    return ts.isObjectLiteralExpression(base) && base.properties.every((property) =>
+      ts.isShorthandPropertyAssignment(property) ||
+      (ts.isSpreadAssignment(property) && value(property.expression)) ||
+      (ts.isPropertyAssignment(property) && value(property.initializer)));
+  };
+  const exported = (node: ts.Expression): boolean => /^(?:module\.)?exports(?:\.[\w$]+)*$/.test(node.getText());
+  const statement = (node: ts.Statement): boolean => {
+    if (ts.isImportDeclaration(node)) return specifier(node.moduleSpecifier);
+    if (ts.isExportDeclaration(node)) return !node.moduleSpecifier || specifier(node.moduleSpecifier);
+    if (ts.isImportEqualsDeclaration(node)) return ts.isExternalModuleReference(node.moduleReference) && specifier(node.moduleReference.expression);
+    if (ts.isExportAssignment(node)) return value(node.expression);
+    if (ts.isVariableStatement(node)) return node.declarationList.declarations.every((declared) => declared.initializer !== undefined && required(declared.initializer));
+    if (ts.isEmptyStatement(node)) return true;
+    if (!ts.isExpressionStatement(node)) return false;
+    const { expression } = node;
+    if (ts.isStringLiteral(expression) || required(expression)) return true;
+    if (ts.isBinaryExpression(expression)) return expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && exported(expression.left) && value(expression.right);
+    if (!ts.isCallExpression(expression) || expression.expression.getText() !== "Object.assign") return false;
+    const [onto, ...from] = expression.arguments;
+    return onto !== undefined && exported(onto) && from.every(value);
+  };
+  const { statements } = ts.createSourceFile("passed-on.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  return statements.every(statement) ? [...targets] : [];
+}
+
+// A `main` longer than a path can be is not followed.
+const MAIN_LIMIT = 4096;
+
+// What a specifier resolves to: the files read, and whether a folder's `main` names something that was not.
+type LocalFiles = { files: { path: string; text: string }[]; partial: boolean };
+
+// Every file a local specifier could name, with no precedence between them, so a sibling never stands in for the file
+// that holds the checks. A specifier that ends at a folder (`./lib/`, `..`) names that folder alone. Each folder is
+// resolved, and its package.json parsed, once, however many ways the loads spell it.
+function localFiles(from: string, specifier: string, read: (path: string) => string | undefined, known: { resolved: Map<string, LocalFiles>; mains: Map<string, unknown> }): LocalFiles {
+  const trimmed = (path: string): string => path.replace(/(?<!\/)\/+$/, "");
+  const path = trimmed(posix.join(posix.dirname(from), specifier));
+  if (path === ".." || path.startsWith("../")) return { files: [], partial: false };
+  const folder = /(?:^|\/)\.{0,2}$/.test(specifier);
+  const key = `${folder ? "/" : ""}${path}`;
+  const before = known.resolved.get(key);
+  if (before) return before;
+  if (!known.mains.has(path)) {
+    const manifest = read(posix.join(path, "package.json"));
+    known.mains.set(path, manifest === undefined ? undefined : (JSON.parse(manifest) as { main?: unknown }).main);
+  }
+  const main = known.mains.get(path);
+  const extended = (base: string): string[] => SOURCE_EXTENSIONS.map((extension) => `${base}.${extension}`);
+  const asMain = (at: string): string[] => [at, ...extended(at), ...extended(posix.join(at, "index"))];
+  const named = typeof main === "string" && main.length <= MAIN_LIMIT ? asMain(trimmed(posix.join(path, main))) : [];
+  const tried = [...named, ...extended(posix.join(path, "index")), ...(folder ? [] : [path, ...extended(path.replace(/\.[cm]?jsx?$/, ""))])];
+  const files = [...new Set(tried)].flatMap((candidate) => {
+    const text = read(candidate);
+    return text === undefined ? [] : [{ path: candidate, text }];
+  });
+  const found = { files, partial: typeof main === "string" && main !== "" && !files.some((file) => named.includes(file.path)) };
+  known.resolved.set(key, found);
+  return found;
+}
+
+/** The one way the search reads a file: listed, a regular file inside the root, and no larger than it examines. A refusal throws. */
+export function helperReader(root: string, listed: ReadonlySet<string>): (path: string) => string | undefined {
+  return (path) => (listed.has(path) ? readBytesInside(root, join(root, path), FOLLOW_BYTES).toString("utf8") : undefined);
+}
+
+/**
+ * GitLab #3985: why a lone test file that reads as a placeholder may still check something, through a local file it
+ * loads. Further loads are followed from a file named or placed as a test, and from one that only passes others on.
+ * A file is not named: its path comes from the test's own text. `undefined` when every local file reached was read and
+ * none holds a check. Anything thrown on the way, by a read, the parser or Harvey itself, answers not assessed, and
+ * nothing inside catches.
+ */
+export function helperCheckGapReason(testFiles: readonly { path: string; text: string }[], read: (path: string) => string | undefined, subject: "project" | "package" = "project"): string | undefined {
+  const only = testFiles.length === 1 ? testFiles[0]! : undefined;
+  if (!only) return undefined;
+  const gap = (why: string): string => `the only test file (${projectPath(only.path)}) holds no check of its own and ${why}, so whether this ${subject} has an automated test suite is not assessed, not absent`;
+  try {
+    if (!isPlaceholderSpec(only.text).placeholder || isPlainAssertionScript(only)) return undefined;
+    const why = followLoads(only, read);
+    return why && gap(why);
+  } catch {
+    return gap("Harvey could not finish reading the files it loads");
+  }
+}
+
+// What keeps the answer open among the files a lone test reaches. A `throw` counts only in a file named or placed as a
+// test: production code under test throws too.
+function followLoads(only: { path: string; text: string }, read: (path: string) => string | undefined): string | undefined {
+  // Each path is read once and each file looked into once, however many ways the loads spell it. Every file read,
+  // a package.json included, is charged to the one budget, and nothing more is read once it has run out.
+  const texts = new Map<string, string | undefined>();
+  const left = { files: FOLLOW_FILES, bytes: FOLLOW_BYTES };
+  const spent = (): boolean => left.files < 0 || left.bytes < 0;
+  const readOnce = (path: string): string | undefined => {
+    if (texts.has(path) || spent()) return texts.get(path);
+    const text = read(path);
+    if (text !== undefined) {
+      left.files--;
+      left.bytes -= text.length;
+    }
+    texts.set(path, text);
+    return text;
+  };
+  const pending = testLoads(only.text).map((specifier) => ({ from: only.path, specifier }));
+  const looked = new Set([only.path]);
+  const known = { resolved: new Map<string, LocalFiles>(), mains: new Map<string, unknown>() };
+  for (const { from, specifier } of pending) {
+    if (/\.(?:json|css|s[ac]ss|less|svg|png|jpe?g|ya?ml|txt|html)$/i.test(specifier)) continue;
+    const { files, partial } = localFiles(from, specifier, readOnce, known);
+    if (spent()) return "loads more files, or larger ones, than Harvey follows";
+    // A load not read whole, from the test or a helper, leaves the answer open; one from the code under test is passed over.
+    if ((!files.length || partial) && (from === only.path || inTestLocation(from))) return "uses a local file that Harvey did not read";
+    for (const { path, text } of files) {
+      if (looked.has(path)) continue;
+      looked.add(path);
+      const helper = inTestLocation(path);
+      if (hasLiveAssertion(text) || ASSERTION_LIBRARY.test(text) || (helper && /\bthrow\b/.test(text))) return "uses a local file that may hold its checks";
+      // A file of the code under test that does something of its own passes nothing on, so its imports decide nothing.
+      for (const loaded of helper ? localLoads(text).loads.keys() : passedOn(text)) pending.push({ from: path, specifier: loaded });
+    }
+  }
+  return undefined;
+}
+
 const RUNNER_CONFIG_NAME = /^(?:(?:vitest|jest)\.(?:config|workspace)(?:\.[\w-]+)?\.(?:[cm]?[jt]s|json)|(?:ava|playwright|cypress)\.config\.[cm]?[jt]s|karma\.conf\.[cm]?[jt]s|\.mocharc(?:\.(?:[cm]?js|jsonc?|ya?ml))?)$/;
 const VITE_CONFIG_NAME = /^vite\.config\.[cm]?[jt]s$/;
 // A vite config is a test runner's configuration only when it says something about tests.
@@ -881,7 +1162,7 @@ const MANIFEST_RUNNER_KEYS = ["jest", "mocha", "ava"] as const;
 // bare argument is a file or folder to run (jest's and vitest's only filter). Anything else is left unread.
 const RUNNER_ARGUMENTS: Readonly<Record<string, { selects: readonly string[]; positionals: boolean }>> = {
   vitest: { selects: ["--config", "-c", "--dir", "--root"], positionals: false },
-  jest: { selects: ["--config", "-c", "--testMatch", "--testRegex", "--rootDir", "--roots"], positionals: false },
+  jest: { selects: ["--config", "-c", "--testMatch", "--test-match", "--testRegex", "--test-regex", "--rootDir", "--root-dir", "--roots"], positionals: false },
   mocha: { selects: ["--config"], positionals: true },
   ava: { selects: ["--config"], positionals: true },
   jasmine: { selects: ["--config"], positionals: true },
@@ -932,13 +1213,13 @@ function spellings(pattern: string): string[] | undefined {
         const prefix = c === "(" ? (/^[@+?*!]$/.exec(pattern[at - 2] ?? "")?.[0] ?? "") : "";
         const inner = read(end, c === "(" ? "|" : ",");
         if (!inner || pattern[at++] !== end) return undefined;
-        if (inner.length === 1) {
+        // `+(a|b)` and `@(a|b)` pick one; `?(…)`, `*(…)`, `!(…)` or a `?` or `*` after the group also allow none of it.
+        const optional = /[?*!]/.test(prefix) || /^[?*]/.test(pattern.slice(at, at + 1));
+        if (inner.length === 1 && !optional) {
           if (!append([c + inner[0]! + end])) return undefined;
           continue;
         }
-        // `+(a|b)` and `@(a|b)` pick one; `?(…)`, `*(…)`, `!(…)` or a `?` or `*` after the list also allow none of them.
         if (prefix) open = open.map((start) => start.slice(0, -1));
-        const optional = /[?*!]/.test(prefix) || /^[?*]/.test(pattern.slice(at, at + 1));
         if (!append(optional ? [...inner, ""] : inner)) return undefined;
       } else if (c === ")" || c === "}") {
         return undefined;
@@ -956,10 +1237,13 @@ function spellings(pattern: string): string[] | undefined {
   return read("", "|");
 }
 
-// A negated pattern only takes files away.
-function choosesOtherFiles(pattern: string): boolean {
+// A negated pattern only takes files away (a list of nothing else is judged by its caller). In a regex an unescaped dot
+// is any character, and `test/?` or `test/*` need not hold the slash, so neither names a usual place (GitLab #4010).
+function choosesOtherFiles(pattern: string, regex: boolean): boolean {
   if (pattern.startsWith("!")) return false;
-  const written = pattern.replaceAll("\\", "").replaceAll("(?:", "(").replace(JEST_DEFAULT_REGEX, ".").replaceAll(JEST_DEFAULT_GLOB, "*.");
+  if (/\(\?<?!/.test(pattern)) return true;
+  const read = regex ? pattern.replace(/(?<![\\[])\.(?=(?:\((?:\?:)?)?(?:test|spec))/g, "\u0001").replace(/\/(?=[?*]|\{0)/g, "\u0002") : pattern;
+  const written = read.replaceAll("\\", "").replaceAll("(?:", "(").replace(JEST_DEFAULT_REGEX, ".").replaceAll(JEST_DEFAULT_GLOB, "*.");
   return !spellings(written)?.every((spelling) => PATTERN_FOLDER.test(spelling) || PATTERN_ENDING.test(spelling));
 }
 
@@ -975,9 +1259,13 @@ interface Started {
   args: string[];
 }
 
+// Vitest's own entry file, which `node` can be given in place of the installed command.
+const VITEST_CLI = /(?:^|\/)vitest\/dist\/cli(?:-wrapper)?\.[cm]?js$/;
+const installedRunner = (path: string): string | undefined => (VITEST_CLI.test(path) ? "vitest" : RUNNER_PATH.exec(path)?.[1]);
+
 // A runner named by its installed path is that runner.
 function programNamed([program, ...args]: string[]): Started {
-  const installed = program?.includes("node_modules/") ? RUNNER_PATH.exec(program)?.[1] : undefined;
+  const installed = program?.includes("node_modules/") ? installedRunner(program) : undefined;
   return { program: installed ?? program, args };
 }
 
@@ -987,35 +1275,112 @@ const dropFlags = (words: string[], valued: readonly string[] = []): string[] =>
   return words.slice(i);
 };
 
-// The program a command really starts: through npx, npm, pnpm, yarn or node (GitLab #3996). `script` is one of the
-// package's own, run with `args` added to it. Nothing is executed; only package.json is read.
-function startedProgram(words: string[], scripts: Readonly<Record<string, unknown>>): Started | { script: string; args: string[] } {
-  const [launcher, ...rest] = words;
-  // `npx jest@29` starts jest.
-  const installedBy = (list: string[]): Started => programNamed(dropFlags(list, ["-p", "--package"]).map((word, i) => (i === 0 ? word.replace(/(?<=.)@[^@/]*$/, "") : word)));
+// Programs that run the command written after them.
+const WRAPPERS: ReadonlySet<string> = new Set(["c8", "nyc", "dotenv", "env-cmd"]);
+// The commands a wrapper's own options are read past to reach.
+const STARTERS: ReadonlySet<string> = new Set(["npx", "bunx", "npm", "pnpm", "yarn", "sh", "bash", "run-s", "run-p", "npm-run-all"]);
+const SCRIPT_RUNNERS: ReadonlySet<string> = new Set(["run-s", "run-p", "npm-run-all"]);
+const SHELL_FILE = /\.(?:ba)?sh$/;
+// npm, pnpm and yarn options that take their value as the next word.
+const LAUNCHER_VALUED = ["--reporter", "--loglevel"];
+const FOLDER_OPTION = /^(?:-C|--prefix|--dir|--cwd)$/;
+const OWN_FOLDER = /^\.\/?$/;
+
+// `-C .` and its like name the package's own folder, so they point at no other package's scripts.
+function pastOwnFolder(words: string[]): string[] {
+  const end = [...words, "--"].indexOf("--");
+  return words.filter((word, i) => {
+    if (i >= end) return true;
+    const [flag, value] = word.split(/=(.*)/);
+    if (FOLDER_OPTION.test(flag!) && OWN_FOLDER.test(value ?? words[i + 1] ?? "")) return false;
+    return !(OWN_FOLDER.test(word) && FOLDER_OPTION.test(words[i - 1] ?? ""));
+  });
+}
+
+// What a command runs that is read in turn: a script of the package's own, a command held in one word, or a shell file.
+type Followed = { script: string; args: string[] } | { command: string } | { file: string; args: string[] } | { unread: true };
+interface Following {
+  follow: Followed[];
+}
+
+// The package's scripts `run-s` and its like name; `*` stands for any part of a name. More names than Harvey follows
+// are not matched at all, and count as choosing files.
+function namedScripts(words: string[], scripts: Readonly<Record<string, unknown>>): Followed[] {
+  const names = words.filter((word) => !word.startsWith("-"));
+  if (names.length > SCRIPT_FOLLOW_LIMIT) return [{ unread: true }];
+  return names.flatMap((word) => {
+    const [name = "", ...args] = word.split(/\s+/);
+    const given = args[0] === "--" ? args.slice(1) : args;
+    const matching = name.includes("*") ? Object.keys(scripts).filter((key) => matchesStars(key, name.split(/\*+/))) : Object.hasOwn(scripts, name) ? [name] : [];
+    return matching.map((script) => ({ script, args: given }));
+  });
+}
+
+// Whether a name holds the parts of a starred pattern in order, read once: no regex built from the project's text.
+function matchesStars(name: string, parts: string[]): boolean {
+  const [first = "", ...rest] = parts;
+  const last = rest.pop() ?? "";
+  if (name.length < first.length + last.length || !name.startsWith(first) || !name.endsWith(last)) return false;
+  let at = first.length;
+  return rest.every((part) => {
+    const found = name.indexOf(part, at);
+    at = found + part.length;
+    return found >= 0 && at <= name.length - last.length;
+  });
+}
+
+// `node <options> <path to a runner>`: the word before the path may be an option's value. `--test` makes every path a test.
+function runnerGivenToNode(words: string[]): Started | undefined {
+  const at = words.findIndex((word) => word.includes("/") && installedRunner(word) !== undefined);
+  if (at < 0 || words.slice(0, at).some((word, i) => word === "--test" || (!word.startsWith("-") && !/^-[^=]*$/.test(words[i - 1] ?? "")))) return undefined;
+  return { program: installedRunner(words[at]!), args: words.slice(at + 1) };
+}
+
+// The program a command really starts: through a wrapper, npx, npm, pnpm, yarn, node or a shell (GitLab #3996, #4010).
+// Nothing is executed; only package.json and the package's shell files are read.
+function startedProgram(words: string[], scripts: Readonly<Record<string, unknown>>): Started | Following {
+  const [launcher = "", ...rest] = words;
+  // `npx jest@29` starts jest. `-c` and `--call` hand npx a whole command in one word.
+  const installedBy = (list: string[]): Started | Following => {
+    for (let i = 0; list[i]?.startsWith("-") && list[i] !== "--"; i += list[i] === "-p" || list[i] === "--package" ? 2 : 1) {
+      const [flag, inline] = list[i]!.split(/=(.*)/);
+      if (flag === "-c" || flag === "--call") return { follow: [{ command: inline ?? list[i + 1] ?? "" }] };
+    }
+    return startedProgram(dropFlags(list, ["-p", "--package"]).map((word, i) => (i === 0 ? word.replace(/(?<=.)@[^@/]*$/, "") : word)), scripts);
+  };
   const ownScript = (name: string | undefined): name is string => name !== undefined && Object.hasOwn(scripts, name);
-  if (launcher === "npx") return installedBy(rest);
-  // npm reads its options anywhere before `--`; pnpm and yarn only before the command.
-  const ownOptions = launcher === "npm" ? rest.slice(0, [...rest, "--"].indexOf("--")) : rest.slice(0, rest.length - dropFlags(rest).length);
-  if ((launcher === "npm" || launcher === "pnpm" || launcher === "yarn") && ownOptions.some((word) => OTHER_PACKAGE.test(word))) return { args: [] };
-  if (launcher === "npm") {
-    const [command, ...after] = dropFlags(rest);
-    if (command === "exec" || command === "x") return installedBy(after);
-    const [name, ...given] = command === "run" || command === "run-script" ? dropFlags(after) : [];
-    // npm hands a script only what follows `--`.
-    return ownScript(name) ? { script: name, args: given.includes("--") ? given.slice(given.indexOf("--") + 1) : [] } : { args: [] };
+  if (launcher === "npx" || launcher === "bunx") return installedBy(rest);
+  if (WRAPPERS.has(launcher)) {
+    const at = rest.findIndex((word) => STARTERS.has(word) || Object.hasOwn(RUNNER_ARGUMENTS, word) || SHELL_FILE.test(word) || (word.includes("node_modules/") && installedRunner(word) !== undefined));
+    return at < 0 ? { args: [] } : startedProgram(rest.slice(at), scripts);
   }
-  if (launcher === "pnpm" || launcher === "yarn") {
-    const past = dropFlags(rest);
+  if (SCRIPT_RUNNERS.has(launcher)) return { follow: namedScripts(rest, scripts) };
+  if (launcher === "sh" || launcher === "bash") {
+    const [file, ...args] = dropFlags(rest);
+    if (rest.slice(0, rest.length - (file === undefined ? 0 : args.length + 1)).some((flag) => /^-[a-z]*c$/.test(flag))) return { follow: [{ command: file ?? "" }] };
+    return file === undefined ? { args: [] } : { follow: [{ file, args }] };
+  }
+  if (SHELL_FILE.test(launcher)) return { follow: [{ file: launcher, args: rest }] };
+  if (launcher === "npm" || launcher === "pnpm" || launcher === "yarn") {
+    const own = pastOwnFolder(rest);
+    // npm reads its options anywhere before `--`; pnpm and yarn only before the command.
+    const options = launcher === "npm" ? own.slice(0, [...own, "--"].indexOf("--")) : own.slice(0, own.length - dropFlags(own, LAUNCHER_VALUED).length);
+    if (options.some((word) => OTHER_PACKAGE.test(word))) return { args: [] };
+    const past = dropFlags(own, LAUNCHER_VALUED);
     const [command, ...after] = past;
-    if (command === "exec" || command === "dlx") return installedBy(after);
-    const started = command === "run" ? dropFlags(after) : past;
+    if (command === "exec" || command === (launcher === "npm" ? "x" : "dlx")) return installedBy(after);
+    const running = command === "run" || (launcher === "npm" && command === "run-script");
+    const started = running ? dropFlags(after, LAUNCHER_VALUED) : past;
     const [name, ...given] = started;
-    return ownScript(name) ? { script: name, args: given[0] === "--" ? given.slice(1) : given } : programNamed(started);
+    if (launcher === "npm") {
+      // npm hands a script only what follows `--`.
+      return running && ownScript(name) ? { follow: [{ script: name, args: given.includes("--") ? given.slice(given.indexOf("--") + 1) : [] }] } : { args: [] };
+    }
+    return ownScript(name) ? { follow: [{ script: name, args: given[0] === "--" ? given.slice(1) : given }] } : startedProgram(started, scripts);
   }
   if (launcher === "node") {
-    const after = dropFlags(rest, [...VALUE_RUNNER_FLAGS]);
-    if (after[0]?.includes("node_modules/") && RUNNER_PATH.test(after[0])) return programNamed(after);
+    const runner = runnerGivenToNode(rest);
+    if (runner) return runner;
   }
   return programNamed(words);
 }
@@ -1027,31 +1392,37 @@ function argumentsNameTestFiles({ program, args }: Started, plain = false): bool
   // node and tsx run whatever script they are given unless --test makes them a test runner.
   if (!known || ((program === "node" || program === "tsx") && !nodeRunsTests(args))) return false;
   let readable = known.positionals;
+  // Jest matches every other file when all its globs are negated.
+  const globs: string[] = [];
+  const onlyNegated = (): boolean => globs.length > 0 && globs.every((glob) => glob.startsWith("!"));
   for (let i = 0; i < args.length; i++) {
     const word = args[i]!.replace(/^--spec=/, "");
     const [flag, inline] = word.split(/=(.*)/);
-    const pattern = known.selects.includes(flag!) && /^--test(?:Match|Regex)$/.test(flag!);
+    const pattern = known.selects.includes(flag!) && /^--test-?(?:[Mm]atch|[Rr]egex)$/.test(flag!);
     // A jest pattern may name only what the census already reads. It takes several values, up to the next option.
     if (pattern && !plain) {
       const values = inline === undefined ? [] : [inline];
       while (inline === undefined && args[i + 1] !== undefined && !/^(?:-|&|\d*(?:>|<(?!rootDir>)))/.test(args[i + 1]!)) values.push(args[++i]!);
-      if (values.some(choosesOtherFiles)) return true;
+      const regex = /regex/i.test(flag!);
+      if (!regex) globs.push(...values);
+      if (values.some((value) => choosesOtherFiles(value, regex))) return true;
       continue;
     }
-    if (/[<>$()]/.test(word)) return false;
+    if (/[<>$()]/.test(word)) return onlyNegated();
     if (pattern) return !/test|spec/i.test(inline ?? args[i + 1] ?? "test");
     if (known.selects.includes(flag!)) return true;
     if (VALUE_RUNNER_FLAGS.has(word)) i++;
     else if (word.startsWith("-") && !word.includes("=") && !BARE_RUNNER_FLAGS.has(word)) readable = false;
     else if (readable && !word.startsWith("-") && !word.startsWith("!") && namesOtherPlaces(word)) return true;
   }
-  return false;
+  return onlyNegated();
 }
 
 const unquoted = (words: readonly string[]): string[] => words.map((word) => word.replace(/["']/g, ""));
 
+// Also past the words a shell allows before a command.
 const pastEnvironment = (words: string[]): string[] => {
-  while (words[0] === "cross-env" || /^\w+=/.test(words[0] ?? "")) words.shift();
+  while (/^(?:cross-env|exec|time|then|do|else)$|^\w+=/.test(words[0] ?? "")) words.shift();
   return words;
 };
 
@@ -1067,25 +1438,57 @@ function plainlyNamesTestFiles(script: string): boolean {
 
 // The commands of a script and the words of a command, as the shell splits them: quoted text is never split.
 const COMMAND = /(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|(?<!&)&(?!&)|[^;|&"'\\])+/gs;
+// The same, also split where a single `&` sends a command to the background (a redirect's `&` is kept).
+const BACKGROUNDED = /(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|(?<=[<>])&(?!&)|(?<!&)&(?=>)|[^;|&"'\\])+/gs;
 const WORD = /(?:\\.|"(?:\\.|[^"\\])*"|'[^']*'|[^\s"'\\])+/gs;
+// One level of quoting, as the shell removes it: the quotes inside a quoted command are that command's own.
+const shellWord = (word: string): string => word.replace(/"((?:\\.|[^"\\])*)"|'([^']*)'/gs, "$1$2");
 
-function segmentNamesTestFiles(segment: string, extra: readonly string[], scripts: Readonly<Record<string, unknown>>, follow: { left: number }): boolean {
-  const started = startedProgram(pastEnvironment([...unquoted(segment.match(WORD) ?? []), ...extra]), scripts);
-  if ("script" in started) {
-    if (follow.left-- <= 0) return true;
-    const body = scripts[started.script];
-    return typeof body === "string" && scriptNamesTestFiles(body, scripts, started.args, follow);
-  }
-  return argumentsNameTestFiles(started);
+// `(jest --config c.json)` runs in a subshell: a bracket a word does not close or open itself is the subshell's.
+function pastSubshell(words: string[]): string[] {
+  const count = (word: string, mark: string): number => word.split(mark).length - 1;
+  const last = words.length - 1;
+  return words.map((word, i) => {
+    let read = i === 0 ? word.replace(/^\(+/, "") : word;
+    while (i === last && read.endsWith(")") && count(read, ")") > count(read, "(")) read = read.slice(0, -1);
+    return read;
+  }).filter((word) => word !== "");
 }
 
-// Whether the test command gives a runner settings, or files outside the places the census reads, by either reading.
+// What a script's reading needs of its package: its scripts and its shell files.
+interface PackageCommands {
+  scripts: Readonly<Record<string, unknown>>;
+  shellFile: (path: string) => string | undefined;
+}
+
+// Each line of a shell file is read as a command of its own. A missing or long file, or one handed arguments, answers
+// that it chooses files, which is the not-assessed side.
+function shellFileNamesTestFiles({ file, args }: { file: string; args: string[] }, own: PackageCommands, follow: { left: number }): boolean {
+  const text = own.shellFile(file.replace(/^(?:\.\/)+/, ""));
+  if (args.length || text === undefined || text.length > SCRIPT_READ_LIMIT) return true;
+  return text.replace(/\\\r?\n/g, " ").split(/\r?\n/).some((line) => !/^\s*(?:#|$)/.test(line) && scriptNamesTestFiles(line.trim(), own, [], follow));
+}
+
+function segmentNamesTestFiles(segment: string, extra: readonly string[], own: PackageCommands, follow: { left: number }): boolean {
+  const words = pastSubshell((segment.match(WORD) ?? []).map(shellWord));
+  const started = startedProgram(pastEnvironment([...words, ...extra]), own.scripts);
+  if (!("follow" in started)) return argumentsNameTestFiles(started);
+  return started.follow.some((next) => {
+    if (follow.left-- <= 0 || "unread" in next) return true;
+    if ("file" in next) return shellFileNamesTestFiles(next, own, follow);
+    const body = "script" in next ? own.scripts[next.script] : next.command;
+    return typeof body === "string" && scriptNamesTestFiles(body, own, "script" in next ? next.args : [], follow);
+  });
+}
+
+// Whether the test command gives a runner settings, or files outside the places the census reads, by any reading.
 // `extra` is what the command that runs this script adds to the end of it.
-function scriptNamesTestFiles(script: string, scripts: Readonly<Record<string, unknown>>, extra: readonly string[] = [], follow = { left: SCRIPT_FOLLOW_LIMIT }): boolean {
+function scriptNamesTestFiles(script: string, own: PackageCommands, extra: readonly string[] = [], follow = { left: SCRIPT_FOLLOW_LIMIT }): boolean {
   if (script.length > SCRIPT_READ_LIMIT) return false;
   if (plainlyNamesTestFiles(script)) return true;
-  const commands = script.match(COMMAND) ?? [];
-  return commands.some((command, i) => segmentNamesTestFiles(command, i === commands.length - 1 ? extra : [], scripts, follow));
+  const commands: string[] = script.match(COMMAND) ?? [];
+  const apart = (script.match(BACKGROUNDED) ?? []).filter((command) => !commands.includes(command));
+  return [commands, apart].some((list) => list.some((command, i) => segmentNamesTestFiles(command, i === list.length - 1 ? extra : [], own, follow)));
 }
 
 // Controls, direction and other format marks, unpaired surrogates, and line and paragraph separators.
@@ -1160,8 +1563,8 @@ interface TestSelection {
   choosesFiles: boolean;
 }
 
-/** The names of files that can hold a runner's settings, for a caller that reads only those. */
-export const mayHoldTestSettings = (path: string): boolean => (!path.includes("/") && /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path)) || path === "spec/support/jasmine.json";
+/** The names of files that can hold a runner's settings or its command, for a caller that reads only those. */
+export const mayHoldTestSettings = (path: string): boolean => (!path.includes("/") && /(?:config|conf|rc|workspace|jasmine)[.\w-]*$/.test(path)) || path === "spec/support/jasmine.json" || SHELL_FILE.test(path);
 
 // Settings that take theirs from another local file, where Harvey does not follow them. One whitespace run at a time:
 // two around an optional parenthesis took quadratic time on a long blank line in a scanned file.
@@ -1171,13 +1574,13 @@ const SETTINGS_ELSEWHERE = /(?:\brequire\s*\(|\bfrom|\bimport(?:\s*\()?|\b(?:ext
  * GitLab #3642: the same question for one package of a larger repository. Only settings that choose files, or take
  * them from another local file, leave it open: a preset from an installed package keeps the absent verdict.
  */
-export function packageTestGapReason(pkg: PackageJsonForTestDetection | undefined, files: readonly { path: string; text?: string }[], testFiles: readonly { path: string; text: string }[], candidates: readonly { path: string; text: string }[]): string | undefined {
+export function packageTestGapReason(pkg: PackageJsonForTestDetection | undefined, files: readonly { path: string; text?: string }[], testFiles: readonly { path: string; text: string }[], candidates: readonly { path: string; text: string }[], read?: (path: string) => string | undefined): string | undefined {
   const selection = testSelection(pkg, files);
   const manifestSettings = MANIFEST_RUNNER_KEYS.map((key) => JSON.stringify((pkg as Record<string, unknown> | undefined)?.[key]) ?? "");
   // Only what a runner reads as its settings: an ordinary tsconfig or lint file extending a local one chooses no test.
   const settingsTexts = files.filter((file) => isRunnerSettings(file.path, file.text)).map((file) => file.text ?? "");
   const open = selection.choosesFiles || [...manifestSettings, ...settingsTexts].some((text) => SETTINGS_ELSEWHERE.test(text));
-  return testSelectionGapReason(open ? selection : { namedBy: [], choosesFiles: false }, testFiles, candidates, "package");
+  return (read && helperCheckGapReason(testFiles, read, "package")) ?? testSelectionGapReason(open ? selection : { namedBy: [], choosesFiles: false }, testFiles, candidates, "package");
 }
 
 // A file a test runner reads as its own settings; `path` is relative to the folder the runner is started in.
@@ -1202,7 +1605,8 @@ export function testSelection(pkg: PackageJsonForTestDetection | undefined, root
     choosesFiles ||= FILE_SELECTION_KEY.test(JSON.stringify(value));
   }
   const script: unknown = pkg?.scripts?.test;
-  if (typeof script === "string" && scriptNamesTestFiles(script, pkg!.scripts!)) {
+  const shellFile = (path: string): string | undefined => rootFiles.find((file) => file.path === path)?.text;
+  if (typeof script === "string" && scriptNamesTestFiles(script, { scripts: pkg!.scripts!, shellFile })) {
     namedBy.push(`${scriptLabel("test")} in package.json`);
     choosesFiles = true;
   }

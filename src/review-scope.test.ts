@@ -4496,6 +4496,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     ".jscpd.json": "duplication tool settings: no redaction, spawn or launch guard",
     "stryker.guards.config.json": "mutation-run settings for the guard shards, which only select what is mutated",
     ".codex/hooks.json": "a Codex tool hook that protects the durable memory history, which the doctrine gate also holds: not a redaction, spawn or launch guard",
+    ".claude/settings.json": "Claude Code session settings: it names the session-start hook that fetches the issue-sweep skill in a cloud session (GitLab #4144), and no redaction, spawn or launch guard reads it",
     ".gitlab/renovate.json": "dependency-update automation settings: a dependency change is reviewed in its own PR",
     "audit-execution-log.json": "a record of audit runs, read by no guard",
     "epic-builder-web/tsconfig.json": "type-check settings of another workspace",

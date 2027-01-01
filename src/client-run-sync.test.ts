@@ -129,6 +129,14 @@ describe("a run of the client's suite (GitLab #4049)", () => {
     expect(flooded.stdout.length).toBeLessThanOrEqual(64 * MIB);
   });
 
+  it("keeps no more of a stream than its caller asks for", () => {
+    const limited = (bytes: number) => ownedRunSync(process.execPath, ["-e", `process.stdout.write("x".repeat(${bytes}))`], { cwd: runCopy(), env: {}, suite: { streamBytes: MIB } });
+    expect(limited(MIB)).toMatchObject({ status: 0, stdout: "x".repeat(MIB) });
+    const over = limited(4 * MIB);
+    expect(over.errorCode).toBe("ENOBUFS");
+    expect(over.stdout.length).toBeLessThanOrEqual(MIB);
+  });
+
   it("kills a run that goes on after it was asked to stop", () => {
     expect(suite(runCopy(), `process.on("SIGTERM", () => {}); ${FLOOD}`)).toMatchObject({ status: null, signal: "SIGKILL", errorCode: "ENOBUFS" });
   });

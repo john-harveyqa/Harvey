@@ -174,6 +174,46 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     expect(await renderedM6(changed)).toContain(said);
   });
 
+  // GitLab #4093: git does not list a file that is not yet added, so the indicator layer does not read it.
+  const PAIR = { "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") };
+  it.each([
+    ["renamed and rewritten without a commit", (repo: string) => {
+      renameSync(join(repo, "src/a.ts"), join(repo, "src/c.ts"));
+      writeFileSync(join(repo, "src/c.ts"), source("rewritten"));
+    }, "src/c.ts", 1],
+    ["added beside the held files without a commit", (repo: string) => {
+      writeFileSync(join(repo, "src/c.ts"), source("c"));
+    }, "src/c.ts", 2],
+  ])("M6 is partial, in the rendered report, for a source file %s in a git target (GitLab #4093)", async (_label, change, added, listed) => {
+    const repo = tree(PAIR);
+    git(repo, ["init", "-q"], ["add", "."], ["commit", "-qm", "r"]);
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const unchanged = await recordedVerdictRow(repo, recorded);
+    expect(unchanged.row?.reason).toBeUndefined();
+    expect(unchanged.row?.status).toBe("ran");
+
+    change(repo);
+    const changed = await recordedVerdictRow(repo, recorded);
+    expect(changed.indicatorOutput).toContain(`(${listed} product source,`);
+    expect(changed.row?.status).toBe("partial");
+    const said = `1 source file (${added}) that a review packet built now would take was neither held nor listed as left out by the review packet behind a recorded M6 verdict`;
+    expect(changed.row?.reason).toContain(said);
+    expect(await renderedM6(changed)).toContain(said);
+  });
+
+  it("does not report a generated file in a build folder, which no packet takes, as one the packet lacks (GitLab #4093)", async () => {
+    const repo = tree(PAIR);
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    mkdirSync(join(repo, "build"));
+    writeFileSync(join(repo, "build/vendor.min.js"), source("min"));
+
+    const { row } = await recordedVerdictRow(repo, recorded);
+    expect(row?.reason).toBeUndefined();
+    expect(row?.status).toBe("ran");
+  });
+
   // 523-S1-1: a record that does not hold one digest for each packed file has compared nothing for the others.
   const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
   const entries = (contents: Record<string, string>) => Object.entries(contents);

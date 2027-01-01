@@ -196,88 +196,127 @@ describe("test-deps tracer records a look for an absent path", () => {
   });
 });
 
-// GitLab #2321 (368-R1-1). A Python child keeps the environment its caller built, as a Node child does: the launcher in
-// src/python-child.ts builds a Python child's whole environment, its tests assert the exact names, and NODE_OPTIONS added
-// by this tracer turned them red only in main's traced run. A shell child still gets the tracer, so a Node process it
-// starts is traced.
-describe("test-deps tracer leaves a Python child's environment as its caller built it", () => {
+// GitLab #2425. A test that asserts a child's exact environment passed every pull request and failed only in main's
+// traced run, where the tracer added NODE_OPTIONS (GitLab #2321 Python, #2424 git, #2999 npm). An `env` object the
+// caller passed now reaches the child as given, whatever the program. The tracer rides in the inherited environment: it
+// is added to no `env` or `process.env` itself, and a vitest worker holds it in process.env for a copy to take along.
+describe("test-deps tracer and the environment of a child", () => {
   let dir: string;
-  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-python-")); });
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-env-")); });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  it("adds NODE_OPTIONS to a shell child and not to python3", () => {
-    const out = join(dir, "trace.jsonl");
+  /** Runs `program` in a traced Node process rooted at a fresh tree holding `files`; returns its JSON and the paths traced. */
+  const traced = (program: string, files: Record<string, string> = {}) => {
+    const tree = mkdtempSync(join(dir, "tree-"));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(tree, name), text, { mode: 0o755 });
+    const out = join(tree, "trace.jsonl");
     writeFileSync(out, "");
-    const flagFor = `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(repo)}&test=${encodeURIComponent("src/some.test.ts")}`;
-    const program = [
-      "const { execFileSync } = require('node:child_process');",
-      "const env = { PATH: process.env.PATH };",
-      "const sh = execFileSync('/bin/sh', ['-c', 'printf %s \"$NODE_OPTIONS\"'], { env, encoding: 'utf8' });",
-      "const py = execFileSync('python3', ['-I', '-c', 'import os, sys; sys.stdout.write(os.environ.get(\"NODE_OPTIONS\", \"\"))'], { env, encoding: 'utf8' });",
-      "process.stdout.write(JSON.stringify({ sh, py }));",
-    ].join("\n");
-    const run = spawnSync(process.execPath, ["--import", flagFor, "-e", program], { cwd: repo, encoding: "utf8", timeout: 20_000, env: { ...process.env, HARVEY_TEST_DEPS_OUT: out } });
+    const flag = `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(tree)}&test=x&end=1`;
+    const run = spawnSync(process.execPath, ["--import", flag, "-e", program], { cwd: tree, encoding: "utf8", timeout: 40_000, env: { ...process.env, NODE_OPTIONS: "", HARVEY_TEST_DEPS_OUT: out } });
     expect(run.status, run.stderr).toBe(0);
-    const seen = JSON.parse(run.stdout) as { sh: string; py: string };
-    expect(seen.sh, "the control: a shell child carries the tracer").toContain("--import=");
-    expect(seen.py, "the python3 child was handed NODE_OPTIONS").toBe("");
-  });
-});
+    const paths = readFileSync(out, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { path: string }).path);
+    return { seen: JSON.parse(run.stdout || "null") as Record<string, string[] | string>, paths };
+  };
+  const start = [
+    "const cp = require('node:child_process');",
+    "const built = { PATH: require('node:path').resolve('.') + ':' + process.env.PATH, MARK: '1' };",
+    // macOS adds __CF_USER_TEXT_ENCODING to a process it starts; `_`, PWD and SHLVL are the shell's own.
+    "const names = (text) => text.split('\\n').filter((l) => l.includes('=')).map((l) => l.slice(0, l.indexOf('='))).filter((n) => !['_', 'PWD', 'SHLVL', 'OLDPWD', '__CF_USER_TEXT_ENCODING'].includes(n)).sort();",
+  ].join("\n");
 
-// GitLab #2424. A git child keeps the environment its caller built, by the program started: the launcher in
-// src/client-git.ts builds git's whole environment and its test asserts the exact names. Lost: a fake `git` written in
-// Node is not traced. MEASURED 2026-11-30: 5 light-suite files start one, each from a scratch directory, reading no
-// repository file (list and method in tools/test-deps-trace.mjs, isGit), so no dependency edge is lost.
-describe("test-deps tracer leaves a git child's environment as its caller built it", () => {
-  let dir: string;
-  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-git-")); });
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
-  it("adds NODE_OPTIONS to a shell child and not to git, started by name or by absolute path", () => {
-    const out = join(dir, "trace.jsonl");
-    writeFileSync(out, "");
-    const flagFor = `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(repo)}&test=${encodeURIComponent("src/some.test.ts")}`;
-    const program = [
-      "const { execFileSync, spawnSync } = require('node:child_process');",
-      "const env = { PATH: process.env.PATH };",
-      "const sh = execFileSync('/bin/sh', ['-c', 'printf %s \"$NODE_OPTIONS\"'], { env, encoding: 'utf8' });",
-      "const probe = ['-c', 'alias.probe=!printf %s \"$NODE_OPTIONS\"', 'probe'];",
-      "const named = execFileSync('git', probe, { env, encoding: 'utf8', cwd: '/' });",
-      "const gitPath = spawnSync('/bin/sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).stdout.trim();",
-      "const absolute = execFileSync(gitPath, probe, { env, encoding: 'utf8', cwd: '/' });",
-      "process.stdout.write(JSON.stringify({ sh, named, absolute }));",
-    ].join("\n");
-    const run = spawnSync(process.execPath, ["--import", flagFor, "-e", program], { cwd: repo, encoding: "utf8", timeout: 20_000, env: { ...process.env, HARVEY_TEST_DEPS_OUT: out } });
-    expect(run.status, run.stderr).toBe(0);
-    const seen = JSON.parse(run.stdout) as { sh: string; named: string; absolute: string };
-    expect(seen.sh, "the control: a shell child carries the tracer").toContain("--import=");
-    expect(seen.named, "git started by name was handed NODE_OPTIONS").toBe("");
-    expect(seen.absolute, "git started by absolute path was handed NODE_OPTIONS").toBe("");
+  it("hands an env the caller built to every kind of child with exactly the names it holds", () => {
+    const { seen } = traced([
+      start,
+      "const read = { encoding: 'utf8', env: built };",
+      "(async () => {",
+      "  const seen = {",
+      "    env: cp.execFileSync('env', [], read),",
+      // A launcher written in Node and started by name: the shape of the npm stand-in that turned main red (#2999).
+      "    nodeLauncher: cp.spawnSync('npm', [], read).stdout,",
+      "    shellLine: cp.execSync('env', read),",
+      "    shellOption: cp.spawnSync('env', [], { ...read, shell: true }).stdout,",
+      "    git: cp.execFileSync('git', ['-c', 'alias.probe=!env', 'probe'], { ...read, env: built, cwd: '/' }),",
+      "    python: cp.execFileSync('python3', ['-I', '-c', 'import os; print(*[k + \"=\" for k in os.environ if k != \"LC_CTYPE\"], sep=chr(10))'], read),",
+      "    async: await new Promise((done) => cp.execFile('env', [], read, (_error, stdout) => done(stdout))),",
+      "    promisified: (await require('node:util').promisify(cp.execFile)('env', [], read)).stdout,",
+      "  };",
+      "  for (const key of Object.keys(seen)) seen[key] = names(seen[key]);",
+      // Git adds its own GIT_* variables to what an alias sees.
+      "  seen.git = seen.git.filter((n) => !n.startsWith('GIT_'));",
+      "  process.stdout.write(JSON.stringify(seen));",
+      "})();",
+    ].join("\n"), { npm: `#!${process.execPath}\nfor (const name of Object.keys(process.env)) console.log(name + "=");\n` });
+    expect(Object.keys(seen)).toHaveLength(8);
+    for (const [kind, received] of Object.entries(seen)) expect(received, `${kind}: the tracer changed an environment the caller built`).toEqual(["MARK", "PATH"]);
   });
 
-  // A shell starts the line, so its first word is not the program started and a later command may be Node: the
-  // exemption holds only when no shell runs the command (400-R1-1). The same holds for python3.
-  it("keeps the tracer on a shell line or a shell: true child whose first word is git or python3", () => {
-    const out = join(dir, "trace-shell.jsonl");
-    writeFileSync(out, "");
-    const flagFor = `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(repo)}&test=${encodeURIComponent("src/some.test.ts")}`;
-    const program = [
-      "const { execSync, spawnSync } = require('node:child_process');",
-      "const env = { PATH: process.env.PATH };",
-      "const tail = ['>/dev/null;', 'printf', '%s', '\"$NODE_OPTIONS\"'];",
-      "const seen = {",
-      "  gitLine: execSync('git --version >/dev/null; printf %s \"$NODE_OPTIONS\"', { env, encoding: 'utf8' }),",
-      "  pythonLine: execSync('python3 --version >/dev/null; printf %s \"$NODE_OPTIONS\"', { env, encoding: 'utf8' }),",
-      "  gitShellOption: spawnSync('git', ['--version', ...tail], { env, encoding: 'utf8', shell: true }).stdout,",
-      "  pythonShellOption: spawnSync('python3', ['--version', ...tail], { env, encoding: 'utf8', shell: true }).stdout,",
-      "};",
+  it("adds the tracer to an inherited environment, and edits no object the caller passed", () => {
+    const { seen } = traced([
+      start,
+      "const show = 'printf %s \"$NODE_OPTIONS\"';",
+      "const sh = (options) => cp.execFileSync('/bin/sh', ['-c', show], { encoding: 'utf8', ...options });",
+      "const seen = { none: sh({}), undefinedEnv: sh({ env: undefined }), processEnv: sh({ env: process.env }),",
+      "  shellLine: cp.execSync(show, { encoding: 'utf8' }), copy: sh({ env: { ...process.env } }) };",
       "process.stdout.write(JSON.stringify(seen));",
-    ].join("\n");
-    const run = spawnSync(process.execPath, ["--import", flagFor, "-e", program], { cwd: repo, encoding: "utf8", timeout: 20_000, env: { ...process.env, HARVEY_TEST_DEPS_OUT: out } });
-    expect(run.status, run.stderr).toBe(0);
-    const seen = JSON.parse(run.stdout) as Record<string, string>;
-    for (const [name, value] of Object.entries(seen)) expect(value, `${name}: a shell started the line, so it carries the tracer`).toContain("--import=");
-    expect(Object.keys(seen)).toHaveLength(4);
+    ].join("\n"));
+    for (const kind of ["none", "undefinedEnv", "processEnv", "shellLine"]) expect(seen[kind], `${kind}: inherited, so it carries the tracer`).toContain("test-deps-trace.mjs");
+    // This traced process holds no flag in its own environment, so anything in the copy's would be the tracer's edit.
+    expect(seen.copy, "a copy is the caller's own object").not.toContain("test-deps-trace.mjs");
+  });
+
+  // What the rule above gives up: the reads of a Node process behind a shell that was handed its own env.
+  it("loses the reads of a Node process behind a child with its own env, and keeps the files that child was handed", () => {
+    const read = (name: string, options: string) => `cp.execFileSync('/bin/sh', ['run.sh', ${JSON.stringify(process.execPath)}, '${name}'], ${options});`;
+    const { paths } = traced([start, read("behind-own-env", "{ env: built }"), read("behind-inherited", "{}")].join("\n"), {
+      // The file name is assembled by the shell, so no argument of any child names the file that is read.
+      "run.sh": '"$1" -e "require(\'node:fs\').readFileSync(process.argv[1])" "$2".json\n',
+      "behind-own-env.json": "{}",
+      "behind-inherited.json": "{}",
+    });
+    expect(paths).toContain("run.sh");
+    expect(paths).toContain("behind-inherited.json");
+    expect(paths).not.toContain("behind-own-env.json");
+  });
+
+  // GitLab #4151: production code starts Harvey's own CLIs with tsx under an env it builds (the corpus quality scan), so
+  // no test can hand the tracer on. tsx takes it as an argument, as node does.
+  it("traces a tsx child that has its own env, through its arguments, and leaves that env exact", () => {
+    const tsx = JSON.stringify(join(repo, "node_modules/.bin/tsx"));
+    const show = "require('node:fs').readFileSync(require('node:path').resolve('behind-tsx.json')); console.log(JSON.stringify(Object.keys(process.env).filter((n) => ['MARK', 'NODE_OPTIONS'].includes(n))))";
+    const { seen, paths } = traced([
+      start,
+      `process.stdout.write(cp.execFileSync(${tsx}, ['child.cjs'], { encoding: 'utf8', env: built }));`,
+    ].join("\n"), { "child.cjs": show, "behind-tsx.json": "{}" });
+    expect(paths).toContain("behind-tsx.json");
+    expect(seen).toEqual(["MARK"]);
+  });
+
+  // Inside a vitest worker, where the setup file of the traced run loads the tracer: the planted case (a test asserting
+  // its child's exact environment passes under the tracer) beside what keeps the edges (a copy of process.env).
+  it("in a traced vitest worker, leaves a built env exact and traces the Node process behind a copy of process.env", () => {
+    const tree = mkdtempSync(join(dir, "vitest-"));
+    const out = join(dir, "vitest.jsonl");
+    writeFileSync(out, "");
+    writeFileSync(join(tree, "run.sh"), '"$1" -e "require(\'node:fs\').readFileSync(process.argv[1])" "$2".json\n');
+    for (const name of ["behind-own-env", "behind-copy"]) writeFileSync(join(tree, `${name}.json`), "{}");
+    writeFileSync(join(tree, "a.test.ts"), [
+      'import { execFileSync } from "node:child_process";',
+      'import { expect, it } from "vitest";',
+      'const run = (name: string, env: NodeJS.ProcessEnv) => execFileSync("/bin/sh", ["run.sh", process.execPath, name], { cwd: import.meta.dirname, env });',
+      'it("sees exactly what it passed", () => {',
+      '  const env = { PATH: process.env.PATH ?? "", MARK: "1" };',
+      '  expect(execFileSync("env", [], { env, encoding: "utf8" }).split("\\n").filter(Boolean).sort()).toEqual([`MARK=1`, `PATH=${env.PATH}`]);',
+      '  run("behind-own-env", env);',
+      '  run("behind-copy", { ...process.env, MARK: "1" });',
+      "});",
+    ].join("\n"));
+    writeFileSync(join(tree, "vitest.config.mjs"), `export default { resolve: { alias: { vitest: ${JSON.stringify(join(repo, "node_modules/vitest"))} } }, server: { fs: { strict: false } }, test: { include: ["a.test.ts"], setupFiles: [${JSON.stringify(join(repo, "tools/test-deps-trace-setup.ts"))}] } };\n`);
+    const env: NodeJS.ProcessEnv = { ...process.env, HARVEY_TEST_DEPS_ROOT: tree, HARVEY_TEST_DEPS_OUT: out };
+    const run = spawnSync(process.execPath, [join(repo, "node_modules/vitest/vitest.mjs"), "run", "--root", tree, "--config", join(tree, "vitest.config.mjs")], { cwd: tree, encoding: "utf8", timeout: 40_000, env });
+    expect(run.status, run.stdout + run.stderr).toBe(0);
+    const paths = readFileSync(out, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { path: string }).path);
+    expect(paths).toContain("behind-copy.json");
+    expect(paths).not.toContain("behind-own-env.json");
   });
 });
 

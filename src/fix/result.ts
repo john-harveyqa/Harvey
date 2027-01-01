@@ -4,7 +4,8 @@
 
 import { createHash } from "node:crypto";
 import { leftoversNote } from "../client-run-group.js";
-import type { Finding } from "../findings.js";
+import type { Finding, MaskedName } from "../findings.js";
+import { printedNames } from "../scan/evidence-label.js";
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { heldRedactor, redactTerminalLine, redactTerminalText } from "../terminal-controls.js";
 import type { EscalationTier, FixPlan } from "./plan.js";
@@ -61,8 +62,9 @@ export function fixCommitMessage(findingId: string): string {
 }
 
 // GitLab #3846: these leave for the client's repository host. redactTerminalLine also keeps each field on one line.
-export function prTitle(finding: Finding, summary: string): string {
-  return `[${redactTerminalLine(finding.id)}] ${redactTerminalLine(summary)}`;
+export function prTitle(finding: Finding, summary: string, maskedNames: readonly MaskedName[] = []): string {
+  const posted = printedNames([], maskedNames)({ id: finding.id, summary });
+  return `[${redactTerminalLine(posted.id)}] ${redactTerminalLine(posted.summary)}`;
 }
 
 /** Client text for a document: the shared credential redaction with held values, terminal controls out, lines kept. */
@@ -81,7 +83,10 @@ function clientCheckRow(c: CommandRun): string {
 
 // §7 PR body template, filled from the result. The rollback paragraph is
 // mandatory and must be true — it's the enforcement mirror of rail 3.1(6).
-export function renderPrBody(result: FixResult, finding: Finding, operator: string): string {
+export function renderPrBody(held: FixResult, heldFinding: Finding, operator: string, maskedNames: readonly MaskedName[] = []): string {
+  // GitLab#4095: the body is posted on the client's repository host. The recorded names leave the inputs first, so the
+  // credential redaction below never cuts one in half.
+  const { result, finding } = printedNames([], maskedNames)({ result: held, finding: heldFinding });
   const ev = result.evidence;
   const { plan } = result;
   const filesTouched = [...plan.blastRadius.files, ...plan.blastRadius.createdFiles].map((file) => redactTerminalLine(file)).join(", ") || "(none recorded)";

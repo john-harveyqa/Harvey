@@ -292,7 +292,7 @@ if (contentsOutPath) {
   const files = walkedFiles.map((file) => [targetRelative(file), readable(file) ? packetDigest(readFileInside(targetDir, file)) : null]);
   const notRead = [...unreadable, ...notRegular, ...outsideTarget, ...unresolved];
   const folders = notRead.filter((name) => name.endsWith("/")).sort();
-  writeFileSync(contentsOutPath, `${JSON.stringify({ files: [...files, ...notRead.filter((name) => !name.endsWith("/")).map((name) => [name, null])], unlisted: folders })}\n`);
+  writeFileSync(contentsOutPath, `${JSON.stringify({ files: [...files, ...notRead.filter((name) => !name.endsWith("/")).map((name) => [name, null])], unlisted: folders, taken: allFiles.map(targetRelative) })}\n`);
   process.exit(0);
 }
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.

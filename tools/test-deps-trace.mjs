@@ -14,8 +14,8 @@
 //
 // Three surfaces are patched, and the ESM facades re-synced so named imports see the patches:
 //   fs             sync, callback and promise forms of every read/list/probe call, plus globs;
-//   child_process  the spawn family, to (1) inject this tracer into Node children through
-//                  NODE_OPTIONS, (2) classify git commands run inside the repo, (3) record file and
+//   child_process  the spawn family, to (1) attach this tracer to the Node processes it can reach (argv,
+//                  or an inherited NODE_OPTIONS), (2) classify git commands run inside the repo, (3) record file and
 //                  directory arguments of every child, and (4) disclose children it does not enter;
 //   module         resolve/load hooks (children only) so the modules a CLI loads are recorded; in the
 //                  vitest worker the setup file reads vite-node's module cache instead. A specifier that
@@ -104,6 +104,19 @@ export function tracerImportFlag({ out, root, test }) {
   return `--import=${url.href}`;
 }
 
+/**
+ * GitLab #2425: puts this tracer into the running process's own NODE_OPTIONS, replacing an earlier test file's flag. A
+ * caller that passes `process.env`, or a copy of it, then hands the tracer on by its own choice, and one that builds an
+ * `env` from scratch does not, so childEnv below never has to edit an object the caller passed. For the traced vitest
+ * worker only: a traced child keeps the environment it was started with.
+ */
+export function traceInheritedEnv(config) {
+  const own = new URL(SELF_URL);
+  own.search = "";
+  const others = String(process.env.NODE_OPTIONS ?? "").split(" ").filter((option) => option && !option.startsWith(`--import=${own.href}?`));
+  process.env.NODE_OPTIONS = [...others, tracerImportFlag(config)].join(" ");
+}
+
 export function installTestDepsTrace({ root, out, test, child = false }) {
   const existing = globalThis[INSTALLED];
   if (existing) { existing.test = test; return existing; }
@@ -188,40 +201,29 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   const tracerImport = (testFile) => tracerImportFlag({ out, root, test: testFile });
 
   /**
-   * Environment a non-Node launcher (tsx, pnpm, bash, ...) hands on: the caller's choice plus this
-   * tracer in NODE_OPTIONS, so whichever Node process it eventually starts is traced. A sealed
-   * environment (no PATH) is left exactly as given: a child without PATH is not reaching for repo
-   * tooling, and its argument files are still recorded.
+   * Environment for a child the tracer reaches only through NODE_OPTIONS (tsx, pnpm, bash, ...). A caller that passed its
+   * own `env` object meant the child to get exactly that, so it is handed on untouched and the tracer is added only to an
+   * inherited one: no `env`, or `process.env` itself (GitLab #2425). A test asserting a child's exact environment would
+   * otherwise fail in the traced run alone, which is main's. A copy of `process.env` carries the tracer already, in the
+   * worker (traceInheritedEnv). Lost: a Node process behind a child whose `env` was built without it is not traced; the
+   * files and directories named on that child's command line still are. A test that builds an `env` and wants those
+   * reads recorded passes `NODE_OPTIONS: process.env.NODE_OPTIONS ?? ""` in it.
    */
   function childEnv(env) {
-    const base = env ?? process.env;
-    if (env && !("PATH" in env)) return env;
+    if (env && env !== process.env) return env;
     const testFile = currentTest();
-    if (!testFile) return base;
+    if (!testFile) return env;
     const flag = tracerImport(testFile);
-    const options = String(base.NODE_OPTIONS ?? "");
-    if (options.includes(flag)) return base;
-    return { ...base, NODE_OPTIONS: options ? `${options} ${flag}` : flag };
+    const options = String(process.env.NODE_OPTIONS ?? "");
+    if (options.includes(flag)) return env;
+    return { ...process.env, NODE_OPTIONS: options ? `${options} ${flag}` : flag };
   }
 
   const isNode = (command) => command === process.execPath || path.basename(command) === "node";
-  // GitLab #2321: a Python child keeps the environment its caller built, as a Node child does. Harvey starts every
-  // Python child through src/python-child.ts with an environment built from scratch, and the tests of that seam assert
-  // the exact variable names the child receives; NODE_OPTIONS added here made them fail only under this tracer.
-  // MEASURED 2026-11-28 (git grep over the light-suite tests): no Python program a test starts runs Node, so this
-  // tracer has no descendant to reach through it.
-  const isPython = (command) => /^python(?:[23](?:\.\d+)*)?$/.test(path.basename(command));
-  // GitLab #2424: the same rule for a git child, by the program started (`git` or a path ending in `/git`), and only when no shell
-  // starts it: a shell line or `shell: true` runs /bin/sh, whose first word says nothing about what a later command in the
-  // line starts, so those keep the tracer. The
-  // launcher in src/client-git.ts builds git's whole environment and its test asserts the exact names, so NODE_OPTIONS
-  // added here turned main red in the traced run only. What is lost: a fake `git` written in Node is not traced.
-  // MEASURED 2026-11-30 (git grep '#!${process.execPath}' over the light-suite tests, each file read): 5 files start
-  // one (src/client-git.test.ts, src/corpus-drift-relevance.test.ts, src/cli/corpus-drift-relevance.test.ts,
-  // src/scan/corpus-clone.test.ts, src/cli/validate-source-recall.test.ts); each is written to a scratch directory and
-  // reads no repository file, so no dependency edge is lost. Real git runs no Node.
-  const isGit = (command) => path.basename(command) === "git";
-
+  // GitLab #4151: tsx hands Node options written before the script on to its Node, so a tsx child is reached the way a
+  // Node child is, without editing the env its caller built. tools/harvey-tsx is not: it refuses a first argument that
+  // is no script path.
+  const takesArgvFlag = (command, env) => isNode(command) || (path.basename(command) === "tsx" && env !== undefined && env !== process.env);
   function cwdOf(options) {
     const cwd = options && typeof options === "object" ? toPathString(options.cwd) : null;
     return cwd ? path.resolve(process.cwd(), cwd) : process.cwd();
@@ -312,9 +314,9 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
    * The call with this tracer attached and the child recorded. A Node child gets the tracer as its
    * first argument (`--import=<this module>?out=..&root=..&test=..`) and its environment untouched:
    * the environment-hygiene tests assert the exact variable names a child receives, and Node reads
-   * its own options from argv before the program sees `process.argv`. `fork` has no argv slot for
-   * Node options, so it gets `execArgv`. A Python interpreter or git started without a shell keeps its environment too (isPython, isGit). Every other
-   * launcher gets NODE_OPTIONS in its environment.
+   * its own options from argv before the program sees `process.argv`. A tsx child with an `env` its
+   * caller built gets the same (takesArgvFlag). `fork` has no argv slot for Node options, so it gets
+   * `execArgv`. Every other child gets NODE_OPTIONS only in an environment it inherits (childEnv).
    */
   const traced = (shape, callArgs) => {
     const { file, args, optionsIndex, fork, shell } = shape(callArgs);
@@ -332,11 +334,11 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
     }
     const options = { ...next[at] };
     if (fork && testFile) options.execArgv = [...(options.execArgv ?? process.execArgv), tracerImport(testFile)];
-    else if (isNode(command) && testFile && !fork && !shell) {
+    else if (takesArgvFlag(command, options.env) && testFile && !fork && !shell) {
       const injected = [tracerImport(testFile), ...args];
       if (Array.isArray(next[1])) next[1] = injected; else next.splice(1, 0, injected);
       if (!Array.isArray(callArgs[1])) at += 1;
-    } else if (shell || options.shell || !(isPython(command) || isGit(command))) options.env = childEnv(options.env);
+    } else options.env = childEnv(options.env);
     next[at] = options;
     recordChild(file, args, options);
     return next;
