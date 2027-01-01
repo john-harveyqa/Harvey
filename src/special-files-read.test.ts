@@ -3,12 +3,13 @@
 // child's status and the git children it started go with it, and
 // a preload that logs every open of an entry that is not a regular file, blocking or not.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { signalOwnedGroup } from "./process-group-signal.js";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const CHILD_DEADLINE_MS = 25_000;
@@ -805,6 +806,40 @@ describe("a git child that never ends is stopped and reported (GitLab #4089)", (
     const [message] = outcomes([`runClientGit(${JSON.stringify(join(linked, "src"))}, ["ls-files"], { repository: "work-tree-inventory" })`]);
     expect(message).toMatch(/^client-git: /);
     expect(message).not.toContain("did not finish");
+  });
+});
+
+// 561-R1-1: what stops the run's process group must reach the clone, its shell and its upload-pack.
+describe("a run stopped while its clone waits on a pipe leaves no git process (GitLab #4089)", () => {
+  /** The git and shell processes that name `repo`. */
+  const gitProcesses = (repo: string): { pid: number; args: string }[] => execFileSync("ps", ["-A", "-o", "pid=,args="], { encoding: "utf8", timeout: 10_000 })
+    .split("\n").map((line) => /^\s*(\d+)\s+((?:\S*\/)?(?:git|sh|git-upload-pack)\s.*)$/.exec(line))
+    .flatMap((match) => (match && match[2]!.includes(repo) ? [{ pid: Number(match[1]), args: match[2]! }] : []));
+  const until = async (done: () => boolean, ms: number): Promise<void> => {
+    for (const end = Date.now() + ms; !done() && Date.now() < end; ) await new Promise((tick) => setTimeout(tick, 100));
+  };
+
+  it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGKILL"] as const)("%s to the run's process group", async (signal) => {
+    const repo = looseRefPipe();
+    const copy = join(mkdtempSync(join(work, "copy-")), "clone");
+    const run = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { cloneClientRepository } from "./src/client-git.ts";
+      cloneClientRepository(${JSON.stringify(repo)}, ${JSON.stringify(copy)});
+    `], { cwd: REPO, detached: true, stdio: "ignore" });
+    try {
+      const waiting = () => gitProcesses(repo).some((one) => one.args.includes("upload-pack"));
+      await until(waiting, 15_000);
+      expect(waiting(), "the clone did not reach its upload-pack").toBe(true);
+      await signalOwnedGroup(run.pid!, signal);
+      await until(() => gitProcesses(repo).length === 0, 10_000);
+      expect(gitProcesses(repo)).toEqual([]);
+    } finally {
+      run.kill("SIGKILL");
+      for (const { pid } of gitProcesses(repo)) {
+        // A process that ended between the listing and here is what the cleanup wants.
+        try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+      }
+    }
   });
 });
 

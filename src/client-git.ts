@@ -39,6 +39,7 @@
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
@@ -344,7 +345,7 @@ function cloneEnv(operator: OperatorGit): Record<string, string> {
   env.GIT_CONFIG_COUNT = String(index + 1);
   return env;
 }
-const cloneArgv = (gitDir: string, destination: string, flags: readonly string[]): string[] => ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", gitDir, resolve(destination)];
+const cloneArgv = (gitDir: string, destination: string, flags: readonly string[], uploadPack: string = UPLOAD_PACK): string[] => ["--no-pager", "clone", "--quiet", "--upload-pack", uploadPack, ...flags, "--", gitDir, resolve(destination)];
 
 const shellQuoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 // A tag whose target is another tag that is missing: upload-pack peels it, so it needs the target, and an upload-pack that
@@ -1451,13 +1452,34 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
   });
 }
 
-/** Kill what is left of the process group `pid` led; ESRCH when nothing is. */
-function killGroup(pid: number | undefined): void {
-  if (!pid) return;
+/**
+ * Kills the processes whose arguments hold `mark`, and what they started: an upload-pack run as a program of its own does
+ * not repeat its parent's settings. A table that is not read is said, never thrown: the refusal follows.
+ */
+function endMarked(mark: string): void {
+  let table: string;
   try {
-    process.kill(-pid, "SIGKILL");
-  } catch (error) {
-    if ((error as { code?: unknown }).code !== "ESRCH") throw error;
+    table = execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=,ppid=,args="], { env: { LC_ALL: "C" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 16 * 1024 * 1024 });
+  } catch {
+    process.stderr.write("client-git: the process table was not read, so the clone's upload-pack may still be running\n");
+    return;
+  }
+  const rows = table.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s(.*)$/.exec(line);
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), args: match[3]! }] : [];
+  });
+  const marked = new Set(rows.filter((row) => row.args.includes(mark)).map((row) => row.pid));
+  // A set holds each process once and is walked as it grows, so this is at most one pass over the table for each.
+  for (const pid of marked) for (const row of rows) if (row.ppid === pid) marked.add(row.pid);
+  for (const pid of marked) {
+    if (pid <= 1 || pid === process.pid) continue;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (error) {
+      // ESRCH: it ended since the listing. EPERM (macOS): it has ended and waits to be reaped.
+      const { code } = error as { code?: unknown };
+      if (code !== "ESRCH" && code !== "EPERM") throw error;
+    }
   }
 }
 
@@ -1476,15 +1498,15 @@ export function cloneClientRepository(source: string, destination: string, optio
   if (lazyFetch) throw new Error(lazyFetch);
   const flags = [options.shared ? "--shared" : "--no-hardlinks", ...(options.checkout === false ? ["--no-checkout"] : [])];
   const timeout = deadlineMs();
-  // GitLab #4089: a clone's upload-pack is a process of its own that waits on the pipe after git is killed, so the clone
-  // leads a process group and the group is killed. MEASURED on git 2.43.0: without it the upload-pack stays.
-  const launch = { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8" as const, stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" as const, detached: true };
+  // GitLab #4089: a clone's upload-pack is a process of its own that waits on the pipe after git is killed (MEASURED on git
+  // 2.43.0), so it is marked with a setting no other process has and ended by that. The clone stays in the caller's process
+  // group (as in src/probe-exec.ts, GitLab #2604), so what stops the run's group still reaches all of it (561-R1-1).
+  const mark = `harvey.clonerun=${randomUUID()}`;
   try {
-    execFileSync(GIT, cloneArgv(gitDir, destination, flags), launch);
+    execFileSync(GIT, cloneArgv(gitDir, destination, flags, UPLOAD_PACK.replace(/^git /, `git -c ${mark} `)), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
   } catch (error) {
-    const { code, pid } = error as { code?: unknown; pid?: number };
-    if (code === "ETIMEDOUT") {
-      killGroup(pid);
+    if ((error as { code?: unknown }).code === "ETIMEDOUT") {
+      endMarked(mark);
       throw deadlineError("clone", timeout);
     }
     throw summarized(error, gitDir, "clone");
