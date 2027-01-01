@@ -304,10 +304,10 @@ describe("the AI-authored high-churn row the fixture is built to give", () => {
   });
 
   // GitLab#3142: the whole chain on the app's own history. The hosted runner has no Vitals plugin, so it feeds the CLI a recorded
-  // plugin report (tools/sample-app-vitals-capture.json); where the plugin is installed the live run must still produce that report.
+  // plugin report (tools/__fixtures__/sample-app-vitals-capture.json); where the plugin is installed the live run must still produce that report.
   // The history ends on the run's own date or BUILT_DAYS_AGO before it, because Vitals counts its 90-day window from the real clock.
   // The CLI child gets a minimal environment (the search path and a home directory, no inherited secret) and its output is discarded.
-  const CAPTURE = join(REPO_ROOT, "tools", "sample-app-vitals-capture.json");
+  const CAPTURE = join(REPO_ROOT, "tools", "__fixtures__", "sample-app-vitals-capture.json");
   const REFRESH = "refresh the recorded report on a machine with the Vitals plugin: pnpm test:file tools/sample-app-history.test.ts -u";
   const vitalsInstalled = existsSync(join(homedir(), ".claude", "plugins", "marketplaces", "vitals", "scripts", "vitals_cli.py"));
 
