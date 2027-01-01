@@ -80,9 +80,9 @@ function monorepoFixture(): string {
 }
 
 
-async function runCli(repo: string, args: string[] = [], input?: string | null, env?: NodeJS.ProcessEnv): Promise<Finding[]> {
+async function runCli(repo: string, args: string[] = [], input?: string | null, env?: NodeJS.ProcessEnv, timeoutMs?: number): Promise<Finding[]> {
   const outPath = join(repo, "quality-out.json");
-  await spawnCli("node_modules/.bin/tsx", [CLI, repo, ...args, TRUSTED, "--out", outPath], REPO_ROOT, input, env ? { env } : {});
+  await spawnCli("node_modules/.bin/tsx", [CLI, repo, ...args, TRUSTED, "--out", outPath], REPO_ROOT, input, { ...(env ? { env } : {}), ...(timeoutMs ? { timeoutMs } : {}) });
   return JSON.parse(readFileSync(outPath, "utf8")) as Finding[];
 }
 
@@ -504,11 +504,52 @@ describe("run-audit grades M4 on trees whose gap rows passed the capture limit (
       writeFileSync(join(member, "index.ts"), `export const a${n} = ${n};\n`);
       writeFileSync(join(member, "broken", "tsconfig.json"), "{ nope");
     }
-    const findings = await runCli(repo);
+    const findings = await runCli(repo, [], undefined, undefined, 120_000);
     const evidence = (id: string): string => findings.find((finding) => finding.id === id)?.evidence ?? "";
     expect(evidence("M4-99")).toContain("30 more unresolved source configuration gap(s) are not named here (50 in all)");
     expect(evidence("M5-00")).toContain("30 more unresolved source configuration gap(s) are not named here (50 in all, across 25 workspace(s))");
-  }, 120_000);
+  }, 150_000);
+
+  // The inventory hands each workspace's run the gaps of a configuration above it, written from that workspace's folder.
+  it("one broken root tsconfig.json over 12 workspaces, each its own knip run: one file's gaps, and a workspace's own still named", async () => {
+    const { repo } = tree();
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*"] }));
+    writeFileSync(join(repo, "tsconfig.json"), "{ nope");
+    for (let n = 0; n < 12; n++) {
+      const member = join(repo, "packages", `w${String(n).padStart(2, "0")}`);
+      mkdirSync(member, { recursive: true });
+      writeFileSync(join(member, "package.json"), JSON.stringify({ name: `w${n}` }));
+      writeFileSync(join(member, "index.ts"), `export const a${n} = ${n};\n`);
+    }
+    mkdirSync(join(repo, "packages", "w11", "own"));
+    writeFileSync(join(repo, "packages", "w11", "own", "tsconfig.json"), "{ nope");
+    const findings = await runCli(repo, [], undefined, undefined, 120_000);
+    const evidence = (id: string): string => findings.find((finding) => finding.id === id)?.evidence ?? "";
+    const gaps = (id: string): string[] => (evidence(id).match(/[\w./]*tsconfig\.json: TypeScript (?:effective )?configuration/g) ?? []).sort();
+    expect(gaps("M4-99")).toHaveLength(4);
+    expect(gaps("M5-00")).toEqual(gaps("M4-99"));
+    expect(evidence("M5-00")).toContain("packages/w11/own/tsconfig.json: TypeScript");
+    expect(evidence("M5-00")).not.toContain("are not named here");
+  }, 150_000);
+
+  it("a root tsconfig.json extending a missing file, over workspaces at two depths: one gap, its path from the target", async () => {
+    const { repo } = tree();
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", private: true, workspaces: ["packages/*", "packages/*/sub"] }));
+    writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ extends: "./base.json" }));
+    for (let n = 0; n < 3; n++) {
+      for (const member of [join(repo, "packages", `w${n}`), join(repo, "packages", `w${n}`, "sub")]) {
+        mkdirSync(member, { recursive: true });
+        writeFileSync(join(member, "package.json"), JSON.stringify({ name: `m${n}${member.length}` }));
+        writeFileSync(join(member, "index.ts"), `export const a = ${n};\n`);
+      }
+    }
+    const findings = await runCli(repo, [], undefined, undefined, 120_000);
+    const evidence = (id: string): string => findings.find((finding) => finding.id === id)?.evidence ?? "";
+    const reasons = (id: string): string[] => evidence(id).match(/Cannot read file '[^']*base\.json'/g) ?? [];
+    expect(reasons("M4-99").length).toBeGreaterThan(0);
+    expect(reasons("M5-00")).toEqual(reasons("M4-99"));
+    expect(evidence("M5-00")).not.toContain("../");
+  }, 150_000);
 
   // The list of the workspaces a gap covers is long enough on its own to pass the limit when it stands before every gap.
   it.skipIf(process.platform === "darwin")("one knip run over 200 workspaces of long control-character names, thirty links and 40 unparsable tsconfig.json: one list", async () => {

@@ -38,7 +38,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
-import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory, withUnlistedNames } from "../source-inventory.js";
+import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, sourceGapIdentity, type ProductSourceInventory, withUnlistedNames } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
@@ -1277,10 +1277,10 @@ function configurationConfirmed(root: string): boolean {
   }
   return confirmed;
 }
+const targetGaps = new Map(sourceInventory.unresolvedConfigurations.map((gap) => [sourceGapIdentity(gap), gap]));
 for (const run of knipRuns) {
   const label = rowScopes(run.covered.map(scopeLabel));
-  // GitLab#4210: a path or a count in one run's gaps is said from that run's folder, so the folder is part of which gap it
-  // is: one broken `tsconfig.json` in each of many workspaces is as many gaps, and one run over them all names each once.
+  // GitLab#4210: a count in one run's gaps is of that run alone, so the run's folder is part of which gap it is.
   const runFolder = relative(targetDir, run.dir);
   // Descendants project the already-built target inventory; rediscovering their ancestor would
   // rebuild every TypeScript project once per member. An ancestor Knip graph still needs its own
@@ -1291,8 +1291,11 @@ for (const run of knipRuns) {
   // !367 367-S2-1: a run from a graph root above the target reads that repository's inventory; a gap elsewhere in it is
   // counted, not named, because its path and reason belong to folders outside the audit target.
   const { named, elsewhere } = gapsInTarget(runInventory, run.stripPrefix);
-  for (const gap of sourceRowGaps(named)) {
-    for (const covered of run.covered) knipGaps.push({ ...gap, key: `${runFolder}\0${gap.key}`, scope: scopeLabel(covered) });
+  for (const gap of named) {
+    // A gap several runs are handed is one gap, said as the target's own inventory says it: a run writes paths from its own folder.
+    const identity = sourceGapIdentity(gap);
+    const [row] = sourceRowGaps([(!run.stripPrefix && identity && targetGaps.get(identity)) || gap]);
+    for (const covered of run.covered) knipGaps.push({ ...row!, key: identity ?? `${runFolder}\0${row!.key}`, scope: scopeLabel(covered) });
   }
   if (elsewhere.length > 0) {
     const reason = `${elsewhere.length} source configuration(s) elsewhere in the repository knip runs from could not be resolved, so the dead-code result for this target may be incomplete`;
