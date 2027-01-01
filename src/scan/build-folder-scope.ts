@@ -1,7 +1,7 @@
 // GitLab #3974: the source inventory keeps a folder named like build output when no configuration declares it as
 // output, so it may hold hand-written code; several M1 checks skip it by its name all the same. This row names the
 // folders and the checks. Each skip predicate is its owner's own (inBuildTree, the exported pattern or selector), and
-// build-folder-skips.test.ts runs every structural M1 detector to hold the list of detector ids to what they read.
+// build-folder-skips.test.ts holds the list of detector ids to the files each structural M1 detector selects.
 
 import { extname } from "node:path";
 import { isGeneratedSource, SOURCE_FILE } from "../detectors/load-sources.js";
@@ -18,8 +18,8 @@ import { runtimePinCandidates } from "./runtime-version.js";
 import { EXCLUDED_DIR as SFC_SKIPS, SFC_LANGUAGES } from "./sfc-coverage.js";
 import { SQL_SCOPE_EXCLUDED_DIR } from "./supabase-static.js";
 
-// Two rows, so that only a gap in source the tenant-scoping checks read moves the tenant-isolation claim
-// (report-template/tenant-scoping.mjs).
+// Source and configuration have their own rows, so that only a gap in source the tenant-scoping checks read moves the
+// tenant-isolation claim (report-template/tenant-scoping.mjs). The dependency ranking is not such a check.
 export const BUILD_FOLDER_SOURCE_ROW_ID = "M1-BUILDDIR-00";
 export const BUILD_FOLDER_CONFIG_ROW_ID = "M1-BUILDDIR-CONFIG-00";
 export const BUILD_FOLDER_GENERATED_ROW_ID = "M1-BUILDDIR-GENERATED-00";
@@ -39,7 +39,7 @@ export const SOURCE_VIEW_DETECTORS: readonly string[] = [
 /** A detector whose own file selector skips these names, `out` included and in any letter case. */
 export const NAME_SELECTOR_DETECTOR = "m1-hardcoded-tenant";
 
-type BuildFolderContext = Pick<MechanicalScanContext, "paths" | "loadedSources" | "unwalkableSources" | "readAdmittedText" | "admittedFileSize">;
+type BuildFolderContext = Pick<MechanicalScanContext, "paths" | "sourceFiles" | "loadedSources" | "unwalkableSources" | "readAdmittedText" | "admittedFileSize">;
 
 interface SkippingChecks {
   kind: string;
@@ -47,8 +47,11 @@ interface SkippingChecks {
   row: "source" | "configuration";
   skips: (segment: string) => boolean;
   /** The population the check draws on with no folder left out: `scripts` is every JavaScript and TypeScript file the
-   *  context's source lists can hold, `loaded` the loader's own list, which holds no generated-looking file. */
-  from: "scripts" | "loaded" | "paths";
+   *  context's source lists can hold, `ranked` the list the dependency ranking is handed (no `.mts` or `.cts`),
+   *  `loaded` the loader's own list, which holds no generated-looking file. */
+  from: "scripts" | "ranked" | "loaded" | "paths";
+  /** The files this check leaves out are named, and do not count toward whether the module is assessed. */
+  namedOnly?: true;
   accepts?: (path: string, context: BuildFolderContext) => boolean;
 }
 
@@ -81,7 +84,7 @@ const CHECKS: readonly SkippingChecks[] = [
   },
   // The ranking's own predicate, for the names it drops beyond the source lists' (`out`).
   {
-    row: "source", kind: JS_KIND, from: "scripts", skips: (segment) => !inBuildTree(segment) && inReachabilityExcludedTree(`${segment}/a.ts`),
+    row: "source", kind: JS_KIND, from: "ranked", namedOnly: true, skips: (segment) => !inBuildTree(segment) && inReachabilityExcludedTree(`${segment}/a.ts`),
     checks: "the dependency-vulnerability reachability ranking",
   },
   { row: "source", kind: JS_KIND, from: "loaded", accepts: skippedByM1TenantFolderOnly, skips: (segment) => !selectsM1Tenant(`${segment}/a.ts`), checks: NAME_SELECTOR_DETECTOR },
@@ -110,6 +113,7 @@ interface Unread {
   kind: string;
   checks: string;
   row: SkippingChecks["row"];
+  namedOnly: boolean;
   folders: string[];
   files: string[];
   /** Skipped by the same folder name, but minified or mostly very long lines: named, and not counted in the share. */
@@ -131,15 +135,16 @@ function unreadByName(context: BuildFolderContext): Unread[] {
   const unwalkable = new Set(context.unwalkableSources.map((file) => file.path));
   const population = {
     scripts: context.paths.filter((path) => SOURCE_FILE.test(path) && !inGeneratedOnlyTree(path) && !unwalkable.has(path)),
+    ranked: context.sourceFiles.map((file) => file.path),
     loaded: context.loadedSources.map((file) => file.path).filter((path) => SOURCE_FILE.test(path)),
     paths: context.paths,
   };
   return CHECKS.map((group) => {
     const all = population[group.from].filter((path) => context.admittedFileSize(path) !== undefined && group.accepts?.(path, context) !== false);
     const skipped = all.filter((path) => skippedFolder(path, group.skips) !== undefined).sort();
-    const generated = new Set(group.from === "scripts" ? skipped.filter((path) => isGeneratedSource(nameOf(path), context.readAdmittedText(path) ?? "")) : []);
+    const generated = new Set(group.from === "scripts" || group.from === "ranked" ? skipped.filter((path) => isGeneratedSource(nameOf(path), context.readAdmittedText(path) ?? "")) : []);
     const files = skipped.filter((path) => !generated.has(path));
-    return { kind: group.kind, checks: group.checks, row: group.row, folders: foldersOf(files, group.skips), files, generated: [...generated], all };
+    return { kind: group.kind, checks: group.checks, row: group.row, namedOnly: group.namedOnly === true, folders: foldersOf(files, group.skips), files, generated: [...generated], all };
   });
 }
 
@@ -172,9 +177,13 @@ function buildFolderRow(groups: readonly Unread[], row: SkippingChecks["row"]): 
   if (holding.length === 0) return [];
   const subject = row === "source" ? "source" : "configuration";
   const unread = allOf(holding, "files");
-  const generated = allOf(ofRow, "generated");
-  const leftOut = new Set(generated);
-  const gap = proportionateGap(unread.length, new Set(ofRow.flatMap((group) => group.all).filter((path) => !leftOut.has(path))).size, `${subject} files in the tree`);
+  const generated = allOf(holding, "generated");
+  const leftOut = new Set(allOf(ofRow, "generated"));
+  const counted = allOf(holding.filter((group) => !group.namedOnly), "files");
+  // With nothing counted the class comes out a method limit; only its sentence is this row's own.
+  const gap = proportionateGap(counted.length, new Set(ofRow.flatMap((group) => group.all).filter((path) => !leftOut.has(path))).size, `${subject} files in the tree`);
+  const share = counted.length === 0 ? "Only the ranking of dependency findings leaves these files out, so they do not move the module's status." : gap.sentence;
+  const uncounted = counted.length > 0 && counted.length < unread.length ? " Files that only the ranking of dependency findings leaves out are not counted in that share." : "";
   const alsoGenerated = generated.length === 0 ? "" : ` Also outside what the checks that leave those folders out read, and not counted in the share below, because they look generated (a minified name, or mostly very long lines): ${generated.length} in ${listed(foldersHolding(generated), SHOWN_FOLDERS)} (${listed(generated, SHOWN_FILES)}). Review by hand any of them that is hand-written.`;
   return [{
     id: row === "source" ? BUILD_FOLDER_SOURCE_ROW_ID : BUILD_FOLDER_CONFIG_ROW_ID,
@@ -186,7 +195,7 @@ function buildFolderRow(groups: readonly Unread[], row: SkippingChecks["row"]): 
     coverageClass: gap.coverageClass,
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${KEPT} The checks named below leave a folder out by its name, so the files in it are outside what they read. ${holding.map((group) => `${group.kind} in ${listed(group.folders, SHOWN_FOLDERS)} (${group.files.length}: ${listed(group.files, SHOWN_FILES)}) not read by: ${group.checks}.`).join(" ")}${alsoGenerated} ${NAMES_ONLY} ${gap.sentence}`,
+    evidence: `${KEPT} The checks named below leave a folder out by its name, so the files in it are outside what they read. ${holding.map((group) => `${group.kind} in ${listed(group.folders, SHOWN_FOLDERS)} (${group.files.length}: ${listed(group.files, SHOWN_FILES)}) not read by: ${group.checks}.`).join(" ")}${alsoGenerated} ${NAMES_ONLY} ${share}${uncounted}`,
     impact: impactFor(foldersHolding(unread)),
     fix: `${REMEDY} If they hold hand-written files, review those files by hand for what those checks look for, or rename the folder, and rerun the audit.`,
     value: 1,
@@ -196,12 +205,12 @@ function buildFolderRow(groups: readonly Unread[], row: SkippingChecks["row"]): 
   }];
 }
 
-/** Written only when generated-looking files are all the source row would have named: they do not move the module. */
+/** For each check whose generated-looking files are all it left out, so no counted row names it: they do not move the
+ *  module. */
 function generatedOnlyRow(groups: readonly Unread[]): Finding[] {
-  const source = groups.filter((group) => group.row === "source");
-  const generated = allOf(source, "generated");
-  if (generated.length === 0 || source.some((group) => group.files.length > 0)) return [];
-  const holding = source.filter((group) => group.generated.length > 0);
+  const holding = groups.filter((group) => group.row === "source" && group.files.length === 0 && group.generated.length > 0);
+  const generated = allOf(holding, "generated");
+  if (generated.length === 0) return [];
   return [{
     id: BUILD_FOLDER_GENERATED_ROW_ID,
     title: `${generated.length} generated-looking source file${generated.length === 1 ? "" : "s"} in folders with a build-output name not read by some M1 checks`,
@@ -212,7 +221,7 @@ function generatedOnlyRow(groups: readonly Unread[]): Finding[] {
     coverageClass: "optional-scope",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${KEPT} These files look generated (a minified name, or mostly very long lines), which is a judgement from their shape and not proof. ${holding.map((group) => `${group.kind} in ${listed(foldersHolding(group.generated), SHOWN_FOLDERS)} (${group.generated.length}: ${listed(group.generated, SHOWN_FILES)}) not read by: ${group.checks}.`).join(" ")} ${NAMES_ONLY}`,
+    evidence: `${KEPT} These files look generated (a minified name, or mostly very long lines), which is a judgement from their shape and not proof. ${holding.map((group) => `${group.kind} in ${listed(foldersHolding(group.generated), SHOWN_FOLDERS)} (${group.generated.length}: ${listed(group.generated, SHOWN_FILES)}) not read by: ${group.checks}.`).join(" ")} Review by hand any of these files that is hand-written. ${NAMES_ONLY}`,
     impact: impactFor(foldersHolding(generated)),
     fix: `${REMEDY} Review by hand any of these files that is hand-written.`,
     value: 1,

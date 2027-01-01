@@ -47,7 +47,9 @@ function tree(files: Record<string, string>): string {
 // an array or set, a comparison, a `case`, a membership or prefix test, a path glob, a regular expression alternative
 // or path segment, a call of the shared helpers, or an import of another module's skip list or tree walk. A new one of
 // these shapes fails until it is added below with what it does. Not recognised: a name between character classes or
-// word boundaries, and a name used as an object key.
+// word boundaries, used as an object key, held in a constant, built into a RegExp from a string or split from one, a
+// skip list taken by namespace import, a folder name added to a skip already listed, and a check that reads the source
+// lists already filtered by name.
 const FOLDER = /^(dist|build|coverage)$/;
 const IN_REGEX = /(?:^|[(|)]|\/|\^)(?:dist|build|coverage)(?=[()|$]|\\?\/)/;
 const GLOB = /(^|\/|\{|,)(dist|build|coverage)(\/\*|\/$|\}|,)/;
@@ -278,7 +280,7 @@ describe("authored source under dist/ is named in the report", () => {
     const generated = all.filter((finding) => finding.id === BUILD_FOLDER_GENERATED_ROW_ID);
     expect(generated).toMatchObject([{ coverageClass: "optional-scope" }]);
     expect(rows(all)).toEqual([]);
-    for (const part of ["dist/", "dist/assets/app.min.js", "Review by hand", "prisma-tenant-scope"]) expect(`${generated[0]!.evidence} ${generated[0]!.fix}`).toContain(part);
+    for (const part of ["dist/", "dist/assets/app.min.js", "Review by hand", "prisma-tenant-scope"]) expect(generated[0]!.evidence).toContain(part);
     const cover = assembleEngagementDocument(AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: "ran" })), { connected: true, dynamic: true, llm: true }, generated, { ...meta, tenantIsolation: "Verified — tenants isolated" });
     expect(cover.meta.tenantIsolation).toBe("Verified — tenants isolated");
     const html = buildHtml(cover);
@@ -291,6 +293,50 @@ describe("authored source under dist/ is named in the report", () => {
     expect(row!.evidence).toContain("look generated");
     expect(row!.evidence).toContain("dist/assets/app.min.js");
     expect(row!.evidence).toContain("1 of the 2 source files");
+  });
+
+  // A counted row for another check must not take away the names of the checks that left a generated-looking file out.
+  it.each([
+    ["an SQL file", "dist/a.sql", "create table t (id int);\n"],
+    ["a file in a language M1 does not analyse", "build/tool.py", "x = 1\n"],
+    ["a file only the tenant-identifier check leaves out", "out/a.ts", PAY],
+  ])("names the checks that left a long-line dist/pay.ts out beside %s", async (_label, path, text) => {
+    const all = (await scan({ "src/a.ts": "export const a = 1;\n", "dist/pay.ts": `// ${"x".repeat(1200)}\n${PAY}`, [path]: text })).findings;
+    const generated = all.find((finding) => finding.id === BUILD_FOLDER_GENERATED_ROW_ID);
+    expect(generated?.evidence).toContain("dist/pay.ts");
+    expect(generated?.evidence).toContain("prisma-tenant-scope");
+    expect(rows(all).map((finding) => finding.id)).toEqual(["M1-BUILDDIR-00"]);
+    const document = assembleEngagementDocument([{ module: "M1", status: "ran", detail: "ran M1" }], { connected: false, dynamic: false, llm: false }, all, meta);
+    expect(buildHtml(document)).toContain(esc(generated!.evidence));
+  });
+
+  const tenantLine = async (files: Record<string, string>): Promise<{ line: string; written: Finding[] }> => {
+    const written = rows((await scan(files)).findings);
+    return { written, line: assembleEngagementDocument(AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: "ran" })), { connected: true, dynamic: true, llm: true }, written, { ...meta, tenantIsolation: "Verified — tenants isolated" }).meta.tenantIsolation };
+  };
+  const SOME = "export const a = 1;\n";
+
+  // The dependency ranking is not a tenant-scoping check: it is named, and moves neither the class nor the claim.
+  it("names what only the dependency ranking leaves out without moving the tenant-isolation claim", async () => {
+    const { written, line } = await tenantLine({ "src/a.ts": SOME, "out/vendor/e.ts": PAY });
+    expect(written).toMatchObject([{ id: BUILD_FOLDER_SOURCE_ROW_ID, coverageClass: "method-limit" }]);
+    expect(written[0]!.evidence).toContain("out/vendor/e.ts");
+    expect(written[0]!.evidence).toContain("reachability ranking");
+    expect(line).toBe("Verified — tenants isolated");
+    expect((await tenantLine({ "src/a.ts": SOME, "out/vendor/e.mts": PAY })).written).toEqual([]);
+    const plain = await tenantLine({ "src/a.ts": SOME, "out/e.ts": PAY });
+    expect(plain.written).toMatchObject([{ coverageClass: "core-not-run" }]);
+    expect(plain.line).not.toBe("Verified — tenants isolated");
+  });
+
+  it("keeps what only the dependency ranking leaves out outside the share in a mixed tree", async () => {
+    const many = (folder: string, count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`${folder}/f${i}.ts`, SOME]));
+    const { written, line } = await tenantLine({ ...many("src", 40), ...many("out/vendor", 12), "dist/pay.ts": PAY });
+    expect(written).toMatchObject([{ coverageClass: "method-limit" }]);
+    expect(written[0]!.title).toContain("13 source files");
+    expect(written[0]!.evidence).toContain("1 of the 53 source files");
+    expect(written[0]!.evidence).toContain("not counted in that share");
+    expect(line).toBe("Verified — tenants isolated");
   });
 
   // The inventory keeps a folder that IS declared when it does not apply the declaration; the row has to allow for it.
