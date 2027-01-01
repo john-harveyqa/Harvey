@@ -13,7 +13,8 @@ const judged = (body: string) => [classifyDefinerFunction(fn(body)).verdict, nee
 
 const UPDATE = "UPDATE public.profiles SET role = 'admin' WHERE id = p_id;";
 const ROLE = "id = auth.uid() AND role = 'admin'";
-const guard = (select: string) => `BEGIN IF NOT EXISTS (${select}) THEN RAISE EXCEPTION 'no'; END IF; ${UPDATE} END;`;
+// The write names no parameter, so a row for it says the guard itself was refused.
+const guard = (select: string) => `BEGIN IF NOT EXISTS (${select}) THEN RAISE EXCEPTION 'no'; END IF; UPDATE public.profiles SET role = 'member' WHERE banned; END;`;
 const guardOn = (where: string) => guard(`SELECT 1 FROM public.profiles WHERE ${where}`);
 
 describe("the four patterns clear what they name", () => {
@@ -119,9 +120,36 @@ describe("a role guard and the tenant the function is given", () => {
     ["names the tenant", `${admin} AND tenant_id = p_tenant_id`, "UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id;"],
     ["names it the other way round", `${admin} AND p_tenant_id = tenant_id`, "UPDATE public.tenants SET note = 'x' WHERE id = p_tenant_id;"],
     ["is followed by no parameter", admin, "UPDATE public.profiles SET role = 'member' WHERE banned;"],
-    ["reads the role from the caller's one row", "id = auth.uid() AND role = 'admin'", "UPDATE public.profiles SET role = 'admin' WHERE id = p_user;"],
+    ["reads the role from the caller's one row, and is followed by no parameter", ROLE, "UPDATE public.profiles SET role = 'member' WHERE banned;"],
   ])("clears a guard that %s", (_, where, write) => {
     expect(both(where, write, ["p_tenant_id", "p_user"])).toEqual(["ok", false]);
+  });
+});
+
+// The operator's ruling of 2027-01-01 on GitLab #1245: the caller's own profile row can belong to a tenant, and the role
+// on it then says nothing of a row a parameter picks.
+describe("a role read from the caller's own profile row", () => {
+  const after = (write: string, name = "f"): DefinerFunction =>
+    ({ ...fn(`BEGIN IF NOT EXISTS (SELECT 1 FROM public.profiles WHERE ${ROLE}) THEN RAISE EXCEPTION 'no'; END IF; ${write} END;`), name });
+
+  it.each([
+    ["an update of the row a parameter picks", UPDATE],
+    ["a delete of the row a parameter picks", "DELETE FROM public.docs WHERE id = p_id;"],
+    ["a write picked by a quoted parameter", 'DELETE FROM public.docs WHERE id = "p_id";'],
+    ["a write picked by position", "DELETE FROM public.docs WHERE id = $2;"],
+    ["a new row", "INSERT INTO public.members (user_id) VALUES (p_who);"],
+  ])("reviews %s", (_, write) => {
+    expect([classifyDefinerFunction(after(write)).verdict, needsAuthzReview(after(write))]).toEqual(["ambiguous", true]);
+    expect(definerReviewFindings([after(write)])[0]?.evidence).toContain("and the role check that stands first does not limit it)");
+  });
+
+  it("does not clear a read of the row a parameter picks", () => {
+    expect(classifyDefinerFunction(after("RETURN QUERY SELECT note FROM public.docs WHERE id = p_id;")).verdict).toBe("ambiguous");
+  });
+
+  it("judges each of several functions alone, in either order", () => {
+    const fns = [after(UPDATE, "picked"), after("UPDATE public.profiles SET role = 'member' WHERE banned;", "fixed"), after("UPDATE public.profiles SET seen = p_who WHERE id = auth.uid();", "own")];
+    for (const order of [fns, [...fns].reverse()]) expect(definerReviewFindings(order).map((f) => f.location)).toEqual(["public.picked"]);
   });
 });
 
@@ -146,6 +174,9 @@ describe("a statement after a role guard", () => {
     ["a tenant assigned again after the write, in a loop", `LOOP ${own} p_org := p_doc; END LOOP;`],
     ["a tenant read into", `SELECT d.tenant_id INTO p_org FROM public.docs d WHERE d.id = p_doc; ${own}`],
     ["a tenant read into at the end", `SELECT d.tenant_id FROM public.docs d WHERE d.tenant_id = p_org AND d.open INTO p_org; ${own}`],
+    ["a tenant read into under a quoted name", `SELECT d.partner INTO "p_org" FROM public.docs d WHERE d.tenant_id = p_org; ${own}`],
+    ["a tenant read into by position", `SELECT d.partner INTO $1 FROM public.docs d WHERE d.tenant_id = p_org; ${own}`],
+    ["a tenant returned into a quoted name", `${own.slice(0, -1)} RETURNING partner INTO "p_org"; ${own}`],
     ["a tenant returned into", `${own.slice(0, -1)} RETURNING tenant_id INTO p_org; ${own}`],
     ["a tenant that is a loop's variable", "FOR p_org IN SELECT id FROM public.tenants LOOP DELETE FROM public.docs WHERE tenant_id = p_org; END LOOP;"],
     ["a tenant assigned by position", `$1 := p_doc; ${own}`],
@@ -178,8 +209,8 @@ describe("a statement after a role guard", () => {
     expect(judge(inOrg, after)).toEqual([true, false]);
   });
 
-  it.each(["p_company", "p_company_id", "companies"])("reads %s as a tenant after a role from the caller's one row", (name) => {
-    const f = fn(guard(`SELECT 1 FROM public.profiles WHERE ${ROLE}`).replaceAll("p_id", name), ["authenticated"], [name]);
+  it.each(["p_company", "p_company_id", "companies"])("reads %s as a tenant beside the one the guard names", (name) => {
+    const f = fn(`BEGIN IF NOT EXISTS (SELECT 1 FROM public.members WHERE ${inOrg}) THEN RAISE EXCEPTION 'no'; END IF; UPDATE public.docs SET firm = ${name} WHERE tenant_id = p_org; END;`, ["authenticated"], ["p_org", name]);
     expect([classifyDefinerFunction(f).verdict === "ok", needsAuthzReview(f)]).toEqual([false, true]);
   });
 
@@ -296,11 +327,11 @@ describe.each([[["authenticated"]], [["anon", "authenticated"]]])("the collected
 
   // The price of exact patterns: a sound guard written another way is reviewed. A change to either number is a change
   // to what a client is asked to look at.
-  it("asks for a review of 38 sound bodies it did not ask about before, and clears 13", () => {
+  it("asks for a review of 40 sound bodies it did not ask about before, and clears 11", () => {
     const sound = cases.filter((c) => c.label === "sound");
     expect(sound).toHaveLength(54);
-    expect(sound.filter((c) => needsAuthzReview(c.fn) && !oldReview(c.fn))).toHaveLength(38);
-    expect(sound.filter((c) => (WRITES.test(c.fn.body) ? !needsAuthzReview(c.fn) : classifyDefinerFunction(c.fn).verdict === "ok"))).toHaveLength(13);
+    expect(sound.filter((c) => needsAuthzReview(c.fn) && !oldReview(c.fn))).toHaveLength(40);
+    expect(sound.filter((c) => (WRITES.test(c.fn.body) ? !needsAuthzReview(c.fn) : classifyDefinerFunction(c.fn).verdict === "ok"))).toHaveLength(11);
   });
 });
 

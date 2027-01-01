@@ -906,8 +906,8 @@ function revokedFromClient(sql: string): (name: string) => boolean {
 // grounds that function-body semantics need semantic reasoning. That was true of the CLASSIFIER's
 // job (is this function's exposure intended?) but not of this one: needsAuthzReview asks only
 // whether a privileged write runs with no auth.uid()/auth.jwt() check on its path, which the body's
-// own text answers (src/definer-caller-templates.ts). It clears promote_to_admin_checked (which does check the caller) and flags
-// promote_to_admin (which does not), which is exactly the pair the corpus plants.
+// own text answers (src/definer-caller-templates.ts). It flags promote_to_admin, which checks nothing, and since the operator's ruling
+// of 2027-01-01 (GitLab #1245) promote_to_admin_checked too: a role on the caller's own row may be held in one tenant only.
 export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
   const migrations = readMigrations(target);
   const findings: Finding[] = [];

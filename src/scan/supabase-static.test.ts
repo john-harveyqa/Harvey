@@ -755,9 +755,8 @@ grant execute on function public.promote_to_admin(uuid) to authenticated;`;
     expect(new Set(findings.map((f) => f.id)).size).toBe(2);
   });
 
-  // --- Near-miss negatives: the FP shapes this rule must stay silent on ---
-
-  it("clears the same write when the body checks the CALLER's own role first", () => {
+  // The operator's ruling of 2027-01-01 (GitLab #1245): the role on the caller's own row may be held in one tenant only.
+  it("reviews the same write when the body checks the CALLER's own role first", () => {
     const dir = writeMigrations({
       "0001_secdef.sql": `
 create or replace function public.promote_to_admin_checked(target_user_id uuid)
@@ -770,8 +769,12 @@ begin
 end;
 $$;`,
     });
-    expect(checkMigrationDefinerAuthz(dir)).toEqual([]);
+    const findings = checkMigrationDefinerAuthz(dir);
+    expect(findings.map((f) => [f.id, f.precisionTier])).toEqual([["SB-DEFINER-AUTHZ-public.promote_to_admin_checked(target_user_id)@0001_secdef.sql", "review"]]);
+    expect(findings[0]!.evidence).toContain("the UPDATE is not limited to the caller's own rows by its WHERE, and the role check that stands first does not limit it");
   });
+
+  // --- Near-miss negatives: the FP shapes this rule must stay silent on ---
 
   // GitLab #1245: rows made from the caller's own list are not the caller's rows, and a body nested too deep to follow is reviewed.
   it.each([
@@ -828,7 +831,7 @@ $$;`,
       definer("checked_admin", `begin if auth.uid() is null or auth.uid() not in (select user_id from public.members where role = 'admin') then raise exception 'no'; end if; ${write} end;`),
     ];
 
-    const roleChecked = definer("checked_role", `begin if not exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') then raise exception 'no'; end if; ${write} end;`);
+    const roleChecked = definer("checked_role", `begin if not exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') then raise exception 'no'; end if; update public.profiles set role = 'member' where banned; end;`);
 
     // The two other checks are sound and reviewed all the same: no pattern names them. The role guard is the one cleared
     // function of each file, so a verdict that leaked to or from it would show.

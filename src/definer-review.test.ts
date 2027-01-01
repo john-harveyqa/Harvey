@@ -11,7 +11,8 @@ const promoteToAdmin: DefinerFunction = {
   body: "UPDATE public.profiles SET role = 'admin' WHERE id = target_user_id;",
 };
 
-// NEGATIVE — the guarded variant: raises unless the CALLER is already an admin before the write.
+// The guarded variant: raises unless the CALLER is already an admin before the write. Reviewed all the same by the
+// operator's ruling of 2027-01-01 (GitLab #1245): the role may be held in one tenant and the target sit in another.
 const promoteToAdminChecked: DefinerFunction = {
   schema: "public",
   name: "promote_to_admin_checked",
@@ -23,13 +24,24 @@ const promoteToAdminChecked: DefinerFunction = {
     "UPDATE public.profiles SET role = 'admin' WHERE id = target_user_id;",
 };
 
+// NEGATIVE — the same guard before a write that no parameter picks.
+const demoteBannedChecked: DefinerFunction = {
+  ...promoteToAdminChecked,
+  name: "demote_banned_checked",
+  body: promoteToAdminChecked.body.replace("role = 'admin' WHERE id = target_user_id", "role = 'member' WHERE banned"),
+};
+
 describe("needsAuthzReview", () => {
   it("flags a privileged write with no caller-auth check", () => {
     expect(needsAuthzReview(promoteToAdmin)).toBe(true);
   });
 
-  it("clears a privileged write gated on the caller's own identity", () => {
-    expect(needsAuthzReview(promoteToAdminChecked)).toBe(false);
+  it("flags a write of the row a parameter picks after a role read from the caller's own row", () => {
+    expect(needsAuthzReview(promoteToAdminChecked)).toBe(true);
+  });
+
+  it("clears a privileged write gated on the caller's own identity that no parameter picks", () => {
+    expect(needsAuthzReview(demoteBannedChecked)).toBe(false);
   });
 });
 
@@ -74,7 +86,7 @@ describe("needsAuthzReview looks for a check, not a mention (GitLab #1245)", () 
   });
 
   it.each([
-    ["the role guard", `BEGIN IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin') THEN RAISE EXCEPTION 'no'; END IF; ${WRITE} END;`],
+    ["the role guard", `BEGIN ${demoteBannedChecked.body} END;`],
     ["its own WHERE", "UPDATE public.profiles SET name = 'x' WHERE id = target_user_id AND owner_id = auth.uid();"],
     ["its own WHERE, behind a condition", "BEGIN IF target_user_id IS NOT NULL THEN DELETE FROM public.sessions WHERE user_id = auth.uid(); END IF; END;"],
   ])("clears a write checked by %s", (_, body) => {
@@ -100,7 +112,7 @@ describe("definerReviewFindings", () => {
       body: `BEGIN INSERT INTO audit (actor) VALUES (auth.uid()); ${promoteToAdmin.body} END;`,
     };
     const readOnly: DefinerFunction = { ...promoteToAdmin, name: "read_profile", body: "SELECT * FROM profiles WHERE id = target_user_id AND auth.uid() IS NOT NULL;" };
-    const findings = definerReviewFindings([readOnly, audited, promoteToAdminChecked, promoteToAdmin]);
+    const findings = definerReviewFindings([readOnly, audited, demoteBannedChecked, promoteToAdmin]);
     expect(findings.map((f) => [f.id, f.location, f.title])).toEqual([
       ["M1-DEF-AUTHZ-01", "public.promote_with_audit", "SECURITY DEFINER public.promote_with_audit — caller-authorization review"],
       ["M1-DEF-AUTHZ-02", "public.promote_to_admin", "SECURITY DEFINER public.promote_to_admin — caller-authorization review"],
@@ -111,7 +123,7 @@ describe("definerReviewFindings", () => {
   });
 
   it("emits a review-tier finding only for the unauthorized privileged write", () => {
-    const findings = definerReviewFindings([promoteToAdmin, promoteToAdminChecked]);
+    const findings = definerReviewFindings([promoteToAdmin, demoteBannedChecked]);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.location).toBe("public.promote_to_admin");
     expect(findings[0]?.precisionTier).toBe("review");

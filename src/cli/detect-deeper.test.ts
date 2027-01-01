@@ -129,6 +129,7 @@ describe("detect-deeper hands every unproved function to the authorization revie
     { name: "read_own", body: "SELECT * FROM records WHERE owner_id = auth.uid();" },
     { name: "touch_others", body: "UPDATE profiles SET seen = true WHERE id <> auth.uid();" },
     { name: "promote_checked", body: `BEGIN IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin') THEN RAISE EXCEPTION 'no'; END IF; ${write} END;` },
+    { name: "demote_checked", body: "BEGIN IF NOT EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'admin') THEN RAISE EXCEPTION 'no'; END IF; UPDATE profiles SET role = 'member' WHERE banned; END;" },
     { name: "read_others", body: "SELECT * FROM records WHERE owner_id <> auth.uid();" },
   ];
   const run = async (functions: typeof rows) => {
@@ -146,16 +147,17 @@ describe("detect-deeper hands every unproved function to the authorization revie
     };
   };
 
-  it("keeps each function's name, place and verdict, and reviews the two unchecked writes", async () => {
+  it("keeps each function's name, place and verdict, and reviews the writes no check limits", async () => {
     const verdicts = [
       ["public.promote_audited", "ambiguous"],
       ["public.read_own", "ok"],
       ["public.touch_others", "ambiguous"],
-      ["public.promote_checked", "ok"],
+      ["public.promote_checked", "ambiguous"],
+      ["public.demote_checked", "ok"],
       ["public.read_others", "ambiguous"],
     ];
-    expect(await run(rows)).toEqual({ verdicts, flagged: [], review: [["M1-DEF-AUTHZ-01", "public.promote_audited"], ["M1-DEF-AUTHZ-02", "public.touch_others"]] });
-    expect(await run([...rows].reverse())).toEqual({ verdicts: [...verdicts].reverse(), flagged: [], review: [["M1-DEF-AUTHZ-01", "public.touch_others"], ["M1-DEF-AUTHZ-02", "public.promote_audited"]] });
+    expect(await run(rows)).toEqual({ verdicts, flagged: [], review: [["M1-DEF-AUTHZ-01", "public.promote_audited"], ["M1-DEF-AUTHZ-02", "public.touch_others"], ["M1-DEF-AUTHZ-03", "public.promote_checked"]] });
+    expect(await run([...rows].reverse())).toEqual({ verdicts: [...verdicts].reverse(), flagged: [], review: [["M1-DEF-AUTHZ-01", "public.promote_checked"], ["M1-DEF-AUTHZ-02", "public.touch_others"], ["M1-DEF-AUTHZ-03", "public.promote_audited"]] });
   });
 
   // Each of these had a finding before GitLab #1245, and none names the caller in a way that limits the rows.

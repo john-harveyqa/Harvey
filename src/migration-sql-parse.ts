@@ -613,7 +613,9 @@ const LONE_CR = /\r(?!\n)/;
 function headerUnsure(header: string, argsRaw: string): boolean {
   // With a quote and a "--" in one list, which of the two is inside the other is not decided here.
   if (LONE_CR.test(header) || (argsRaw.includes("'") && argsRaw.includes("--"))) return true;
-  const list = argsRaw.replace(/--[^\n]*\n/g, " ");
+  // The line's end is optional in the pattern: if it were required and missing, each dash of a long run would search to
+  // the end of the list again. A comment with no end stays, and makes the list unsure.
+  const list = argsRaw.replace(/--[^\n]*\n?/g, (comment) => (comment.endsWith("\n") ? " " : comment));
   return !PLAIN_LIST.test(list) || list.includes("--") || list.split("'").length % 2 === 0
     || /\bcreate\b/i.test(header.slice("create".length)) || /\btable\b|\/\*/i.test(header);
 }

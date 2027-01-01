@@ -5,11 +5,11 @@
 //   R1  own-row read    SELECT … FROM t WHERE col = auth.uid() [AND …]
 //   R2  own-row test    SELECT EXISTS (R1)
 //   G1  role guard      IF [auth.uid() IS NULL OR] NOT EXISTS (R1 with a role condition) THEN RAISE EXCEPTION …; END IF;
-//                       before everything else the body does. It clears what follows only in one of two cases: nothing after
-//                       it names a parameter or variable, or the role is read from the caller's one row (`id = auth.uid()`)
-//                       and the guard names none. Otherwise each later statement is judged alone: a read or write is
-//                       cleared when its WHERE compares a column with every parameter the guard's WHERE compares. A
-//                       tenant the body uses (a parameter named like one) must be one of those.
+//                       before everything else the body does. It clears what follows only when nothing after it names a
+//                       parameter or variable, wherever the role is read from: the caller's own profile row can hold a
+//                       role in one tenant. Otherwise each later statement is judged alone: a read or write is cleared
+//                       when its WHERE compares a column with every parameter the guard's WHERE compares. A tenant the
+//                       body uses (a parameter named like one) must be one of those.
 //
 // Each pattern also holds for a visitor, whose auth.uid() is NULL: `col = NULL` matches no row, so T1 writes nothing,
 // R1 returns nothing and G1 raises. Each pass over the characters, tokens and statements is left to right and nothing
@@ -444,30 +444,20 @@ const signedInTest = (st: Tok[]) => is(st[0], "if") && st[1]?.k === "caller" && 
 const namesOne = (st: Tok[], vars: Variables) =>
   st.some((t) => ((t.k === "id" || t.k === "qid") && vars.has(t.v.toLowerCase())) || (t.k === "other" && t.v.startsWith("$")));
 
-interface Guard {
-  /** The parameters its WHERE compares with a column. */
-  checked: Set<string>;
-  /** The role is read from the caller's one row, and the guard names no parameter or variable. */
-  callersRowAlone: boolean;
-}
-
-/** G1's opening statement. */
-function roleGuard(st: Tok[], vars: Variables, args: Set<string>): Guard | null {
+/** G1's opening statement: the parameters its WHERE compares with a column, or null where it is no role guard. */
+function roleGuard(st: Tok[], vars: Variables, args: Set<string>): Set<string> | null {
   if (!is(st[0], "if")) return null;
   const i = st[1]?.k === "caller" && is(st[2], "is") && is(st[3], "null") && is(st[4], "or") ? 5 : 1;
   if (!is(st[i], "not") || !is(st[i + 1], "exists") || !is(st[i + 2], "(")) return null;
   const close = closes(st, i + 2);
   if (close < 0 || !raises(st, close + 1)) return null;
   let checked = new Set<string>();
-  let byId = false;
   const role: Rows = (atoms, table) => {
-    const caller = atoms.filter((a) => comparesCaller(a, table, vars));
-    if (caller.length === 0 || !atoms.some((a) => !comparesCaller(a, table, vars) && namesRole(a, table, vars))) return false;
+    if (!ownRows(vars)(atoms, table) || !atoms.some((a) => !comparesCaller(a, table, vars) && namesRole(a, table, vars))) return false;
     checked = compared(atoms, table, vars, args).names;
-    byId = caller.some((a) => (a[0]!.k === "caller" ? a.at(-1)! : a.at(-3)!).v === "id");
     return true;
   };
-  return ownRowSelect(st.slice(i + 3, close), true, role) ? { checked, callersRowAlone: byId && !namesOne(st, vars) } : null;
+  return ownRowSelect(st.slice(i + 3, close), true, role) ? checked : null;
 }
 
 /** A statement that reads and writes nothing: END, RETURN, NULL, or RETURN of one value. */
@@ -486,13 +476,13 @@ function writeHeads(st: Tok[]): number[] {
   return at;
 }
 
-/** `INTO` a name the guard checked gives it another value. */
+/** `INTO` a name the guard checked gives it another value. The name can be quoted or given by position, as in `namesOne`. */
 function writesInto(st: Tok[], checked: Set<string>): boolean {
   let into = false;
   return st.some((t) => {
     if (is(t, "into")) into = true;
     else if (is(t, "from")) into = false;
-    return into && t.k === "id" && checked.has(t.v);
+    return into && namesOne([t], checked);
   });
 }
 
@@ -617,15 +607,15 @@ export function checkTemplates(fn: TemplateInput): TemplateCheck {
     const st = body[k]!;
     if (leading && endIf(body[k + 1])) {
       const guard = plainDeclarations && !hasHandler ? roleGuard(st, vars, args) : null;
-      if (guard) untiedGuard = usedTenants(toks, st, tenants).some((name) => !guard.checked.has(name));
+      if (guard) untiedGuard = usedTenants(toks, st, tenants).some((name) => !guard.has(name));
       if (guard && !untiedGuard) {
         guarded = true;
         leading = false;
         k++;
         const rest = body.slice(k + 1);
-        // No later statement picks anything with a value the caller sent, or the role is the caller's and no tenant's.
-        if (guard.callersRowAlone || !rest.some((later) => namesOne(later, vars))) break;
-        checked = checkedNamesStand(rest, vars, guard.checked) ? guard.checked : new Set();
+        // No later statement names a parameter or variable. It can still pick rows by a request setting or a subquery.
+        if (!rest.some((later) => namesOne(later, vars))) break;
+        checked = checkedNamesStand(rest, vars, guard) ? guard : new Set();
         continue;
       }
       if (signedInTest(st)) {

@@ -68,6 +68,18 @@ describe("the revoke and grant patterns read a function's statement linearly (Gi
     expect(ms).toBeLessThan(BOUND_MS);
   });
 
+  // GitLab #1245: a run of dashes with no line end after it, which only double quotes keep from the comment stripper.
+  it.each([
+    ["a quoted type name", `p_a "${"-".repeat(N)}", p_b uuid`],
+    ["a quoted run in a block comment", `p_a uuid /* "${"-".repeat(N)}" */, p_b uuid`],
+  ])("checkMigrationDefinerAuthz finishes on a parameter list with 400,000 dashes in %s, and still reports the write", (_, args) => {
+    const sql = `create function public.f(${args}) returns void language plpgsql security definer as $$ BEGIN UPDATE t SET a = 1 WHERE b = auth.uid(); END $$;`;
+    const { value, ms } = timed(() => checkMigrationDefinerAuthz(migrations(sql)));
+    expect(value).toHaveLength(1);
+    expect(value[0]!.evidence).toContain("the function could not be read whole");
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
   it("checkMigrationDefinerAnonGrant finishes on a grant followed by 400,000 blanks, and still reports the anon grant when it ends", () => {
     const reader = definer("dump_users", "select * from public.users;", "setof public.users");
     const open = timed(() => checkMigrationDefinerAnonGrant(migrations(`${reader}grant execute on function public.dump_users(uuid) to${" ".repeat(N)}x`)));
