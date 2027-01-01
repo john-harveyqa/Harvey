@@ -152,6 +152,8 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/ext-coverage.ts | M1-EXT-00 | Coverage — source files not read by the static/AST passes": { listed: ["M1-EXT-00"] },
   "src/scan/import-graph-scope.ts | M1-IMPORTGRAPH-00 | Coverage — cross-file import graph partially resolved": { listed: ["M1-IMPORTGRAPH-00"] },
   "src/scan/job-tenant-scope.ts | M1-JOBPATH-00 | Coverage — background-job directories outside the job-tenant-scope path convention": { listed: ["M1-JOBPATH-00"] },
+  // One producer, two ids: only the source row is listed; build-folder-skips.test.ts holds that the configuration row leaves the claim.
+  "src/scan/build-folder-scope.ts | row === \"source\" ? BUILD_FOLDER_SOURCE_ROW_ID : BUILD_FOLDER_CONFIG_ROW_ID | Coverage — <*> in a folder with a build-output name not read by some M1 checks": { listed: ["M1-BUILDDIR-00"] },
   "src/scan/language-coverage.ts | M1-LANG-00 | Coverage — non-JS/TS source not analysed for tenant isolation": { listed: ["M1-LANG-00"] },
   "src/scan/manifest-osv.ts | DEP-OSVQ-00 | Known-vulnerable dependency — declared range not assessed": { sample: "DEP-OSVQ-00", not: DEPENDENCY },
   "src/scan/mechanical-dependency-registry.ts | SUP-SCOPE-01#<*> | Coverage — supply-chain check scope": { sample: "SUP-SCOPE-01#dependency-ioc", not: DEPENDENCY },

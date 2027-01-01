@@ -34,6 +34,7 @@ import { piiProtectionScope } from "./pii-protection-review.js";
 import { jscpdIgnoreScopeFinding, jscpdSettingsFinding, jscpdToFindings, knipEntryUncertainFinding, knipNoJavaScriptSourceFinding, knipReachFinding, knipReducedTierFinding, knipSettingsFinding } from "./quality-scan.js";
 import { divergedLanguageScopeFinding } from "./diverged-clones.js";
 import { unrankedCveDisclosure } from "./scan/dep-reachability.js";
+import { checkBuildNamedFolders } from "./scan/build-folder-scope.js";
 import { checkComposeFiles } from "./scan/compose-config.js";
 import { checkUnreadWorkflows } from "./scan/gha-permissions.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
@@ -359,6 +360,13 @@ const SITES: Record<string, Check> = {
     { path: `src/${i}/trpc.ts`, text: "import { initTRPC } from \"@trpc/server\";\nconst t = initTRPC.create();\nconst mw = t.middleware(({ ctx, input, next }) => { if (!ctx.session.user.projectIds.includes(input.projectId) && !ctx.session.user.isAdmin) throw new TRPCError({ code: \"FORBIDDEN\" }); return next({ ctx }); });\nexport const protectedProjectProcedure = t.procedure.input(schema).use(mw);\n" },
     { path: `src/${i}/router.ts`, text: "import { protectedProjectProcedure } from \"./trpc\";\nexport const r = protectedProjectProcedure.input(schema).mutation(({ ctx, input }) => ctx.prisma.project.delete({ where: { id: input.projectId } }));\n" },
   ]).flat())) },
+  // Thirty files under src/ keep one unread file within both bounds, so the source row is the method note.
+  "src/scan/build-folder-scope.ts#buildFolderRow": {
+    factory: () => {
+      const context = new MechanicalScanContext(scratch({ ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`src/f${i}.ts`, "export const a = 1;\n"])), "dist/pay.ts": "export const pay = 1;\n" }));
+      try { return checkBuildNamedFolders(context); } finally { context.dispose(); }
+    },
+  },
   "src/scan/cache-tenant-scope.ts#cacheScopeDisclosure": { dryRun: /^CACHE-SCOPE-00$/ },
   // Driven too, because the calibration Compose files resolve every include and extends and decide every value: the variable-written port is reached only here. The unresolved include and extends beside it are classed by cause in their own rows (GitLab#3175), so the method note must not speak of them.
   "src/scan/compose-config.ts#checkComposeFiles": {

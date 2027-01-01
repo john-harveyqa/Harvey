@@ -2860,32 +2860,65 @@ const M10_NOT_COLLECTED =
 
 // #529: pii-classify --schema accepts ANY directory of *.sql or a single .sql file, so M10's
 // schema tier is not limited to supabase/migrations. Probe the conventional schema locations in
-// priority order and classify the first that exists, so a non-Supabase target (Prisma/Drizzle/
+// priority order and classify the first that exists as its own kind, so a non-Supabase target (Prisma/Drizzle/
 // pg_dump) gets real M10 classification instead of a bare "nothing to classify". prisma/migrations
 // (the generated migration.sql, which pii-classify's readSchemaSql recurses into) is tried first —
 // #758: a Prisma app that hasn't generated any migrations yet (schema.prisma is its only source of
 // truth) still gets real classification via the schema.prisma candidates below, lower-priority
 // because a generated SQL migration reflects the actually-applied shape when both exist.
-const SCHEMA_CANDIDATE_SUBPATHS = [
-  join("supabase", "migrations"),
-  join("prisma", "migrations"),
-  "drizzle",
-  join("db", "migrations"),
-  "db",
-  "migrations",
-  "schema.sql",
-  "schema.prisma",
-  join("prisma", "schema.prisma"),
+// GitLab #4201: `kind` is what the name says the entry is. One of another kind is not that schema location: it is passed
+// over, so a real schema at a later one is still read, and the M10 reason names it.
+type SchemaEntryKind = "folder" | "file";
+const SCHEMA_CANDIDATES: readonly (readonly [subpath: string, kind: SchemaEntryKind])[] = [
+  ["supabase/migrations", "folder"],
+  ["prisma/migrations", "folder"],
+  ["drizzle", "folder"],
+  ["db/migrations", "folder"],
+  ["db", "folder"],
+  ["migrations", "folder"],
+  ["schema.sql", "file"],
+  ["schema.prisma", "file"],
+  ["prisma/schema.prisma", "file"],
 ];
+
+// A path the filesystem does not answer for is left to ctx.exists, which the caller asks first.
+const holdsKind = (path: string, kind: SchemaEntryKind): boolean => {
+  const found = statSafe(path);
+  return !found || (kind === "folder" ? found.isDirectory() : found.isFile());
+};
+
+// The first location in priority order holding an entry of its own kind, and what was passed over before it. A file where a
+// location's parent folder belongs (`prisma`) hides everything under it, so that is passed over too.
+const conventionalSchema = (ctx: RunContext, appPath: string): { path?: string; skipped: string } => {
+  const wrong = new Map<string, SchemaEntryKind>();
+  const holds = (subpath: string, kind: SchemaEntryKind): boolean => {
+    const path = join(appPath, subpath);
+    if (!ctx.exists(path)) return false;
+    if (holdsKind(path, kind)) return true;
+    wrong.set(subpath, kind);
+    return false;
+  };
+  const found = SCHEMA_CANDIDATES.find(([subpath, kind]) => {
+    const [parent, child] = subpath.split("/");
+    if (child !== undefined) holds(parent!, "folder");
+    return holds(subpath, kind);
+  });
+  const named = [...wrong].map(([subpath, kind]) => `${subpath} is not a ${kind === "folder" ? "folder" : "regular file"}`).join("; ");
+  // No claim about what was read in or behind a passed-over entry: a link on the way decides that, and the target writes the links.
+  return {
+    ...(found ? { path: join(appPath, found[0]) } : {}),
+    skipped: named && ` Not taken as a schema location: ${named}. A schema kept there is classified only if another schema path that pii-classify read reaches it.`,
+  };
+};
 
 // pii-classify exits 0 over a schema (or a database) with no columns to classify — the M10 twin of
 // #1065's zero-file scan, and the reason it is a NotAssessed rather than a clean "ran, 0 findings".
-const notClassified = (ctx: RunContext, output: string, columns: number | undefined, command: string, instance: { instance?: string }, refused: readonly M10Refusal[] = []): NotAssessed => ({
+const notClassified = (ctx: RunContext, output: string, columns: number | undefined, command: string, instance: { instance?: string }, skipped: string, refused: readonly M10Refusal[]): NotAssessed => ({
   kind: "not-assessed",
   reason:
     (columns === 0
       ? `pii-classify classified 0 columns under ${ctx.targetDir} — no schema columns to assess (GitLab #619, GitLab #648): ${trimOut(ctx, output)}`
-      : `could not read pii-classify's output to confirm columns were classified (no "Scanned N columns" line): ${trimOut(ctx, output)}`) + m10RefusedReason(refused),
+      : `could not read pii-classify's output to confirm columns were classified (no "Scanned N columns" line): ${trimOut(ctx, output)}`) + skipped + m10RefusedReason(refused),
   ...(refused.length ? { findings: m10AliasFinding(refused) } : {}),
   provenance: "MEASURED",
   falsifier: `${command} — a non-zero "Scanned N columns" line makes this reason false`,
@@ -2903,8 +2936,9 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const outPath = ctx.captureDir ? join(ctx.captureDir, instanceName ? `M10-${refSlug(instanceName)}.json` : "M10.json") : undefined;
   const hintPath = instanceName ? ctx.schemaHints?.[instanceName] : ctx.schemaHint;
   const hint = hintPath ? [hintPath] : [];
-  const candidates = [...hint, ...SCHEMA_CANDIDATE_SUBPATHS.map((sub) => join(appPath, sub))];
-  const conventional = candidates.find((c) => ctx.exists(c));
+  const candidates = [...hint, ...SCHEMA_CANDIDATES.map(([subpath]) => join(appPath, subpath))];
+  // An operator's --schema hint is their choice of entry, so it is taken whatever its kind.
+  const { path: conventional, skipped } = hintPath && ctx.exists(hintPath) ? { path: hintPath, skipped: "" } : conventionalSchema(ctx, appPath);
   // #770: launch-mvp (root `initial_supabase_table_schema.sql`) and nocode-rescue (nested
   // `before/schema.sql`) ship schema DDL under neither a hint nor a conventionally-named location —
   // fall back to a bounded, CREATE-TABLE-filtered discovery before declaring nothing to classify.
@@ -2914,7 +2948,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
     const probed = [...candidates, ...(discovered?.probed ?? [])].map((candidate) => runPrinted(candidate, redactedPath));
     return {
       kind: "not-assessed",
-      reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (GitLab #295)`,
+      reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (GitLab #295)${skipped && `.${skipped}`}`,
       provenance: "MEASURED",
       falsifier: `pnpm pii-classify --schema <path> — point it at this target's schema (run-audit --schema ${!instanceName ? "<path>" : printedTreeName(instanceName, heldCredentials()) === instanceName ? `${instanceName}=<path>` : "<app>=<path>, where <app> is this app's folder name, printed here encoded or redacted"}) and the reason is false`,
       ...instance,
@@ -2933,9 +2967,9 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...rootArgs, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
   const command = detail;
   const refused = m10RefusedPaths(stderr ?? "");
-  if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(ctx, output, receipt, m10CauseLine(output))}${m10RefusedReason(refused)}`, provenance: "MEASURED", falsifier: command, ...(refused.length ? { findings: m10AliasFinding(refused) } : {}), ...instance };
+  if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(ctx, output, receipt, m10CauseLine(output))}${skipped}${m10RefusedReason(refused)}`, provenance: "MEASURED", falsifier: command, ...(refused.length ? { findings: m10AliasFinding(refused) } : {}), ...instance };
   const columns = columnsClassified(output);
-  if (!columns) return notClassified(ctx, output, columns, command, instance, refused);
+  if (!columns) return notClassified(ctx, output, columns, command, instance, skipped, refused);
   const dataMap = readDataMap(ctx, mapPath);
   const sources = m10DataMapSources(ctx, stderr ?? "");
   return {
@@ -2944,7 +2978,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
     unitsExamined: columns,
     scope: "database columns (parsed from schema DDL)",
     findings: [...(outPath ? readCaptured(ctx, outPath) : []), ...m10AliasFinding(refused)],
-    reason: `${outPath ? schemaOnly : `${schemaOnly}. And ${M10_NOT_COLLECTED}`}${sources.map((line) => `. Data-map source: ${line}`).join("")}${m10RefusedReason(refused)}`,
+    reason: `${outPath ? schemaOnly : `${schemaOnly}. And ${M10_NOT_COLLECTED}`}${sources.map((line) => `. Data-map source: ${line}`).join("")}${skipped && `.${skipped}`}${m10RefusedReason(refused)}`,
     ...dataMap,
     ...instance,
   };

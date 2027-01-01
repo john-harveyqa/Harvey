@@ -5231,6 +5231,170 @@ describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
     });
   });
 
+  // GitLab #4201: an entry of the wrong kind at a conventional location is passed over and named, and the schema at a
+  // later location is read.
+  const PRISMA_MODEL = "model Customer {\n  id    String @id\n  email String\n  phone String\n}\n";
+  const prismaSchema = (tree: string): void => {
+    mkdirSync(join(tree, "prisma"));
+    writeFileSync(join(tree, "prisma", "schema.prisma"), PRISMA_MODEL);
+  };
+  const skippedSentence = (named: string): string => `Not taken as a schema location: ${named}. A schema kept there is classified only if another schema path that pii-classify read reaches it.`;
+
+  it("passes over a file at supabase/migrations, reads prisma/schema.prisma and names the file in the report", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, "supabase"));
+      writeFileSync(join(tree, MIGRATIONS), "stray\n");
+      prismaSchema(tree);
+    }, (m10, _result, html) => {
+      expect(m10.status).toBe("partial");
+      expect(m10.detail).toContain("examined 3 database columns");
+      expect(m10.reason).toContain(skippedSentence("supabase/migrations is not a folder"));
+      expect(html).toContain("supabase/migrations is not a folder");
+    });
+  });
+
+  it("passes over a file where a parent folder belongs, and a file named db or drizzle", async () => {
+    await withTree((tree) => {
+      for (const name of ["supabase", "drizzle", "db"]) writeFileSync(join(tree, name), "stray\n");
+      prismaSchema(tree);
+    }, (m10) => {
+      expect(m10.detail).toContain("examined 3 database columns");
+      expect(m10.reason).toContain(skippedSentence("supabase is not a folder; drizzle is not a folder; db is not a folder"));
+    });
+  });
+
+  it("passes over a FIFO and a folder at schema file names without opening the FIFO, and discovers the schema elsewhere", async () => {
+    await withTree((tree) => {
+      expect(spawnSync("mkfifo", [join(tree, "schema.sql")]).status).toBe(0);
+      mkdirSync(join(tree, "schema.prisma"));
+      mkdirSync(join(tree, "before"));
+      writeFileSync(join(tree, "before", "tables.sql"), ddl("intreeusers", "email"));
+    }, (m10) => {
+      expect(m10.detail).toContain("examined 2 database columns");
+      expect(m10.reason).toContain(skippedSentence("schema.sql is not a regular file; schema.prisma is not a regular file"));
+    });
+  });
+
+  // 599-R1-1, 599-R2-1: discovery and links can reach the SQL in or behind a passed-over entry, so the row names the
+  // entry and claims nothing about what was read there.
+  const namesOnly = (named: string, columns = 2) => (m10: Recorded, _result: unknown, html: string): void => {
+    expect(m10.detail).toContain(`examined ${columns} database columns`);
+    expect(m10.reason).toContain(skippedSentence(named));
+    expect(html).toContain(`Not taken as a schema location: ${named}.`);
+    for (const delivered of [m10.reason!, html]) {
+      expect(delivered).not.toContain("Nothing was read from what is there");
+      expect(delivered).not.toContain("found by another route");
+    }
+  };
+
+  it("claims nothing about a folder named schema.sql whose SQL discovery reads", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, "schema.sql"));
+      writeFileSync(join(tree, "schema.sql", "tables.sql"), ddl("intreeusers", "email"));
+    }, namesOnly("schema.sql is not a regular file"));
+  });
+
+  it("claims nothing about a migrations link to an in-tree .sql file, beside a stray file", async () => {
+    await withTree((tree) => {
+      writeFileSync(join(tree, "dump.sql"), ddl("intreeusers", "email"));
+      symlinkSync("dump.sql", join(tree, "migrations"));
+      writeFileSync(join(tree, "drizzle"), "stray\n");
+    }, namesOnly("drizzle is not a folder; migrations is not a folder"));
+  });
+
+  it("claims nothing about a passed-over file that a link in the chosen folder reaches", async () => {
+    await withTree((tree) => {
+      writeFileSync(join(tree, "drizzle"), ddl("intreeusers", "email"));
+      mkdirSync(join(tree, "db"));
+      symlinkSync(join("..", "drizzle"), join(tree, "db", "a.sql"));
+    }, namesOnly("drizzle is not a folder"));
+  });
+
+  it("claims nothing about a folder named schema.sql that holds a link to SQL elsewhere", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, "schema.sql"));
+      mkdirSync(join(tree, "other"));
+      writeFileSync(join(tree, "other", "x.txt"), ddl("intreeusers", "email"));
+      symlinkSync(join("..", "other", "x.txt"), join(tree, "schema.sql", "t.sql"));
+    }, namesOnly("schema.sql is not a regular file"));
+  });
+
+  it("does not imply a refused file was read through a schema.sql link to an outside folder", async () => {
+    await withTree((tree, outside) => symlinkSync(join(outside, "migrations"), join(tree, "schema.sql")), (m10, _result, html) => {
+      expect(m10.status).toBe("requires-live-run");
+      expect(m10.reason).toContain(skippedSentence("schema.sql is not a regular file"));
+      expect(m10.reason).toContain("M10-ALIAS-00");
+      for (const delivered of [m10.reason!, html]) expect(delivered).not.toContain("found by another route");
+    });
+  });
+
+  // 599-S2-1: stat succeeds on both entries below and the real-path call throws.
+  const assessedBeside = (m10: Recorded, result: Awaited<ReturnType<typeof runAudit>>, html: string): void => {
+    expect(result.failures).toEqual([]);
+    namesOnly("drizzle is not a folder", 3)(m10, result, html);
+  };
+
+  it("assesses M10 beside a drizzle link whose real path is longer than the system allows", async () => {
+    const made: string[] = [];
+    await withTree((tree) => {
+      prismaSchema(tree);
+      // Each hop is short enough to create through a link; the real path behind the last one is not.
+      const segment = join(...Array<string>(9).fill("d".repeat(200)));
+      let hop = tree;
+      for (const name of ["a", "b", "c"]) {
+        mkdirSync(join(hop, segment), { recursive: true });
+        made.push(join(hop, "d".repeat(200)));
+        symlinkSync(join(hop, segment), join(tree, name));
+        hop = join(tree, name);
+      }
+      writeFileSync(join(hop, "stray"), "stray\n");
+      symlinkSync(join(hop, "stray"), join(tree, "drizzle"));
+      expect(() => realpathSync.native(join(tree, "drizzle"))).toThrow();
+    }, (...args) => {
+      try {
+        assessedBeside(...args);
+      } finally {
+        // Deepest first, each through its short link: by its real paths the tree is too long for rmSync.
+        for (const path of made.reverse()) rmSync(path, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it.runIf(process.platform === "linux")("assesses M10 beside a drizzle link to a namespace entry", async () => {
+    await withTree((tree) => {
+      prismaSchema(tree);
+      symlinkSync("/proc/self/ns/net", join(tree, "drizzle"));
+    }, assessedBeside);
+  });
+
+  it("names the passed-over entry when no schema is found anywhere", async () => {
+    await withTree((tree) => writeFileSync(join(tree, "migrations"), "stray\n"), (m10, _result, html) => {
+      expect(m10.status).toBe("requires-live-run");
+      expect(m10.reason).toContain("nothing to classify");
+      expect(m10.reason).toContain(skippedSentence("migrations is not a folder"));
+      expect(html).toContain("migrations is not a folder");
+    });
+  });
+
+  it("names the passed-over entry when pii-classify fails or classifies no column", async () => {
+    const tree = mkdtempSync(join(tmpdir(), "harvey-m10-kind-"));
+    try {
+      writeFileSync(join(tree, "migrations"), "stray\n");
+      prismaSchema(tree);
+      for (const outcome of [{ ok: false, output: "boom" }, { ok: true, output: "Scanned 0 columns" }]) {
+        const m10 = (await runAudit(AUDIT_RUNNERS, ctx({
+          targetDir: tree,
+          exists: existsSync,
+          exec: async (_c, argv) => (argv.includes("pii-classify") ? outcome : cleanRun(argv)),
+        }))).recorded.find((r) => r.module === "M10")!;
+        expect(m10.status).toBe("requires-live-run");
+        expect(m10.reason).toContain(skippedSentence("migrations is not a folder"));
+      }
+    } finally {
+      rmSync(tree, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a schema.prisma link out of the tree", async () => {
     await withTree((tree, outside) => {
       mkdirSync(join(tree, "prisma"));

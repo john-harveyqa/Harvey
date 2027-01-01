@@ -22,7 +22,7 @@ import { isComposeFileName } from "./compose-config.js";
 import { redactedPath } from "./evidence-label.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 
-const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
+export const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
 
 // Filename → the infrastructure class it evidences. Kubernetes/Helm manifests have no reliable
 // filename convention, so they are matched on the two keys every manifest carries instead.
@@ -42,6 +42,14 @@ function classify(name: string): string | undefined {
 interface InfraHits {
   files: number;
   example: string;
+}
+
+/** Whether an admitted file is one this module counts as infrastructure, wherever it sits. */
+export function isInfrastructureFile(target: AdmittedFiles, path: string): boolean {
+  const name = path.split("/").at(-1)!;
+  if (classify(name)) return true;
+  const size = target.admittedFileSize(path);
+  return /\.ya?ml$/i.test(name) && size !== undefined && size <= K8S_MANIFEST_MAX_BYTES && isKubernetesText(target.readAdmittedText(path) ?? "");
 }
 
 // GitLab #2116: in a mechanical scan the files come from the scan context's admitted paths, in the

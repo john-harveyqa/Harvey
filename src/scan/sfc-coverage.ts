@@ -41,7 +41,7 @@ export const SFC_LANGUAGES: Record<string, string> = {
 // (the `.js` files were neither analysed nor in the denominator). Import the loader's own regex so
 // the ratio can never again be measured against a stale copy of what it reads.
 const NAMED_PATH_LIMIT = 10;
-const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor)$/;
+export const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor)$/;
 
 interface SfcHits {
   files: number;
