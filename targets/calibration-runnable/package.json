@@ -1,0 +1,18 @@
+{
+  "name": "calibration-runnable-twin",
+  "version": "0.0.0",
+  "private": true,
+  "description": "INTENTIONALLY VULNERABLE runnable twin of targets/calibration for the Harvey M2 pen-test stand-up. Never deploy. Carries the calibration target's live-probe plants byte for byte, with only dependencies the registry resolves. Answer key: README.md.",
+  "scripts": {
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "next": "^14.2.5",
+    "pg": "^8.12.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zod": "^3.23.8"
+  }
+}

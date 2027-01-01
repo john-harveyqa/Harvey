@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, type PassLookup, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel, shownPassName, shownTimestamp, UNKNOWN_RECORD } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
-import { briefFreshnessBanner } from "./brief-freshness.js";
+import { briefFreshnessBanner, readTargetCatalog } from "./brief-freshness.js";
 import { mkdtempRemovedOnExit } from "./capture-dir.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
 import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
@@ -41,10 +41,10 @@ import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQuali
 import { GIT_HISTORY_UNUSABLE_PREFIX } from "./scan/git-probe.js";
 import { detectOrm, mayHoldSupabase, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
+import { printedPath, redactedPath, runPrinted } from "./scan/evidence-label.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { printedPath } from "./scan/evidence-label.js";
-import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding, type PacketOmissions } from "./simplify-scan.js";
+import { heldContentChanges, notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parsePacketContents, type PacketContents, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
@@ -1425,14 +1425,15 @@ function connectedChecksNotRunFinding(unproven: boolean): Finding {
 // assembled document through M1's own probe, so it is conserved and rendered like any other row.
 function briefProvenanceFinding(targetDir: string): Finding[] {
   const vendored = readFileSync(new URL("../briefs/anti-patterns.md", import.meta.url), "utf8");
-  const targetCatalog = join(targetDir, "docs", "runbooks", "anti-patterns.md");
-  const { lines, behind } = briefFreshnessBanner(vendored, existsSync(targetCatalog) ? readFileSync(targetCatalog, "utf8") : undefined);
+  const target = readTargetCatalog(targetDir);
+  const { lines, behind } = briefFreshnessBanner(vendored, target.text, target.refused);
   return [
     {
       id: "M1-BRIEF-00",
       // Measured by diffing the vendored catalog against the target's own: classes the target catalogues that the brief lacks
       // were never hunted, so that part of the semantic pass did not run. With none behind, the row states a version (GitLab #3047).
-      coverageClass: behind.length > 0 ? "core-not-run" : "method-limit",
+      // A catalog that is there and was not read leaves the comparison not made, which is not a clean one (GitLab #4000).
+      coverageClass: behind.length > 0 || target.refused !== undefined ? "core-not-run" : "method-limit",
       title: "D-091 anti-pattern catalog version this engagement's M1 semantic brief was built from",
       severity: "Info",
       confidence: "N/A",
@@ -1493,7 +1494,7 @@ function m2ExaminedFromPass(ctx: RunContext, artifact: PassArtifact, ran: { deta
         : M2_LEGACY_REASON;
     return { ...base, unitsExamined: 1, scope: "recorded M2 dynamic pass artifact", reason };
   }
-  const verdict = m2ScopeVerdict(receipt);
+  const verdict = m2ScopeVerdict(receipt, (path) => runPrinted(path, printedPath));
   const units = receipt.projects.reduce((n, p) => n + p.rows.filter((r) => r.status === "probed").length, 0);
   const scope = "surfaces and identity classes the dynamic pass exercised";
   const notes = [M2_RECONSTRUCTION_NOTE, M2_SINGLE_INSTANCE_NOTE];
@@ -1744,6 +1745,7 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
         + (typeof sourceGap === "string" && sourceGap.trim() ? ` Source coverage disclosure: ${sourceGap}` : ""),
       provenance: "MEASURED",
       falsifier: countsFalsifier(command, '"linesCompared":[1-9]'),
+      findings: ownRows(findings, "M4"),
     };
   }
   // GitLab#3199 (operator ruling 2026-12-20): jscpd compared lines, but of no file in a programming language. The CLI says so in
@@ -1981,7 +1983,11 @@ const handrolledFindings = (findings: Finding[]): Finding[] => findings.filter((
 // (#350), not its exit code, so an empty/non-source target still reads requires-live-run honestly.
 const M6_PATHS_NAMED = 10;
 // The M6 reason sentences name as many paths as their coverage rows do (GitLab #2942).
-const namedPaths = (paths: readonly string[]): string => `${[...paths].sort().slice(0, M6_PATHS_NAMED).map(printedPath).join(", ")}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+function namedPaths(paths: readonly string[]): string {
+  const held = heldCredentials();
+  const shown = [...paths].sort().slice(0, M6_PATHS_NAMED).map((path) => shownPath(path, held)).join(", ");
+  return `${shown}${paths.length > M6_PATHS_NAMED ? `, and ${paths.length - M6_PATHS_NAMED} more` : ""}`;
+}
 
 // The M6 module reason for the folders and files simplify-scan left out of the packet, worded as the packet note and the
 // M6-UNREAD-00 row word them: folders are listed and have files beneath them, a file is read and has nothing beneath it.
@@ -2012,18 +2018,25 @@ function unresolvedReason(paths: readonly string[]): string {
 
 // GitLab #2942: what the reviewed packet left out, as M6 reason sentences and coverage rows; the packet and verdict paths share it.
 function packetGaps(left: PacketOmissions): { reason: string; findings: Finding[] } {
+  const held = heldCredentials();
   return {
     reason: (left.unreadable.length ? unreadableReason(left.unreadable) : "") + (left.notRegular.length ? notRegularReason(left.notRegular) : "") + (left.outsideTarget.length ? outsideTargetReason(left.outsideTarget) : "") + (left.unresolved.length ? unresolvedReason(left.unresolved) : ""),
-    findings: [...checkUnreadablePaths(left.unreadable, "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(left.notRegular), ...outsideTargetLinkFinding(left.outsideTarget), ...unresolvedLinkFinding(left.unresolved)],
+    findings: [...checkUnreadablePaths(left.unreadable, "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(left.notRegular, held), ...outsideTargetLinkFinding(left.outsideTarget, held), ...unresolvedLinkFinding(left.unresolved, held)],
   };
 }
+
+const REBUILD_PACKET = "Rebuild the packet with simplify-scan --out, have it reviewed, and record the verdict again with --packet-omissions.";
 
 // GitLab #2942: the lists are the ones recorded with each verdict, not re-derived now: the tree can have changed since the
 // reviewers' packet was built, so only the record says what they were not shown.
 // GitLab #3424: that includes a packet scoped to part of the target's source files.
-function verdictGaps(passes: readonly RecordedPass[]): { reason: string; findings: Finding[]; scoped: boolean } {
+// GitLab #3998: and each file the indicator layer examined this run is looked for in every recorded packet. `examined` is
+// null where the layer did not run, and undefined where it gave no list.
+// GitLab #4006: and the text of each file a recorded packet held is compared with the text there now. `now` is the target's
+// current files, or why they could not be read; absent where no record holds a content digest to compare.
+function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[] | null | undefined, now?: PacketContents | { failed: string }): { reason: string; findings: Finding[]; partOnly: boolean } {
   const recorded = passes.map((pass) => parseUnreadableSidecar(pass.packetOmissions));
-  const all = (key: Exclude<keyof PacketOmissions, "scope">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
+  const all = (key: Exclude<keyof PacketOmissions, "scope" | "population">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
   const gaps = packetGaps({ unreadable: all("unreadable"), notRegular: all("notRegular"), outsideTarget: all("outsideTarget"), unresolved: all("unresolved") });
   const partScopes = new Map(recorded.flatMap((lists) => (lists?.scope && lists.scope.packaged < lists.scope.total ? [[`${lists.scope.packaged}/${lists.scope.total}`, lists.scope] as const] : [])));
   const scoped = [...partScopes].sort(([a], [b]) => a.localeCompare(b)).map(([, { packaged, total }]) =>
@@ -2034,7 +2047,46 @@ function verdictGaps(passes: readonly RecordedPass[]): { reason: string; finding
   const unscoped = recorded.some((lists) => lists !== undefined && !lists.scope)
     ? " Not assessed: a recorded M6 verdict does not say how many of the source files its review packet covered, so whether the reviewers judged the whole target is not known."
     : "";
-  return { reason: (scoped + gaps.reason + unknown + unscoped).trim(), findings: gaps.findings, scoped: partScopes.size > 0 };
+  const current = recorded.filter((lists): lists is PacketOmissions & { population: PacketPopulation } => lists?.population?.rule === PACKET_FILE_RULE);
+  const olderRule = current.length < recorded.length
+    ? ` Not assessed: the review packet behind a recorded M6 verdict was built under an older file rule, or its record does not say which rule built it, so source files the indicator layer reads may not have been put before those reviewers. ${REBUILD_PACKET}`
+    : "";
+  const unheld = [...new Set(current.flatMap((lists) => (examined ? unheldByPacket(examined, lists) : [])))];
+  const added = unheld.length
+    ? ` Not assessed: the M6 indicator layer examined ${unheld.length} source file${unheld.length === 1 ? "" : "s"} (${namedPaths(unheld)}) that the review packet behind a recorded M6 verdict neither held nor listed as left out, so ${unheld.length === 1 ? "it was" : "they were"} not put before those reviewers. ${REBUILD_PACKET}`
+    : "";
+  const unlisted = current.length && examined === undefined
+    ? " Not assessed: the M6 indicator layer gave no readable list of the files it examined, so whether a recorded verdict's review packet held each of them is not known."
+    : "";
+  const contents = contentGaps(recorded, current, now);
+  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || contents.changed > 0 };
+}
+
+function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current: readonly { population: PacketPopulation }[], now: PacketContents | { failed: string } | undefined): { reason: string; changed: number } {
+  const unrecorded = current.some((lists) => !lists.population.contents)
+    ? ` Not assessed: a recorded M6 verdict does not record the content of the files its review packet held, so whether they have changed since the reviewers read them is not known. ${REBUILD_PACKET}`
+    : "";
+  if (!now) return { reason: unrecorded, changed: 0 };
+  if ("failed" in now) return { reason: `${unrecorded} Not assessed: the current content of the target's files could not be read (${now.failed}), so whether a file a recorded M6 verdict's review packet held has changed since is not known.`, changed: 0 };
+  const compared = recorded.flatMap((lists) => (lists?.population?.contents ? [{ lists, ...heldContentChanges(now, lists.population.contents) }] : []));
+  const changed = [...new Set(compared.flatMap((one) => one.changed))];
+  const unread = [...new Set(compared.flatMap((one) => one.unread))];
+  // A folder the record already names as left out held no file of that packet.
+  const closed = [...new Set(compared.flatMap(({ lists }) => {
+    const known = new Set([...lists.unreadable, ...lists.outsideTarget]);
+    return now.unlisted.filter((folder) => !known.has(folder));
+  }))];
+  const one = changed.length === 1;
+  const rewritten = changed.length
+    ? ` Not assessed: ${changed.length} source file${one ? "" : "s"} (${namedPaths(changed)}) that the review packet behind a recorded M6 verdict held ${one ? "has" : "have"} different content now, so the reviewers judged earlier text and not what ${one ? "that file holds" : "those files hold"}. ${REBUILD_PACKET}`
+    : "";
+  const notRead = unread.length
+    ? ` Not assessed: ${unread.length} file${unread.length === 1 ? "" : "s"} (${namedPaths(unread)}) that the review packet behind a recorded M6 verdict held could not be read now, so whether ${unread.length === 1 ? "it has" : "they have"} changed is not known.`
+    : "";
+  const notListed = closed.length
+    ? ` Not assessed: the audit did not list or follow ${closed.length} folder${closed.length === 1 ? "" : "s"} (${namedPaths(closed)}) now, so whether files beneath ${closed.length === 1 ? "it" : "them"} that a recorded M6 verdict's review packet held have changed is not known.`
+    : "";
+  return { reason: unrecorded + rewritten + notRead + notListed, changed: changed.length };
 }
 
 const m6: ModuleRunner = {
@@ -2048,25 +2100,42 @@ const m6: ModuleRunner = {
     // free indicator layer also scanned every population it identified; otherwise it is partial (GitLab #3018).
     // GitLab #3018: the free indicator layer runs on both paths, so a paid report lists the mechanical candidates beside the
     // reviewers' verdict. The no-verdict path below runs it exactly as before, in the same order.
-    const runIndicatorLayer = async () => {
+    const runIndicatorLayer = async (examinedOut?: string) => {
       const indicatorOutPath = captureOut(ctx, "M6");
       const indicatorCommand = `pnpm detect-static ${ctx.targetDir}`;
-      const indicatorRun = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(indicatorOutPath ? ["--out", indicatorOutPath] : [])]);
+      const indicatorRun = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(indicatorOutPath ? ["--out", indicatorOutPath] : []), ...(examinedOut ? ["--m6-examined-out", examinedOut] : [])]);
       const indicatorScanned = indicatorRun.ok ? productFilesScanned(indicatorRun.output) : undefined;
       const indicatorReceipt = indicatorRun.ok ? parseSourcePopulationReceipt(indicatorRun.output, "M6") : undefined;
       const indicatorGap = indicatorReceipt ? populationGap(indicatorReceipt) : indicatorRun.ok ? undefined : noReceiptReason(ctx, "M6 indicator tier", indicatorRun);
       const indicatorFindings = indicatorScanned ? handrolledFindings(readCaptured(ctx, indicatorOutPath)) : [];
       return { indicatorCommand, indicatorScanned, indicatorGap, indicatorFindings };
     };
+    // GitLab #4006: simplify-scan reads the target's current files by the walk that built the recorded packet.
+    const currentContents = async (out: string): Promise<PacketContents | { failed: string }> => {
+      const { ok, output, receipt, command } = await runCli(ctx, "simplify-scan", [ctx.targetDir, "--contents-out", out]);
+      if (!ok) return { failed: `${command} ${childFailure(ctx, output, receipt)}` };
+      try {
+        return parsePacketContents(ctx.readArtifact?.(out)) ?? { failed: `${command} gave no readable list` };
+      } catch {
+        return { failed: `${command} gave no readable list` };
+      }
+    };
     const pass = findFreshPass(ctx, "M6");
     if (pass.fresh) {
       const ran = ranFromPass(pass.artifact, "pnpm simplify-scan (packet)", ctx.now ?? Date.now());
-      const layer = await runIndicatorLayer();
+      // A run that keeps no capture folder still compares.
+      const captureDir = ctx.captureDir ?? mkdtempRemovedOnExit("harvey-m6-");
+      const examinedOut = join(captureDir, "M6.examined.json");
+      const layer = await runIndicatorLayer(examinedOut);
+      let examined: string[] | undefined;
+      try { examined = parseUnreadableList(ctx.readArtifact?.(examinedOut)); } catch { /* unparsable: unknown, said by verdictGaps */ }
       const verdictFindings = ran.findings ?? [];
       const fresh = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh;
       const recordedAt = fresh.map((p) => shownTimestamp(p.generatedAt)).join(", ");
-      const gaps = verdictGaps(fresh);
-      const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of ${gaps.scoped ? "part of " : ""}the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
+      const comparable = fresh.some((p) => parseUnreadableSidecar(p.packetOmissions)?.population?.contents);
+      const now = comparable ? await currentContents(join(captureDir, "M6.contents.json")) : undefined;
+      const gaps = verdictGaps(fresh, layer.indicatorScanned ? examined : null, now);
+      const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of ${gaps.partOnly ? "part of " : ""}the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
       if (!layer.indicatorScanned) {
         // The verdict still stands, but the indicator tier did not execute, so the row says so rather than reading as a full run.
         return {
@@ -2760,7 +2829,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const discovered = conventional ? undefined : ctx.discoverSchemaFiles?.(appPath);
   const schemas = conventional ? [conventional] : (discovered?.files ?? []);
   if (schemas.length === 0) {
-    const probed = [...candidates, ...(discovered?.probed ?? [])];
+    const probed = [...candidates, ...(discovered?.probed ?? [])].map((candidate) => runPrinted(candidate, redactedPath));
     return {
       kind: "not-assessed",
       reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (GitLab #295)`,
@@ -2769,7 +2838,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
       ...instance,
     };
   }
-  const detail = `pnpm pii-classify --schema ${schemas.join(" ")}`;
+  const detail = `pnpm pii-classify --schema ${schemas.map((schema) => runPrinted(schema, redactedPath)).join(" ")}`;
   // #1043: the schema tier classifies PRESENCE only. Whether a sensitive column is PROTECTED needs
   // RLS state, anon/authenticated grants and encryption facts that exist only on a live connection —
   // so say so here, because "M10: partial, rows not sampled" reads as though protection was covered.
@@ -2780,7 +2849,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   // folder that is, is refused and named. An operator's own --schema hint is the operator's choice: held to itself.
   const rootArgs = conventional !== undefined && conventional === hintPath ? [] : ["--root", ctx.targetDir];
   const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...rootArgs, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
-  const command = `pnpm pii-classify --schema ${schemas.join(" ")}`;
+  const command = detail;
   const refused = m10RefusedPaths(stderr ?? "");
   if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(ctx, output, receipt, m10CauseLine(output))}${m10RefusedReason(refused)}`, provenance: "MEASURED", falsifier: command, ...(refused.length ? { findings: m10AliasFinding(refused) } : {}), ...instance };
   const columns = columnsClassified(output);

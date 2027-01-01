@@ -18,6 +18,7 @@ import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-pr
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
 // installed public loader API instead of maintaining another readiness validator.
+const { printedNames, redactedPath, runPrinted } = await loadTs("../src/scan/evidence-label.ts", import.meta.url);
 const { withholdReportMachinePaths } = await loadTs("../src/machine-paths.ts", import.meta.url);
 const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await loadTs("../src/audit-readiness-delivery.ts", import.meta.url);
 const { READINESS_POPULATIONS, readinessConservationLedger } = await loadTs("../src/readiness-conservation.ts", import.meta.url);
@@ -31,7 +32,34 @@ const { JOURNEY_QUALITY_OWNERSHIP, validateJourneyCoverageV1 } = await loadTs(".
 const { effectivenessClientRow, effectivenessClientSource, effectivenessCellText, effectivenessUnscoredText, effectivenessWithheldText, EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
 const { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } = await loadTs("../src/journey-coverage-delivery.ts", import.meta.url);
 
-export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
+// GitLab#4095: the labels of src/ tables that a page prints as written, without the name step, and that a tree listing can
+// record as a name. The check over the finished page reads them as Harvey's own words. A table in this folder needs no entry
+// (the check reads the folder), and nor does a lowercase word such as a tier or a cell state (redactedPath keeps it). A coverage
+// group is listed because a held value of two words is recorded, and its id form is the group.
+export const PAGE_LABELS = Object.freeze([...COVERAGE_PRESENTATIONS.flatMap((presentation) => [presentation.label, presentation.group]), ...BUILT_BUNDLE_POPULATION_NAMES]);
+
+// GitLab#4095: the document's recorded names, while a section that prints client text of its own is built. Each text takes
+// the name step before it is escaped.
+let listedNames = [];
+let listedText = (text) => text;
+export function printingNames(maskedNames, render) {
+  const held = [listedNames, listedText];
+  listedNames = maskedNames ?? [];
+  listedText = printedNames([], listedNames).listed;
+  try { return render(); } finally { [listedNames, listedText] = held; }
+}
+// A section's own check reads displayed values back against the evidence, so it reads the section as it prints with no name
+// recorded, after the page was found to hold exactly the section as it prints with them.
+function asRecorded(html, maskedNames, render) {
+  if (!maskedNames?.length) return html;
+  const shown = printingNames(maskedNames, render);
+  const plain = render();
+  return shown && shown !== plain ? html.replace(shown, () => plain) : html;
+}
+
+export const esc = (s) => listedText(String(s ?? "")).replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
+// A value inside a double-quoted attribute: a quote in it would end the attribute.
+export const escAttr = (s) => esc(s).replace(/"/g, "&quot;");
 
 const readinessAttr = (value) => esc(value).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 // The apostrophe entity is decoded first: decoding the ampersand entity first would turn escaped text that merely spells the apostrophe entity into a real apostrophe.
@@ -181,7 +209,8 @@ function readinessRegion(region, attribute, errors, label, prefix = "readiness")
 }
 
 /** Independent last-seam comparison of the emitted HTML with validated produced evidence. */
-export function reconcileReadinessHtml(input, html) {
+export function reconcileReadinessHtml(input, page, maskedNames) {
+  const html = asRecorded(page, maskedNames, () => readinessSection(input));
   const delivery = readinessInput(input);
   const errors = [];
   const sections = [...html.matchAll(/<section class="readiness" data-readiness-version="1">([\s\S]*?)<\/section>/g)];
@@ -282,7 +311,8 @@ export function builtBundleSection(input, readiness) {
 }
 
 /** Validate displayed leaves against the original resolved source, never display-carried pins. */
-export function reconcileBuiltBundleHtml(original, readiness, html) {
+export function reconcileBuiltBundleHtml(original, readiness, page, maskedNames) {
+  const html = asRecorded(page, maskedNames, () => builtBundleSection(original, readiness));
   const member = bundleInput(original, readiness);
   const source = resolveReadinessBuiltBundleSourceV1(member.source, readiness);
   const errors = [];
@@ -355,7 +385,9 @@ export function readinessDiffSection(input, current) {
 }
 
 /** Recompute from both carriers and compare with displayed values, never declared hashes. */
-export function reconcileReadinessDiffHtml(input, current, html) {
+export function reconcileReadinessDiffHtml(input, current, page, maskedNames) {
+  // The comparison prints prior evidence, so it also takes the names held for prior evidence only.
+  const html = asRecorded(page, maskedNames?.map(({ name, shown }) => ({ name, shown })), () => readinessDiffSection(input, current));
   const errors = [];
   const sections = [...html.matchAll(/<section class="readiness readiness-diff" data-readiness-diff-version="1">([\s\S]*?)<\/section>/g)];
   const markers = (html.match(/<(?:section|article|p)\b[^>]*\bdata-readiness-diff-(?:version|population|id|metadata|limits)\b/g) ?? []).length;
@@ -475,6 +507,26 @@ export function testQualityAction(row) {
   return `${gap}No surviving mutants — the suite disproved every injected fault in this module.`;
 }
 
+// GitLab #4067: the files and folders a mutation run names are client paths that no finding row carries, so no masking step
+// reads them. One pass over every name the section prints, so two that mask alike stay apart and a name prints the same way
+// in the scope line, the module table and the survivor list.
+function printedTestQuality(tq) {
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const scope = list(tq.coveredScope);
+  const rows = list(tq.rows);
+  const survivors = list(tq.survivors);
+  const names = [...new Set([...scope, ...rows.map((r) => r.module), ...survivors.map((s) => s.file)])];
+  // Numbered with the finding rows, so a number means the same file on every part of the page.
+  const shown = new Map(names.map((name) => [name, runPrinted(name, (path) => redactedPath(listedText(path)))]));
+  const sentences = printedNames(names.map((location) => ({ location })), listedNames);
+  return sentences({
+    ...tq,
+    ...(Array.isArray(tq.coveredScope) ? { coveredScope: scope.map((s) => shown.get(s)) } : {}),
+    ...(Array.isArray(tq.rows) ? { rows: rows.map((r) => ({ ...r, module: shown.get(r.module) })) } : {}),
+    ...(tq.survivors ? { survivors: survivors.map((s) => ({ ...s, file: shown.get(s.file) })) } : {}),
+  });
+}
+
 function testQualityRows(rows) {
   return rows
     .map((r) => {
@@ -508,7 +560,8 @@ function survivorList(tq) {
     ${withheld > 0 ? `<div style="font-size:11px;color:var(--muted);margin-top:6px"><b>+ ${withheld} more surviving mutant(s)</b> beyond this ${shown.length}-row list — every one is in the machine-readable scan output.</div>` : ""}`;
 }
 
-export function testQualitySection(tq) {
+export function testQualitySection(input) {
+  const tq = printedTestQuality(input);
   const scope = Array.isArray(tq.coveredScope) ? tq.coveredScope : [];
   const scopeText = scope.length ? scope.map((s) => `<code>${esc(s)}</code>`).join(", ") : "(scope not stated)";
   // #319: a high score over a scoped `mutate` set ("100% over lib/pdf/launch.ts" on an otherwise-
@@ -574,11 +627,28 @@ export function testQualityBlock(data) {
 const JOURNEY_STATUS_LABEL = { absent: "Absent", "present-unrun": "Present, not run", passing: "Passing", failing: "Failing", flaky: "Flaky", "weakly-asserted": "Weakly asserted", "not-assessed": "Not assessed" };
 const JOURNEY_SUBJECT = "This section assesses the client's own existing end-to-end tests. It is not Functional Proof: a passing row says the client's test passed in this run, and does not say Harvey independently proved that the application journey works. Rows are statuses, not findings, and carry no severity. Criticality is the client's to confirm, so a test the client has not mapped to a journey is an unconfirmed candidate and is never called absent or critical.";
 
+const JOURNEY_PATH_FIELDS = new Set(["discoveryScope", "path", "sourcePath", "manifestPath"]);
+
+// GitLab #4065: the journey record names the client's workspaces and test files in its subjects, scopes and reasons. It is
+// masked after it is validated, since its ids are checked against the paths as recorded.
+export function printedJourneyCoverage(record) {
+  const places = [];
+  const collect = (value) => {
+    if (value === null || typeof value !== "object") return;
+    for (const [key, entry] of Object.entries(value)) {
+      if (JOURNEY_PATH_FIELDS.has(key) && typeof entry === "string") places.push({ location: entry });
+      else collect(entry);
+    }
+  };
+  collect(record);
+  return printedNames(places, listedNames)(record);
+}
+
 function journeyCoverageInput(input, coverage) {
   if (input !== undefined) {
     const problems = validateJourneyCoverageV1(input);
     if (problems.length) throw new Error(`Invalid journey coverage: ${problems.join("; ")}`);
-    return input;
+    return printedJourneyCoverage(input);
   }
   // A document assembled before the journey tier existed has no record. Beside an M8 ledger row that
   // is a gap to state; a hand-authored document with no ledger makes no M8 claim to qualify.
@@ -635,7 +705,8 @@ export function journeyCoverageSection(input, coverage) {
 }
 
 /** Independent last-seam comparison of the emitted HTML with the produced journey record. */
-export function reconcileJourneyCoverageHtml(input, coverage, html) {
+export function reconcileJourneyCoverageHtml(input, coverage, page, maskedNames) {
+  const html = asRecorded(page, maskedNames, () => journeyCoverageSection(input, coverage));
   const record = journeyCoverageInput(input, coverage);
   const errors = [];
   const sections = [...html.matchAll(/<section class="journey-coverage" data-journey-version="1">([\s\S]*?)<\/section>/g)];
@@ -647,7 +718,7 @@ export function reconcileJourneyCoverageHtml(input, coverage, html) {
   const body = sections[0]?.[1] ?? "";
   if (!body.includes(`<p data-journey-subject>${esc(JOURNEY_SUBJECT)}</p>`)) errors.push("journey coverage: the statement that this assesses the client's tests and is not an independent proof did not reach the section");
   if (record.state === "not-assessed") {
-    if (sections[0] && sections[0][0] !== journeyCoverageSection(record, coverage)) errors.push("journey coverage: the not-assessed reason, provenance or falsifier did not reach the section");
+    if (sections[0] && sections[0][0] !== journeyCoverageSection(input ?? record, coverage)) errors.push("journey coverage: the not-assessed reason, provenance or falsifier did not reach the section");
     if (/<[^>]*\bdata-journey-(?:population=|rollup=|accounting\b|summary\b)/.test(html)) errors.push("journey coverage: an unassessed tier cannot claim examined rows");
     return { ok: errors.length === 0, ledger: null, errors };
   }
@@ -758,7 +829,8 @@ export function effectivenessAppendix(input, coverage) {
 }
 
 /** Independent last-seam comparison of the emitted HTML with the document's effectiveness section. */
-export function reconcileEffectivenessHtml(input, coverage, html) {
+export function reconcileEffectivenessHtml(input, coverage, page, maskedNames) {
+  const html = asRecorded(asRecorded(page, maskedNames, () => effectivenessSection(input, coverage)), maskedNames, () => effectivenessAppendix(input, coverage));
   const record = effectivenessInput(input, coverage);
   const errors = [];
   const sections = [...html.matchAll(/<section class="effectiveness" data-effectiveness-version="1">([\s\S]*?)<\/section>/g)];

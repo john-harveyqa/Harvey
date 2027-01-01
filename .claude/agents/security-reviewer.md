@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Independent security review of one GitHub pull request (PR) whose diff touches credential handling, child-process spawning, Node launch options or redaction - the launch guards (tools/harvey-tsx, .pnpmfile.mjs, src/cli/sync-stdio.ts), the audited spawn policy (src/secret-spawn-policy.json and its inputs) and the redaction code. Read-only; returns a strict JSON verdict that can block on its own. Runs alongside defect-reviewer, in its own context, whenever review-scope puts the PR at the High risk tier ("tier": "high"); same three-round cap.
+description: Independent security review of one GitHub pull request (PR) whose diff touches credential handling, child-process spawning, Node launch options or redaction - the launch guards (tools/harvey-tsx, .pnpmfile.mjs, src/cli/sync-stdio.ts), the audited spawn policy (src/secret-spawn-policy.json and its inputs) and the redaction code. Read-only; returns a strict JSON verdict that can block on its own. Runs alongside defect-reviewer, in its own context, whenever review-scope puts the PR at the High risk tier ("tier": "high"); same round rule.
 tools: Bash, Read, Glob, Grep
 model: opus
 ---

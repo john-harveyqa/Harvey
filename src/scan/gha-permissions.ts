@@ -128,7 +128,7 @@ export function checkWorkflowPermissions(target: string | AdmittedFiles): Findin
   return findings;
 }
 
-type WorkflowInventory = AdmittedFiles & Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "wideDirectories">;
+type WorkflowInventory = AdmittedFiles & Pick<MechanicalScanContext, "unadmittedPaths" | "unreadablePaths" | "unassessedAliases" | "unfollowedLinks" | "wideDirectories">;
 
 const listed = (entries: readonly string[]): string =>
   `${entries.slice(0, SHOWN).join("; ")}${entries.length > SHOWN ? `; and ${entries.length - SHOWN} more` : ""}`;
@@ -151,7 +151,10 @@ export function checkUnreadWorkflows(context: WorkflowInventory): Finding[] {
   };
   name(context.unadmittedPaths, "its name is outside the path identity contract");
   name(context.unreadablePaths, "the audit was not permitted to read it");
-  name(context.unassessedAliases.map((alias) => alias.path), "a link or special file the scan does not follow or open");
+  // A link above the workflows folder, or in it, can be named in the scope's rows by another path (GitLab #3908).
+  const above = context.unfollowedLinks?.at(".github/workflows");
+  const inside = context.unfollowedLinks?.below(".github/workflows", () => false) ?? [];
+  name([...new Set([...context.unassessedAliases, ...(above ? [above] : []), ...inside].map((alias) => alias.path))], "a link or special file the scan does not follow or open");
   name(context.wideDirectories.map((directory) => directory.path), "a directory wider than the per-directory bound");
   unread.sort();
   const nested: string[] = [];

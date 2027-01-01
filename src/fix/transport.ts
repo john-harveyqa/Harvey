@@ -13,7 +13,7 @@ import { operatorGhEnv, pushClientCommit, runClientGit, type FixCommitRecipe } f
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, parse } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Finding } from "../findings.js";
+import type { Finding, MaskedName } from "../findings.js";
 import type { FixPlan } from "./plan.js";
 import { fixBranch, fixCommitMessage, prTitle, renderPrBody, type FixResult } from "./result.js";
 import { checkPushRef, isDenied, isProtectedBranch } from "./rails.js";
@@ -188,6 +188,7 @@ interface DeliverInput {
   summary: string; // imperative PR-title summary
   tiersUsed: FixPlan["tier"][];
   diff: string; // the verified diff: with the evidence's baseline and fix commit date, what the fix commit is rebuilt from
+  maskedNames?: readonly MaskedName[]; // the findings document's, masked in the pull request's title and body
 }
 
 // Turn a verified fix into a draft PR (or an honest recommend-only). A PR is opened ONLY when the
@@ -218,13 +219,13 @@ export function deliverFix(client: GitGhClient, input: DeliverInput): FixResult 
   }
 
   const ref = fixBranchRef(client, finding.id);
-  const body = renderPrBody({ ...base, outcome: "pr-opened", branch: ref }, finding, input.operator);
+  const body = renderPrBody({ ...base, outcome: "pr-opened", branch: ref }, finding, input.operator, input.maskedNames);
   const push = pushFixBranch(client, ref, { commit: evidence.worktreeCommit, baseline: evidence.baselineCommit, diff: input.diff, message: fixCommitMessage(finding.id), date: evidence.fixCommitDate });
   if (!push.pushed) {
     railEvents.push(push.reason ?? "push withheld");
     return { ...base, branch: ref, downgradeOrAbortReason: `${push.reason} — draft PR withheld pending a live run` };
   }
-  const pr = openDraftPr(client, { base: input.baseBranch, head: ref, title: prTitle(finding, input.summary), body });
+  const pr = openDraftPr(client, { base: input.baseBranch, head: ref, title: prTitle(finding, input.summary, input.maskedNames), body });
   if (!pr.opened) {
     railEvents.push(pr.reason ?? "draft PR withheld");
     return { ...base, branch: ref, downgradeOrAbortReason: `the branch was pushed; ${pr.reason ?? "draft PR withheld"}` };

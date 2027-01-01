@@ -6,6 +6,27 @@
 // TITLE (not the item number) because Harvey renumbers — a reworded or added class in the target
 // is exactly the drift we want to surface.
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
+
+type TargetCatalog = { text?: string; refused?: string };
+
+/**
+ * The target's own copy of the catalog, or why the file it has at that path was not read (GitLab #4000: a FIFO there
+ * stopped the run, and a link to an endless device ended it).
+ */
+export function readTargetCatalog(targetDir: string): TargetCatalog {
+  const path = join(targetDir, "docs", "runbooks", "anti-patterns.md");
+  if (!existsSync(path)) return {};
+  try {
+    return { text: readRegularFileText(path) };
+  } catch (error) {
+    // The system's own message quotes the path on this machine, so only its code is kept.
+    return { refused: error instanceof RefusedTargetFileError ? error.message : `not read: ${(error as NodeJS.ErrnoException).code ?? "the read failed"}` };
+  }
+}
+
 // The target's catalog is client text. The title's trailing blanks are trimmed in code: `(.+?)\s*$`, an
 // unanchored `\s*\(...\)\s*$` and `[.\s]+$` each rescanned a long blank run from every start (GitLab #2179).
 const CLASS_HEADER = /^#{2,3}\s+\d+\.\s+(.+)$/gm;
@@ -78,8 +99,12 @@ export function formatCatalogProvenance(p: CatalogProvenance | undefined): strin
  * run should fail loud: the vendored brief being BEHIND a target that ships the same catalog means
  * the M1 semantic pass is about to hunt an out-of-date class list.
  */
-export function briefFreshnessBanner(vendoredMd: string, targetMd: string | undefined): { lines: string[]; behind: string[] } {
+export function briefFreshnessBanner(vendoredMd: string, targetMd: string | undefined, refused?: string): { lines: string[]; behind: string[] } {
   const lines = [formatCatalogProvenance(catalogProvenance(vendoredMd))];
+  if (refused !== undefined) {
+    lines.push(`  target has docs/runbooks/anti-patterns.md, but it was ${refused}; the vendored brief was not compared with it.`);
+    return { lines, behind: [] };
+  }
   if (targetMd === undefined) {
     lines.push("  target ships no D-091 catalog of its own — nothing to diff the vendored brief against.");
     return { lines, behind: [] };

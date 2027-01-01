@@ -3,10 +3,11 @@
 
 import { brokenSourceHoldsCredential, maskSourceTokens, sourcePartTokenLike, TOKEN_MASK } from "./sbom.js";
 import { hideDottedPasswdUntilStable } from "./secret-redact.js";
-import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
+import { completenessStatement, deriveCompleteness, headlineClaimsCompletion, mayDeclareWithinBudget, WITHIN_BUDGET_PRODUCERS } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
 import { machinePathRefusals, RUN_PATH_PASS } from "./machine-paths.js";
+import { isMaskedForm } from "./scan/target-path-identity.js";
 import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInventory } from "./residual-scope.js";
 import { validateReadinessDiffV1 } from "./audit-diff.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
@@ -414,12 +415,8 @@ export interface AbsorbedResult {
   by: string;
 }
 
-/** The intake producers whose measurements are compared with an engagement-stated budget. */
-export const WITHIN_BUDGET_PRODUCERS: readonly string[] = ["capacity-evidence"];
-
-/** Whether `finding` may declare an absorbed result `within-budget`: its intake receipt names a budget-measuring producer. */
-export const mayDeclareWithinBudget = (finding: { intake?: { producer?: unknown } }): boolean =>
-  typeof finding.intake?.producer === "string" && WITHIN_BUDGET_PRODUCERS.includes(finding.intake.producer);
+// Declared in a module with no imports, so the path printer can ask the same question (GitLab #4065).
+export { mayDeclareWithinBudget, WITHIN_BUDGET_PRODUCERS };
 
 // GitLab #1551: how many results a probe TOOK IN, stamped on every finding that is one of those
 // results (`fromResult`) and on every row that only absorbs them (SEM-SUPPRESS-00). The conservation
@@ -687,6 +684,14 @@ export interface LegalTerms {
   approvedBy?: string;
 }
 
+// GitLab#4095: one file or folder name of the audited tree that the assembling run judged secret, and how that run printed it.
+export interface MaskedName {
+  name: string;
+  shown: string;
+  /** Held on a prior document's word alone, for a name this run's tree does not hold: applied to prior evidence only. */
+  priorRowsOnly?: true;
+}
+
 export interface FindingsDocument {
   meta: ReportMeta;
   findings: Finding[];
@@ -699,6 +704,11 @@ export interface FindingsDocument {
   /** The run that assembled this replaced its own machine folders (src/machine-paths.ts). */
   machinePathPass?: "exact-machine-folders/v1";
   identityMigrations?: IdentityMigration[];
+  /**
+   * The audited tree's names that the assembling run judged secret and that this document holds, each with the form it prints in
+   * (GitLab#4095). Stored sentences and locations keep the name; every printed text replaces it, without judging it again.
+   */
+  maskedNames?: MaskedName[];
   populations?: { total: number; counts: Record<FindingDisposition, number> };
   conservation?: ReturnType<typeof import("./conservation-ledger.js").conservationLedger>;
   // The derived per-module coverage ledger (#349). Optional for back-compat with hand-authored
@@ -1742,6 +1752,10 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     }
   }
   if (data.identityMigrations !== undefined && !Array.isArray(data.identityMigrations)) errors.push("identityMigrations: expected an array");
+  // The message names no entry: the values are what the field keeps out of print.
+  if (data.maskedNames !== undefined && (!Array.isArray(data.maskedNames) || data.maskedNames.some((entry) => !isRecord(entry) || !isMaskedForm(entry.name, entry.shown) || (entry.priorRowsOnly !== undefined && entry.priorRowsOnly !== true)))) {
+    errors.push("maskedNames: expected entries of an entry name and a shown form that only hides parts of it");
+  }
   // #1156: membership is decided before any seam reads the document. An undeclared key is refused
   // here rather than passing admission and being dropped or rendered by a consumer that never knew it.
   for (const decision of findingsAdmissionDecisions(data)) {

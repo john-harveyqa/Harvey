@@ -9,13 +9,13 @@ import { describe, expect, it } from "vitest";
 import { readRecursiveSafe } from "./fs-walk.js";
 
 const REVIEWED: Record<string, string> = {
-  "corpus-dependency-preparation.ts#lockfileHasInstalledPackages: parseYaml(text)": "a second document makes the parse throw, and the catch answers that packages are installed",
-  "corpus-dependency-preparation.ts#lockfileLifecycleReason: parseYaml(text)": "a second document makes the parse throw, and the catch answers that the metadata could not be read",
-  "corpus-dependency-preparation.ts#pnpmLockIsReproducible: parseYaml(text)": "a second document makes the parse throw, and the catch answers not reproducible",
+  "corpus-dependency-preparation.ts#lockfileHasInstalledPackages: parseYaml(resolvePnpmLockfileMerges(text))": "a second document makes the parse throw, and the catch answers that packages are installed",
+  "corpus-dependency-preparation.ts#lockfileLifecycleReason: parseYaml(resolvePnpmLockfileMerges(text))": "a second document makes the parse throw, and the catch answers that the metadata could not be read",
+  "corpus-dependency-preparation.ts#pnpmLockIsReproducible: parseYaml(resolvePnpmLockfileMerges(text))": "a second document makes the parse throw, and the catch answers not reproducible",
   "fix/verify-harness.ts#extractRunCommands: parse(yaml)": "a CI workflow file, not the lockfile",
   "quality-scan.ts#knipToFindings: parsedOnce(\"yaml\", key, yamlHoldsCatalog)": "the word names a memo and loads no module; yamlHoldsCatalog reads the text with readWorkspaceYaml",
   "review-scope.ts#parseLockfile: parseAllDocuments(text, { uniqueKeys: true, merge: false })": "parses every document and rates a file that is not exactly one as not read",
-  "sbom.ts#(module): parseYaml(text)": "asks whether a lockfile is empty; a second document makes the parse throw, and the caller answers that it is not proven empty",
+  "sbom.ts#(module): parseYaml(resolvePnpmLockfileMerges(text))": "asks whether a lockfile is empty; a second document makes the parse throw, and the caller answers that it is not proven empty",
   "sbom.ts#pnpmLockfileDocuments: parseAllDocuments(plain)": "the splitter itself",
   "sbom.ts#pnpmRanges: parseYaml(text)": "called once, by parsePnpmLock, with the project document",
 };

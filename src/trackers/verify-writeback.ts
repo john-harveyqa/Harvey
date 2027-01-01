@@ -12,6 +12,8 @@
 
 import { createHash } from "node:crypto";
 import type { GateReport, GateResult } from "../fix/gate.js";
+import type { MaskedName } from "../findings.js";
+import { printedLocations, printedNames } from "../scan/evidence-label.js";
 import { legacyClass, mentionsClass } from "./findings-to-tickets.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
 import type { CreatedRef, TicketState, TicketWriteback, Tracker } from "./types.js";
@@ -67,16 +69,19 @@ function regressedComment(r: GateResult, report: GateReport): string {
 // Pure: what the gate report implies for each ticket, with a reason for every no-op. Write-back
 // acts only on TRANSITIONS — a finding already verified resolved by the prior run is not re-closed,
 // so repeated gate runs don't churn tickets.
-export function planWriteback(report: GateReport): PlannedWriteback[] {
-  return report.results.map((r): PlannedWriteback => {
+export function planWriteback(report: GateReport, maskedNames: readonly MaskedName[] = []): PlannedWriteback[] {
+  // GitLab #4065: a comment is read in the client's tracker, and its id and detector detail name the path as its location
+  // does. All of it prints from one masked copy of the rows; markers and lookups read the rows as held.
+  const shown = printedLocations(report.results, printedNames(report.results, maskedNames));
+  return report.results.map((r, i): PlannedWriteback => {
     const base = { findingId: r.findingId, marker: r.marker, ...(r.legacyMarker ? { legacyMarker: r.legacyMarker } : {}) };
     switch (r.status) {
       case "resolved":
         return r.previousStatus === "resolved"
           ? { ...base, intent: "none", reason: "already verified resolved by the prior gate run" }
-          : { ...base, intent: "closed", reason: "detector no longer fires — verified resolved", comment: resolvedComment(r, report) };
+          : { ...base, intent: "closed", reason: "detector no longer fires — verified resolved", comment: resolvedComment(shown[i]!, report) };
       case "regressed":
-        return { ...base, intent: "reopened", reason: "previously verified resolved; detector fires again", comment: regressedComment(r, report) };
+        return { ...base, intent: "reopened", reason: "previously verified resolved; detector fires again", comment: regressedComment(shown[i]!, report) };
       case "persistent":
         return { ...base, intent: "none", reason: "still detected — ticket stays open" };
       case "unverifiable":
@@ -88,7 +93,7 @@ export function planWriteback(report: GateReport): PlannedWriteback[] {
 export async function writeBackVerification(
   tracker: TicketWriteback & Pick<Tracker, "readBody">,
   report: GateReport,
-  opts: { pacer?: Pacer } = {},
+  opts: { pacer?: Pacer; maskedNames?: readonly MaskedName[] } = {},
 ): Promise<WritebackResult> {
   const pacer = opts.pacer ?? makePacer();
   const call = <T>(fn: () => Promise<T>) => pacer.run(fn);
@@ -117,7 +122,7 @@ export async function writeBackVerification(
     return { ticket: hit };
   };
 
-  for (const planned of planWriteback(report)) {
+  for (const planned of planWriteback(report, opts.maskedNames)) {
     if (planned.intent === "none") {
       result.records.push({ findingId: planned.findingId, marker: planned.marker, action: "none", reason: planned.reason });
       continue;

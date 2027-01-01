@@ -122,18 +122,19 @@ import {
   installCliConsoleRedaction,
   describeBoundaryFailure,
   isCurrentArtifact,
+  readinessNotAssessedLine,
   writeCurrentArtifact,
   type RequestedArtifactDestination,
 } from "../audit-readiness-cli-boundary.js";
 import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadinessAuthorizations } from "../audit-readiness-run.js";
-import { captureSourceSentinel, type SourceSentinelV1 } from "../disposable-target.js";
+import { captureSourceSentinel, refusedSpecialEntry, type SourceSentinelV1 } from "../disposable-target.js";
 import { formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
 import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../journey-coverage-delivery.js";
 import { engagementTextClaims } from "../effectiveness-claims.js";
 import { effectivenessLedger, formatEffectivenessSummary } from "../effectiveness-report.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage, printedTreeName } from "../audit-coverage.js";
-import { briefFreshnessBanner } from "../brief-freshness.js";
+import { briefFreshnessBanner, readTargetCatalog } from "../brief-freshness.js";
 import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit-execution-log.js";
 import { formatFailures, formatIdCollisions, runAudit, type RunContext } from "../audit-runner.js";
 import { createAuditReplayBinding, effectivenessCarrier, effectivenessCarrierSha256, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
@@ -397,9 +398,13 @@ if (args.includes("--artifacts-dir") && !(artifactsDir && isDirectorySafe(resolv
 // enumerates one app and the tiers behave exactly as before (no per-instance rows).
 let readinessSource: SourceSentinelV1 | undefined;
 let readinessSetupFailed = Boolean(readinessAuthorizations && !readinessExecuteOut);
+let readinessSpecialEntry: string | null | undefined;
 if (readinessPlanOut || readinessExecuteOut) {
   try { readinessSource = await captureSourceSentinel(targetDir); }
-  catch { readinessSetupFailed = true; }
+  catch (error) {
+    readinessSetupFailed = true;
+    readinessSpecialEntry = refusedSpecialEntry(error);
+  }
 }
 const workspaceInventory = discoverWorkspaceInventory(targetDir);
 const appList = discoverTargets(targetDir, [], workspaceInventory).apps.map((a) => ({ name: a.name, path: a.path }));
@@ -452,7 +457,7 @@ let commandReceipts: CommandExecutionReceipt[] = [];
 const capturedPaths = new Map<string, string>();
 let retainedInvocation = 0;
 const capturedPath = (path: string): string => capturedPaths.get(resolve(path)) ?? path;
-const outputFlags = ["--out", "--counts-out", "--findings-out", "--sarif-out", "--sbom-out", "--data-map-out"];
+const outputFlags = ["--out", "--counts-out", "--findings-out", "--sarif-out", "--sbom-out", "--data-map-out", "--m6-examined-out"];
 
 /**
  * A verbatim copy, or rewriteCapturedOutputPaths.
@@ -605,9 +610,11 @@ if (Object.keys(schemaHints).length) console.log(`Per-app schema hints (M10, #53
 // this issue was filed for happened in the first place. Behind is FATAL: the semantic pass is about
 // to hunt an out-of-date class list, and a run that proceeds silently is the stale-brief defect.
 const targetCatalogPath = join(targetDir, "docs", "runbooks", "anti-patterns.md");
+const targetCatalog = readTargetCatalog(targetDir);
 const freshness = briefFreshnessBanner(
   readFileSync(new URL("../../briefs/anti-patterns.md", import.meta.url), "utf8"),
-  existsSync(targetCatalogPath) ? readFileSync(targetCatalogPath, "utf8") : undefined,
+  targetCatalog.text,
+  targetCatalog.refused,
 );
 for (const line of freshness.lines) console.log(line);
 if (freshness.behind.length > 0) {
@@ -946,7 +953,7 @@ if (readinessValidationOut && readinessValidationJson) {
   }
 }
 if (readinessPlanExportWithheld) console.error("\nREADINESS PLAN EXPORT WITHHELD — the raw plan did not pass the producer-known-value export boundary. Audit execution evidence uses its redacted validation descriptor.");
-if (readinessSetupFailed) console.error("\nREADINESS NOT ASSESSED — its execution configuration or source binding was invalid; audit module collection completed independently.");
+if (readinessSetupFailed) console.error(readinessNotAssessedLine(readinessSpecialEntry, heldCredentials()));
 if (readinessExecutionFailed) console.error("\nREADINESS FAIL — execution, disposable cleanup, or evidence validation failed. Audit module collection completed independently.");
 
 // #1470: the delivery gate. Everything above proves what was PRODUCED and ASSEMBLED; this is the

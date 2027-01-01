@@ -115,9 +115,11 @@ export function packagesOutsideAccess(root: string, access: { readTrees: readonl
 /**
  * Said beside every M8 result a sandboxed suite failure produced, client-facing: the suite ran with fewer rights than
  * the client's own machines give it, and Harvey does not tell which of the two caused the failure. 431-S1-2: what the
- * one network grant reaches is said plainly (strykerNetwork).
+ * one network grant reaches is said plainly (strykerNetwork). GitLab #2510 (item 4), MEASURED 2026-12-30 with Stryker core
+ * 9.6.1's own logging server: one message that is not JSON ends the process that runs it (an uncaught SyntaxError, exit
+ * 1). The sentence on processes a run leaves is about src/client-run-group.ts.
  */
-export const SANDBOXED_SUITE_NOTE = "The client's tests ran inside Harvey's client-code sandbox: only the checkout, its installed packages and named toolchain folders readable, only a folder Harvey made for the run writable, and no network, except that Stryker's run may use one local port Harvey chose and holds Stryker's own logging server to; through it a test reaches only that logging server (it can send it log lines), no other service on the auditing machine and no outside host (unless the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the test runs). A failure the sandbox caused is not told apart from one the tests have on their own; HARVEY_CLIENT_SANDBOX=unavailable reruns them with no sandbox.";
+export const SANDBOXED_SUITE_NOTE = "The client's tests ran inside Harvey's client-code sandbox: only the checkout, its installed packages and named toolchain folders readable, only a folder Harvey made for the run writable, and no network, except that Stryker's run may use one local port Harvey chose and holds Stryker's own logging server to; through it a test reaches only that logging server, no other service on the auditing machine and no outside host (unless the operator set HARVEY_CLIENT_SANDBOX_LOOPBACK=1, which opens the whole loopback interface to the test runs). While Stryker runs, a test or any other program on the auditing machine can connect to that port, add lines to Stryker's log, or stop Stryker with a malformed message, which leaves the run without a mutation result. Harvey ends the processes each test run leaves in its process group; a process that moved to a process group of its own is not found or ended. A failure the sandbox caused is not told apart from one the tests have on their own; HARVEY_CLIENT_SANDBOX=unavailable reruns them with no sandbox.";
 
 /**
  * GitLab #2525 (operator ruling 2026-12-04, option A): the node_modules folders --install filled in M8's install copy
@@ -336,21 +338,34 @@ export function retainedChildReport(root: string, path: string, retained: () => 
 /**
  * Writes `data` at `path` inside a folder a sandboxed child could write (431-S1-1): into a new file beside it, then renamed
  * over it, so a link the child left at `path` is replaced, never followed. 431-S2-1: refused unless a recorded run folder
- * holds `root` and is still that folder, and the folder holding `path` resolves inside it.
+ * holds `root` and is still that folder, and the folder holding `path` is inside it.
+ *
+ * GitLab #2510: a process the client's code left running can swap that folder for a link at any moment, between the check
+ * and the write or the rename too. So this process steps into the folder first, checks the folder it is then in (the
+ * system's own answer for `.`, not the path's), and names both files relative to it: a later swap of the path changes
+ * nothing. MEASURED 2026-12-30 (macOS 27), folder swapped between two steps: written by path, the temporary file landed
+ * outside; with the temporary file at the run folder's own path instead, the rename replaced a file outside. The step is
+ * synchronous, so nothing else in this process runs in that folder.
  */
 export function replaceChildFile(root: string, path: string, data: string | Buffer): void {
   const holder = holdingRunFolder(root);
   if (holder === undefined) throw new RefusedTargetFileError("not written: it is not inside a run folder Harvey recorded");
   checkRunFolder(holder);
-  const folder = dirname(path);
-  if (!within(root, path) || !within(realpathSync.native(holder), realpathSync.native(folder))) throw new RefusedTargetFileError("not written: its folder no longer resolves inside the run folder");
-  const temporary = join(folder, `.harvey-${randomUUID()}.tmp`);
+  if (!within(root, path)) throw new RefusedTargetFileError("not written: it is not inside the run folder");
+  const temporary = `.harvey-${randomUUID()}.tmp`;
+  const back = process.cwd();
+  process.chdir(dirname(path));
   try {
-    writeFileSync(temporary, data, { flag: "wx" });
-    renameSync(temporary, path);
-  } catch (error) {
-    rmSync(temporary, { force: true });
-    throw error;
+    if (!within(holder, realpathSync.native("."))) throw new RefusedTargetFileError("not written: its folder no longer resolves inside the run folder");
+    try {
+      writeFileSync(temporary, data, { flag: "wx" });
+      renameSync(temporary, basename(path));
+    } catch (error) {
+      rmSync(temporary, { force: true });
+      throw error;
+    }
+  } finally {
+    process.chdir(back);
   }
 }
 

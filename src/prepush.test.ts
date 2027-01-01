@@ -58,8 +58,8 @@ describe("pnpm prepush", () => {
   it("runs the fast set by default: its three files, the census and knip, and no digest", () => {
     const { checks, problems, leftOut } = planChecks(REPO, "abc123");
     expect(problems).toEqual([]);
-    expect(checks.map((check) => check.name)).toEqual(["src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "src/evidence-source-text.test.ts", "environment census", "knip"]);
-    expect(checks[2]!.env).toEqual({ HARVEY_HEAVY_CLI_TESTS: "1" });
+    expect(checks.map((check) => check.name)).toEqual(["withheld replay-case text", "src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "src/evidence-source-text.test.ts", "environment census", "knip"]);
+    expect(checks[3]!.env).toEqual({ HARVEY_HEAVY_CLI_TESTS: "1" });
     expect(leftOut.join()).toContain("the effectiveness digest");
   });
 
@@ -88,9 +88,9 @@ describe("pnpm prepush", () => {
   it("under --full runs every file ci/gitlab/push-time-gates.json lists, the heavy ones last, then digest, census and knip", () => {
     const { checks, problems } = planChecks(gateTree(), "abc123", FULL);
     expect(problems).toEqual([]);
-    expect(checks.map((check) => check.name)).toEqual(["src/zz-one.test.ts", "src/zz-two.test.ts", "src/zz-heavy.test.ts", "effectiveness digest", "environment census", "knip"]);
-    expect(checks.map((check) => check.env?.HARVEY_HEAVY_CLI_TESTS)).toEqual([undefined, undefined, "1", undefined, undefined, undefined]);
-    expect(checks[3]!.env).toEqual({ CI_MERGE_REQUEST_DIFF_BASE_SHA: "abc123" });
+    expect(checks.map((check) => check.name)).toEqual(["withheld replay-case text", "src/zz-one.test.ts", "src/zz-two.test.ts", "src/zz-heavy.test.ts", "effectiveness digest", "environment census", "knip"]);
+    expect(checks.map((check) => check.env?.HARVEY_HEAVY_CLI_TESTS)).toEqual([undefined, undefined, undefined, "1", undefined, undefined, undefined]);
+    expect(checks[4]!.env).toEqual({ CI_MERGE_REQUEST_DIFF_BASE_SHA: "abc123" });
   });
 
   it("runs every check after an early failure, exits 1 and prints the census lines to add", () => {
@@ -99,7 +99,7 @@ describe("pnpm prepush", () => {
     const lines: string[] = [];
     expect(prepush(root, {}, (line) => lines.push(line), { run, ...FULL })).toBe(1);
     expect(calls.map((call) => call.command).at(-1)).toBe("pnpm knip");
-    expect(calls).toHaveLength(6);
+    expect(calls).toHaveLength(7);
     const text = lines.join("\n");
     expect(text).toContain("FAIL src/zz-one.test.ts");
     expect(text).toContain("fix: read the failing assertion, fix the change, then re-run: pnpm test:file src/zz-one.test.ts");
@@ -132,7 +132,7 @@ describe("the prepush CLI", () => {
     for (const path of listed) put(join(root, path), "");
     const ran = (...flags: string[]): string[] => {
       rmSync(calls, { force: true });
-      spawnSync(join(REPO, "tools/harvey-tsx"), [join(REPO, "src/cli/prepush.ts"), ...flags], { cwd: root, env: { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root }, encoding: "utf8" });
+      spawnSync(join(REPO, "tools/harvey-tsx"), [join(REPO, "src/cli/prepush.ts"), ...flags], { cwd: root, env: { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" }, encoding: "utf8" });
       return readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith("exec vitest"));
     };
     expect(ran()).toHaveLength(FAST_GATE_FILES.length);

@@ -502,7 +502,7 @@ function checkOverride({ by, phrases }: EgressOverride): void {
 }
 
 /** `lifted[i]` holds the phrases the override released in body i; the caller records them in what it posts. `laidOut` says each body is a verdict whose strings were already checked one by one. */
-export function publishable(bodies: { id: string; body: string }[], held: readonly string[], override?: EgressOverride, laidOut = false): { sent: string[]; rewritten: string[]; lifted?: string[][] } {
+export function publishable(bodies: { id: string; body: string; fields?: ReviewFinding["fields"] }[], held: readonly string[], override?: EgressOverride, laidOut = false): { sent: string[]; rewritten: string[]; lifted?: string[][] } {
   if (override) {
     checkOverride(override);
     // The name is posted too, so it passes the same check as any other text.
@@ -512,7 +512,14 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
   const secrets = withEscapedForms(held);
   const refused: string[] = [];
   const rewritten: string[] = [];
-  const sent = bodies.map(({ id, body }) => {
+  // A refused body made of named fields says which of them is refused on its own (GitLab #4017). Asked only
+  // of a body already refused, for the wording of the refusal.
+  const nameFields = (id: string, fields: ReviewFinding["fields"]): void => {
+    if (!fields || !refused.some((line) => line.startsWith(`  ${id}: `))) return;
+    const named = fields.filter(({ text }) => { try { publishable([{ id, body: text }], held, override); return false; } catch { return true; } });
+    refused.push(`  ${named.length ? named.map((f) => `field ${f.name}`).join(", ") + ` of ${id} holds the refused text` : `no field of ${id} is refused on its own: the refused text runs across fields`}`);
+  };
+  const sent = bodies.map(({ id, body, fields }) => {
     const released = new Map<number, string>();
     const denied = new Set<string>();
     const { text, count } = replaceForSend(body);
@@ -536,6 +543,7 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     const bareRead = seen?.text ?? read;
     if (secrets.some((s) => s !== "" && body.includes(s) && !read.includes(s)) || withStrippedHeld(secrets, true).some((s) => s !== "" && bare.includes(s) && !bareRead.includes(s))) {
       refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
+      nameFields(id, fields);
       lifted.push([]);
       return text;
     }
@@ -543,6 +551,7 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     const inPaths = [...new Set([...new Set([body, bare])].flatMap((b) => rulesNamedInPaths(b, secrets, !laidOut)))];
     if (inPaths.length) {
       refused.push(`  ${id}: ${inPaths.join(", ")}, after a name in a local path; no excerpt is shown`);
+      nameFields(id, fields);
       lifted.push([]);
       return text;
     }
@@ -573,6 +582,9 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
       });
       if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
     }
+    // The redactor hides a link's fragment whole, so an ordinary anchor the check does not excuse reads as a value.
+    if (hits.some((h) => h.rule === "credential pattern" && read[h.from - 1] === "#")) refused.push(`  in ${id}, a link's #fragment was read as a value: if it holds no credential, drop the fragment from the link and run again`);
+    nameFields(id, fields);
     if (refused.some((line) => line.startsWith(`  ${id}: `))) for (const reason of denied) refused.push(`  ${id}: an allowed phrase covers a match but was not applied: ${reason}`);
     // The readings hold the same words at different offsets, so a phrase is recorded as often as the
     // reading that released it most often did.
@@ -645,7 +657,7 @@ export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, finding
   const threads = listThreads(api, repo, pr);
   const foreign = foreignOf(threads, pr);
   const { post, skipped } = planPosts(findings, threads.filter((t) => t.ours && !t.pending).map((t) => t.d));
-  const { sent, rewritten, lifted } = publishable(post.map((f) => ({ id: f.id, body: threadBody(f) })), secrets, override);
+  const { sent, rewritten, lifted } = publishable(post.map((f) => ({ id: f.id, body: threadBody(f), fields: f.fields })), secrets, override);
   const bodies = post.map((f, i) => ({ f, body: withRecord(sent[i]!, override, lifted?.[i]) }));
   if (dryRun || post.length === 0) return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
   let id = "";

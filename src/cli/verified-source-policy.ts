@@ -61,7 +61,7 @@ function main(): void {
   if (JSON.stringify(tracked) !== JSON.stringify(trackedFiles(sourceRoot))) throw new SourceCopyError("Git membership changed during observation");
   process.stdout.write(`${JSON.stringify({
     schemaVersion: 1, status: "observed", sourceRoot, selection,
-    exclusions: inventory.excludedDirectories, unresolvedConfigurations: inventory.unresolvedConfigurations,
+    exclusions: inventory.exclusionsByName(), unresolvedConfigurations: inventory.unresolvedConfigurations,
     compilerInputs: [...inventory.compilerInputs].sort(),
   })}\n`);
 }
@@ -73,7 +73,7 @@ catch (error) {
     : /source-unreadable|EACCES|EPERM/.test(message) ? "source-unreadable"
     : /cyclic/.test(message) ? "source-alias-cycle"
       : /untracked|excluded.*not admitted/.test(message) ? "alias-target-not-admitted"
-        : /special-file/.test(message) ? "source-special-file"
+        : /special-file|not a regular file/.test(message) ? "source-special-file"
           : /ENOENT/.test(message) ? "selected-source-missing"
             : /limit/.test(message) ? "policy-resource-limit" : "policy-observation-unavailable";
   process.stdout.write(`${JSON.stringify({ schemaVersion: 1, status: "refused", reason })}\n`);

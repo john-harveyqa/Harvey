@@ -4,13 +4,15 @@
 
 import { describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { Finding } from "../findings.js";
 import { readEntriesLstatSafe } from "../fs-walk.js";
 import { fixArtifactStem } from "../fix/interactive.js";
+import { fixBranch } from "../fix/result.js";
+import { redactTerminalLine } from "../terminal-controls.js";
 import { capturePatch, disposeCorpus, materialize, readCalibration, type MaterializedCorpus } from "../fix/materialize-calibration.js";
 
 const execFileAsync = promisify(execFile);
@@ -98,52 +100,43 @@ describe("fix tier file names (GitLab #3915)", () => {
     }
   });
 
-  it("fix-interactive writes the prompt and the ingest record inside --out for the same ids", async () => {
-    const source = readCalibration(M5_FILE);
-    const c = clientRepo({ [M5_FILE]: source });
-    try {
-      const diff = join(c.dir, "good.diff");
-      writeFileSync(diff, capturePatch(c, M5_FILE, source.replace("export async function GET(request: Request) {", "export async function GET() {")));
-      // The last id passes the branch check, so its green ingest reaches the branch line and the record.
-      const ids = ["a/../../escaped", "BAD/GREEN\x9b"];
-      const e = engagement(c, ids.map((id) => finding(id, M5_FILE, { location: `${M5_FILE}:8` })));
-      for (const id of ids) {
+  // GitLab #3923: ids git refuses as a branch name under the old `harvey/fix/<id>`: a parent-folder step, a line break,
+  // an escape, a C1 control, a space, a colon, a tab, a bracketed route folder and a dot folder. BAD/GREEN is the slash
+  // id git accepted.
+  it.each(["a/../../escaped", "BAD/GREEN\x9b", ID, "M4-app/[id]: a\tb/.hidden"])(
+    "fix-interactive writes the prompt, the ingest record and the findings document inside --out for %j",
+    async (id) => {
+      const source = readCalibration(M5_FILE);
+      const c = clientRepo({ [M5_FILE]: source });
+      try {
+        const diff = join(c.dir, "good.diff");
+        writeFileSync(diff, capturePatch(c, M5_FILE, source.replace("export async function GET(request: Request) {", "export async function GET() {")));
+        const e = engagement(c, [finding(id, M5_FILE, { location: `${M5_FILE}:8` })]);
         const emitted = await cli("src/cli/fix-interactive.ts", [e.doc, e.manifest, "--target", c.dir, "--finding", id, "--interactive", "--out", e.out]);
         expect(emitted.code, emitted.out).toBe(0);
         const prompt = join(e.out, `${fixArtifactStem(id)}.fix-prompt.md`);
         expect(emitted.out).toContain(`Written: ${prompt}\n`);
         expect(readFileSync(prompt, "utf8")).toContain("- **title**: Unused parameter\n");
+
+        const document = join(e.out, "findings.json");
+        const green = await cli("src/cli/fix-interactive.ts", [e.doc, e.manifest, "--target", c.dir, "--finding", id, "--apply-diff", diff, "--out", e.out, "--findings-out", document, "--paid"]);
+        expect(green.code, green.out).toBe(0);
+        expect(green.out).toContain(`branch: ${redactTerminalLine(fixBranch(id))}\n`);
+        expectClean(green.out);
+        const record = JSON.parse(readFileSync(join(e.out, `${fixArtifactStem(id)}.fix-ingest.json`), "utf8")) as { findingId: string; branch: string };
+        expect(record).toMatchObject({ findingId: id, branch: fixBranch(id) });
+        const out = JSON.parse(readFileSync(document, "utf8")) as { findings: Finding[] };
+        expect(out.findings.map((f) => [f.id, f.suggestedFix !== undefined])).toEqual([[id, true]]);
+        expect(namesIn(e.out)).toEqual([`${fixArtifactStem(id)}.fix-ingest.json`, `${fixArtifactStem(id)}.fix-prompt.md`, "findings.json"].sort());
+        expect(namesIn(e.dir)).toEqual(["findings.json", "manifest.json", "out"]);
+      } finally {
+        disposeCorpus(c);
       }
-      const green = await cli("src/cli/fix-interactive.ts", [e.doc, e.manifest, "--target", c.dir, "--finding", ids[1]!, "--apply-diff", diff, "--out", e.out]);
-      expect(green.code, green.out).toBe(0);
-      expect(green.out).toContain("branch: harvey/fix/BAD/GREEN \n");
-      expectClean(green.out);
-      expect(existsSync(join(e.out, `${fixArtifactStem(ids[1]!)}.fix-ingest.json`))).toBe(true);
-      expect(namesIn(e.out)).toHaveLength(3);
-      expect(namesIn(e.dir)).toEqual(["findings.json", "manifest.json", "out"]);
-    } finally {
-      disposeCorpus(c);
-    }
-  });
+    },
+  );
 });
 
 describe("fix tier and validation CLIs print a finding id on one line without controls (GitLab #3916)", () => {
-  it("fix-interactive: the branch check's refusal", async () => {
-    const source = readCalibration(M5_FILE);
-    const c = clientRepo({ [M5_FILE]: source });
-    try {
-      const diff = join(c.dir, "good.diff");
-      writeFileSync(diff, capturePatch(c, M5_FILE, source.replace("export async function GET(request: Request) {", "export async function GET() {")));
-      const e = engagement(c, [finding(ID, M5_FILE, { location: `${M5_FILE}:8` })]);
-      const r = await cli("src/cli/fix-interactive.ts", [e.doc, e.manifest, "--target", c.dir, "--finding", ID, "--apply-diff", diff, "--out", e.out]);
-      expect(r.code).toBe(1);
-      expect(r.out).toContain(`✗ refusing push to non-fix ref: harvey/fix/${SHOWN}\n`);
-      expectClean(r.out);
-    } finally {
-      disposeCorpus(c);
-    }
-  });
-
   it("fix-dry-run: the listing and the unknown approved ids", async () => {
     const c = clientRepo({ "app/a.ts": "const a = 0;\n" });
     try {

@@ -22,7 +22,7 @@
 // says so rather than letting a small-LOC regulated app read as a settled Small quote.
 
 import { relative, sep } from "node:path";
-import { isUnreadablePathError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
+import { isUnreadablePathError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders, pathIsTooLong } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, matchesGlob } from "../quality-scan.js";
 import { folderLinkLeavesTarget } from "./folder-link-outside-target.js";
 import { inventoryAsDeclared, productSourceInventory, type ProductSourceInventory } from "../source-inventory.js";
@@ -67,7 +67,7 @@ export function readPopulation(size: CodebaseSize): { loc: number; files: number
  * are left out instead of ending the measurement with EACCES (GitLab #2218). Any other path the audit may not read
  * still throws.
  */
-export function measureCodebaseSize(root: string, inventory: ProductSourceInventory = productSourceInventory(root), disclosedUnreadable: ReadonlySet<string> = new Set()): CodebaseSize {
+export function measureCodebaseSize(root: string, inventory: ProductSourceInventory = productSourceInventory(root), disclosedUnreadable: Pick<ReadonlySet<string>, "has"> = new Set()): CodebaseSize {
   const scanned = countSource(root, inventory, disclosedUnreadable);
   const declared = inventoryAsDeclared(inventory);
   if (!declared) return scanned;
@@ -77,14 +77,15 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
   return {
     ...quoted,
     notQuoted: { loc: scanned.loc - quoted.loc, files },
-    definition: `${DEFINITION} Also not counted: ${files.toLocaleString("en-US")} file(s) that a configuration marks as output or as a staged copy. The scan keeps them as candidate source because a TypeScript configuration may not have been read in full.`,
+    definition: `${quoted.definition} Also not counted: ${files.toLocaleString("en-US")} file(s) that a configuration marks as output or as a staged copy. The scan keeps them as candidate source because a TypeScript configuration may not have been read in full.`,
   };
 }
 
-function countSource(root: string, inventory: ProductSourceInventory, disclosedUnreadable: ReadonlySet<string>): CodebaseSize {
+function countSource(root: string, inventory: ProductSourceInventory, disclosedUnreadable: Pick<ReadonlySet<string>, "has">): CodebaseSize {
   let loc = 0;
   let files = 0;
   let excludedFiles = 0;
+  let unopened = 0;
   const disclosed = (path: string, error: unknown): boolean => isUnreadablePathError(error) && disclosedUnreadable.has(path);
 
   // `excluded` propagates down: once a directory matched a generated/vendored glob, everything under
@@ -103,6 +104,12 @@ function countSource(root: string, inventory: ProductSourceInventory, disclosedU
       listing = readEntriesSafe(dir);
     } catch (error) {
       if (disclosed(`${relative(root, dir).split(sep).join("/")}/`, error)) return;
+      // GitLab #4104: this walk alone enters the package stores, so no row names what is too long to open by their own
+      // names. Nothing under an excluded directory is read; only its count falls short, and the definition says so.
+      if (excluded && isUnreadablePathError(error) && pathIsTooLong(dir)) {
+        unopened++;
+        return;
+      }
       throw error;
     }
     for (const item of listing.entries) {
@@ -139,5 +146,7 @@ function countSource(root: string, inventory: ProductSourceInventory, disclosedU
 
   walk(root, false);
   const { band, label } = BANDS.find((b) => loc < b.under)!;
-  return { loc, files, excludedFiles, band, bandLabel: label, definition: DEFINITION };
+  const definition = unopened === 0 ? DEFINITION
+    : `${DEFINITION} The excluded file count leaves out what is under ${unopened.toLocaleString("en-US")} folder name(s) inside excluded directories that are longer than the system opens.`;
+  return { loc, files, excludedFiles, band, bandLabel: label, definition };
 }

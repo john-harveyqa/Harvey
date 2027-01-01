@@ -119,7 +119,7 @@ async function main(): Promise<void> {
   }
 
   // Ticket write-back: plan is always shown; writes need --confirm + --tracker + env token.
-  const plan = planWriteback(report);
+  const plan = planWriteback(report, doc.maskedNames);
   const actionable = plan.filter((p) => p.intent !== "none");
   const trackerKind = flag(args, "--tracker");
   const gate = writebackGate(isAdditionalRescan, paid, actionable.length);
@@ -138,7 +138,7 @@ async function main(): Promise<void> {
     const { tracker, endpoint } = resolveTrackerFromEnv(trackerKind, requireEnv);
     // GitLab #1827: say where the token is about to go (scheme and host only) before the first request.
     console.log(`\nFiling to ${endpoint}`);
-    const res = await writeBackVerification(tracker, report);
+    const res = await writeBackVerification(tracker, report, { maskedNames: doc.maskedNames });
     writeFileSync(`${outPath}.writeback.json`, `${JSON.stringify(res, null, 2)}\n`);
     console.log(`\nWrite-back: closed ${res.closed}, reopened ${res.reopened}, failed ${res.failed}.`);
     for (const rec of res.records) {

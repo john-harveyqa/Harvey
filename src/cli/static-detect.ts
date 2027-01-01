@@ -20,14 +20,14 @@
 import "./sync-stdio.js";
 import { existsSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { readNamesSafe } from "../fs-walk.js";
+import { listingSpeller, readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { scanAssetWeight } from "../detectors/asset-weight.js";
-import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats } from "../detectors/bundle-stats.js";
+import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats, unreadBuildFileRows } from "../detectors/bundle-stats.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { detectHookDepFindings } from "../detectors/hook-deps.js";
-import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSourcesScreened, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT, unwalkableUnion } from "../detectors/load-sources.js";
+import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSourcesScreened, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT, SOURCE_FILE, unwalkableUnion } from "../detectors/load-sources.js";
 import { detectUnwalkableSourceFindings, type UnwalkableSource } from "../scan/walk-depth.js";
 import { PATH_SCOPE_CLASS_GROUPS, pathScopeNotAssessedRows } from "../scan/path-scope.js";
 import { detectM1ExceptionFlowFindings, detectM5ExceptionFlowFindings } from "../detectors/m5-exception-flow.js";
@@ -43,7 +43,7 @@ import { detectOrm, detectTargetFramework, isViteTooling, nonNextWorkspaces } fr
 import { scanPrismaAppPerf } from "../scan/prisma-app-perf.js";
 import { scanPrismaSchemaPerf } from "../scan/prisma-schema-perf.js";
 import { checkUnreadablePaths, checkWideDirectories } from "../scan/path-identity-coverage.js";
-import { resolveScanScope } from "../scan/scan-scope.js";
+import { resolveScanScope, unheldByCopy } from "../scan/scan-scope.js";
 import { checkUnreadSourceExtensions } from "../scan/ext-coverage.js";
 import { importGraphNotAssessedRows } from "../scan/import-graph-scope.js";
 import {
@@ -56,6 +56,7 @@ import {
 import { checkUnassessedSfcFiles } from "../scan/sfc-coverage.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { productSourceInventoryForTarget } from "../source-inventory.js";
+import { heldCredentials } from "../secret-redact.js";
 
 const args = process.argv.slice(2);
 const targetArg = args.find((a) => !a.startsWith("--"));
@@ -63,6 +64,8 @@ const outIdx = args.indexOf("--out");
 const outPath = outIdx >= 0 ? args[outIdx + 1] : undefined;
 const scopeOutIdx = args.indexOf("--scope-out");
 const scopeOutPath = scopeOutIdx >= 0 ? args[scopeOutIdx + 1] : undefined;
+const m6ExaminedIdx = args.indexOf("--m6-examined-out");
+const m6ExaminedPath = m6ExaminedIdx >= 0 ? args[m6ExaminedIdx + 1] : undefined;
 
 if (!targetArg) {
   console.error("usage: pnpm detect-static <target-dir> [--out findings.static.json]");
@@ -75,12 +78,12 @@ const targetDir = resolve(targetArg);
 // collector takes every unowned detect-static row, so reusing that id would deliver the same row twice.
 // GitLab #1440 (39-R1-1): a directory wider than the per-directory bound is left out of this copy too, so every detector
 // below misses it; this run names it in M1-WIDE-STATIC-00 and the population receipts count it as left out.
-const { scanDir, cleanup, unassessedAliases, unreadablePaths, wideDirectories, unreadConfigurations } = resolveScanScope(targetDir, { skipUnreadable: true, leaveOutWideDirectories: true });
+const staged = resolveScanScope(targetDir, { skipUnreadable: true, leaveOutWideDirectories: true });
+const { scanDir, cleanup, unreadablePaths, wideDirectories, unreadConfigurations } = staged;
 try {
   // The scratch tree has its own compiler inputs; reuse its inventory only across these
   // synchronous readers, after the original-target scope has been copied and filtered.
-  const unheldPaths = new Set([...unreadablePaths, ...unassessedAliases.map((alias) => alias.path)]);
-  const sourceScope = { root: scanDir, inventory: productSourceInventoryForTarget(scanDir, unreadConfigurations), unheldPaths };
+  const sourceScope = { root: scanDir, inventory: productSourceInventoryForTarget(scanDir, unreadConfigurations), unheldPaths: unheldByCopy(staged) };
   // GitLab !324 324-R1-1: a file too deeply nested for the tree walks is left out of the population and
   // named in its own coverage row below, so no M5-M9 detector here counts it as examined.
   const { sources: allSources, unwalkable } = loadSourcesScreened(scanDir, sourceScope);
@@ -152,6 +155,7 @@ try {
   // population and the files it leaves out join this run's deep-nesting row.
   const prismaUnwalkable: UnwalkableSource[] = [];
   const prismaFindings = orm === "prisma" ? [...scanPrismaSchemaPerf(scanDir), ...scanPrismaAppPerf(scanDir, prismaUnwalkable)] : [];
+  const unreadBuildFiles = new Set<string>();
   const findings: Finding[] = [
     ...detectAppRouterFindings(sources, framework, nonNextWs, orm),
     ...detectPerfCodeFindings(sources, framework),
@@ -184,8 +188,8 @@ try {
     // scoped copy = committed files only; `allSources` lets it separate an asset a page serves
     // from one nothing references, which is repo bloat and not page weight (#1480).
     ...scanAssetWeight(scanDir, undefined, allSources),
-    ...buildDirs.flatMap((b) => (isVite ? parseViteBundleStats(b) : parseBundleStats(b))),
-    ...statsPaths.flatMap((p) => parseBundleAnalyzerStats(p)),
+    ...buildDirs.flatMap((b) => (isVite ? parseViteBundleStats(b, { unread: unreadBuildFiles }) : parseBundleStats(b, { unread: unreadBuildFiles }))),
+    ...statsPaths.flatMap((p) => parseBundleAnalyzerStats(p, { unread: unreadBuildFiles })),
     // #761 (part of #756): M7's Prisma-schema equivalent of the Supabase connected-tier
     // "unindexed foreign keys" advisor — static schema.prisma parse, no live DB needed.
     // #793 (the #761 remainder): the two app-code cross-referencing heuristics — N+1 query
@@ -201,12 +205,18 @@ try {
     ...checkUnreadSourceExtensions(
       scanDir,
       allSources.map((f) => f.path),
+      // GitLab #3990: a file this run left out for another reason must not be blamed on its extension.
+      {
+        excludedBy: (path) => sourceScope.inventory.excludedDirectoryFor(path)?.reason,
+        tooDeep: new Set(unwalkableUnion(unwalkable, inventoryUnwalkable).map((file) => file.path)),
+      },
     ),
     // #1503 — the same doctrine one level in: the files were read, and the EDGES between them were
     // not resolved. `sources` is the exact set the boundary/perf passes hand to buildImportGraph,
     // so the census counts the edges THIS run's graph is missing.
     ...importGraphNotAssessedRows(sources),
   ];
+  findings.push(...unreadBuildFileRows(targetDir, unreadBuildFiles, heldCredentials()));
   if (buildDirs.length === 0) {
     console.log(
       isVite
@@ -229,6 +239,9 @@ try {
     writeFileSync(outPath, `${JSON.stringify(findings, null, 2)}\n`);
     console.log(`\nwritten to ${outPath} — merge into the engagement findings.json and \`pnpm validate:findings\``);
   }
+  // GitLab #3998: the files detectHandrolledFindings read, for the comparison with a recorded verdict's packet, spelled as
+  // simplify-scan spells them: the copy's names are git's.
+  if (m6ExaminedPath) writeFileSync(m6ExaminedPath, `${JSON.stringify(sources.filter((f) => SOURCE_FILE.test(f.path)).map((f) => f.path).map(listingSpeller(targetDir)))}\n`);
   writeCorpusScannerScope(scopeOutPath, "detect-static", {
     unitsExamined: allSources.length,
     description: `${allSources.length} source/config file(s) loaded and parsed by detect-static`,

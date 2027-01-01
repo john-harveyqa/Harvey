@@ -17,6 +17,8 @@ import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { statSafe } from "./fs-walk.js";
+import { priorMaskedNames, recordMaskedNames, treeSecretNames } from "./scan/evidence-label.js";
+import { nameListingDisclosure, priorNamesDisclosure } from "./scan/path-identity-coverage.js";
 import { effectivenessLedger } from "./effectiveness-report.js";
 import { auditContextDigest } from "./audit-context.js";
 import { redactTerminalLine } from "./terminal-controls.js";
@@ -96,7 +98,18 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
   errors: string[];
 } {
   const paths = { treeRoots: options.treeRoots, ...(options.folders ? { folders: options.folders } : {}) };
-  const { document: inputs, withheld } = withholdRunMachinePaths(captured, paths);
+  const { document: cleaned, withheld } = withholdRunMachinePaths(captured, paths);
+  // GitLab#4095: this run can list the tree. The names it judges secret are recorded on the document below, and a listing that
+  // was not complete is a row of the report.
+  const tree = treeSecretNames(options.treeRoots);
+  const carried = priorMaskedNames(options.baseline?.prior.maskedNames, tree, [...cleaned.findings, ...(options.baseline?.prior.findings ?? [])]);
+  const unlisted = nameListingDisclosure(tree);
+  const untrusted = priorNamesDisclosure(carried);
+  if (untrusted) console.error(untrusted.evidence);
+  const disclosed = [unlisted, untrusted].filter((row) => row !== undefined);
+  const inputs: CapturedAudit = disclosed.length > 0
+    ? { ...cleaned, findings: [...cleaned.findings, ...disclosed], findingsByModule: { ...cleaned.findingsByModule, M1: [...(cleaned.findingsByModule.M1 ?? []), ...disclosed] } }
+    : cleaned;
   let doc: FindingsDocument = {
     ...assembleEngagementDocument(inputs.recorded, inputs.env, inputs.findings, inputs.meta, inputs.hotspots, inputs.dataMap, inputs.testQuality, inputs.auditContext, inputs.readiness, inputs.builtBundle, inputs.journeyCoverage),
     ...(inputs.auditEvidence === undefined ? {} : { auditEvidence: inputs.auditEvidence }),
@@ -121,6 +134,8 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
     doc = { ...doc, ...applyBaseline(doc, prior, label, { root: options.baselineRoot, withheldPrior: options.baseline.withheld }) };
     comparison = baselineLedger(before, doc.findings, inputs.findingsByModule);
   }
+  // A carried prior row can name a folder the tree no longer holds, which only the prior document recorded.
+  recordMaskedNames(doc, carried.names, carried.priorRowsOnly);
   options.check?.(doc);
   const { errors } = validateFindings(doc, options.validationContext);
   return { document: doc, inputs, conservation, comparison, withheld, errors };
@@ -250,8 +265,8 @@ export async function deliverAuditReplay(options: {
   }
   if (options.htmlOut) {
     const html = readFileSync(options.htmlOut, "utf8");
-    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html, { treeRoots: targetPaths }),
-      reconcileReadinessHtml(replay.readiness, html), reconcileReadinessDiffHtml(withholdReportMachinePaths(doc, { treeRoots: targetPaths }).document.readinessDiff, replay.readiness, html)];
+    const checks = [reconcileBuiltBundleHtml(replay.builtBundle, replay.readiness, html, doc.maskedNames), reconcileBuiltBundleFindingsHtml(replay.builtBundle, replay.readiness, doc.findings, html, { treeRoots: targetPaths, baseline: doc.baseline, maskedNames: doc.maskedNames }),
+      reconcileReadinessHtml(replay.readiness, html, doc.maskedNames), reconcileReadinessDiffHtml(withholdReportMachinePaths(doc, { treeRoots: targetPaths }).document.readinessDiff, replay.readiness, html, doc.maskedNames)];
     const errors = checks.flatMap((check) => check.errors);
     if (checks.some((check) => !check.ok)) throw new Error(`Written replay HTML failed reconciliation: ${quoted(errors)}`);
   }

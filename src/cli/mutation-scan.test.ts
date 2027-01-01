@@ -1130,6 +1130,16 @@ fs.writeFileSync(dir + "/coverage-summary.json", JSON.stringify({ total: { lines
     expect(parsed.findings).toEqual([]);
   });
 
+  // GitLab #2510: the suite starts a process that shares no pipe with it and exits; each of the two runs leaves one.
+  it("ends what each stub-check run leaves running, and says so in the record", async () => {
+    const repo = fixtureRepo({ ...SOURCES, "suite.cjs": "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' }); c.once('spawn', () => process.exit(0));\n" });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output & { clientSandbox: { note: string } };
+    expect(parsed.runs).toHaveLength(1);
+    expect(parsed.clientSandbox.note).toContain(". Harvey ended 2 processes the stub check's test runs left running. A process that moved to a process group of its own is not found or ended");
+  });
+
   it.runIf(SEATBELT)("measures a target named by a link, sandboxed: the stub check, Stryker and line coverage", async () => {
     const repo = fixtureRepo({ ...SOURCES, "node_modules/root-dep/index.js": "module.exports = 'root-dep';\n", "suite.cjs": "require('root-dep');\n" });
     strykerIn(repo, "node_modules", `require(path.resolve("node_modules/root-dep"))`);
@@ -3569,6 +3579,37 @@ process.exit(0);
     expect(open).toMatchObject({ read: "ok", readCheckout: "ok", writeOutside: "ok", writeTarget: "ok" });
     expect(open.net).not.toBe("EPERM");
     expect(existsSync(join(target, "node_modules", "@stryker-mutator", "core", "package.json"))).toBe(true);
+  });
+
+  it("ends what the install left running before Stryker runs in its copy, and says so in the record (GitLab #4049)", async () => {
+    const { base, target } = sandboxFixture();
+    const leave = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }).unref()";
+    const devDependencies = strykerTarballs(target, base, target, "src/add.ts", { postinstall: `node -e ${JSON.stringify(leave)}` });
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies }));
+    const { status, out } = await runCli(target, ["--install"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { installCopy?: { packages?: string } }).installCopy?.packages).toContain("(GitLab #2525). Harvey ended 1 process the install left running. A process that moved to a process group of its own is not found or ended");
+  });
+
+  it("keeps what the install left in the record of a root-scoped run that measured nothing (GitLab #4049)", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-sandbox-root-left-")));
+    dirs.push(base);
+    const root = join(base, "client-a");
+    const app = join(root, "apps", "main");
+    mkdirSync(join(app, "src"), { recursive: true });
+    mkdirSync(join(root, ".git"));
+    writeFileSync(join(app, "package.json"), JSON.stringify({ name: "app" }));
+    writeFileSync(join(app, "src", "add.ts"), "export const add = (a, b) => a + b;\n");
+    writeFileSync(join(root, "vitest.workspace.ts"), 'export default ["apps/*"];');
+    const leave = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' }).unref()";
+    // Stryker reports a file of another workspace, so nothing of this app was measured.
+    const devDependencies = strykerTarballs(root, base, app, "apps/other/src/add.ts", { postinstall: `node -e ${JSON.stringify(leave)}` });
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"], scripts: { test: "vitest run" }, devDependencies }));
+    const { status, out } = await runCli(app, ["--install"]);
+    expect(status).toBe(0);
+    const artifact = JSON.parse(out) as { installCopy?: { packages?: string }; moduleRecord: { note: string } };
+    expect(artifact.moduleRecord.note).toContain("Attempted a root-scoped run (#655) but could not complete it");
+    for (const text of [artifact.moduleRecord.note, artifact.installCopy?.packages]) expect(text).toContain("Harvey ended 1 process the install left running");
   });
 
   it("installs Stryker into the copy of the workspace root it runs from, inside the sandbox, never into the root (GitLab #2449)", async () => {

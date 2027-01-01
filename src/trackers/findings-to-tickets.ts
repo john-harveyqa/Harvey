@@ -22,11 +22,12 @@
 import { withholdReportMachinePaths } from "../machine-paths.js";
 import { PartialTrackerWriteError } from "./recovery.js";
 import { createHash } from "node:crypto";
-import type { Confidence, Finding, Severity } from "../findings.js";
+import type { Confidence, Finding, Severity, MaskedName } from "../findings.js";
 import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
-import { renderFixSection } from "./fix-diff.js";
+import { FIX_WITHHELD_NOTE, renderFixSection } from "./fix-diff.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
 import { affectedRangeSentence } from "../affected-range.js";
+import { printedLocations, printedNames } from "../scan/evidence-label.js";
 import type { CreatedRef, ItemInput, Tracker } from "./types.js";
 
 export type Grouping = "flat" | "grouped";
@@ -48,7 +49,15 @@ export interface FileOptions extends FindingIdentityOptions {
   // #747: rate-limiter for the bulk write. Default paces nothing but backs off on a 429; a caller can
   // pass a configured pacer (spacing/interval) for a large audit against a strict tracker quota.
   pacer?: Pacer;
+  // GitLab #4065: the findings document's other rows (documentRows), whose paths a filed finding's sentences may name.
+  documentRows?: readonly Finding[];
+  // GitLab#4095: the findings document's maskedNames, masked in everything posted.
+  maskedNames?: readonly MaskedName[];
 }
+
+// One name step for every ticket of a plan, over the same rows the report reads.
+const ticketNames = (findings: readonly Finding[], opts: FileOptions): ReturnType<typeof printedNames> =>
+  printedNames(withholdReportMachinePaths({ findings: [...findings, ...(opts.documentRows ?? [])] }).document.findings, opts.maskedNames);
 
 // #824: filing eligibility. Free-tier output is Info-severity / Review-confidence *indicators* (M6
 // hand-rolled hints, jscpd small-clones, perf heuristics) — too noisy to file into a client's own
@@ -89,6 +98,7 @@ export function filingEligibility(findings: Finding[], paid: boolean): { fileabl
 // end of `body`; it is surfaced separately so the orchestrator can look it up without re-parsing.
 interface PlannedTicket {
   finding: Finding;
+  shown: Finding; // the finding as a ticket prints it
   title: string;
   body: string; // markdown, marker appended
   labels: string[];
@@ -180,6 +190,8 @@ function ticketBody(f: Finding, marker: string, paid: boolean): string {
   // #825: on a paid engagement, surface the applicable diff under the prose fix — but only if it was
   // mechanically verified (applies cleanly + effect confirmed). An unverified proposal is never filed.
   if (paid && f.suggestedFix?.verified && f.suggestedFix.diff.trim()) lines.push(...renderFixSection(f.suggestedFix));
+  // GitLab #3846: only this note goes in a ticket; the report prints every note.
+  if (f.note?.includes(FIX_WITHHELD_NOTE)) lines.push(FIX_WITHHELD_NOTE, "");
   const meta: string[] = [];
   if (f.taxonomy) meta.push(`taxonomy: ${f.taxonomy}`);
   if (f.category) meta.push(`category: ${f.category}`);
@@ -191,14 +203,16 @@ function ticketBody(f: Finding, marker: string, paid: boolean): string {
 }
 
 // Finding -> tracker item. The single source of truth for what a filed ticket says.
-export function findingToTicket(f: Finding, opts: FileOptions = {}): PlannedTicket {
+export function findingToTicket(f: Finding, opts: FileOptions = {}, names = ticketNames([f], opts)): PlannedTicket {
   const engagement = opts.engagement ?? "harvey";
   const marker = findingMarker(f, engagement, opts);
   const legacyMarker = legacyFindingMarker(f, engagement, opts);
   // GitLab #3536: a ticket is read in the client's tracker. The markers above come from the finding as held.
-  const shown = withholdReportMachinePaths({ findings: [f] }).document.findings[0]!;
+  // GitLab #4065: and a credential-shaped or held name in one of its paths is masked, as the report masks it.
+  const shown = printedLocations(withholdReportMachinePaths({ findings: [f] }).document.findings, names)[0]!;
   return {
     finding: f,
+    shown,
     title: `[${shown.severity}] ${shown.title}`,
     body: ticketBody(shown, marker, opts.paid ?? false),
     labels: ticketLabels(f),
@@ -216,7 +230,8 @@ export function planTickets(findings: Finding[], opts: FileOptions = {}): Ticket
   // #824: only fileworthy findings are planned; the rest are carried as `excluded` (with reasons) so
   // a preview/confirm can disclose "N not filed, why" rather than silently dropping them.
   const { fileable, excluded } = filingEligibility(findings, opts.paid ?? false);
-  const tickets = fileable.map((f) => findingToTicket(f, { ...opts, grouping }));
+  const names = ticketNames(findings, opts);
+  const tickets = fileable.map((f) => findingToTicket(f, { ...opts, grouping }, names));
 
   if (grouping === "flat") return { grouping, epics: [], tickets, excluded };
 
@@ -265,8 +280,8 @@ function legacyNote(t: PlannedTicket): string {
   return [
     "", "---",
     `**Re-audit note: ${cls}.** An earlier Harvey audit opened this ticket. The latest audit reports the same weakness class (${cls}) at the same location, so Harvey recorded it here instead of opening a duplicate. The marker below lets the next re-audit find this ticket directly.`,
-    "", `[${t.finding.severity}] ${t.finding.title}`, `**Location:** \`${t.finding.location}\``,
-    ...(t.finding.impact ? ["", `**Impact:** ${t.finding.impact}`] : []),
+    "", t.title, `**Location:** \`${t.shown.location}\``,
+    ...(t.shown.impact ? ["", `**Impact:** ${t.shown.impact}`] : []),
     "", t.marker,
   ].join("\n");
 }

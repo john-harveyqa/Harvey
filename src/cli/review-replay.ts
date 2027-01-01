@@ -10,10 +10,16 @@ import "./sync-stdio.js";
 //   tools/harvey-tsx src/cli/review-replay.ts --escapes [--since ISO]  traced escapes with no case
 //   tools/harvey-tsx src/cli/review-replay.ts --withheld all       cases that may not be published
 //   tools/harvey-tsx src/cli/review-replay.ts --withheld N [--withheld M ...]  run before authoring a case for issue N
+//   tools/harvey-tsx src/cli/review-replay.ts --withheld-pushed <commit> [--withheld-pushed ...]  what the push would publish
 //
 // --withheld (GitLab#3526, and part of --escapes) refuses replay text for an issue that is open and labelled `security`,
 // confidential, or asking for its detail to be withheld (src/review-replay-withheld.ts). An entry that --published-ref (default
 // origin/main) already holds word for word is listed and does not fail; an issue GitLab does not return fails.
+// The issue-number form also reads each entry of --cases that main does not hold, and fails on a refused one.
+// --withheld-pushed (GitLab#4064, run by tools/git-hooks/pre-push and `pnpm prepush`) reads the cases file as written by each
+// commit that neither main nor a branch of origin holds, so text a later commit removes is still refused; GitLab is read only
+// for an entry that neither main nor the commit's fork point from it holds, and a read that fails, or a fork point git
+// does not name, refuses. The other --withheld forms count the fork point of HEAD the same way.
 //
 // --execute runs one headless `claude -p` reviewer per case, in a detached git worktree of the case's
 // head under a temporary directory, with the profile from --profiles as the session's agent. It costs
@@ -60,10 +66,10 @@ import { describeHolders, holdersOf } from "../path-holders.js";
 import { signalOwnedGroup, waitForGroupGone } from "../process-group-signal.js";
 import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
 import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
-import { readIssueStatuses, recordingIssues, withheldEntries } from "../review-replay-withheld.js";
+import { checkNewText, readIssueStatuses, recordingIssues, withheldEntries } from "../review-replay-withheld.js";
 
-const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--group-wait-ms", "--survivor-wait-ms", "--json", "--withheld", "--published-ref"] as const;
-assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case", "--withheld"] });
+const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--group-wait-ms", "--survivor-wait-ms", "--json", "--withheld", "--withheld-pushed", "--published-ref"] as const;
+assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case", "--withheld", "--withheld-pushed"] });
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const casesPath = resolve(arg("--cases") ?? join(ROOT, "src", "review-replay-cases.json"));
@@ -297,18 +303,40 @@ const publishedRef = arg("--published-ref") ?? "origin/main";
 if (publishedRef.startsWith("-")) { console.error(`--published-ref: not a git ref: ${publishedRef}`); process.exit(2); }
 
 /** The cases file main holds. A failed `git show` prints its reason and returns null, and every entry then reads as new. */
-function publishedCaseSet(): ReturnType<typeof parseCaseSet>["set"] | null {
-  try { return parseCaseSet(git(["show", `${publishedRef}:src/review-replay-cases.json`], ROOT)).set; } catch (e) {
+function publishedCaseSet(repo: string = ROOT): ReturnType<typeof parseCaseSet>["set"] | null {
+  try { return parseCaseSet(git(["show", `${publishedRef}:src/review-replay-cases.json`], repo)).set; } catch (e) {
     console.error(`could not read the cases file at ${publishedRef}, so no entry counts as already published: ${e instanceof Error ? e.message : String(e)}`);
     return null;
   }
+}
+
+const CASES_FILE = "src/review-replay-cases.json";
+
+/**
+ * The cases files where `commits` forked from --published-ref (GitLab#4064): main may have edited an entry since, and the
+ * version a branch started from is public all the same. Throws where git names no fork point or fails to read its file.
+ */
+function forkedCaseSets(commits: readonly string[], repo: string): NonNullable<ReturnType<typeof publishedCaseSet>>[] {
+  const forks = new Set(commits.flatMap((commit) => git(["merge-base", "--all", publishedRef, commit], repo).split("\n")));
+  if (forks.size > MAX_PUSHED_VERSIONS) throw new Error(`${forks.size} fork points, over the ${MAX_PUSHED_VERSIONS} this check reads`);
+  return [...forks].flatMap((fork) => (git(["ls-tree", fork, "--", CASES_FILE], repo) === "" ? [] : [JSON.parse(git(["show", `${fork}:${CASES_FILE}`], repo))]));
+}
+
+/** What a checkout may count as published: main's file, and the one HEAD forked from. Without a fork point, more is judged. */
+function publishedHere(): NonNullable<ReturnType<typeof publishedCaseSet>>[] {
+  const main = publishedCaseSet();
+  let forked: ReturnType<typeof forkedCaseSets> = [];
+  try { forked = forkedCaseSets(["HEAD"], ROOT); } catch (e) {
+    console.error(`withheld check: the fork point of HEAD from ${publishedRef} cannot be determined, so every entry ${publishedRef} does not hold is judged as new: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  return [...(main ? [main] : []), ...forked];
 }
 
 /** Prints what may not be published; true when something is refused or an issue could not be read. */
 function reportWithheld(): boolean {
   let found: ReturnType<typeof withheldEntries>;
   try {
-    const published = publishedCaseSet();
+    const published = publishedHere();
     found = withheldEntries(set, readIssueStatuses(glab, recordingIssues(set, published)), published);
   } catch (e) {
     console.error(`withheld check: could not read GitLab, so no case is known to be publishable: ${e instanceof Error ? e.message : String(e)}`);
@@ -320,6 +348,74 @@ function reportWithheld(): boolean {
   if (found.unread.length) console.error(`withheld check: GitLab did not return ${found.unread.map((n) => `#${n}`).join(", ")}, so their entries are not known to be publishable`);
   console.error(`withheld check: ${found.refused.length} refused, ${found.published.length} already published, ${found.unread.length} issue(s) not read`);
   return found.refused.length + found.unread.length > 0;
+}
+
+/** Prints what among the entries main does not hold may not be published; true when anything is refused or unread. */
+function reportNewText(versions: Parameters<typeof checkNewText>[0], published: Parameters<typeof checkNewText>[1]): boolean {
+  let found: ReturnType<typeof checkNewText>;
+  try {
+    found = checkNewText(versions, published, glab);
+  } catch (e) {
+    console.error(`withheld check: could not read GitLab, so the new case text is not known to be publishable: ${e instanceof Error ? e.message : String(e)}`);
+    return true;
+  }
+  for (const line of found.refused) console.error(`withheld check, refused: ${line}`);
+  if (found.unread.length) console.error(`withheld check: GitLab did not return ${found.unread.map((n) => `#${n}`).join(", ")}, so the entries naming them are not known to be publishable`);
+  console.error(`withheld check, new or edited case text: ${found.refused.length} refused, ${found.unread.length} issue(s) not read, ${found.issuesRead} issue(s) asked about`);
+  return found.refused.length + found.unread.length > 0;
+}
+
+/** More rewrites of the cases file than this in one push are refused rather than read in part. */
+const MAX_PUSHED_VERSIONS = 100;
+
+if (arg("--withheld-pushed") !== undefined) {
+  const commits = process.argv.flatMap((a, i) => (a === "--withheld-pushed" ? [process.argv[i + 1] ?? ""] : []));
+  if (commits.some((c) => c === "" || c.startsWith("-"))) { console.error("--withheld-pushed: not a commit"); process.exit(2); }
+  const versions: Parameters<typeof checkNewText>[0][number][] = [];
+  let top: string;
+  const writers = new Set<string>();
+  try {
+    top = git(["rev-parse", "--show-toplevel"], process.cwd());
+    // Without main's ref every commit origin lacks is read, which is the safe direction.
+    let main = [publishedRef];
+    try { git(["rev-parse", "--verify", "--quiet", publishedRef], top); } catch { main = []; }
+    // -m shows a merge against each parent, so text a conflict resolution writes is read too.
+    const raw = git(["log", "--format=commit %H", "--raw", "--no-abbrev", "--no-renames", "--diff-merges=separate", "--full-history", ...commits, "--not", ...main, "--remotes=origin", "--", CASES_FILE], top);
+    const written = new Set<string>();
+    let commit = "";
+    for (const line of raw.split("\n")) {
+      if (line.startsWith("commit ")) commit = line.slice("commit ".length);
+      if (!line.startsWith(":")) continue;
+      const oid = line.split(/\s+/)[3]!;
+      if (/^0+$/.test(oid)) continue;
+      written.add(oid);
+      writers.add(commit);
+    }
+    const blobs = [...written];
+    if (blobs.length > MAX_PUSHED_VERSIONS) {
+      console.error(`withheld check: the pushed commits write ${blobs.length} versions of ${CASES_FILE}, over the ${MAX_PUSHED_VERSIONS} this check reads; squash them before pushing`);
+      process.exit(1);
+    }
+    for (const oid of blobs) versions.push(JSON.parse(git(["cat-file", "blob", oid], top)));
+  } catch (e) {
+    console.error(`withheld check: could not read what the push holds, so it is not known to be publishable: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  if (versions.length === 0) { console.error(`withheld check: the pushed commits write no new ${CASES_FILE}`); process.exit(0); }
+  let forked: ReturnType<typeof forkedCaseSets>;
+  try {
+    forked = forkedCaseSets([...writers], top);
+  } catch (e) {
+    console.error(`withheld check: the fork point of the pushed commits from ${publishedRef} cannot be determined, so the text is not known to be publishable: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  try {
+    const onMain = publishedCaseSet(top);
+    process.exit(reportNewText(versions, [...(onMain ? [onMain] : []), ...forked]) ? 1 : 0);
+  } catch (e) {
+    console.error(`withheld check: a pushed ${CASES_FILE} does not read as a case set, so it is not known to be publishable: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
 }
 
 if (arg("--withheld") !== undefined) {
@@ -337,7 +433,9 @@ if (arg("--withheld") !== undefined) {
     console.error(`withheld check: could not read GitLab, so author no case: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
   }
-  process.exit(refused ? 1 : 0);
+  // GitLab#4064: an answer about the numbers alone would read as a pass over text this run never opened.
+  const text = reportNewText([set], publishedHere());
+  process.exit(refused || text ? 1 : 0);
 }
 
 if (process.argv.includes("--escapes")) {
