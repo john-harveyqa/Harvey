@@ -95,7 +95,10 @@ describe("a table the seed skipped reaches the rendered report (GitLab #4047)", 
   });
 
   it("Supabase, one skip: the report names the table, and the M2 row reads partial with the count", async () => {
-    const { row, html } = await delivered(supabase([skip("visits")]));
+    const run = supabase([skip("visits")]);
+    const written = JSON.parse(readFileSync(join(run.artifacts, "M2.pass.json"), "utf8")) as { summary: string };
+    expect(written.summary).toContain("1 table(s) skipped by the two-tenant seed and NOT probed");
+    const { row, html } = await delivered(run);
     expect(html).toContain(sentence("visits"));
     expect(row.status).toBe("partial");
     expect(row.reason).toContain("tables the two-tenant seed skipped: 1 not probed on this run");
