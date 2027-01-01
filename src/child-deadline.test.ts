@@ -1,0 +1,133 @@
+// GitLab #4031: a child that never ends (a tool waiting to open a named pipe in the target) is stopped at a deadline and
+// reported. Each row runs the production caller against a stand-in that never ends.
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { runAudit, type RunContext } from "./audit-runner.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { commandDeadlineMs, toolDeadlineMs } from "./child-deadline.js";
+import { installInRunCopy } from "./client-install.js";
+import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
+import { planMutationWorkspaces } from "./mutation-workspace.js";
+import { probeExec } from "./probe-exec.js";
+import { scanSecrets } from "./scan/secrets.js";
+
+const HARVEY = fileURLToPath(new URL("..", import.meta.url));
+// Past every deadline set below. It does end, so that a row whose deadline is gone fails on its assertion and does not hang.
+const waits = (seconds: number): string => `setTimeout(() => {}, ${seconds * 1000});\n`;
+let root = "";
+beforeAll(() => { root = mkdtempSync(join(tmpdir(), "harvey-4031-")); });
+afterAll(() => { rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+const tree = (files: Record<string, string>): string => {
+  const made = mkdtempSync(join(root, "t-"));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(made, path)), { recursive: true });
+    writeFileSync(join(made, path), text);
+  }
+  return made;
+};
+const standIns = (names: string[]): string => {
+  const bin = tree(Object.fromEntries(names.map((name) => [name, "#!/bin/sh\nexec sleep 20\n"])));
+  for (const name of names) chmodSync(join(bin, name), 0o755);
+  return bin;
+};
+
+describe("the deadlines", () => {
+  it("give a mutation run longer than other commands, and take the operator's number for either", () => {
+    expect(commandDeadlineMs(["detect-static", "t"])).toBe(4 * 3_600_000);
+    expect(commandDeadlineMs(["mutation-scan", "t"])).toBe(24 * 3_600_000);
+    expect(toolDeadlineMs(60)).toBe(60_000);
+    vi.stubEnv("HARVEY_CHILD_DEADLINE_SECONDS", "7");
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "9");
+    expect([commandDeadlineMs(["mutation-scan"]), toolDeadlineMs(60)]).toEqual([7_000, 9_000]);
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "0");
+    expect(() => toolDeadlineMs(60)).toThrow("HARVEY_TOOL_DEADLINE_SECONDS");
+  });
+
+  it("are stated on a command the caller gave none", async () => {
+    const run = await probeExec(process.execPath, ["-e", "0"]);
+    expect(run.receipt?.timeoutPolicy.timeoutMs).toBe(4 * 3_600_000);
+  });
+});
+
+describe("a module command that never ends", () => {
+  it("is stopped, and every module that started one reports that it did not run to completion", async () => {
+    vi.stubEnv("HARVEY_CHILD_DEADLINE_SECONDS", "1");
+    const target = tree({ "package.json": "{}", "src/a.ts": "export const a = 1;\n" });
+    const asked = new Set<string>();
+    // No timeout is passed on: what stops each of these is the one probeExec sets itself.
+    const exec: RunContext["exec"] = async (_command, argv) => {
+      asked.add(argv.find((arg) => /^(quick-scan|detect-static|quality-scan|pii-classify|mutation-scan|src\/cli\/hotspot-scan\.ts)$/.test(arg)) ?? argv.join(" "));
+      return probeExec(process.execPath, ["-e", waits(3)]);
+    };
+    const { recorded } = await runAudit(AUDIT_RUNNERS, { targetDir: target, env: { connected: false, dynamic: false, llm: false }, exec, exists: () => true, detectOrm: () => "unknown" });
+    expect([...asked]).toEqual(expect.arrayContaining(["quick-scan", "detect-static", "src/cli/hotspot-scan.ts", "mutation-scan"]));
+    for (const module of ["M1", "M3", "M8", "M9"]) {
+      const row = recorded.find((candidate) => candidate.module === module)!;
+      expect(`${row.status} ${row.reason}`, module).toMatch(/timed-out/);
+      expect(row.status, module).not.toBe("ran");
+    }
+  });
+});
+
+describe("a tool inside a module that never ends", () => {
+  it("M8's related-test discovery is stopped and its workspace says so", () => {
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "2");
+    const target = tree({
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["packages/*"] }),
+      "packages/a/package.json": JSON.stringify({ name: "a", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "packages/a/src/add.ts": "export const add = (a, b) => a + b;\n",
+      "packages/a/src/add.test.ts": "import { it } from 'vitest';\nimport { add } from './add';\nit('adds', () => add(1, 2));\n",
+      "node_modules/vitest/package.json": JSON.stringify({ name: "vitest", version: "3.0.0", main: "index.js" }),
+      "node_modules/vitest/index.js": "",
+      "node_modules/vitest/vitest.mjs": waits(20),
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const storage = mkdtempSync(join(root, "m8-"));
+    const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage, cliPath: join(target, "unused.mjs") });
+    const row = (artifact.workspaces as { id: string; state: string; reason: string }[]).find((w) => w.id === "workspace:packages/a")!;
+    expect(row.state).toBe("discovery-failed");
+    expect(row.reason).toContain("state timed-out");
+  });
+
+  it("an install in a run copy is stopped and reported", () => {
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "2");
+    const copy = tree({ "wait.cjs": waits(15) });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = installInRunCopy({ kind: "none", reason: "a stand-in" }, copy, copy, process.execPath, ["wait.cjs"]);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("did not run to completion (ETIMEDOUT)");
+  });
+
+  it("M8's in-place Stryker install is stopped and the run says it was not scored", () => {
+    const target = tree({
+      "package.json": JSON.stringify({ name: "shop", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "src/add.js": "export const add = (a, b) => a + b;\n",
+      "src/add.test.js": "import { it, expect } from 'vitest';\nimport { add } from './add';\nit('adds', () => { expect(add(1, 2)).toBe(3); });\n",
+    });
+    // GitLab #4031's own shape: npm waits for ever to open this. The stand-in waits in its place, so no registry is asked.
+    execFileSync("mkfifo", [join(target, "package-lock.json")], { timeout: 10_000 });
+    const out = join(mkdtempSync(join(root, "out-")), "m8.json");
+    const run = spawnSync(join(HARVEY, "tools/harvey-tsx"), ["src/cli/mutation-scan.ts", target, "--install", "--out", out], {
+      cwd: HARVEY, encoding: "utf8", timeout: 50_000, killSignal: "SIGKILL",
+      env: { ...process.env, PATH: `${standIns(["npm"])}:${process.env.PATH}`, HARVEY_TOOL_DEADLINE_SECONDS: "2", HARVEY_CLIENT_SANDBOX: "off" },
+    });
+    expect(run.error).toBeUndefined();
+    expect(readFileSync(out, "utf8")).toContain("npm ETIMEDOUT");
+  });
+
+  it("TruffleHog and gitleaks are stopped and the secret scan says they did not complete", () => {
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "1");
+    vi.stubEnv("PATH", `${standIns(["trufflehog", "gitleaks"])}:${process.env.PATH}`);
+    const target = tree({ "src/a.ts": "export const a = 1;\n" });
+    const evidence = scanSecrets(target, target).map((finding) => finding.evidence).join("\n");
+    expect(evidence).toContain("trufflehog run did not complete (killed by signal SIGKILL; it passed its deadline");
+    expect(evidence).toContain("gitleaks run did not complete (it passed its deadline");
+  });
+});

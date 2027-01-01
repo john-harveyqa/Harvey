@@ -17,6 +17,7 @@
       "weightSeconds": 1083,
       "paths": [
         "src/audit-",
+        "src/child-deadline.ts",
         "src/cli/run-audit.ts",
         "src/trackers/findings-to-tickets.ts",
         "src/capture-dir.ts",
@@ -81,6 +82,7 @@
       "testFile": "src/fix/calibration-acceptance.test.ts",
       "weightSeconds": 43,
       "paths": [
+        "src/child-deadline.ts",
         "src/fix/",
         "src/cli/fix-",
         "src/client-child-env.ts",
@@ -141,6 +143,7 @@
       "weightSeconds": 633,
       "paths": [
         "src/audit-coverage.ts",
+        "src/child-deadline.ts",
         "src/cli/quick-scan.ts",
         "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
@@ -199,6 +202,7 @@
       "weightSeconds": 640,
       "paths": [
         "src/audit-coverage.ts",
+        "src/child-deadline.ts",
         "src/cli/quick-scan.ts",
         "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
@@ -349,6 +353,7 @@
       "testFile": "src/fix/detector-rerun.test.ts",
       "weightSeconds": 86,
       "paths": [
+        "src/child-deadline.ts",
         "src/fix/",
         "src/cli/fix-",
         "src/scan/semgrep.ts",
@@ -374,6 +379,7 @@
       "testFile": "src/cli/mutation-scan.test.ts",
       "weightSeconds": 69,
       "paths": [
+        "src/child-deadline.ts",
         "src/mutation-workspace.ts",
         "src/mutation-workspace-runner.ts",
         "src/mutation-workspace.test.ts",
@@ -423,6 +429,7 @@
       "testFile": "src/cli/quality-scan.test.ts",
       "weightSeconds": 203,
       "paths": [
+        "src/child-deadline.ts",
         "src/cli/quality-scan.ts",
         "src/special-file-row.ts",
         "src/jscpd-exclusion-tally.ts",
@@ -474,6 +481,7 @@
       "testFile": "src/cli/lighthouse-scan.test.ts",
       "weightSeconds": 56,
       "paths": [
+        "src/child-deadline.ts",
         "src/cli/lighthouse-scan.ts",
         "src/cli/lighthouse-scan.test.ts",
         "src/lighthouse.ts",
@@ -532,6 +540,7 @@
       "testFile": "src/cli/fix-execute.test.ts",
       "weightSeconds": 17,
       "paths": [
+        "src/child-deadline.ts",
         "src/fix/",
         "src/cli/fix-",
         "src/client-child-env.ts",
@@ -555,6 +564,7 @@
       "testFile": "src/corpus-scanner-cross-process.test.ts",
       "weightSeconds": 123,
       "paths": [
+        "src/child-deadline.ts",
         "src/corpus-",
         "src/scan/external-corpus.ts",
         "src/scan/corpus-baselines/",
@@ -607,6 +617,7 @@
         "ci/gitlab/run-scored-source-gates.sh",
         "src/__fixtures__/effectiveness-delivery/",
         "src/affected-range.ts",
+        "src/child-deadline.ts",
         "src/machine-paths.ts",
         "src/audit-",
         "src/bounded-process.ts",
@@ -759,6 +770,7 @@
         "ci/gitlab/run-scored-source-gates.sh",
         "src/__fixtures__/effectiveness-delivery/",
         "src/affected-range.ts",
+        "src/child-deadline.ts",
         "src/machine-paths.ts",
         "src/audit-",
         "src/bounded-process.ts",
@@ -907,6 +919,7 @@
       "weightSeconds": 122,
       "paths": [
         "src/__fixtures__/corpus-cache-preflight/",
+        "src/child-deadline.ts",
         "src/corpus-",
         "src/cli/corpus-drift.ts",
         "src/cli/corpus-drift.test.ts",

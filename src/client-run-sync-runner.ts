@@ -63,6 +63,10 @@ async function runOwned(request: OwnedRunRequest): Promise<OwnedRunReport> {
   const stdout = collect(child.stdout!);
   const stderr = collect(child.stderr!);
   const closed = new Promise<void>((done) => child.once("close", () => done()));
+  const deadline = request.timeoutMs === undefined ? undefined : setTimeout(() => {
+    error ??= "ETIMEDOUT";
+    child.kill("SIGKILL");
+  }, request.timeoutMs);
   const { status, signal } = await new Promise<Pick<OwnedRunReport, "status" | "signal">>((done) => {
     child.once("error", (failed: NodeJS.ErrnoException) => {
       error ??= failed.code ?? "error";
@@ -70,6 +74,7 @@ async function runOwned(request: OwnedRunRequest): Promise<OwnedRunReport> {
     });
     child.once("exit", (code, ended) => done({ status: code, signal: ended }));
   });
+  clearTimeout(deadline);
   const end = await group.end();
   await Promise.race([closed, new Promise((done) => setTimeout(done, DRAIN_MS))]);
   return { status, signal, ...(error === undefined ? {} : { error }), stdout: Buffer.concat(stdout).toString("base64"), stderr: Buffer.concat(stderr).toString("base64"), end };
