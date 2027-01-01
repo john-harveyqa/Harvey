@@ -18,6 +18,8 @@ import { readBytesInside } from "./fs-walk.js";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
+import { ROW_PATHS_NAMED } from "./quality-scan.js";
+import type { SourceInventoryGap } from "./source-inventory.js";
 import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, redactSecretsWithoutQuotedValues, safeNativeDiagnostic } from "./secret-redact.js";
 import { heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripTerminalControls, withControls } from "./terminal-controls.js";
 import { childOutputText, clientPathText, joinedExcerpt } from "./terminal-text.js";
@@ -1533,6 +1535,18 @@ export function projectPaths(paths: readonly string[]): string[] {
   return paths.map((path) => (passesAsPath(path, held) ? redactedPath(printedPathForm(path)) : "[path not printed]"));
 }
 export const projectPath = (path: string): string => projectPaths([path])[0]!;
+
+/** GitLab#4211: the sentence that ends a list holding the first ROW_PATHS_NAMED of `total` entries, as the M4-99 row does. */
+export function unnamedEntries(total: number, what: string): string[] {
+  return total > ROW_PATHS_NAMED ? [`${total - ROW_PATHS_NAMED} more ${what} are not named here (${total} in all), so that this row stays short enough to read; what they lead to is not assessed either`] : [];
+}
+
+/** sourceGapEntries' bound for a caller that words and masks its own entries: every other gap, and ROW_PATHS_NAMED source aliases. */
+export function boundedSourceGaps(gaps: readonly SourceInventoryGap[], entry: (gap: SourceInventoryGap) => string): string[] {
+  let aliases = 0;
+  const named = gaps.filter((gap) => gap.kind !== "source-alias" || ++aliases <= ROW_PATHS_NAMED);
+  return [...named.map((gap) => entry(gap)), ...unnamedEntries(aliases, "source alias(es)")];
+}
 
 /** A folder as a command to copy names it: its real name, and `undefined` when that would need quoting or hiding. */
 export function commandFolder(directory: string): string | undefined {

@@ -11,6 +11,7 @@ import { isSpecialFile, readEntriesLstatSafe, readRegularFileText } from "./fs-w
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import { redactHeldKeepingNamesMarked } from "./audit-runners.js";
 import { environmentCredentialValues, heldCredentials, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { boundedSourceGaps } from "./mutation-scan.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
 
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
@@ -34,7 +35,7 @@ function snapshot(root: string, paths = ["."], product = false, skipStores = tru
     try {
       const inventory = productSourceInventoryForTarget(root);
       exclusion = (path) => Boolean(inventory.excludedDirectoryFor(path));
-      for (const gap of inventory.unresolvedConfigurations) gaps.push(`Source configuration ${gap.path} is unresolved: ${gap.reason}`);
+      gaps.push(...boundedSourceGaps(inventory.unresolvedConfigurations, (gap) => `Source configuration ${gap.path} is unresolved: ${gap.reason}`));
     } catch { gaps.push("Product-source configuration could not be inventoried."); }
   }
   const walk = (path: string, label: string, ancestors: Set<string>): void => {

@@ -69,7 +69,7 @@ import { isPipelineFinding, pipelineWorkflowPopulation, type PipelineWorkflowPop
 import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
-import { comparedFilesByFormat, duplicationSummary, jscpdToFindings } from "../quality-scan.js";
+import { comparedFilesByFormat, duplicationSummary, jscpdToFindings, sourceGapEntries } from "../quality-scan.js";
 import { productSourceInventoryForTarget, withUnlistedNames } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
@@ -950,9 +950,7 @@ async function main(): Promise<void> {
     gap.kind !== "source-alias" || isConfigurationInput(gap.path) || isJscpdRuleFile(gap.path);
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
-    ? duplicationGaps
-      .map((gap) => `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`)
-      .join("; ")
+    ? sourceGapEntries(duplicationGaps).join("; ")
     : undefined;
 
   // #1305 — the per-dimension health scorecard. Deliberately built from its OWN detector runs rather

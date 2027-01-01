@@ -164,6 +164,7 @@ import {
   invalidManifestModuleRecord,
   envSourceLabel,
   folderAbove,
+  boundedSourceGaps,
   projectPath,
   projectPaths,
   projectText,
@@ -643,7 +644,7 @@ function walkRelPaths(root: string, includeContextExcluded = false, inventory = 
   const paths: string[] = [];
   const aliasGaps = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias");
   if (aliasGaps.length) {
-    const reason = aliasGaps.map((gap) => projectText(gap.reason)).join("; ");
+    const reason = boundedSourceGaps(aliasGaps, (gap) => projectText(gap.reason)).join("; ");
     const sourceScope = {
       status: "not-assessed", reason,
       provenance: "Canonical source-alias boundaries in the selected target inventory",
@@ -2811,7 +2812,7 @@ const scope = {
     {
       excludedReasons,
       stagedPaths,
-      inventoryGaps: scopeInventory.unresolvedConfigurations.map((gap) => `${projectPath(gap.path)}: ${projectText(gap.reason)}`),
+      inventoryGaps: boundedSourceGaps(scopeInventory.unresolvedConfigurations, (gap) => `${projectPath(gap.path)}: ${projectText(gap.reason)}`),
     },
   ),
   ...(strykerInstrumentedFileCount === undefined ? {} : { instrumentedFileCount: strykerInstrumentedFileCount }),
