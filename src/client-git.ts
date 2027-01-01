@@ -167,6 +167,10 @@ interface OperatorGit {
   safeDirectories: readonly string[];
   excludesFile?: string;
   refusal?: string;
+  /** Set with `refusal` when this git is shown not to honour the overrides; absent when that is not known (GitLab #4126). */
+  notHonoured?: true;
+  /** Why the operator's own settings were not read (GitLab #4110). A scanner's git takes none of them, so it is not `refusal`. */
+  unread?: string;
   version?: readonly [number, number, number];
   /** Whether its upload-pack lazy-fetches (uploadPackLazyFetch); `fallback` is why the version rule answered instead of the probe. */
   lazyFetch?: { lazy: boolean; fallback?: string };
@@ -202,7 +206,12 @@ function operatorGit(): OperatorGit {
   const key = JSON.stringify(["PATH", "HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"].map((name) => process.env[name]));
   const known = OPERATOR[key];
   if (known) return known;
-  const safeDirectories = (operatorRead(["config", "--type=path", "--null", "--get-all", "safe.directory"]) ?? "").split("\0").filter(Boolean);
+  // `config --get` exits 1 for an unset key; a read that failed any other way is no answer, not "not set" (GitLab #4110).
+  let unreadSetting: string | undefined;
+  const setting = (key: string, ...flags: string[]): string | undefined => operatorRead(["config", "--type=path", ...flags, key], (how) => {
+    if (how !== "git exited 1") unreadSetting ??= `git config ${flags.at(-1)} ${key}: ${how}`;
+  });
+  const safeDirectories = (setting("safe.directory", "--null", "--get-all") ?? "").split("\0").filter(Boolean);
   // GitLab #2439: callers read ENOENT as "no git installed", so a missing TMPDIR must not reach them as one.
   let home: string;
   try {
@@ -215,7 +224,7 @@ function operatorGit(): OperatorGit {
   if (Object.keys(OPERATOR).length === 0) process.once("exit", () => {
     for (const { home } of Object.values(OPERATOR)) rmSync(home, { recursive: true, force: true });
   });
-  const configured = operatorRead(["config", "--type=path", "--get", "core.excludesFile"])?.trim();
+  const configured = setting("core.excludesFile", "--get")?.trim();
   const xdg = join(process.env.XDG_CONFIG_HOME || join(process.env.HOME ?? "", ".config"), "git", "ignore");
   const excludesFile = configured || (process.env.HOME && existsSync(xdg) ? xdg : undefined);
   const operator: OperatorGit = { home, safeDirectories, ...(excludesFile ? { excludesFile } : {}) };
@@ -227,6 +236,7 @@ function operatorGit(): OperatorGit {
   if (!version) {
     operator.refusal = `client-git: the version of this git is not known (git version: ${unread}), so it is not known to honour the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout without that`;
   } else if (major < MINIMUM_GIT[0] || (major === MINIMUM_GIT[0] && minor < MINIMUM_GIT[1])) {
+    operator.notHonoured = true;
     operator.refusal = `client-git: git ${major}.${minor} is older than ${MINIMUM_GIT.join(".")}, which would ignore the overrides that stop a client checkout's configuration from running commands; Harvey runs no git command in a client checkout with it`;
   } else {
     let hooksPath: string | undefined;
@@ -238,8 +248,12 @@ function operatorGit(): OperatorGit {
       if ((error as { status?: unknown }).status !== 1) unanswered = readFailure(error);
     }
     if (unanswered !== undefined) operator.refusal = `client-git: the read that shows this git (${major}.${minor}) honours the configuration override channel failed (git config --get core.hooksPath: ${unanswered}), so that is not known; Harvey runs no git command in a client checkout without it`;
-    else if (hooksPath !== "/dev/null") operator.refusal = `client-git: this git (${major}.${minor}) did not honour the configuration override channel (core.hooksPath read back as ${JSON.stringify(hooksPath ?? "")}, not /dev/null); Harvey runs no git command in a client checkout with it`;
+    else if (hooksPath !== "/dev/null") {
+      operator.notHonoured = true;
+      operator.refusal = `client-git: this git (${major}.${minor}) did not honour the configuration override channel (core.hooksPath read back as ${JSON.stringify(hooksPath ?? "")}, not /dev/null); Harvey runs no git command in a client checkout with it`;
+    }
   }
+  if (unreadSetting !== undefined) operator.unread = `client-git: the operator's own git configuration was not read (${unreadSetting}), so its safe.directory entries and global excludes file are not known; Harvey runs no git command in a client checkout without them`;
   OPERATOR[key] = operator;
   return operator;
 }
@@ -398,12 +412,22 @@ export function gitNotInstalled(error: unknown): boolean {
 }
 
 /**
- * Why the git on PATH must not be trusted with OVERRIDES (its version is not known, it is older than 2.31, or it did not
- * read the override channel back), or undefined when it honours them; GitLab #2422 holds a scanner's git to the same check. Throws ENOENT when no
- * git is installed (gitNotInstalled).
+ * Why the git on PATH must not be trusted with OVERRIDES, or undefined when it honours them; GitLab #2422 holds a
+ * scanner's git to the same check. `notHonoured` is true for a git shown not to (older than 2.31, or the override channel
+ * read back wrong) and false when that is not known (a failed version read or hooks-path read, GitLab #4126). Throws
+ * ENOENT when no git is installed (gitNotInstalled).
  */
-export function overrideChannelRefusal(): string | undefined {
-  return operatorGit().refusal;
+export function overrideChannelRefusal(): { reason: string; notHonoured: boolean } | undefined {
+  const { refusal: reason, notHonoured = false } = operatorGit();
+  return reason === undefined ? undefined : { reason, notHonoured };
+}
+
+/** The operator's git for a command in a client checkout, refused unless it is shown to honour OVERRIDES and its operator's settings were read. */
+function usableGit(): OperatorGit {
+  const operator = operatorGit();
+  const why = operator.refusal ?? operator.unread;
+  if (why) throw new Error(why);
+  return operator;
 }
 
 function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes: boolean): Record<string, string> {
@@ -1055,8 +1079,7 @@ export function ownRepositoryRefusalKind(error: unknown): "enclosing" | "redirec
 
 /** The environment of a command in the repository at `root`, after the refusals that depend on its git and configuration. Runs nothing it reads. */
 function repositoryEnv(root: string, keys: string = NAMED_KEYS, command: readonly string[] = []): Record<string, string> {
-  const operator = operatorGit();
-  if (operator.refusal) throw new Error(operator.refusal);
+  const operator = usableGit();
   refuseSpecialGitMetadata(root, command);
   let named: string[] = [];
   try {
@@ -1224,8 +1247,7 @@ const FETCH_TIMEOUT_MS = 120_000;
  */
 export function fetchOriginMain(repo: string): string {
   const root = resolve(repo);
-  const operator = operatorGit();
-  if (operator.refusal) throw new Error(operator.refusal);
+  const operator = usableGit();
   let urls: string[] = [];
   try {
     urls = run(["config", "--null", "--get-all", "remote.origin.url"], gitEnv(operator, [], true), { cwd: root }).split("\0").filter(Boolean);
@@ -1359,8 +1381,7 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
  * object store (objects/info/alternates) instead of copying it; `checkout: false` leaves the work tree empty.
  */
 export function cloneClientRepository(source: string, destination: string, options: { shared?: boolean; checkout?: boolean } = {}): string {
-  const operator = operatorGit();
-  if (operator.refusal) throw new Error(operator.refusal);
+  const operator = usableGit();
   refuseSpecialGitMetadata(source, ["clone"]);
   const gitDir = cloneSourceGitDir(source);
   const lazyFetch = lazyFetchRefusalAt(gitDir, operator);
@@ -1517,8 +1538,7 @@ export function isGitBranchName(branch: string): boolean {
 export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCommitRecipe, branch: string): void {
   if (recipe.baseline.startsWith("-")) throw new Error("client-git: a push source starting with '-' is refused");
   if (!isGitBranchName(branch)) throw new Error(`client-git: refusing to push a branch name git would not accept or that names a second ref: ${redactTerminalLine(branch)}`);
-  const operator = operatorGit();
-  if (operator.refusal) throw new Error(operator.refusal);
+  const operator = usableGit();
   const { url } = originPushTarget(repo, operator);
   const baseline = runClientGit(repo, ["rev-parse", "--verify", "--quiet", `${recipe.baseline}^{commit}`]).trim();
   const scratch = mkdtempSync(join(tmpdir(), "harvey-push-"));
@@ -1550,7 +1570,7 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
  */
 export function operatorGhEnv(repo: string): Record<string, string> {
   if (process.env.GH_REPO) return operatorEnv([...OPERATOR_TRANSPORT, ...OPERATOR_GH], { GH_REPO: process.env.GH_REPO });
-  const { host, path } = originPushTarget(repo, operatorGit());
+  const { host, path } = originPushTarget(repo, usableGit());
   // 408-S1-2: `gh api` sends the request to its own host whatever host GH_REPO names, so a push URL on any other host
   // would have the draft pull request, finding text and all, posted with the operator's token to a same-named repository
   // the client never named. GH_HOST is never set from the client's URL: gh would then send the operator's enterprise
