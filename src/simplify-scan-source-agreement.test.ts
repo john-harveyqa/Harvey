@@ -78,7 +78,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
   const EXAMINED = ["build/z.ts", "coverage/v.ts", "dist/w.mjs", "src/a.ts", "src/b.ts", "src/c.cjs", "src/d.mts", "src/e.cts", "src/user.spec.helpers.ts"];
 
   // Records the sidecar's verdict and runs the real M6 row over `repo` as it stands now, with both CLIs real.
-  async function recordedVerdictRow(repo: string, omissions: PacketOmissions, preload: string[] = []) {
+  async function recordedVerdictRow(repo: string, omissions: PacketOmissions, preload: string[] = [], launcher: string[] = []) {
     const artifactsDir = temporary();
     writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: repo, pass: "verdict", generatedAt: new Date().toISOString(), findings: [], packetOmissions: omissions }));
     let indicatorOutput = "";
@@ -89,7 +89,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
       exec: async (_command, argv) => {
         expect(["detect-static", "simplify-scan"]).toContain(argv[0]);
         const cli = argv[0] === "detect-static" ? "src/cli/static-detect.ts" : "src/cli/simplify-scan.ts";
-        const run = await tsx([...preload, cli, ...argv.slice(1)]);
+        const run = await tsx([...preload, cli, ...argv.slice(1)], launcher);
         if (argv[0] === "detect-static") indicatorOutput = run.stdout;
         return { ok: run.status === 0, output: run.stdout + run.stderr };
       },
@@ -529,6 +529,30 @@ syncBuiltinESMExports();
       expect(readPacketOmissions(packet.sidecar, repo).unreadable).toEqual(["build/p/lib/"]);
     } finally {
       chmodSync(join(repo, "build/p"), 0o700);
+    }
+  });
+
+  // GitLab #4239: a link out of the target, a named pipe and a file the audit may not read, all added after the packet was
+  // built. A packet built now leaves each of them out, so the row must not say one "would take" it.
+  it.skipIf(skipUnrefused)("words a file the audit cannot read apart from one a packet built now would take (skipped where the process may open everything and setpriv cannot stop it) (GitLab #4239)", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const outside = join(temporary(), "outside.ts");
+    writeFileSync(outside, source("outside"));
+    symlinkSync(outside, join(repo, "src/out.ts"));
+    expect(spawnSync("mkfifo", [join(repo, "src/pipe.ts")]).status).toBe(0);
+    writeFileSync(join(repo, "src/locked.ts"), source("locked"));
+    chmodSync(join(repo, "src/locked.ts"), 0o000);
+    try {
+      const run = await recordedVerdictRow(repo, recorded, [], REFUSED);
+      expect(run.row?.status).toBe("partial");
+      const said = "3 source files (src/locked.ts, src/out.ts, src/pipe.ts) are in the target now";
+      expect(run.row?.reason).toContain(said);
+      expect(run.row?.reason).not.toContain("that a review packet built now would take");
+      expect(await renderedM6(run)).toContain(said);
+    } finally {
+      chmodSync(join(repo, "src/locked.ts"), 0o600);
     }
   });
 
