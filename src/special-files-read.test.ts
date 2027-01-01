@@ -745,7 +745,7 @@ describe("a git child that never ends is stopped and reported (GitLab #4089)", (
     const [listed, ...refused] = outcomes([git(repo, ["ls-files", "-z"]), ...commands.map((args) => git(repo, args))]);
     expect(listed).toContain("src/b.ts");
     commands.forEach((args, at) => expect(refused[at]).toMatch(NOT_ASSESSED(args[0]!)));
-  }, 60_000);
+  });
 
   it("names the command that was asked for when git waits while Harvey prepares it: a configured include, and a common folder named through a link", () => {
     const included = committed();
@@ -762,7 +762,7 @@ describe("a git child that never ends is stopped and reported (GitLab #4089)", (
     expect(configured).toContain("`git config` did not finish within 3 s while preparing `git rev-parse`");
     expect(configured).toMatch(NOT_ASSESSED("rev-parse"));
     expect(through).toMatch(NOT_ASSESSED("rev-parse"));
-  }, 60_000);
+  });
 
   it("stops the asynchronous, stored-object and clone paths too, and a clone leaves no upload-pack behind", () => {
     const repo = looseRefPipe();
@@ -778,7 +778,7 @@ describe("a git child that never ends is stopped and reported (GitLab #4089)", (
     // `step` has killed its own process group by now, which the clone's own group is outside.
     const processes = execFileSync("ps", ["-A", "-o", "args="], { encoding: "utf8", timeout: 10_000 });
     expect(processes.split("\n").filter((line) => line.includes("upload-pack") && line.includes(repo))).toEqual([]);
-  }, 60_000);
+  });
 
   it("reports a child that holds its pipes open, synchronously and not, and does not wait a second time for the same command", () => {
     const repo = committed();
@@ -788,13 +788,13 @@ describe("a git child that never ends is stopped and reported (GitLab #4089)", (
     expect(again).toMatch(NOT_ASSESSED("ls-files"));
     expect(async).toMatch(NOT_ASSESSED("ls-files"));
     expect(readFileSync(stand.held, "utf8").split("\n").filter(Boolean)).toHaveLength(2);
-  }, 60_000);
+  });
 
   it("refuses a deadline that is not a whole number of seconds rather than running without one", () => {
     const repo = committed();
     const [message] = outcomes([git(repo, ["rev-parse", "HEAD"])], `process.env.HARVEY_GIT_DEADLINE_SECONDS = "0";`);
     expect(message).toContain("HARVEY_GIT_DEADLINE_SECONDS is not a whole number of seconds");
-  }, 60_000);
+  });
 
   it("reads no linked worktree's registration that is a pipe, which git itself does not open", () => {
     const main = committed();
@@ -804,7 +804,7 @@ describe("a git child that never ends is stopped and reported (GitLab #4089)", (
     const [message] = outcomes([`runClientGit(${JSON.stringify(join(linked, "src"))}, ["ls-files"], { repository: "work-tree-inventory" })`]);
     expect(message).toMatch(/^client-git: /);
     expect(message).not.toContain("did not finish");
-  }, 60_000);
+  });
 });
 
 // The acceptance is what the client reads: each step that catches a git failure says the read did not happen.
@@ -829,7 +829,7 @@ describe("a step whose git child passed its deadline says what was not read (Git
     expect(result.history).toContain("not-read");
     expect(result.history).toContain("git did not finish within the audit's time limit");
     expect(result.scope).toMatch(NOT_ASSESSED("ls-files"));
-  }, 60_000);
+  });
 
   it("M3 ends naming a status that never ended, not calling the tree dirty", () => {
     const repo = committed();
@@ -841,7 +841,7 @@ describe("a step whose git child passed its deadline says what was not read (Git
       try { prepareVitalsRun({ targetDir: ${JSON.stringify(repo)}, cacheRoot: ${JSON.stringify(mkdtempSync(join(work, "cache-")))}, toolVersion: "0.2.0" }).cleanup(); send("prepared"); } catch (error) { send(error.message); }
     `);
     expect(result).toMatch(NOT_ASSESSED("status"));
-  }, 60_000);
+  });
 
   it("M3's availability row fails knowledge risk with the reason when the authorship log never ends", () => {
     const repo = committed();
@@ -857,5 +857,5 @@ describe("a step whose git child passed its deadline says what was not read (Git
       prepared.cleanup();
     `);
     expect(result.evidence).toMatch(/Knowledge risk: failed; 0 unit\(s\) examined; client-git: `git log` did not finish/i);
-  }, 60_000);
+  });
 });
