@@ -85,15 +85,23 @@ export function nameListingDisclosure({ stopped, unreadable }: { stopped: boolea
 }
 
 const PRIOR_NAMES_ID = "M1-NAMES-01";
+const UNJUDGED_REASON = "the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret";
+
+// Whether a document's own row says such an entry was not used. The document does not record the names, so text added to it
+// after assembly has not been checked against them.
+export function holdsUnjudgedPriorNames(findings: readonly Partial<Finding>[]): boolean {
+  return findings.some((row) => row?.id === PRIOR_NAMES_ID && typeof row.evidence === "string" && row.evidence.includes(UNJUDGED_REASON));
+}
 
 // GitLab#4095: a prior audit's name list is a file the client holds. The report says when an entry of it was refused, with
 // the rule that refused it, or was followed although this run does not judge the name secret. The row names no entry.
 export function priorNamesDisclosure({ refused, onPriorWord }: { refused: PriorNameRefusals; onPriorWord: number }): Finding | undefined {
   const unused = (count: number, why: string): string[] => (count > 0 ? [`${count} entries of the prior audit document's name list were not used, because ${why}`] : []);
   const readable = "so such a name may print readable in this report";
+  // GitLab#4202: the sentence claims what refuseUnmaskedNames checks at assembly, and no more.
   const reasons = [
     ...unused(refused.malformed, "they are not a masked form of one file or folder name"),
-    ...unused(refused.unjudged, `the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret, ${readable}`),
+    ...unused(refused.unjudged, `${UNJUDGED_REASON}; the check made when this report was assembled found none of those of 4 or more characters standing on its own outside a masked name, but such a name may still print readable inside a longer word or in text added to the document after assembly, and a shorter one may print readable anywhere`),
     ...unused(refused.ownText, `the name also stands in text Harvey itself writes in a report and this run does not judge it secret, ${readable}`),
     ...(onPriorWord > 0 ? [`${onPriorWord} name(s) are masked on the prior audit document's word, which this run does not judge secret itself`] : []),
   ].join("; ");
