@@ -44,7 +44,7 @@ const scratchDir = (): string => {
 const EXAMINED = ["src/a.ts", "src/b.ts"];
 // Each file's text is its own path, so a test says what changed by giving another digest.
 const population = (files: string[]) => packetPopulation(files, files.map((path) => ({ path, source: path })));
-const unchanged = (files: string[]): PacketContents => ({ files: files.map((path) => [path, packetDigest(path)]), unlisted: [], taken: files });
+const unchanged = (files: string[]): PacketContents => ({ files: files.map((path) => [path, packetDigest(path)]), unlisted: [], taken: files, unresolved: [] });
 // A packet that held `packaged` of the `total` files it found: `files` first, then made-up names that are gone now.
 const packetOf = (packaged: number, total: number, files: string[] = ["src/a.ts", "src/b.ts"]) => {
   const found = [...files, ...Array.from({ length: Math.max(0, total - files.length) }, (_, i) => `src/filler${i}.ts`)];
@@ -324,7 +324,7 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
   const CHANGED = "held has different content now";
   const UNRECORDED = "does not record the content of the files its review packet held";
   const now = (contents: PacketContents | "failed", passes: PacketOmissions[] = [NOTHING_LEFT_OUT], detectStaticOk = true) => deliver(true, detectStaticOk, undefined, passes, EXAMINED, contents);
-  const rewritten = (...paths: string[]): PacketContents => ({ files: EXAMINED.map((path) => [path, packetDigest(paths.includes(path) ? `${path} rewritten` : path)]), unlisted: [], taken: EXAMINED });
+  const rewritten = (...paths: string[]): PacketContents => ({ files: EXAMINED.map((path) => [path, packetDigest(paths.includes(path) ? `${path} rewritten` : path)]), unlisted: [], taken: EXAMINED, unresolved: [] });
   const status = (document: Awaited<ReturnType<typeof deliver>>["document"]) => document.coverage?.find((row) => row.module === "M6")?.status;
 
   it("a held file with different text leaves the row partial and named in the rendered report", async () => {
@@ -343,7 +343,7 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
   });
 
   it("a file the packet did not hold, or one that is gone, has no different content", async () => {
-    const { document } = await now({ files: [["src/a.ts", packetDigest("src/a.ts")], ["src/other.test.ts", packetDigest("new")]], unlisted: [], taken: ["src/a.ts"] });
+    const { document } = await now({ files: [["src/a.ts", packetDigest("src/a.ts")], ["src/other.test.ts", packetDigest("new")]], unlisted: [], taken: ["src/a.ts"], unresolved: [] });
     expect(status(document)).toBe("ran");
   });
 
@@ -391,7 +391,7 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
   });
 
   it("is partial for a held file that cannot be read now, or a folder that cannot be listed", async () => {
-    const { document, m6 } = await now({ files: [["src/a.ts", null], ["src/b.ts", packetDigest("src/b.ts")]], unlisted: ["src/shut/"], taken: EXAMINED });
+    const { document, m6 } = await now({ files: [["src/a.ts", null], ["src/b.ts", packetDigest("src/b.ts")]], unlisted: ["src/shut/"], taken: EXAMINED, unresolved: [] });
     expect(status(document)).toBe("partial");
     expect(m6).toContain("1 file (src/a.ts) that the review packet behind a recorded M6 verdict held could not be read now");
     expect(m6).toContain("did not list or follow 1 folder (src/shut/) now");
@@ -411,7 +411,7 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
   it("looks each current file up once, whatever the record holds", () => {
     let reads = 0;
     const files = new Proxy(unchanged(Array.from({ length: 500 }, (_, i) => `src/${i}.ts`)).files, { get: (target, key) => { if (typeof key === "string" && /^\d+$/.test(key)) reads++; return Reflect.get(target, key) as unknown; } });
-    expect(heldContentChanges({ files, unlisted: [], taken: [] }, population(["src/1.ts"]).contents!)).toEqual({ changed: [], unread: [] });
+    expect(heldContentChanges({ files, unlisted: [], taken: [], unresolved: [] }, population(["src/1.ts"]).contents!)).toEqual({ changed: [], unread: [] });
     expect(reads).toBe(500);
   });
 });

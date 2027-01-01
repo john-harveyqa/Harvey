@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { printedTreeName, type AuditModule } from "./audit-coverage.js";
@@ -2069,23 +2069,35 @@ function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[
     ? ` Not assessed: the M6 indicator layer examined ${unheld.length} source file${unheld.length === 1 ? "" : "s"} (${namedPaths(unheld)}) that the review packet behind a recorded M6 verdict neither held nor listed as left out, so ${unheld.length === 1 ? "it was" : "they were"} not put before those reviewers. ${REBUILD_PACKET}`
     : "";
   const taken = now && "taken" in now ? now.taken : [];
-  const named = new Set(unheld);
-  const unseen = [...new Set(current.flatMap((lists) => unheldByPacket(taken, lists)))].filter((path) => !named.has(path));
   // GitLab #4239: a name with no digest now is one the audit may not open, which a packet built now leaves out rather than takes.
+  // GitLab #4262: and not every such name is among `taken`: one in a build-named folder, or a link that leads nowhere.
   const unopened = new Set(now && "files" in now ? now.files.flatMap(([path, digest]) => (digest === null ? [path] : [])) : []);
-  const notOpened = unseen.filter((path) => unopened.has(path));
-  const takable = unseen.filter((path) => !unopened.has(path));
+  const unresolved = new Set(now && "unresolved" in now ? now.unresolved : []);
+  const named = new Set(unheld);
+  const unseen = [...new Set(current.flatMap((lists) => unheldByPacket([...new Set([...taken, ...unopened])], lists)))].filter((path) => !named.has(path));
+  const links = unseen.filter((path) => unresolved.has(path));
+  // A packet's record lists no manifest it held, so a package.json is neither counted as a source file nor said to be unheld.
+  const manifests = unseen.filter((path) => !unresolved.has(path) && basename(path) === "package.json");
+  const sources = unseen.filter((path) => !unresolved.has(path) && basename(path) !== "package.json");
+  const notOpened = sources.filter((path) => unopened.has(path));
+  const takable = sources.filter((path) => !unopened.has(path));
   const untaken = takable.length
     ? ` Not assessed: ${takable.length} source file${takable.length === 1 ? "" : "s"} (${namedPaths(takable)}) that a review packet built now would take ${takable.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, so ${takable.length === 1 ? "it was" : "they were"} not put before those reviewers. ${REBUILD_PACKET}`
     : "";
   const unopenedNote = notOpened.length
-    ? ` Not assessed: ${notOpened.length} source file${notOpened.length === 1 ? "" : "s"} (${namedPaths(notOpened)}) ${notOpened.length === 1 ? "is" : "are"} in the target now but ${notOpened.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, and ${notOpened.length === 1 ? "it is" : "they are"} not readable as source files (a link out of the target, a named pipe, or a file that could not be read), so a packet built now would leave ${notOpened.length === 1 ? "it" : "them"} out and the reviewers did not judge ${notOpened.length === 1 ? "it" : "them"}. ${REBUILD_PACKET}`
+    ? ` Not assessed: ${notOpened.length} source file${notOpened.length === 1 ? "" : "s"} (${namedPaths(notOpened)}) ${notOpened.length === 1 ? "is" : "are"} in the target now but ${notOpened.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, and ${notOpened.length === 1 ? "it is not readable as a source file" : "they are not readable as source files"} (a link out of the target, a named pipe, or a file that could not be read), so a packet built now would leave ${notOpened.length === 1 ? "it" : "them"} out and the reviewers did not judge ${notOpened.length === 1 ? "it" : "them"}. ${REBUILD_PACKET}`
+    : "";
+  const linksNote = links.length
+    ? ` Not assessed: ${links.length} symbolic link${links.length === 1 ? "" : "s"} (${namedPaths(links)}) in the target now could not be resolved and ${links.length === 1 ? "is" : "are"} not listed as left out by the review packet behind a recorded M6 verdict, so a packet built now would not read ${links.length === 1 ? "it" : "them"}. ${REBUILD_PACKET}`
+    : "";
+  const manifestsNote = manifests.length
+    ? ` Not assessed: ${manifests.length} package.json file${manifests.length === 1 ? "" : "s"} (${namedPaths(manifests)}) in the target now cannot be read and ${manifests.length === 1 ? "is" : "are"} not listed as left out by the review packet behind a recorded M6 verdict, so a packet built now would not hold ${manifests.length === 1 ? "it" : "them"} and whether the reviewers saw what ${manifests.length === 1 ? "it holds" : "they hold"} is not known. ${REBUILD_PACKET}`
     : "";
   const unlisted = current.length && examined === undefined
     ? " Not assessed: the M6 indicator layer gave no readable list of the files it examined, so whether a recorded verdict's review packet held each of them is not known."
     : "";
   const contents = contentGaps(recorded, current, now);
-  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + untaken + unopenedNote + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || unseen.length > 0 || contents.changed > 0 };
+  return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + untaken + unopenedNote + linksNote + manifestsNote + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || sources.length + links.length > 0 || contents.changed > 0 };
 }
 
 function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current: readonly { population: PacketPopulation }[], now: PacketContents | { failed: string } | undefined): { reason: string; changed: number } {
