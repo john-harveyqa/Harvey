@@ -82,6 +82,8 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   // Each kind has its own places and closing sentence: a folder reached by a second name is in the target, not left unassessed.
   const links = { outside: 0, broken: 0, second: 0 };
   const linkGap = (kind: keyof typeof links, line: string): void => { if (++links[kind] <= ROW_PATHS_NAMED) gaps.push(line); };
+  // Linked folders are walked after real ones, so a folder in the target keeps its own name and its sources are counted there.
+  const linked: string[] = [];
   const walk = (directory: string): void => {
     let physical: string;
     try { physical = realpathSync.native(directory); } catch { gaps.push(`Unreadable source directory: ${projectPath(posix(relative(root, directory)))}`); return; }
@@ -93,7 +95,8 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     for (const entry of entries.entries) {
       const path = posix(relative(root, entry.path));
       if (path.split("/").some(part => part === "node_modules" || part === ".git")) continue;
-      if (entry.isDirectory) walk(entry.path);
+      if (entry.isLink) linked.push(entry.path);
+      else if (entry.isDirectory) walk(entry.path);
       else {
         try {
           if (isSpecialFile(entry.path)) {
@@ -108,6 +111,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     }
   };
   walk(root);
+  for (const directory of linked) walk(directory);
   gaps.push(...unnamedEntries(links.outside, "link(s) that lead out of the target"), ...unnamedEntries(links.broken, "broken source link(s)"));
   if (links.second > ROW_PATHS_NAMED) gaps.push(`${links.second - ROW_PATHS_NAMED} more second name(s) for folders in the target are not named here (${links.second} in all); the walk had already reached each of those folders under another name`);
   // One sentence for all of them, with no file name: M8-SPECIAL-00 names them, redacted and capped (GitLab #4000).

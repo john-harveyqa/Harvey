@@ -108,6 +108,35 @@ describe("reasons over many links that leave the target are bounded (GitLab#4211
     expect(note).toContain("Unresolved source link: zz/broken1");
   });
 
+  // Links in a folder that sorts before the real ones: walked in name order, the sources were counted only under the links.
+  it.each([".pnpm-store", "__tests__"])("the workspace plan keeps a folder's own name and sources when 30 links to it sit in %s", async (folder) => {
+    const { target } = linkedTree(0, "links");
+    writeFileSync(join(target, ".npmrc"), "store-dir=.pnpm-store\n");
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "fixture", workspaces: ["apps/*"] }));
+    for (const app of ["one", "two"]) {
+      mkdirSync(join(target, "apps", app), { recursive: true });
+      writeFileSync(join(target, "apps", app, "package.json"), JSON.stringify({ name: app }));
+    }
+    for (let n = 0; n < 30; n++) {
+      mkdirSync(join(target, "apps", "one", "src", `d${n}`), { recursive: true });
+      writeFileSync(join(target, "apps", "one", "src", `d${n}`, "f.ts"), `export const v${n} = ${n};\n`);
+    }
+    const plan = async (): Promise<{ note: string; sources: string[] }> => {
+      const ran = await probeExec("tools/harvey-tsx", ["src/cli/mutation-scan.ts", target, "--plan"], { cwd: REPO_ROOT });
+      expect(ran.ok).toBe(true);
+      const output = JSON.parse(ran.output) as { moduleRecord: { note: string }; mutationWorkspacePlan: { workspaces: { directory: string; productionSources: string[] }[] } };
+      return { note: output.moduleRecord.note, sources: output.mutationWorkspacePlan.workspaces.find((workspace) => workspace.directory === "apps/one")!.productionSources };
+    };
+    const without = await plan();
+    expect(without.sources).toHaveLength(30);
+    mkdirSync(join(target, folder));
+    for (let n = 0; n < 30; n++) symlinkSync(join("..", "apps", "one", "src", `d${n}`), join(target, folder, `l${n}`));
+    const linked = await plan();
+    expect(linked.sources).toEqual(without.sources);
+    expect(linked.note).toContain("10 more second name(s) for folders in the target are not named here (30 in all)");
+    expect(linked.note).not.toMatch(/Unresolved source directory alias: apps\//);
+  });
+
   it("the audit context's limitations name 20 aliases and reach the rendered report", () => {
     const { root, target } = linkedTree(30, "links");
     const engineRoot = join(root, "engine");
