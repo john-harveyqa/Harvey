@@ -1541,11 +1541,11 @@ export function unnamedEntries(total: number, what: string): string[] {
   return total > ROW_PATHS_NAMED ? [`${total - ROW_PATHS_NAMED} more ${what} are not named here (${total} in all), so that this row stays short enough to read; what they lead to is not assessed either`] : [];
 }
 
-/** sourceGapEntries' bound for a caller that words and masks its own entries: every other gap, and ROW_PATHS_NAMED source aliases. */
-export function boundedSourceGaps(gaps: readonly SourceInventoryGap[], entry: (gap: SourceInventoryGap) => string): string[] {
+/** sourceGapEntries' bound for a caller that words and masks its own entries: every other gap and ROW_PATHS_NAMED source aliases, then the count of the rest. */
+export function boundedSourceGaps(gaps: readonly SourceInventoryGap[]): { named: SourceInventoryGap[]; unnamed: string[] } {
   let aliases = 0;
   const named = gaps.filter((gap) => gap.kind !== "source-alias" || ++aliases <= ROW_PATHS_NAMED);
-  return [...named.map((gap) => entry(gap)), ...unnamedEntries(aliases, "source alias(es)")];
+  return { named, unnamed: unnamedEntries(aliases, "source alias(es)") };
 }
 
 /** A folder as a command to copy names it: its real name, and `undefined` when that would need quoting or hiding. */

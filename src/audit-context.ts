@@ -35,7 +35,8 @@ function snapshot(root: string, paths = ["."], product = false, skipStores = tru
     try {
       const inventory = productSourceInventoryForTarget(root);
       exclusion = (path) => Boolean(inventory.excludedDirectoryFor(path));
-      gaps.push(...boundedSourceGaps(inventory.unresolvedConfigurations, (gap) => `Source configuration ${gap.path} is unresolved: ${gap.reason}`));
+      const { named, unnamed } = boundedSourceGaps(inventory.unresolvedConfigurations);
+      gaps.push(...named.map((gap) => `Source configuration ${gap.path} is unresolved: ${gap.reason}`), ...unnamed);
     } catch { gaps.push("Product-source configuration could not be inventoried."); }
   }
   const walk = (path: string, label: string, ancestors: Set<string>): void => {

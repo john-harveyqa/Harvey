@@ -74,7 +74,8 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const inventory = discoverWorkspaceInventory(root);
   const sourceInventory = productSourceInventoryForTarget(root);
   const gaps = inventory.observations.filter(row => row.kind !== "excluded").map(row => JSON.stringify(row, (_key, value: unknown) => typeof value === "string" ? projectText(value) : value));
-  gaps.push(...boundedSourceGaps(sourceInventory.unresolvedConfigurations, row => `${projectPath(row.path)}: ${projectText(row.reason)}`));
+  const sourceGaps = boundedSourceGaps(sourceInventory.unresolvedConfigurations);
+  gaps.push(...sourceGaps.named.map(row => `${projectPath(row.path)}: ${projectText(row.reason)}`), ...sourceGaps.unnamed);
   const files: MutationWorkspacePlan["files"] = [];
   const specialFiles: string[] = [];
   const visited = new Set<string>();
