@@ -1245,6 +1245,41 @@ describe("a build of the base repository's own files does not end the search for
   });
 });
 
+describe("a fetched commit is in the tree only once a command names it (GitLab #3500)", () => {
+  const job = (run: string): string => workflow(pr("issue_comment", `    steps:\n      - run: |\n${run.split("\n").map((line) => `          ${line}\n`).join("")}`));
+  const FETCH = "git fetch origin refs/pull/${{ github.event.issue.number }}/head";
+
+  it.each([
+    ["a new branch", `${FETCH}\ngit checkout -b tmp\nmake`],
+    ["another branch", `${FETCH}\ngit checkout develop\nmake`],
+    ["a path of another branch", `${FETCH}\ngit checkout -- main\nmake`],
+    ["a computed path", `${FETCH}\ngit checkout -- "$FILE"\nmake`],
+    ["another branch, its output sent to a variable", `${FETCH}\ngit checkout develop >> "$GITHUB_OUTPUT"\nmake`],
+    ["another branch beside the fetch's own", `${FETCH}:pr\ngit checkout develop\nmake`],
+    ["a branch written by a fetch of the base", `${FETCH}\ngit fetch origin develop:other\ngit checkout other\nmake`],
+  ])("reports review when the checkout is of %s", (_name, run) => {
+    expect(deciders(job(run))).toEqual([["code-execution"]]);
+  });
+
+  it.each([
+    ["the fetch's branch", `${FETCH}:pr\ngit checkout pr\nmake`],
+    ["FETCH_HEAD", `${FETCH}\ngit checkout FETCH_HEAD\nmake`],
+    ["FETCH_HEAD, merged", `${FETCH}\ngit checkout develop\ngit merge FETCH_HEAD\nmake`],
+    ["the pull request's ref, pulled", `${FETCH}\ngit pull origin refs/pull/\${{ github.event.issue.number }}/head\nmake`],
+    ["gh pr checkout", `${FETCH}\ngh pr checkout 1\nmake`],
+    ["a computed commit", `${FETCH}\ngit checkout \${{ steps.pr.outputs.sha }}\nmake`],
+    ["a restore from the fetch's branch", `${FETCH}:pr\ngit restore --source=pr .\nmake`],
+    ["a branch a wildcard wrote", `git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*'\ngit checkout origin/pr/1\nmake`],
+  ])("stays firm on a checkout of %s", (_name, run) => {
+    expect(deciders(job(run))).toEqual([[]]);
+  });
+
+  it("reads a branch of the contributor's own remote as fetched", () => {
+    const run = "git remote add fork ${{ github.event.pull_request.head.repo.clone_url }}\n          git fetch fork ${{ github.head_ref }}\n          git checkout fork/feature\n          make";
+    expect(deciders(workflow(pr("pull_request_target", `    steps:\n      - run: |\n          ${run}\n`))).flat()).not.toContain("code-execution");
+  });
+});
+
 describe("the plain spellings of the base checked out again (GitLab #3500 review 0-R4-2)", () => {
   const job = (steps: string): string => workflow(pr("issue_comment", `    steps:\n${steps}`));
   const script = (run: string, more = ""): string => `      - run: |\n${run.split("\n").map((line) => `          ${line}\n`).join("")}${more}`;

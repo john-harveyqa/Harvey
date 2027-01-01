@@ -328,7 +328,10 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   or base branch (each of these also after `origin/`), `github.sha`, the base commit or `$GITHUB_SHA`. For a
   contributor checkout in its own folder, such a `git` command counts only when that folder is the step's working
   directory (not after a `cd`, and not through `git -C`). A `run:` script is read as a POSIX shell script, whatever
-  `shell:` says.
+  `shell:` says. A `git fetch` puts nothing in the working tree, so the chain from one is firm only when a later
+  working-tree command names what was fetched: `FETCH_HEAD`, a branch the fetch wrote or one of a remote added for
+  the contributor's repository, or a ref read as the contributor's or as computed (`gh pr checkout` and an
+  `actions/checkout` of a contributor ref are fetches of their own). A checkout of anything else leaves it open.
 - **An access check the files may not show:** the chain is review tier when a step of a job it needs, or a command
   of its own job ahead of the first command sure to run the fetched files (in the same script or an earlier step;
   what comes after that command is not read for a check), names a permission or membership lookup or the

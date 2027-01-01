@@ -859,19 +859,68 @@ const joinedLinks = (a: readonly OpenLink[], b: readonly OpenLink[]): readonly O
 /** What the commands from one point of the job to its end do. */
 interface Later {
   runs: Route;
-  /** A command puts a commit in the working tree, and a later one runs it. */
+  /** A command puts the fetched commit in the working tree, and a later one runs it. */
   changedThenRuns: Route;
   changes: boolean;
 }
 const NOTHING_LATER: Later = { runs: undefined, changedThenRuns: undefined, changes: false };
 
+type GitCommand = NonNullable<Command["git"]>;
+
+/** Whether a command puts what a fetch of the job brought in into the working tree. */
+type ChecksOut = (git: GitCommand | undefined) => boolean;
+
+/**
+ * The access-check window's `bringsIn`, over every branch such a fetch writes and every remote of the contributor's.
+ * A checkout of anything else leaves open whether the fetched commit is the one that runs.
+ */
+function checkoutTest(tree: Tree, steps: readonly Step[], event: OutsiderEvent): ChecksOut {
+  const answers = new Map<GitCommand, boolean>();
+  let written: { names: Set<string>; prefixes: string[] } | undefined;
+  const read = (): NonNullable<typeof written> => {
+    const names = new Set<string>();
+    const prefixes: string[] = [];
+    let forkRemote = false;
+    for (const step of steps) {
+      if (!conditionPassage(tree, step.conditions, event)) continue;
+      for (const { git } of commandsOf(tree, step)) {
+        if (!git || (git.verb !== "fetch" && git.verb !== "remote") || !tree.spend(git.args.length)) continue;
+        const source = gitSource(git.args, event, forkRemote);
+        if (git.verb === "remote") {
+          const [action, name] = (git.args.match(SCRIPT_WORDS) ?? []).filter((word) => !word.startsWith("-"));
+          if (source !== "contributor") continue;
+          forkRemote = true;
+          if (name && (action === "add" || action === "set-url")) prefixes.push(`${name}/`);
+        } else if (source !== "base" || /\bFETCH_HEAD\b/.test(git.args)) {
+          for (const name of fetchedInto(git.args)) {
+            const star = name.indexOf("*");
+            if (star < 0) names.add(name);
+            else if (star > 0) prefixes.push(name.slice(0, star));
+          }
+        }
+      }
+    }
+    return { names, prefixes };
+  };
+  return (git) => !!git && CHANGES_WORKING_TREE.test(git.verb) && cached(answers, git, () => {
+    const { names, prefixes } = (written ??= read());
+    // Where output goes and the paths behind `--` name no commit, and `--source=` does.
+    const args = git.args.replace(/(^|\s)(?:\d*|&)(?:>>?|<)[&|]?\s*(?:"[^"]*"|'[^']*'|\S+)/g, "$1").replace(/\s--\s.*$/s, "").replace(/(^|\s)--source=/g, "$1");
+    if (!tree.spend(args.length)) return false;
+    return bringsIn({ verb: git.verb, args }, event, names) || (args.match(SCRIPT_WORDS) ?? []).some((word) => {
+      const ref = word.replace(/["']/g, "").replace(/^refs\/(?:heads|remotes)\//, "");
+      return tree.spend(prefixes.length) && prefixes.some((prefix) => ref.startsWith(prefix));
+    });
+  });
+}
+
 /** `later` with one more command in front of it, reached past the `open` links. */
-function before(later: Later, command: Pick<Command, "runs" | "git" | "unsure" | "restores">, reached: readonly OpenLink[]): Later {
+function before(later: Later, command: Pick<Command, "runs" | "git" | "unsure" | "restores">, reached: readonly OpenLink[], checksOut: ChecksOut): Later {
   // What runs past it may be the base repository's again, so the way there stays open. It fetches nothing of theirs.
   // One such link says so, however often a script checks the base out.
   if (command.restores) return !later.runs || later.runs.some(({ baseAgain }) => baseAgain) ? later : { ...later, runs: [...later.runs, command.restores] };
   const open = command.unsure ? joinedLinks(reached, [command.unsure]) : reached;
-  const changes = CHANGES_WORKING_TREE.test(command.git?.verb ?? "");
+  const changes = checksOut(command.git);
   return {
     runs: command.runs ? fewest(later.runs, open) : later.runs,
     changedThenRuns: changes && later.runs ? fewest(later.changedThenRuns, joinedLinks(open, later.runs)) : later.changedThenRuns,
@@ -883,7 +932,7 @@ function before(later: Later, command: Pick<Command, "runs" | "git" | "unsure" |
  * For each step, what it and the steps after it do for this event. A step whose `if:` stops the outsider does nothing;
  * one whose `if:` is undecided does it only past that link. A local action runs files of the checked-out tree.
  */
-function laterByStep(tree: Tree, steps: readonly Step[], event: OutsiderEvent, folder: string): Later[] {
+function laterByStep(tree: Tree, steps: readonly Step[], event: OutsiderEvent, folder: string, checksOut: ChecksOut): Later[] {
   const out = new Array<Later>(steps.length + 1).fill(NOTHING_LATER);
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     let later = out[index + 1]!;
@@ -891,13 +940,13 @@ function laterByStep(tree: Tree, steps: readonly Step[], event: OutsiderEvent, f
     if (open) {
       const step = steps[index]!;
       if (/^actions\/checkout@/i.test(usesOf(step.value)) && checksOutBaseAgain(tree, step, event, folder)) {
-        later = before(later, { runs: false, restores: baseAgain(tree, `${step.file}:${step.value.get("uses")!.keyLine}`) }, open);
+        later = before(later, { runs: false, restores: baseAgain(tree, `${step.file}:${step.value.get("uses")!.keyLine}`) }, open, checksOut);
       }
       const commands = commandsOf(tree, step);
       // Files in a folder of their own are replaced only by a git command that runs there.
       const here = folder === "." || directoryOf(tree, step) === folder;
-      if (tree.spend(commands.length + 1)) for (let at = commands.length - 1; at >= 0; at -= 1) if (here || !commands[at]!.restores) later = before(later, commands[at]!, open);
-      if (steps[index]!.local) later = before(later, { runs: true }, open);
+      if (tree.spend(commands.length + 1)) for (let at = commands.length - 1; at >= 0; at -= 1) if (here || !commands[at]!.restores) later = before(later, commands[at]!, open, checksOut);
+      if (steps[index]!.local) later = before(later, { runs: true }, open, checksOut);
     }
     out[index] = later;
   }
@@ -909,6 +958,7 @@ interface Scan {
   fetchesLeft: number;
   /** `laterByStep` of the job for this event, for the files in `folder`. */
   later: (folder: string) => readonly Later[];
+  checksOut: ChecksOut;
 }
 
 function scriptFetches(tree: Tree, steps: readonly Step[], index: number, event: OutsiderEvent, scan: Scan, job: string): Fetch[] {
@@ -931,7 +981,7 @@ function scriptFetches(tree: Tree, steps: readonly Step[], index: number, event:
   if (!found.some(({ source }) => source === "contributor")) return found.map(({ source, at, what }) => ({ source, at, what, index, open: [] }));
   // The rest of this script runs under the conditions the fetch itself is reached past.
   const from = new Array<Later>(commands.length + 1).fill(scan.later(".")[index + 1]!);
-  for (let at = commands.length - 1; at >= 0; at -= 1) from[at] = before(from[at + 1]!, commands[at]!, []);
+  for (let at = commands.length - 1; at >= 0; at -= 1) from[at] = before(from[at + 1]!, commands[at]!, [], scan.checksOut);
   return found.map(({ command, verb, ...fetch }) => {
     if (fetch.source !== "contributor") return { ...fetch, open: [] };
     const unsure = commands[command]!.unsure;
@@ -1077,9 +1127,10 @@ function chainFor(tree: Tree, run: JobRun, steps: readonly Step[], event: Trigge
   const gates = run.gates.map((gate) => gatePassage(tree, gate, event));
   if (gates.some((gate) => gate === undefined)) return undefined;
   const later = new Map<string, Later[]>();
-  const scan: Scan = { forkRemote: false, fetchesLeft: MAX_FETCHES, later: (folder) => {
+  const checksOut = checkoutTest(tree, steps, event);
+  const scan: Scan = { forkRemote: false, fetchesLeft: MAX_FETCHES, checksOut, later: (folder) => {
     let built = later.get(folder);
-    if (!built) later.set(folder, (built = laterByStep(tree, steps, event, folder)));
+    if (!built) later.set(folder, (built = laterByStep(tree, steps, event, folder, checksOut)));
     return built;
   } };
   const found: Fetch[] = [];
