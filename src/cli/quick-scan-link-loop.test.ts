@@ -19,7 +19,7 @@ import { runJscpd } from "../scan/duplication.js";
 import { runViteConfigExplicitPass } from "../scan/semgrep.js";
 import { checkWebExtensionManifest } from "../scan/webext-manifest.js";
 import { productSourceInventoryForTarget } from "../source-inventory.js";
-import { CLI, createQuickScanTestHarness, QUICK_SCAN_TEST_TIMEOUT_MS } from "./quick-scan-test-support.js";
+import { CLI, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { run, cleanup } = createQuickScanTestHarness();
 // The mesh row: MEASURED 2026-12-06 by hand, the 5-folder mesh run took 3 s wall at 356 MB peak RSS, so a 20 s CPU budget
@@ -282,13 +282,21 @@ describe("quick-scan over folder links whose names are too long to open (GitLab#
     dirs.push(outputs);
     const out = join(outputs, "quick.json");
     const findingsOut = join(outputs, "raw.json");
-    await run([CLI, "--dir", repo, "--json", "--out", out, "--findings-out", findingsOut]);
+    // No scanner on PATH, as on the hosted runner: with them one run takes minutes. The extension-manifest search walks the
+    // copy either way, and the next test holds the Semgrep file walk.
+    const path = process.env.PATH;
+    process.env.PATH = "/usr/bin:/bin";
+    try {
+      await bounded.run([CLI, "--dir", repo, "--json", "--out", out, "--findings-out", findingsOut]);
+    } finally {
+      process.env.PATH = path;
+    }
 
     const unread = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-UNREAD-00");
     expect(unread?.evidence).toContain(`${folder(0)}/${LONG}`);
     const m1 = (JSON.parse(readFileSync(out, "utf8")) as { scorecard: { dimensions: Row[] } }).scorecard.dimensions.find((row) => row.module === "M1")!;
     expect(m1.scope).toContain("path(s) the audit could not read (c00/");
-  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+  });
 
   // The two passes over the copy that ended the run, here without the scanners they sit beside.
   it("lists only what it can open under a root whose too-long names are already named, and throws elsewhere", () => {
