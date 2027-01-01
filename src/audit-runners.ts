@@ -1046,7 +1046,7 @@ const mutationVerdict = (
   input: string | Record<string, unknown>,
 ): { kind: "ran" } | { kind: "partial"; note: string } | { kind: "no-suite"; note: string } | { kind: "unknown" } => {
   try {
-    const parsed = (typeof input === "string" ? JSON.parse(input) : input) as { moduleRecord?: { note?: string; noSuite?: boolean; sandboxed?: boolean; leadsRow?: boolean; clientSandbox?: { note?: unknown } }; summary?: unknown };
+    const parsed = (typeof input === "string" ? JSON.parse(input) : input) as { moduleRecord?: { note?: string; noSuite?: boolean; sandboxed?: boolean; leadsRow?: boolean; clientSandbox?: { note?: unknown } }; installCopy?: { packages?: unknown }; summary?: unknown };
     const executionReason = mutationExecutionFailureReason(parsed);
     // GitLab #2522: whether the client's tests ran sandboxed (the record's note ends with it) is said in a row that leads
     // with a failed receipt's reason too.
@@ -1056,7 +1056,10 @@ const mutationVerdict = (
     // place the client reads that mutation testing was not assessed and why; it leads the row whenever it is flagged.
     // 431-R3-1: so does a staged dry run the checkout itself did not confirm (`leadsRow`), whose rerun leaves no report.
     if ((parsed.moduleRecord?.sandboxed || parsed.moduleRecord?.leadsRow) && typeof parsed.moduleRecord.note === "string") return { kind: "partial", note: [parsed.moduleRecord.note, executionReason].filter(Boolean).join(" ") };
-    if (executionReason) return { kind: "partial", note: [executionReason, sandboxState].filter(Boolean).join(" ") };
+    // GitLab #4049 (530-R1-1): this row leaves out the record's note, so what --install put in Stryker's copy, and what the
+    // install left running there, is taken from `installCopy`.
+    const installed = typeof parsed.installCopy?.packages === "string" ? `${parsed.installCopy.packages}.` : undefined;
+    if (executionReason) return { kind: "partial", note: [executionReason, sandboxState, installed].filter(Boolean).join(" ") };
     const runnerReason = mutationRunnerValidityReason(parsed);
     if (runnerReason) return { kind: "partial", note: [parsed.moduleRecord?.note, runnerReason].filter(Boolean).join(" ") };
     if (parsed.moduleRecord && typeof parsed.moduleRecord.note === "string") {
