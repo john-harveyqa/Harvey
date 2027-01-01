@@ -50,7 +50,8 @@ import { isCliEntryPoint } from "../cli-entry-point.js";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
 import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-outside-target.js";
-import { printedPath, redactedPath } from "../scan/evidence-label.js";
+import { printedLocations, printedNames, printedPath, redactedPath, treeSecretNames } from "../scan/evidence-label.js";
+import { NAME_LISTING_ID, nameListingDisclosure } from "../scan/path-identity-coverage.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isUnreadablePathError, pathIsTooLong, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize, readPopulation } from "../scan/codebase-size.js";
@@ -74,7 +75,7 @@ import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
 import { toSarif } from "../sarif.js";
 import { loadValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
-import type { Finding } from "../findings.js";
+import type { Finding, MaskedName } from "../findings.js";
 import type { DependencyAdvisoryRollup } from "../quick-scan-dependency-rollup.js";
 
 // What a quick-scan SARIF export does and does not cover. Stated in the export itself because a
@@ -596,12 +597,13 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   if (m1AssessmentGap) {
     lines.push(hang("  M1 hygiene was not assessed: ", m1AssessmentGap));
   }
-  if (loopRow) {
+  for (const row of [loopRow, findings.find((finding) => finding.id === NAME_LISTING_ID)]) {
+    if (!row) continue;
     lines.push("");
-    lines.push(`  ── ${loopRow.id}: ${loopRow.title} ─────────────`);
-    lines.push(...wrap(loopRow.evidence, "  "));
-    lines.push(...wrap(loopRow.impact, "  "));
-    lines.push(...wrap(`What to do: ${loopRow.fix}`, "  "));
+    lines.push(`  ── ${row.id}: ${row.title} ─────────────`);
+    lines.push(...wrap(row.evidence, "  "));
+    lines.push(...wrap(row.impact, "  "));
+    lines.push(...wrap(`What to do: ${row.fix}`, "  "));
     lines.push("");
   }
   if (r.total === 0) {
@@ -766,10 +768,25 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   return lines.join("\n");
 }
 
+// GitLab#4095: the rows' sentences with the tree's recorded names masked, for the free report, which assembles no document.
+// Locations stay as held: the report counts and groups by them, and prints each by its own rule.
+const listedTreeNames = ({ names }: ReturnType<typeof treeSecretNames>): MaskedName[] => [...names].map(([name, shown]) => ({ name, shown }));
+function withTreeNames(tree: ReturnType<typeof treeSecretNames>): (rows: readonly Finding[]) => Finding[] {
+  const step = printedNames([], listedTreeNames(tree));
+  return (rows) => rows.map((row) => {
+    const { location, ...sentences } = row;
+    const masked = step(sentences);
+    return masked === sentences ? row : { ...masked, location };
+  });
+}
+
 // The four output files. GitLab !481 481-R1-1: a run whose mechanical scan did not run for a directory-link loop also puts
 // the M1-LOOP-00 row, which names every looping link, in the free report itself, because its reasons point the reader there.
 export function writeOutputs(dir: string, rawFindings: Finding[], report: QuickScanReport, scorecard: HealthScorecard, m1SourcePopulation: MechanicalSourcePopulation, m1AssessmentGap: string | undefined, m11WorkflowPopulation?: PipelineWorkflowPopulation): void {
-  const loopRow = rawFindings.find((finding) => finding.id === "M1-LOOP-00");
+  // GitLab#4095: what a person reads here is printed; the findings and SARIF exports keep the rows as held.
+  const shown = printedLocations(withTreeNames(treeSecretNames([resolve(dir)]))(rawFindings));
+  const loopRow = shown.find((finding) => finding.id === "M1-LOOP-00");
+  const namesRow = shown.find((finding) => finding.id === NAME_LISTING_ID);
   const findingsOut = arg("--findings-out");
   if (findingsOut) writeFileSync(findingsOut, `${JSON.stringify(rawFindings, null, 2)}\n`);
 
@@ -791,8 +808,8 @@ export function writeOutputs(dir: string, rawFindings: Finding[], report: QuickS
   const out = arg("--out");
   const body = process.argv.includes("--json")
     // GitLab #3499: the M11 probe reads the workflow-file count from this receipt; absent when the scan did not run.
-    ? JSON.stringify({ ...report, scorecard, ...(m11WorkflowPopulation ? { m11WorkflowPopulation } : {}), ...(loopRow ? { mechanicalScanNotRun: loopRow } : {}) }, null, 2)
-    : render(report, scorecard, m1AssessmentGap, loopRow, rawFindings);
+    ? JSON.stringify({ ...report, scorecard, ...(m11WorkflowPopulation ? { m11WorkflowPopulation } : {}), ...(loopRow ? { mechanicalScanNotRun: loopRow } : {}), ...(namesRow ? { nameMaskingIncomplete: namesRow } : {}) }, null, 2)
+    : render(report, scorecard, m1AssessmentGap, loopRow, shown);
   if (out) writeFileSync(out, body);
   else console.log(body);
 }
@@ -833,15 +850,21 @@ async function main(): Promise<void> {
   // Every request this run makes is made by the mechanical scan, so the account is complete here.
   const dataSent = egressSentences(egressSnapshot(), credentialTestingAgreed);
   const absDir = resolve(dir);
+  // GitLab#4095: the report and scorecard read a copy of the rows with this tree's names masked, and say when the listing of
+  // those names was not complete.
+  const treeNames = treeSecretNames([absDir]);
+  const maskNames = withTreeNames(treeNames);
+  const unlisted = nameListingDisclosure(treeNames);
   // GitLab !481 481-S1-2: past the logical-tree budget the in-place passes would read each file many times over, so none
   // runs; every row they feed says why, and the run still writes its outputs.
   if (unstaged?.inPlace) {
-    const rawFindings = [...mechanical.findings, egressFinding(dataSent)];
+    const rawFindings = [...mechanical.findings, egressFinding(dataSent), ...(unlisted ? [unlisted] : [])];
     const m1SourcePopulation = mechanical.sourcePopulation;
     const m1AssessmentGap = `${unstaged.reason} ${mechanicalInputAvailability(m1SourcePopulation)}`;
-    const report = { ...buildQuickScanReport(rawFindings, { m1SourcePopulation, m1AssessmentGap }), dataSent };
+    const shownRows = maskNames(rawFindings);
+    const report = { ...buildQuickScanReport(shownRows, { m1SourcePopulation, m1AssessmentGap }), dataSent };
     const scorecard = buildHealthScorecard({
-      m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings), coverageRows: m1CoverageRows(rawFindings) },
+      m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(shownRows), coverageRows: m1CoverageRows(shownRows) },
       sources: [],
       kloc: 0,
       handrolledClasses: 0,
@@ -849,6 +872,7 @@ async function main(): Promise<void> {
       mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs, inPlace: unstaged.inPlace },
       m1SourcePopulation,
       m1AssessmentGap,
+      maskedNames: listedTreeNames(treeNames),
     });
     writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap);
     return;
@@ -889,6 +913,7 @@ async function main(): Promise<void> {
     ...unreadableRow,
     ...aliasRow,
     egressFinding(dataSent),
+    ...(unlisted ? [unlisted] : []),
   ];
   const sourceScope = { root: absDir, inventory: sourceInventory, disclosedUnreadable };
   const size = measureCodebaseSize(absDir, sourceInventory, disclosedUnreadable);
@@ -912,7 +937,8 @@ async function main(): Promise<void> {
         mechanicalInputAvailability(m1SourcePopulation),
       ].join(" ")
     : undefined;
-  const report = { ...buildQuickScanReport(rawFindings, { size, m1SourcePopulation, m1AssessmentGap }), dataSent };
+  const shownRows = maskNames(rawFindings);
+  const report = { ...buildQuickScanReport(shownRows, { size, m1SourcePopulation, m1AssessmentGap }), dataSent };
   // GitLab #2254: a link out of the target puts nothing in the scanned tree, and the inventory already keeps it out of
   // jscpd's input, so it does not stop M4 from grading the rest; the scorecard's rows name it instead. A link that is
   // itself a configuration file, or a rule file jscpd reads (.gitignore, .jscpdignore, .jscpd.json), does stop it: what that
@@ -965,7 +991,7 @@ async function main(): Promise<void> {
   };
   const pii = classifySchema(absDir, disclosedUnreadable);
   const scorecard = buildHealthScorecard({
-    m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings), coverageRows: m1CoverageRows(rawFindings) },
+    m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(shownRows), coverageRows: m1CoverageRows(shownRows) },
     sources,
     kloc: read.loc / 1000,
     framework: detectTargetFramework(absDir, sourceScope),
@@ -980,7 +1006,7 @@ async function main(): Promise<void> {
     ...(unstaged ? { mechanicalNotRun: { m6Reason: unstaged.m6Reason, needs: unstaged.needs } } : {}),
     testRunnerDeclared: declaresTestScript(absDir),
     ...(sourcePopulationGap ? { sourcePopulationGap } : {}),
-    ...(m11WorkflowPopulation ? { pipeline: { workflowFiles: m11WorkflowPopulation.workflowFiles.files, semgrepGap: m11WorkflowPopulation.semgrepGap, findings: rawFindings.filter(isPipelineFinding) } } : {}),
+    ...(m11WorkflowPopulation ? { pipeline: { workflowFiles: m11WorkflowPopulation.workflowFiles.files, semgrepGap: m11WorkflowPopulation.semgrepGap, findings: shownRows.filter(isPipelineFinding) } } : {}),
     m1SourcePopulation,
     ...(m1AssessmentGap ? { m1AssessmentGap } : {}),
     ...(m5SourceAssessment ? { m5SourceAssessment } : {}),
@@ -989,6 +1015,7 @@ async function main(): Promise<void> {
     ...(unreadablePaths.length > 0 ? { unreadablePaths } : {}),
     ...(unfollowed.length > 0 ? { unfollowedPaths: unfollowed.map((alias) => alias.path).sort() } : {}),
     ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
+    maskedNames: listedTreeNames(treeNames),
   });
 
   writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap, m11WorkflowPopulation);

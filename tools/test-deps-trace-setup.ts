@@ -7,7 +7,7 @@
 // file's import graph (externalized modules are node_modules, which the tracer drops anyway).
 import { relative } from "node:path";
 import { afterAll } from "vitest";
-import { installTestDepsTrace, recordMissingModule, recordModule } from "./test-deps-trace.mjs";
+import { installTestDepsTrace, recordMissingModule, recordModule, traceInheritedEnv } from "./test-deps-trace.mjs";
 
 type ResolveId = (id: string, importer?: string, ...rest: unknown[]) => Promise<{ id: string } | null>;
 interface WorkerState { rpc?: { resolveId: ResolveId }; filepath?: string; moduleCache?: Map<string, unknown>; ctx?: { files?: string[] } }
@@ -24,6 +24,8 @@ const currentTest = (): string | null => {
 };
 
 installTestDepsTrace({ root, out, test: currentTest });
+const testFile = currentTest();
+if (testFile) traceInheritedEnv({ root, out, test: testFile });
 
 // GitLab #3248: an import that resolves to nothing leaves no entry in vite-node's cache; vitest's main process looks for
 // the file and answers null here. `rpc` is itself a proxy that ignores assignment, so it is wrapped, once per test file.

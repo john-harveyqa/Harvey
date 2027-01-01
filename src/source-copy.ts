@@ -30,16 +30,29 @@ const inside = (root: string, path: string): boolean => {
 const posix = (path: string): string => path.split(sep).join("/");
 
 /**
+ * For each of `folders` (target-relative POSIX, "" the tree itself), the items at or under it, in their given order. Built
+ * in one pass over the items' own ancestors, so a lookup costs what it returns: comparing every link with every other
+ * held a few thousand links for minutes (GitLab #4098).
+ */
+function itemsUnder<T>(folders: ReadonlySet<string>, items: readonly T[], pathOf: (item: T) => string): Map<string, T[]> {
+  const under = new Map<string, T[]>([...folders].map((folder) => [folder, []]));
+  for (const item of items) {
+    const path = pathOf(item);
+    under.get("")?.push(item);
+    for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) under.get(path.slice(0, end))?.push(item);
+    under.get(path)?.push(item);
+  }
+  return under;
+}
+
+/**
  * Every link that lies on a loop of the copy's link graph, sorted: a directory link leads to each link inside the folder it
  * names (the relation the copy's cycle check walks), and a link is on a loop when it shares a strongly connected group with
  * another link or leads into its own folder. Tarjan's algorithm, iterative so a long chain of links does not exhaust the stack.
- * Both paths are normalized target-relative POSIX paths, so containment is a prefix test: `inside` over joined absolute
- * paths gives the same answer and cost 7.6 s of a 11.4 s refusal at 400 loops among 400 decoy links (MEASURED 2026-12-06).
+ * `under` holds, for each directory link's target, the indices of the links inside it.
  */
-function linksOnLoops(links: readonly { path: string; target: string; directory: boolean }[]): string[] {
-  const next = links.map((link) => link.directory
-    ? links.flatMap((child, index) => link.target === "" || child.path === link.target || child.path.startsWith(`${link.target}/`) ? [index] : [])
-    : []);
+function linksOnLoops(links: readonly { path: string; target: string; directory: boolean }[], under: ReadonlyMap<string, readonly number[]>): string[] {
+  const next = links.map((link) => link.directory ? under.get(link.target)! : []);
   const order = new Array<number>(links.length).fill(-1);
   const low = new Array<number>(links.length).fill(0);
   const onStack = new Array<boolean>(links.length).fill(false);
@@ -256,14 +269,20 @@ export function copyFilteredSourceTree(
   // A link to an ancestor or a cycle through sibling directories would send scanner walks
   // around the staged tree repeatedly. Check the link graph before creating any of its edges.
   const visited = new Set<string>();
-  const checkCycle = (link: typeof links[number], ancestors: Set<string>): void => {
-    if (ancestors.has(link.path)) throw loopRefusal(link.path, linksOnLoops(links));
+  const ancestors = new Set<string>();
+  const targets = new Set(links.filter((link) => link.directory).map((link) => link.target));
+  // A tracked path can be spelled `./a` or `a//b`, so containment is judged on the normalized spelling.
+  const normalized = (path: string): string => posix(relative(root, join(root, path)));
+  const linksUnder = itemsUnder(targets, [...links.keys()], (index) => normalized(links[index]!.path));
+  const checkCycle = (link: typeof links[number]): void => {
+    if (ancestors.has(link.path)) throw loopRefusal(link.path, linksOnLoops(links, linksUnder));
     if (visited.has(link.path) || !link.directory) return;
-    const next = new Set([...ancestors, link.path]);
-    for (const child of links) if (inside(join(root, link.target), join(root, child.path))) checkCycle(child, next);
+    ancestors.add(link.path);
+    for (const child of linksUnder.get(link.target)!) checkCycle(links[child]!);
+    ancestors.delete(link.path);
     visited.add(link.path);
   };
-  for (const link of links) checkCycle(link, new Set());
+  for (const link of links) checkCycle(link);
 
   const materialize = (src: string, path: string, ancestors: Set<string>): void => {
     if (!included(path)) return;
@@ -287,15 +306,20 @@ export function copyFilteredSourceTree(
     }
   };
   const directoryLinks = new Map<string, string[]>();
+  // The files and links each directory link's target holds: what its alias path has to admit for a plain link to do.
+  const populations = itemsUnder(targets, [...files.keys(), ...links.map((link) => link.path)], normalized);
   for (const link of links) {
     const target = join(dest, link.target);
     if (!existsSync(target)) { // A tracked alias does not pull an untracked target into scope.
       leftOut.set(link.path, `symbolic link to a file or folder the scan copy does not hold${selected ? ", for example one git does not track" : ""}`);
       continue;
     }
-    if (link.directory) directoryLinks.set(link.target, [...(directoryLinks.get(link.target) ?? []), link.path]);
-    const population = [...files.keys(), ...links.map((item) => item.path)].filter((path) => inside(join(root, link.target), join(root, path)));
-    if (link.directory && population.some((path) => !included(posix(join(link.path, relative(link.target, path)))))) {
+    if (link.directory) {
+      const aliases = directoryLinks.get(link.target);
+      if (aliases) aliases.push(link.path);
+      else directoryLinks.set(link.target, [link.path]);
+    }
+    if (link.directory && populations.get(link.target)!.some((path) => !included(posix(join(link.path, relative(link.target, path)))))) {
       // Different exclusions at the alias path need their own filtered directory population.
       materialize(join(root, link.target), link.path, new Set());
       continue;
