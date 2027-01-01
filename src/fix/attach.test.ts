@@ -311,6 +311,61 @@ describe("a patch whose only hidden text holds no credential is attached", () =>
     expect(out.reason).toBe(FIX_WITHHELD_NOTE);
   });
 
+  const HEADER = "  headers: { Authorization: `Bearer ${token}` }";
+  it.each(
+    [
+      ["a joined value on the next line", [`${HEADER}`, `  + "${FAKE}"`]],
+      ["a logical-or value on the next line", [`${HEADER}`, `  || "${FAKE}"`]],
+      ["a nullish value on the next line", [`${HEADER}`, `  ?? "${FAKE}"`]],
+      ["a concat call on the next line", [`${HEADER}`, `  .concat("${FAKE}")`]],
+      ["a closed header continued with another object", [`${HEADER}`, `  || { Authorization: "${FAKE}" }`]],
+      ["a closed header with a nullish object", [`${HEADER}`, `  ?? { value: "${FAKE}" }`]],
+    ].flatMap(([what, lines]) => [" ", "-", "+"].map((column) => [what as string, column, lines as string[]] as const)),
+  )("still withholds %s in the '%s' column", (_what, column, lines) => {
+    expect(attach(patch(...lines.map((line) => column + line))).reason).toBe(FIX_WITHHELD_NOTE);
+  });
+
+  it.each([
+    ["a header ending in a bare comma", "  Authorization: `Bearer ${token}`,"],
+    ["a header ending in closers and a semicolon", "  headers: { Authorization: `Bearer ${token}` } }); "],
+  ])("attaches %s", (_what, line) => {
+    expect(attach(patch(`+${line}`)).attached).toBe(true);
+  });
+
+  const [READ, SIGNATURE, HEADER_LINE] = SHAPES as [string, string, string];
+  const QUERY = `const secret = url.searchParams.get("secret");`;
+  it.each([
+    ["a signature and a not-equal comparison", [` ${SIGNATURE}`, `-  if (secret !== "${FAKE}") return false;`, "+  if (secret !== config.value) return false;"]],
+    ["a signature and a literal-first equality", [` ${SIGNATURE}`, `-  return "${FAKE}" === secret;`]],
+    ["a signature and a compare call", [` ${SIGNATURE}`, `-  return compare(secret, "${FAKE}");`]],
+    ["a signature and a timing-safe compare call", [` ${SIGNATURE}`, `-  return timingSafeEqual(Buffer.from(secret), Buffer.from("${FAKE}"));`]],
+    ["a signature and a literal on the line after the operator", [` ${SIGNATURE}`, "-  if (secret !==", `-    "${FAKE}") return false;`]],
+    ["a signature and a literal on the line after a comma", [` ${SIGNATURE}`, "-  return compare(secret,", `-    "${FAKE}");`]],
+    ["a signature and an operator opening the next line", [` ${SIGNATURE}`, "-  return secret", `-    === "${FAKE}";`]],
+    ["a field read and a not-equal comparison", [` ${READ}`, `-if (password !== "${FAKE}") return;`]],
+    ["a comparison of another parameter of the signature", [` function check(given: string, secret: string): boolean {`, `-  return given !== "${FAKE}";`]],
+    ["a field read and a fallback statement", [` ${READ}`, `-const expected = process.env.ADMIN_PASSWORD ?? "${FAKE}";`]],
+    ["a header and a fallback on another line", [` ${HEADER_LINE}`, `-const apiKey = env.API_KEY || "${FAKE}";`]],
+    ["a header and a second header with a fallback in its template", [` ${HEADER_LINE}`, `-  headers: { Authorization: \`Bearer \${process.env.OTHER ?? "${FAKE}"}\` },`]],
+    ["a header and a quoted key with a template fallback", [` ${HEADER_LINE}`, `-  "Authorization": \`Bearer \${other ?? "${FAKE}"}\`,`]],
+    ["a query-string read and a not-equal comparison", [` ${QUERY}`, `-if (secret !== "${FAKE}") return;`]],
+    ["a shape in one hunk and a comparison in a hunk header", [` ${READ}`, `@@ -9,2 +9,2 @@ if (password !== "${FAKE}") {`]],
+    ["a shape and an unread line", [` ${READ}`, ` const a = 1; ${" ".repeat(2000)}x`]],
+  ])("still withholds %s", (_what, lines) => {
+    const out = attach(patch(...lines));
+    expect(out.attached).toBe(false);
+    expect(out.reason).toBe(FIX_WITHHELD_NOTE);
+  });
+
+  it.each([
+    ["a typeof guard", `+if (typeof password !== "string") return;`],
+    ["an empty-string comparison", `+if (password === "") return;`],
+    ["a literal on a line naming no credential", `+const label = "Log out";`],
+    ["a message that only quotes a credential word", `+return fail("Unauthorized");`],
+  ])("attaches a shape beside %s", (_what, line) => {
+    for (const shape of SHAPES) expect(attach(patch(` ${shape}`, line)).attached).toBe(true);
+  });
+
   it("still withholds a held value written where a shape has a name", () => {
     vi.stubEnv("MADE_UP_SERVICE_TOKEN", "madeupheldvalue");
     try {

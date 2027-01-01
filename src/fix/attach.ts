@@ -72,17 +72,17 @@ export function verificationSentence(evidence: VerificationEvidence): string {
 }
 
 // GitLab #4051: the shared redaction also hides code beside a credential word. A hidden run is excused only when it lies
-// inside the marked part of a line that is wholly one of these three shapes, none of which has room for a value: a fixed
-// field name read from a request, a parameter typed with a primitive, a Bearer header built from a variable. Anything
-// else on the line, or a statement that does not end on it, keeps the patch withheld.
+// inside the marked part of a line that is wholly one of these three shapes: a fixed field name read from a request and
+// ending in `;`, a signature with primitive-typed parameters ending in `{`, a Bearer header built from a variable and
+// ending in `,` or `;`. The excuse says nothing about the other lines, so literalBesideCredential reads those too.
 const FIELD = "(?:password|currentPassword|newPassword|oldPassword|confirmPassword|secret|token|apiKey)";
 const NAME = "[A-Za-z_]{1,40}";
 const TYPED = `${NAME}\\??\\s*:\\s*(?:string|number|boolean|unknown)(?:\\[\\])?`;
 const LINE_LIMIT = 200;
 const NO_SECRET_LINES: RegExp[] = [
-  new RegExp(`^\\s*(?:export )?(?:const|let|var) ${NAME} = (?:await )?(?<hidden>(?:${NAME}\\.){0,3}get\\()(["'])${FIELD}\\2\\)(?: as string)?;\\s*$`, "d"),
+  new RegExp(`^\\s*(?:export )?(?:const|let|var) (?<named>${NAME}) = (?:await )?(?<hidden>(?:${NAME}\\.){0,3}get\\()(?<quote>["'])${FIELD}\\k<quote>\\)(?: as string)?;\\s*$`, "d"),
   new RegExp(`^\\s*(?:export )?(?:async )?function ${NAME}\\((?<hidden>${TYPED}(?:, ?${TYPED}){0,5}\\)(?:: ?(?:Promise<)?(?:string|number|boolean|void)>?)?) ?\\{\\s*$`, "d"),
-  new RegExp(`^\\s*(?:headers: ?\\{ ?)?["']?Authorization["']?: ?\`Bearer (?<hidden>\\$\\{${NAME}(?:\\.${NAME}){0,3}\\}\`[}\\]),;]*)[ }\\]),;]*\\r?$`, "d"),
+  new RegExp(`^\\s*(?:headers: ?\\{ ?)?["']?Authorization["']?: ?\`Bearer (?<hidden>\\$\\{${NAME}(?:\\.${NAME}){0,3}\\}\`[}\\]),;]*)[ }\\]),;]*(?<=[,;] *)\\r?$`, "d"),
 ];
 
 // The ranges of `text` a hidden run may lie in. `columns` is set for the patch as written, whose lines start with +, - or a space.
@@ -91,19 +91,69 @@ function noSecretRanges(text: string, columns: boolean): { from: number; to: num
   let at = 0;
   for (const line of text.split("\n")) {
     const skip = columns && /^[ +-]/.test(line) ? 1 : 0;
-    if (line.length <= LINE_LIMIT) {
-      for (const shape of NO_SECRET_LINES) {
-        const hidden = shape.exec(line.slice(skip))?.indices?.groups?.hidden;
-        if (hidden) ranges.push({ from: at + skip + hidden[0], to: at + skip + hidden[1] });
-      }
-    }
+    const hidden = shapeOf(line.slice(skip))?.indices?.groups?.hidden;
+    if (hidden) ranges.push({ from: at + skip + hidden[0], to: at + skip + hidden[1] });
     at += line.length + 1;
   }
   return ranges;
 }
 
+// The redaction misses a literal that is compared with a credential, passed beside one or given as its fallback (GitLab
+// #4206), and before GitLab #4051 a shape line in the same patch kept such a literal out. So a patch that is excused is
+// still withheld when a line other than a shape line names a credential outside quotes and holds a non-empty literal.
+// Lines joined by an operator, comma or open bracket are read as one. A line over UNREAD_LIMIT is not read: withheld.
+const CREDENTIAL_WORD = /pass|pwd|secret|token|key|cred|auth|bearer|jwt|session|cookie|salt|sign/i;
+const TYPEOF_GUARD = /typeof [\w.?]+ ?[!=]==? ?(["'])(?:string|number|boolean|undefined|object|function)\1/g;
+const QUOTED = /(?<!\w)(["'])(?:\\.|(?!\1)[^\\])*\1/g;
+const CONTINUES = /(?:[-+|&?:=,([.]| [<>])$/;
+const CONTINUED = /^(?:[-+?:.,)\]]|\|\||&&|[!=]=)/;
+const UNREAD_LIMIT = 2000;
+
+function shapeOf(line: string): RegExpExecArray | undefined {
+  if (line.length > LINE_LIMIT) return undefined;
+  for (const shape of NO_SECRET_LINES) {
+    const match = shape.exec(line);
+    if (match) return match;
+  }
+  return undefined;
+}
+
+function literalBesideCredential(texts: string[]): boolean {
+  // The names the shape lines give a value are credential names too, whatever they are called.
+  const given = new Set<string>();
+  for (const line of texts.flatMap((text) => text.split("\n"))) {
+    const groups = shapeOf(line)?.groups;
+    if (groups?.named) given.add(groups.named);
+    for (const name of groups?.hidden?.matchAll(/([A-Za-z_]+)(?:\??:|\})/g) ?? []) given.add(name[1]!);
+  }
+  const givenName = given.size ? new RegExp(`\\b(?:${[...given].join("|")})\\b`) : undefined;
+  for (const text of texts) {
+    let named = false;
+    let quoted = false;
+    let open = false;
+    for (const whole of text.split("\n")) {
+      const line = whole.trim();
+      if (line === "") continue;
+      if (shapeOf(whole)) {
+        named = quoted = open = false;
+        continue;
+      }
+      if (line.length > UNREAD_LIMIT) return true;
+      if (!open && !CONTINUED.test(line)) named = quoted = false;
+      const read = line.replace(TYPEOF_GUARD, "").replace(/(["'`])\1/g, "");
+      // A quoted key or index is a name as well as a literal.
+      const outside = read.replace(QUOTED, (literal: string, _quote: string, at: number) => (/^\s*[:\]]/.test(read.slice(at + literal.length)) ? literal : " "));
+      named ||= CREDENTIAL_WORD.test(outside) || (givenName?.test(outside) ?? false);
+      quoted ||= /["'`]/.test(read);
+      if (named && quoted) return true;
+      open = CONTINUES.test(line.replace(/\s\/\/.*$/, ""));
+    }
+  }
+  return false;
+}
+
 // GitLab #3846: nothing is removed from the text first, so any difference is a character the redaction hid. Each side of the hunks is read without its +/-/space column too, where a value on the line after its label
-// is hidden. A held value is never excused. Six reads whatever the number of hunks.
+// is hidden. A held value is never excused. Six redaction reads whatever the number of hunks.
 function redactionWouldChange(diff: string): boolean {
   const side = (column: "-" | "+"): string =>
     diff
@@ -116,13 +166,20 @@ function redactionWouldChange(diff: string): boolean {
   const holds = heldRedactor(held, redactConfiguredSecrets);
   const redactor = heldRedactor(held, redactSecrets);
   const read = (text: string, reading: typeof redactor): string => redactTerminalText(text, reading, { removes: NOTHING_REMOVED });
-  return [diff, side("-"), side("+")].some((text, i) => {
+  const sides = [side("-"), side("+")];
+  let excusedAny = false;
+  const hidesMore = [diff, ...sides].some((text, i) => {
     if (read(text, holds) !== text) return true;
     const spans = replacedSpans(text, read(text, redactor));
     if (spans?.length === 0) return false;
+    excusedAny = true;
     const excused = noSecretRanges(text, i === 0);
     return !spans || !spans.every((span) => excused.some((range) => span.from >= range.from && span.to <= range.to));
   });
+  if (hidesMore || !excusedAny) return hidesMore;
+  // Git prints a line of the file after a hunk header, and neither side holds it. A file header is not code.
+  const headings = [...diff.matchAll(/^@@[^@\n]*@@(.*)$/gm)].map((match) => match[1]!).join("\n;\n");
+  return literalBesideCredential([...sides.map((text) => text.replace(/^(?:-- |\+\+ )(?:[ab]\/|\/dev\/null).*$/gm, "")), headings]);
 }
 
 export function attachSuggestedFix(input: AttachInput, opts: AttachOptions): AttachOutcome {
