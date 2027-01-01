@@ -122,7 +122,7 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     }
     return target;
   };
-  type Row = { id: string; state: string; reason: string; receipts: unknown[] };
+  type Row = { id: string; state: string; reason: string; receipts: unknown[]; artifact?: { moduleRecord?: Record<string, unknown> } };
   const scan = (target: string, cliPath = join(target, "unused.mjs"), selection?: string[]) => {
     const artifact = runMutationWorkspaces(planMutationWorkspaces(target, { selection }), { storage: folder(), cliPath });
     const findings = artifact.findings as { id: string; location: string; evidence: string }[];
@@ -304,6 +304,35 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     expect(result.row("a").reason).toContain("cannot stage a folder link, and the files it would copy hold 1: docs/s.");
     // Discovery, the baseline and the nested command, whose typed record is what makes the row.
     expect([result.score, result.row("a").receipts.length]).toEqual([undefined, 3]);
+  });
+
+  // 597-S3-1: every name crossing from the nested run made the report too large to write.
+  it("carries a flag and at most five names, each encoded once, from the nested run into the row", () => {
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const target = install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE } } }));
+    for (const dir of ["shared", "docs"]) mkdirSync(join(target, dir));
+    writeFileSync(join(target, "shared/notes.md"), "notes\n");
+    for (const name of ["a b", "l1", "l2", "l3", "l4", "l5", "l6"]) symlinkSync("../shared", join(target, "docs", name));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const row = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]).row("a");
+    logged.mockRestore();
+    expect(row.state, row.reason).toBe("folder-link");
+    expect(row.reason).toContain("hold 7: docs/a%20b, docs/l1, docs/l2, docs/l3, docs/l4, and 2 more.");
+    const record = row.artifact!.moduleRecord!;
+    expect([record.folderLink, record.folderLinks]).toEqual([true, undefined]);
+    expect(JSON.stringify(record)).not.toContain("docs/l5");
+  });
+
+  // A stand-in nested command: only what the parent does with its record is under test.
+  it.each([true, "yes", ["a"]])("reads the nested record's folder link flag only as a boolean: %j", (folderLink) => {
+    const target = install(monorepo({ a: { manifest: jest(), files: { "jest.config.js": "module.exports = {};\n", "src/pay.test.js": CASE } } }));
+    const stub = join(folder(), "nested.mjs");
+    writeFileSync(stub, `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[process.argv.indexOf('--out') + 1], ${JSON.stringify(JSON.stringify({ moduleRecord: { status: "partial", note: "NESTED NOTE", folderLink } }))});\n`);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const row = scan(target, stub).row("a");
+    logged.mockRestore();
+    if (folderLink === true) expect([row.state, row.reason]).toEqual(["folder-link", "Link names start at the folder this workspace runs in, not the repository root. NESTED NOTE"]);
+    else expect(row.state, row.reason).toBe("missing-report");
   });
 
   // 597-S2-1: minimatch throws on a pattern over 64 KiB, so a parent that compiles it stops before its nested command.

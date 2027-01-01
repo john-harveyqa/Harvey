@@ -421,7 +421,7 @@ export function strykerProjectInclude(root: string, config: Record<string, unkno
  * EISDIR, and a copy made without them ran a suite with test files silently missing.
  */
 export function folderLinkReason(links: readonly string[]): string {
-  return `the mutation tool (Stryker) cannot stage a folder link, and the files it would copy hold ${links.length}: ${encodedNames(links)}. No mutation score was measured and no M8 finding comes from a mutation run. Provenance: MEASURED, the file selection of the copy made for Stryker. Falsifier: rerun M8 with each folder link replaced by the folder it names; a tree with none is scored`;
+  return `the mutation tool (Stryker) cannot stage a folder link, and the files it would copy hold ${links.length}: ${encodedNames(links)}. No mutation score was measured and no M8 finding comes from a mutation run. Provenance: MEASURED, the file selection of the copy made for Stryker. Falsifier: rerun M8 on a tree with no folder link, which is scored; measured: Stryker 9.6.1 stops on a folder link in its sandbox copy, and a single-package run whose Stryker configuration has inPlace true makes no such copy and is scored`;
 }
 
 /**
