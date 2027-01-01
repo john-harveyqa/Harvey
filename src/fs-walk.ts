@@ -419,8 +419,8 @@ export function isDirectorySafe(path: string): boolean {
 const tooLongOmittedUnder = new Set<string>();
 
 /**
- * Leave out of every later listing below `root` each entry whose own path is longer than the system allows, so no walk steps
- * into a folder it cannot open (GitLab #4106: a scope copy's folder links spell such paths). Only for a caller that has
+ * Leave out of every later listing below `root` each entry whose own path is longer than the system allows, so a walk does not
+ * step into such a folder (GitLab #4106: a scope copy's folder links spell such paths). Only for a caller that has
  * already named every such entry: the listing no longer says they are there. Returns the undo.
  */
 export function omitTooLongEntries(root: string): () => void {
