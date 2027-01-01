@@ -1482,6 +1482,37 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(failure.message).toMatch(/! \[remote rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \(pre-receive hook declined\)/);
   });
 
+  // 570-S3-1: the summary takes sequences out line by line. The line before each link here ends in an unfinished title, which
+  // a removal of the whole text runs over the line end, past the link's address that hid the word after it on main. The text
+  // comes from ssh, whose output reaches the summary as written: git 2.54 writes a hook's ESC as the two characters ^[.
+  it("hides in a failed push a value linked on the line after an unfinished title", () => {
+    const client = pushClient(tokenRemote);
+    const ssh = join(client.remote, "..", "noticing-ssh");
+    const values = ["9535593755757", "Zk4nBy6cQ7mR2v", "Hq8Zk4nBy6cQ7mR2vT8wXy3p"];
+    const lines = [["?d=1", "\x9c"], ["#L3", "\x07"], ["?d=1", "\x07"]].map(([query, end], i) => `note \x1b]\nthe pwd is \x9d8;;https://ci.test/run${query}${end}${values[i]}\x9d8;;${end} done${i}\n`);
+    writeFileSync(ssh, `#!/bin/sh\ncat >&2 <<'NOTICE'\n${lines.join("")}NOTICE\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    const failure = failedPush(client);
+    expect(String(failure.stderr)).toContain("note \x1b]\n");
+    expect(values.filter((value) => failure.message.includes(value))).toEqual([]);
+    for (const shown of ["done0", "done1", "done2"]) expect(failure.message).toContain(shown);
+  });
+
+  // The same finding: the summary hides more than the redaction it begins with, here a short flag's value before a `;`, a
+  // cookie and an address it takes for a local path. Each was hidden on main with the 8-bit control in the line.
+  it("hides in a failed push what its summary hid with the 8-bit control in the line", () => {
+    const client = pushClient(tokenRemote);
+    const ssh = join(client.remote, "..", "noticing-ssh");
+    const values = ["phtzsnrzkxjczqdsjphtz", "0269249", "7816374810"];
+    writeFileSync(ssh, `#!/bin/sh\ncat >&2 <<'NOTICE'\nmysql -p ${values[0]}\x9d8;;\x07 done\nsee \x9b1;Cookie: sid=${values[1]} end\nuse postgres:/\x9e/u:${values[2]}\nplain last line\nNOTICE\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    const { message } = failedPush(client);
+    expect(values.filter((value) => message.includes(value))).toEqual([]);
+    for (const shown of ["mysql -p", "use postgres:", "plain last line"]) expect(message).toContain(shown);
+  });
+
   it("reads each line of a declined push through the shared control reader (GitLab #3614)", () => {
     const client = pushClient(tokenRemote);
     symlinkSync(client.remote, `${client.remote}?private_token=Zq9QueryToken2504ssh`);

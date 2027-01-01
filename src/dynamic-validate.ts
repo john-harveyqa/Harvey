@@ -30,7 +30,7 @@ import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { heldRedactor, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeChildOutput } from "./terminal-text.js";
-import { environmentCredentialValues, hideQuotedValuesThrough, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
+import { environmentCredentialValues, hideQuotedValuesThrough, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { redactArtifact } from "./pentest/report.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
@@ -701,7 +701,7 @@ export const standUpCredentials = (runner: Pick<StandUpRunner, "credentialEnviro
 // The text keeps the length it has without what other readings hide on top, since callers cut it. `then` is a caller's
 // own rewrite of the redacted text (its paths), made before anything is hidden on top.
 export function redactChildOutput(output: string, credentialValues: readonly string[], then: (redacted: string) => string = (redacted) => redacted): string {
-  return redactTerminalText(output, heldRedactor([...credentialValues, ...environmentCredentialValues(process.env)], redactSecretsWithoutQuotedValues), { rewrite: then, sameLength: true, ends: true });
+  return redactTerminalText(output, heldRedactor([...credentialValues, ...environmentCredentialValues(process.env)], redactSecretsWithoutQuotedValues, redactSecrets), { rewrite: then, sameLength: true, ends: true });
 }
 
 // GitLab #3480: a file name is judged as written, before percent-encoding hides from every later pass a value the stand-up
@@ -944,7 +944,7 @@ const withRefusedNote = (text: string, note: string | undefined): string => (not
 // temp scratch paths are written stably.
 export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: string; now: () => string; path: "Supabase" | "Prisma"; reason: string; sandboxNote?: string; credentialValues?: readonly string[] }): string {
   const held = [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)];
-  const written = (text: string): string => redactTerminalText(text, heldRedactor(held, redactSecretsWithoutQuotedValues), {
+  const written = (text: string): string => redactTerminalText(text, heldRedactor(held, redactSecretsWithoutQuotedValues, redactSecrets), {
     ends: true,
     rewrite: (whole) => childOutputText(relativizeChildOutput(whole, opts.targetDir), opts.targetDir),
     cut: (whole) => joinedExcerpt(whole, 1500),

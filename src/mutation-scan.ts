@@ -21,7 +21,7 @@ import { redactedPath } from "./scan/evidence-label.js";
 import { ROW_PATHS_NAMED } from "./quality-scan.js";
 import type { SourceInventoryGap } from "./source-inventory.js";
 import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, redactSecretsWithoutQuotedValues, safeNativeDiagnostic } from "./secret-redact.js";
-import { heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripTerminalControls, withControls } from "./terminal-controls.js";
+import { FORMER_REMOVED_BY_LINE, heldRedactor, HOLDS_CONTROL, leavesOutLink, NODE_PARTLY_REMOVED, NOTHING_REMOVED, type PartOfLine, redactTerminalText, REMOVED_BY_LINE, stripTerminalControls, withControls, withFormerRemoval } from "./terminal-controls.js";
 import { childOutputText, clientPathText, joinedExcerpt } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
@@ -1507,6 +1507,9 @@ function printable(text: string, limit: number, held = withheldValues()): string
   const line = plain.replace(UNPRINTABLE, "");
   // Text that holds controls is also read each way redactTerminalText reads it (GitLab #3614).
   if (plain !== text && redactTerminalText(text, heldRedactor(held, redactSecrets)) !== plain) return undefined;
+  // So is what the removal left before GitLab #4025: an 8-bit opener's link stood in it with its address.
+  const former = withFormerRemoval(text);
+  if (former !== plain && [former, former.replace(UNPRINTABLE, "")].some((left) => redactSecrets(left, held) !== left)) return undefined;
   // What is returned also went through the shared step for quoted text, which source-text discovery reads as its end.
   return line.length <= limit && redactSecrets(line, held) === line ? redactedPath(line) : undefined;
 }
@@ -2009,7 +2012,9 @@ const DRY_RUN_FAILURE = /failed tests in the initial test run|initial test run (
 const FAILING_TEST_LINE = /^.*(?:✗|✖|×|✘|●|\bFAIL\b).*$/dm;
 
 // stripTerminalControls leaves the zero-width and bidirectional format characters, which can reorder a client-facing line.
-const BIDI_FORMAT = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
+const BIDI_FORMAT = /[\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+// Those taken out before GitLab #4025.
+const FORMER_BIDI_FORMAT = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 type DryRunFailureKind = "tests-failed" | "timed-out" | "errored";
 
@@ -2032,9 +2037,11 @@ const NODE_24_SEQUENCES = /\x1b\][^\x07\x1b\x9c\n]*(?:\x1b(?![\]\x5c])[^\x07\x1b
 // Past that bound the second pattern is no longer Node's, so no line of the output is quoted.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
 const TITLE_OPENERS_PAST_THE_BOUND = /(?:\x1b\](?:[^\x07\x1b\x9c\n]|\x1b(?![\]\x5c]))*){10}/;
-type Strip = (text: string) => string;
-const NODE_STRIPS: readonly [Strip, Strip] = [(text) => text.replace(NODE_22_SEQUENCES, ""), (text) => text.replace(NODE_24_SEQUENCES, "")];
+const NODE_LINES: readonly [RegExp, RegExp] = [NODE_22_SEQUENCES, NODE_24_SEQUENCES];
 const DRY_RUN_UNQUOTED = "initial test run failed";
+// The mark of a failure, which names no test by itself (GitLab #4172).
+const FAILURE_MARK = /[✗✖×✘●]|\bFAIL\b|\bnot ok \d+\b/g;
+const EIGHT_BIT_CONTROL = /[\x80-\x9f]/;
 
 // A mark of something hidden. The split keeps it, at each odd place.
 const HIDDEN_MARK = /(\[REDACTED[^\]\n]*\])/;
@@ -2074,6 +2081,22 @@ function startHeldBy(part: string, whole: string, unbroken: boolean): string {
   return held;
 }
 
+/** The longest start of `part` whose own text, the marks aside, `whole` holds in order. */
+function startInOrder(part: string, whole: string): string {
+  const pieces = part.split(HIDDEN_MARK);
+  let at = 0;
+  let held = "";
+  for (let i = 0; i < pieces.length; i += 2) {
+    for (const character of pieces[i]!.split("")) {
+      at = whole.indexOf(character, at) + 1;
+      if (at === 0) return held;
+      held += character;
+    }
+    held += pieces[i + 1] ?? "";
+  }
+  return held;
+}
+
 /** The shorter of two readings where the longer holds all of it: with no mark in either, its characters in order; with
  *  one, the same number of marks and each stretch unbroken. */
 function heldByBoth(one: string, other: string): string | undefined {
@@ -2099,63 +2122,109 @@ export function detectDryRunFailure(output: string, paths: (detail: string) => s
   if (!DRY_RUN_FAILURE.test(output)) return { failed: false };
   // The two removals can leave different text to find a line and a credential in. A detail is printed only where the two
   // readings agree on it (heldByBoth), so what is printed is in both and, beside any mark of something hidden, unbroken in both.
-  const read = (limit: number): [DryRunReading, DryRunReading] => NODE_STRIPS.map((strip) => readDryRunFailure(output, strip, paths, limit)) as [DryRunReading, DryRunReading];
-  const [older, newer] = read(DRY_RUN_DETAIL_LIMIT);
-  const quoted = older.cut || newer.cut ? startOfCut(older.detail, newer.detail, () => read(Number.POSITIVE_INFINITY)) : heldByBoth(older.detail, newer.detail);
+  const agreed = (former?: FormerReading): { kind: DryRunFailureKind; quoted?: string } => {
+    const read = (limit: number): [DryRunReading, DryRunReading] => NODE_LINES.map((sequences) => readDryRunFailure(output, sequences, paths, limit, former)) as [DryRunReading, DryRunReading];
+    const [older, newer] = read(DRY_RUN_DETAIL_LIMIT);
+    return { kind: older.kind, quoted: older.cut || newer.cut ? startOfCut(older.detail, newer.detail, () => read(Number.POSITIVE_INFINITY)) : heldByBoth(older.detail, newer.detail) };
+  };
+  const { kind, quoted } = agreed();
+  let detail = TITLE_OPENERS_PAST_THE_BOUND.test(output) ? undefined : quoted;
+  // The readings above hide more and take out more than the ones before GitLab #4025 did, and so can agree where those parted.
+  // Only what those agree on too is printed. Where a link is left out they hide the linked word (GitLab #4034), and the marks of
+  // the readings above, which hold all of theirs, are what hides. Beside an 8-bit control the detail is also held to how it
+  // reads with the control in it.
+  if (detail !== undefined && HOLDS_CONTROL.test(output)) {
+    const before = agreed({ asBefore: true }).quoted;
+    if (before === undefined) detail = undefined;
+    else {
+      if (EIGHT_BIT_CONTROL.test(output)) {
+        const former = agreed({ asBefore: false }).quoted ?? "";
+        detail = startHeldBy(detail, former, isMarked(detail) || isMarked(former));
+      }
+      if (!leavesOutLink(output)) detail = startInOrder(detail, before);
+    }
+  }
   // An empty detail reads as no failure, so nothing blank is quoted.
-  const detail = !TITLE_OPENERS_PAST_THE_BOUND.test(output) && quoted?.trim() ? quoted : DRY_RUN_UNQUOTED;
-  return { failed: true, kind: older.kind, detail };
+  return { failed: true, kind, detail: detail !== undefined && /[\p{L}\p{N}]/u.test(detail.replace(FAILURE_MARK, "")) ? detail : DRY_RUN_UNQUOTED };
 }
 
+/** A reading that leaves the 8-bit controls in the line, and with `asBefore` the links they open (src/terminal-controls.ts). */
+interface FormerReading { asBefore: boolean }
 /** `cut` says that the limit on a reading's length was reached. */
 interface DryRunReading { kind: DryRunFailureKind; detail: string; cut: boolean }
 
-/** The failure as it reads when `strip` is what takes the terminal sequences out of the output. */
-export function readDryRunFailure(output: string, strip: Strip, paths: (detail: string) => string = (detail) => detail, limit: number = DRY_RUN_DETAIL_LIMIT): DryRunReading {
-  const { kind, quoted } = dryRunFailure(output, strip);
+/** The failure as it reads when `sequences` is what takes the terminal sequences out of the output. */
+export function readDryRunFailure(output: string, sequences: RegExp, paths: (detail: string) => string = (detail) => detail, limit: number = DRY_RUN_DETAIL_LIMIT, former?: FormerReading): DryRunReading {
+  // The shared pattern takes less than Node does of some sequences. Where that loses the controls of a quoted line, the line is
+  // found again by what Node takes, so that a control beside a value is still read (GitLab #4025).
+  const partly = dryRunFailure(output, sequences, NODE_PARTLY_REMOVED, !former);
+  const found = partly.asWritten || former !== undefined;
+  const { kind, quoted, lines } = found ? partly : dryRunFailure(output, sequences, [sequences], true);
   // The detail quotes the client's test output, which can carry a credential its assertion message interpolated. Only the lines
   // it quotes are read again with the controls they were written with: what stands before them in the output hides nothing.
   const redactor = heldRedactor(heldCredentials(), redactSecretsWithoutQuotedValues);
+  const format = former?.asBefore ? FORMER_BIDI_FORMAT : BIDI_FORMAT;
   let cut = false;
   const detail = redactTerminalText(quoted, redactor, {
-    removes: [...NODE_REMOVED, ...REMOVED_BY_LINE],
+    removes: [...(found ? [] : [sequences]), ...NODE_PARTLY_REMOVED, ...(former ? FORMER_REMOVED_BY_LINE : REMOVED_BY_LINE)],
+    ...former,
+    // A failing line ends at a carriage return, and the value it quotes may not: the whole line is read for what it hides.
+    lines: former?.asBefore ? [] : lines,
     rewrite: (whole) => {
       cut = whole.length > limit;
-      return paths(whole.slice(0, limit).replace(BIDI_FORMAT, ""));
+      return paths(whole.slice(0, limit).replace(format, ""));
     },
-    finish: (_shown, text) => hideDottedPasswdThrough(() => paths((limit === DRY_RUN_DETAIL_LIMIT ? safeNativeDiagnostic(text) : redactSecrets(text, heldCredentials())).replace(BIDI_FORMAT, "")), (shown) => shown, secondRead),
+    finish: (_shown, text) => hideDottedPasswdThrough(() => paths((limit === DRY_RUN_DETAIL_LIMIT ? safeNativeDiagnostic(text) : redactSecrets(text, heldCredentials())).replace(format, "")), (shown) => shown, secondRead),
   });
   // A mark can lengthen a text past the limit, which safeNativeDiagnostic then cuts to it.
   return { kind, detail, cut: cut || detail.length >= limit };
 }
 
-/** `quoted` is the lines that name the failure, as the output wrote them. */
-function dryRunFailure(output: string, strip: Strip): { kind: DryRunFailureKind; quoted: string } {
+/** `quoted` is the lines that name the failure, as the output wrote them where `removes` finds them there (`asWritten`), and
+ *  `lines` the whole lines of those that quote a part of one. */
+function dryRunFailure(output: string, sequences: RegExp, removes: readonly RegExp[], beside: boolean): { kind: DryRunFailureKind; quoted: string; lines: PartOfLine[]; asWritten: boolean } {
+  let kept = true;
+  const lines: PartOfLine[] = [];
+  const strip = (line: string): string => line.replace(sequences, "");
   // Stryker colours its log lines, and its INFO line "Starting initial test run" also names the phase: neither is a reason.
   // Only Stryker's own output is evidence: Harvey's mutation child ends its output with an echo of its own verdict, carrying a
   // failure mark, which is neither a test nor an error and must not be read back as one.
   // No sequence `strip` removes from a line holds a line end, so a line of `text` is a line of the output.
   const written = output.split("\n").filter((line) => !/^[✗✖×✘]\s*(?:Stryker's initial dry run failed|M8 mutation tier did not run)/.test(strip(line)));
   const text = written.map((line) => strip(line)).join("\n");
-  const asWritten = (match: RegExpMatchArray | null, groups: readonly number[] = [0]): string | undefined => match === null ? undefined : groups.flatMap((group) => {
-    const [from, to] = match.indices![group] ?? [0, 0];
-    if (to === from) return [];
-    const line = text.slice(0, from).split("\n").length - 1;
-    const start = from - (text.lastIndexOf("\n", from - 1) + 1);
-    const blank = group === 0 ? match[0].length - match[0].trimStart().length : 0;
-    const end = group === 0 ? match[0].trimEnd().length : to - from;
-    const [piece, plain] = [withControls(written[line]!, NODE_REMOVED, start + blank, start + end), text.slice(from + blank, from + end)];
-    return [strip(piece) === plain ? piece : plain];
-  }).join(": ");
+  const asWritten = (match: RegExpMatchArray | null, groups: readonly number[] = [0]): string | undefined => {
+    if (match === null) return undefined;
+    let quoted = "";
+    for (const group of groups) {
+      const [from, to] = match.indices![group] ?? [0, 0];
+      if (to === from) continue;
+      const nth = text.slice(0, from).split("\n").length - 1;
+      const starts = text.lastIndexOf("\n", from - 1) + 1;
+      const blank = group === 0 ? match[0].length - match[0].trimStart().length : 0;
+      const plain = text.slice(from + blank, group === 0 ? from + match[0].trimEnd().length : to);
+      let line = written[nth]!;
+      let [first, last] = withControls(line, removes, from - starts + blank, from - starts + blank + plain.length, beside);
+      if (strip(line.slice(first, last)) !== plain) {
+        kept = false;
+        line = text.slice(starts).split("\n", 1)[0]!;
+        [first, last] = [from - starts + blank, from - starts + blank + plain.length];
+      }
+      if (quoted !== "") quoted += ": ";
+      if (`${line.slice(0, first)}${line.slice(last)}`.trim() !== "") lines.push({ line, from: first, at: quoted.length, length: last - first });
+      quoted += line.slice(first, last);
+    }
+    return quoted;
+  };
   // Stryker's own list of failed tests, or of tests that errored, first. GitLab #3312: its command runner names every suite
   // "All tests", so there the first test the suite's own output marks as failed (node:test's spec or TAP line) is named.
-  const failing = (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(text) ? asWritten(text.match(/^.*(?:✖|\bnot ok \d+ - ).*$/dm)) : undefined)
+  const quoted = (/tests failed in the initial test run:[ \t]*\n[ \t]*All tests[ \t]*\n/.test(text) ? asWritten(text.match(/^.*(?:✖|\bnot ok \d+ - ).*$/dm)) : undefined)
     ?? asWritten(text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/d), [1, 2])
     ?? asWritten(text.match(/tests resulted in an error:[ \t]*\n[ \t]*(\S[^\n]*)/d), [1])
-    ?? asWritten(text.match(FAILING_TEST_LINE));
-  const configError = asWritten(text.match(/^(?!.*\bINFO\b).*initial test run.*$/dim));
+    ?? asWritten(text.match(FAILING_TEST_LINE))
+    ?? asWritten(text.match(/^(?!.*\bINFO\b).*initial test run.*$/dim))
+    ?? "Stryker reported a failed initial test run";
   const kind: DryRunFailureKind = /failed tests in the initial test run/i.test(text) ? "tests-failed" : /initial test run timed out/i.test(text) ? "timed-out" : "errored";
-  return { kind, quoted: failing ?? configError ?? "Stryker reported a failed initial test run" };
+  return { kind, quoted, lines, asWritten: kept };
 }
 
 // detectTestEnv's sources are files of the project, but for the one label the command gives package.json's scripts.
