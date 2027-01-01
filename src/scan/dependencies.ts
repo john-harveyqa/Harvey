@@ -33,8 +33,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, posix } from "node:path";
+import { readWorkspaceYaml, resolvePnpmLockfileMerges } from "../client-workspace-yaml.js";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
-import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmLockfileAsOneDocument, pnpmLockfileDocuments, pnpmRegistryKey, reportVersions } from "../sbom.js";
+import { aliasForReport, collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmLockfileAsOneDocument, pnpmLockfileDocuments, pnpmRegistryKey, reportVersions } from "../sbom.js";
+import { redactSecrets } from "../secret-redact.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
@@ -1297,13 +1299,15 @@ export interface OsvInputInventory {
     unlisted?: string[];
     /** GitLab#3367: the lockfile covering this manifest was refused, so its declared versions are still queried. */
     lockfileNotRead?: true;
+    /** GitLab#4127: why this lockfile is not handed to osv-scanner. */
+    providerRefusal?: string;
     /** GitLab #3322: a pnpm lockfile's: a pnpmfile hook may apply with nothing in the lockfile to say so. */
     hookMayApply?: true;
     resolvedPackages?: string[];
     unresolvedPackages?: string[];
     workspacePackages?: string[];
     providerNormalization?: {
-      kind: "pnpm-v6-scoped-peer-metadata" | "pnpm-two-documents";
+      kind: "pnpm-v6-scoped-peer-metadata" | "pnpm-two-documents" | "pnpm-merge-keys";
       normalizedEntries: number;
       normalizedSha256: string;
     };
@@ -1323,7 +1327,7 @@ export interface OsvAssessment {
 
 export interface OsvExecutionReceipt {
   inventorySha256: string;
-  inputs: { path: string; sha256: string; status: "completed" | "input-not-assessed" | "failed"; inputGap?: { code: "unresolved-versions" | "incomplete-parse" | "no-resolved-packages"; unresolved: number; unmatched: number; sourceComponents?: number; resolved: number }; reason?: string }[];
+  inputs: { path: string; sha256: string; status: "completed" | "input-not-assessed" | "failed"; inputGap?: { code: "unresolved-versions" | "incomplete-parse" | "no-resolved-packages" | "provider-metadata-conflict"; unresolved: number; unmatched: number; sourceComponents?: number; resolved: number }; reason?: string }[];
 }
 
 interface OsvScanRun {
@@ -1342,13 +1346,20 @@ interface NormalizedPnpmInput {
   text: string;
   normalizedEntries: number;
   normalizedSha256: string;
+  /** GitLab#4127: an entry this pass will not rewrite, so the file is not handed to osv-scanner. Thrown, it ended the scan. */
+  refusal?: string;
 }
 
 // GitLab#3367: osv-scanner 2.3.8 reads the first YAML document of a pnpm lockfile and says nothing of a second (MEASURED
 // 2026-12-23), which in pnpm 11's two-document file is pnpm's own packages. It is handed the packages of both as one.
 function normalizePnpmForOsv(text: string): NormalizedPnpmInput {
   const single = pnpmLockfileAsOneDocument(text);
-  return single ? { kind: "pnpm-two-documents", text: single[0], normalizedEntries: single[1], normalizedSha256: inputHash(single[0]) } : normalizePnpmV6ForOsv(text);
+  if (single) return { kind: "pnpm-two-documents", text: single[0], normalizedEntries: single[1], normalizedSha256: inputHash(single[0]) };
+  // GitLab#3986: the v6 pass below reads line by line, so it is given the lockfile with its merge keys resolved.
+  const resolved = resolvePnpmLockfileMerges(text);
+  if (!resolved || resolved === text) return normalizePnpmV6ForOsv(text);
+  const keyed = normalizePnpmV6ForOsv(resolved);
+  return keyed.normalizedEntries || keyed.refusal ? keyed : { kind: "pnpm-merge-keys", text: resolved, normalizedEntries: 1, normalizedSha256: keyed.normalizedSha256 };
 }
 
 // osv-scanner 2.3.8 embeds scalibr's pre-v9 pnpm parser at 9293bfa4f86f. That parser splits a
@@ -1378,19 +1389,24 @@ function normalizePnpmV6ForOsv(text: string): NormalizedPnpmInput {
     let end = index + 1;
     while (end < lines.length && !/^\s{0,2}\S/.test(lines[end]!)) end++;
     const block = lines.slice(index + 1, end);
-    const existingName = block.find((entry) => /^\s{4}name:\s*/.test(entry));
-    const existingVersion = block.find((entry) => /^\s{4}version:\s*/.test(entry));
-    if (existingName || existingVersion) {
-      const quotedName = JSON.stringify(key.name);
-      const quotedVersion = JSON.stringify(key.version);
-      if (existingName !== `    name: ${quotedName}` || existingVersion !== `    version: ${quotedVersion}`) {
-        throw new Error(`pnpm v6 peer-context entry ${key.name}@${key.version} carries conflicting explicit provider metadata`);
+    // GitLab#4127: the values are compared, not their quoting, which a merge-key rewrite changes. An entry may state
+    // either one alone, so only what it leaves out is added.
+    const missing: string[] = [];
+    for (const [field, value] of [["name", key.name], ["version", key.version]] as const) {
+      const entry = block.find((candidate) => new RegExp(`^\\s{4}${field}:\\s*`).test(candidate));
+      if (entry === undefined) { missing.push(`    ${field}: ${JSON.stringify(value)}`); continue; }
+      const read = readWorkspaceYaml(entry.trim(), [field]);
+      if (read.refused !== undefined || read.entries?.[field] !== value) {
+        // The key is lockfile text and this reaches the report: the strip cuts a version that is not a release, and the
+        // shared patterns hide a credential written as a name.
+        const refusal = `Not assessed: pnpm v6 peer-context entry ${redactSecrets(aliasForReport(`npm:${key.name}@${key.version}`))} carries conflicting explicit provider metadata, so this lockfile was not handed to osv-scanner. Make that entry's name and version lines state what its key states, then re-run.`;
+        return { kind: "pnpm-v6-scoped-peer-metadata", text, normalizedEntries: 0, normalizedSha256: inputHash(text), refusal };
       }
-      continue;
     }
-    lines.splice(index + 1, 0, `    name: ${JSON.stringify(key.name)}`, `    version: ${JSON.stringify(key.version)}`);
+    if (missing.length === 0) continue;
+    lines.splice(index + 1, 0, ...missing);
     normalizedEntries++;
-    index += 2;
+    index += missing.length;
   }
   const normalized = lines.join("\n");
   return { kind: "pnpm-v6-scoped-peer-metadata", text: normalized, normalizedEntries, normalizedSha256: inputHash(normalized) };
@@ -1524,7 +1540,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       const providerNormalization = normalization?.normalizedEntries
         ? { kind: normalization.kind, normalizedEntries: normalization.normalizedEntries, normalizedSha256: normalization.normalizedSha256 }
         : undefined;
-      return { ...base, disposition: "selected", resolvedPackages, unresolvedPackages: [...new Set(unresolvedPackages)].sort(), workspacePackages: [...new Set(workspacePackages)].sort(), ...(providerNormalization ? { providerNormalization } : {}), reason: "Selected supported lockfile for this dependency root." };
+      return { ...base, disposition: "selected", resolvedPackages, unresolvedPackages: [...new Set(unresolvedPackages)].sort(), workspacePackages: [...new Set(workspacePackages)].sort(), ...(providerNormalization ? { providerNormalization } : {}), ...(normalization?.refusal ? { providerRefusal: normalization.refusal } : {}), reason: "Selected supported lockfile for this dependency root." };
     }
     if (basename(path) === "pnpm-workspace.yaml") return { ...base, disposition: own ? "covered" : "not-applicable", ...(own ? { selectedBy: own } : {}), reason: `Supporting pnpm workspace metadata; not passed to OSV --lockfile and contributes zero resolved examined units. ${own ? `Resolved packages and workspace importers are assessed through ${own}.` : "No selected supported lockfile belongs to this metadata root."}` };
     if (basename(path) !== "package.json") return { ...base, disposition: "unsupported", reason: "Not assessed: this input format is outside Harvey's pnpm/package-lock/yarn OSV invocation policy." };
@@ -1890,16 +1906,16 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
         if ((error as Error).constructor === Error) throw error;
         throw new Error("could not be parsed");
       }
-      const inputGap = input.unresolvedPackages?.length
+      const inputGap = input.providerRefusal ?? (input.unresolvedPackages?.length
         ? `selected lockfile contains unresolved package versions: ${input.unresolvedPackages.join(", ")}`
         : parsed.unmatched > 0 || parsed.sourceComponents > 0 || parsed.components.length === 0
           // A pnpm entry installed from a source that records its version is a package the curated checks read, so it is
           // not an unresolved entry; osv-scanner is still not run on a lockfile that holds one (GitLab #2672).
           ? `selected lockfile has ${parsed.unmatched} unresolved entries and ${parsed.components.length - parsed.sourceComponents} resolved packages${parsed.sourceComponents > 0 ? `, and ${parsed.sourceComponents} installed from a git, tarball or file source that osv-scanner is not run on` : ""}; input completeness is not established`
-          : undefined;
+          : undefined);
       if (inputGap) {
         receipt.status = "input-not-assessed";
-        receipt.inputGap = { code: input.unresolvedPackages?.length ? "unresolved-versions" : parsed.unmatched > 0 || parsed.sourceComponents > 0 ? "incomplete-parse" : "no-resolved-packages", unresolved: input.unresolvedPackages?.length ?? 0, unmatched: parsed.unmatched, ...(parsed.sourceComponents > 0 ? { sourceComponents: parsed.sourceComponents } : {}), resolved: parsed.components.length };
+        receipt.inputGap = { code: input.providerRefusal ? "provider-metadata-conflict" : input.unresolvedPackages?.length ? "unresolved-versions" : parsed.unmatched > 0 || parsed.sourceComponents > 0 ? "incomplete-parse" : "no-resolved-packages", unresolved: input.unresolvedPackages?.length ?? 0, unmatched: parsed.unmatched, ...(parsed.sourceComponents > 0 ? { sourceComponents: parsed.sourceComponents } : {}), resolved: parsed.components.length };
         receipt.reason = inputGap;
         failures.set(input.path, inputGap);
         continue;
@@ -1982,7 +1998,8 @@ export function assertOsvExecution(assessment: OsvAssessment, execution?: OsvExe
       const validGap = gap && gap.unresolved === (input.unresolvedPackages?.length ?? 0) && (
         gap.code === "unresolved-versions" ? gap.unresolved > 0
           : gap.code === "incomplete-parse" ? gap.unresolved === 0 && gap.unmatched + (gap.sourceComponents ?? 0) > 0
-            : gap.code === "no-resolved-packages" && gap.unresolved === 0 && gap.unmatched === 0 && gap.resolved === 0
+            : gap.code === "provider-metadata-conflict" ? input.providerRefusal !== undefined
+              : gap.code === "no-resolved-packages" && gap.unresolved === 0 && gap.unmatched === 0 && gap.resolved === 0
       );
       if (!validGap) throw new Error(`OSV static input gap lacks its measured preflight condition for ${input.path}`);
       if (!row.reason || invocation.status !== "not-assessed" || invocation.examinedPackages.length) throw new Error(`OSV static input gap is inconsistent for ${input.path}`);

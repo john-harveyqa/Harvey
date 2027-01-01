@@ -42,11 +42,12 @@
 // JSON, so the budgets here are independently calibrated on uncompressed bytes and are NOT
 // directly comparable to the gzip-based M7B-01/02 budgets above.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
-import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
+import { isSpecialFile, readNamesSafe, readRecursiveSafe, readRegularFileBytes, RefusedTargetFileError } from "../fs-walk.js";
 import { gzipSync } from "node:zlib";
 import type { Finding } from "../findings.js";
+import { specialFileRow } from "../special-file-row.js";
 
 interface AppBuildManifest {
   pages?: Record<string, string[]>;
@@ -57,7 +58,24 @@ interface BuildManifest {
   rootMainFiles?: string[];
 }
 
+// GitLab #4030: build output is the target's to write, so a FIFO, socket or device (or a link to one) at any name read here
+// is not opened; its path is collected for the caller to disclose.
+type Unread = Set<string>;
+
+function readBuildFile(path: string, unread?: Unread): Buffer | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    return readRegularFileBytes(path);
+  } catch (error) {
+    if (!(error instanceof RefusedTargetFileError)) throw error;
+    if (isSpecialFile(path)) unread?.add(path);
+    return undefined;
+  }
+}
+
 interface BundleStatsOptions {
+  /** Receives the path of each build file that is not a regular file, so was not read. */
+  unread?: Unread;
   /** Per-route first-load JS budget, gzipped bytes. Default 250 KB. */
   routeBudgetBytes?: number;
   /** Budget for the chunks shared by every route, gzipped bytes. Default 150 KB. */
@@ -71,23 +89,23 @@ function kb(bytes: number): string {
 }
 
 // Gzipped size per chunk, memoized — shared chunks appear in every route's list.
-function chunkSizer(buildDir: string): (chunk: string) => number {
+function chunkSizer(buildDir: string, unread?: Unread): (chunk: string) => number {
   const cache = new Map<string, number>();
   return (chunk) => {
     const cached = cache.get(chunk);
     if (cached !== undefined) return cached;
     let size = 0;
-    const path = join(buildDir, chunk);
-    if (chunk.endsWith(".js") && existsSync(path)) size = gzipSync(readFileSync(path)).length;
+    const bytes = chunk.endsWith(".js") ? readBuildFile(join(buildDir, chunk), unread) : undefined;
+    if (bytes) size = gzipSync(bytes).length;
     cache.set(chunk, size);
     return size;
   };
 }
 
-function readJson<T>(path: string): T | undefined {
-  if (!existsSync(path)) return undefined;
+function readJson<T>(path: string, unread?: Unread): T | undefined {
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as T;
+    const bytes = readBuildFile(path, unread);
+    return bytes && (JSON.parse(bytes.toString("utf8")) as T);
   } catch {
     return undefined;
   }
@@ -136,10 +154,12 @@ function routeFromManifestPath(appDir: string, manifestPath: string): string {
   return routeLabel(`/${dir}`);
 }
 
-function turbopackRouteWeights(buildDir: string, sizeOf: (chunk: string) => number): { route: string; bytes: number }[] {
+function turbopackRouteWeights(buildDir: string, sizeOf: (chunk: string) => number, unread?: Unread): { route: string; bytes: number }[] {
   const appDir = join(buildDir, "server", "app");
-  return findClientReferenceManifests(buildDir).map((manifestPath) => {
-    const text = readFileSync(manifestPath, "utf8");
+  return findClientReferenceManifests(buildDir).flatMap((manifestPath) => {
+    // A manifest not read gives its route no weight, so M7B-03 still says no route was measured when none was.
+    const text = readBuildFile(manifestPath, unread)?.toString("utf8");
+    if (text === undefined) return [];
     const chunks = new Set([...text.matchAll(CHUNK_REF)].map((m) => m[1]!));
     return { route: routeFromManifestPath(appDir, manifestPath), bytes: [...chunks].reduce((sum, c) => sum + sizeOf(c), 0) };
   });
@@ -194,11 +214,11 @@ export function parseBundleStats(buildDir: string, options?: BundleStatsOptions)
   const routeBudget = options?.routeBudgetBytes ?? 250 * 1024;
   const sharedBudget = options?.sharedBudgetBytes ?? 150 * 1024;
 
-  const appManifest = readJson<AppBuildManifest>(join(buildDir, "app-build-manifest.json"));
-  const pagesManifest = readJson<BuildManifest>(join(buildDir, "build-manifest.json"));
+  const appManifest = readJson<AppBuildManifest>(join(buildDir, "app-build-manifest.json"), options?.unread);
+  const pagesManifest = readJson<BuildManifest>(join(buildDir, "build-manifest.json"), options?.unread);
   if (!appManifest && !pagesManifest) return [];
 
-  const sizeOf = chunkSizer(buildDir);
+  const sizeOf = chunkSizer(buildDir, options?.unread);
   const routes: Record<string, string[]> = { ...pagesManifest?.pages, ...appManifest?.pages };
   delete routes["/_app"];
   delete routes["/_error"];
@@ -213,7 +233,7 @@ export function parseBundleStats(buildDir: string, options?: BundleStatsOptions)
     const findings: Finding[] = [];
     if (sharedBytes > sharedBudget) findings.push(baselineFinding(shared, sharedBytes, sharedBudget));
 
-    const weights = turbopackRouteWeights(buildDir, sizeOf);
+    const weights = turbopackRouteWeights(buildDir, sizeOf, options?.unread);
     if (weights.length > 0) {
       const route = routeBudgetFinding(weights, routeBudget, "the RSC client-reference-manifest, Turbopack build");
       if (route) findings.push(route);
@@ -222,7 +242,7 @@ export function parseBundleStats(buildDir: string, options?: BundleStatsOptions)
 
     // No client-reference-manifest found either (e.g. a Pages-Router-only Turbopack build,
     // or a future Next layout this doesn't recognize) — genuinely unmeasurable; disclose it.
-    const appRoutes = readJson<Record<string, string>>(join(buildDir, "app-path-routes-manifest.json"));
+    const appRoutes = readJson<Record<string, string>>(join(buildDir, "app-path-routes-manifest.json"), options?.unread);
     const pageRoutes = Object.keys(appRoutes ?? {}).filter((k) => k.endsWith("/page"));
     if (pageRoutes.length > 0) {
       findings.push({
@@ -285,6 +305,8 @@ interface WebpackBundleStats {
 }
 
 interface BundleAnalyzerOptions {
+  /** Receives the stats path when it is not a regular file. */
+  unread?: Unread;
   /** Per-route first-load JS budget, parsed (pre-gzip) bytes. Default ~750 KB (rule-of-thumb
    *  3x the gzip route budget for JS text — not a verified compression ratio). */
   routeBudgetBytes?: number;
@@ -421,7 +443,7 @@ function statsRouteAttributionFinding(groups: Record<string, StatsChunkGroup>, r
 // parsing can't: duplicate modules across chunks, per-package dependency attribution, and
 // per-route first-load on Turbopack builds (which emit no app-build-manifest.json).
 export function parseBundleAnalyzerStats(statsPath: string, options?: BundleAnalyzerOptions): Finding[] {
-  const stats = readJson<WebpackBundleStats>(statsPath);
+  const stats = readJson<WebpackBundleStats>(statsPath, options?.unread);
   if (!stats) return [];
 
   const routeBudget = options?.routeBudgetBytes ?? 750 * 1024;
@@ -455,6 +477,8 @@ export function parseBundleAnalyzerStats(statsPath: string, options?: BundleAnal
 // SPA always emits index.html, so this needs only the default `vite build` output.
 
 interface ViteBundleOptions {
+  /** Receives the path of each build file that is not a regular file, so was not read. */
+  unread?: Unread;
   /** First-load JS budget, gzipped bytes. Default 250 KB (same as the Next per-route budget). */
   firstLoadBudgetBytes?: number;
 }
@@ -478,12 +502,12 @@ function firstLoadAssetsFromHtml(html: string): string[] {
 
 // Resolve an index.html href ("/assets/index-abc.js", possibly under a non-root base) to a real
 // file under distDir and gzip-measure it. Falls back to matching the basename inside dist/assets.
-function measureHref(distDir: string, href: string): { file: string; bytes: number } | undefined {
+function measureHref(distDir: string, href: string, unread?: Unread): { file: string; bytes: number } | undefined {
   const rel = href.replace(/^\//, "").split(/[?#]/)[0] ?? "";
   let path = join(distDir, rel);
   if (!existsSync(path)) path = join(distDir, "assets", basename(rel));
-  if (!existsSync(path) || !path.endsWith(".js")) return undefined;
-  return { file: rel || basename(path), bytes: gzipSync(readFileSync(path)).length };
+  const bytes = path.endsWith(".js") ? readBuildFile(path, unread) : undefined;
+  return bytes && { file: rel || basename(path), bytes: gzipSync(bytes).length };
 }
 
 function firstLoadFinding(measured: { file: string; bytes: number }[], totalBytes: number, budget: number): Finding {
@@ -518,8 +542,8 @@ export function parseViteBundleStats(distDir: string, options?: ViteBundleOption
   const indexHtml = join(distDir, "index.html");
 
   if (existsSync(indexHtml)) {
-    const measured = firstLoadAssetsFromHtml(readFileSync(indexHtml, "utf8"))
-      .map((h) => measureHref(distDir, h))
+    const measured = firstLoadAssetsFromHtml(readBuildFile(indexHtml, options?.unread)?.toString("utf8") ?? "")
+      .map((h) => measureHref(distDir, h, options?.unread))
       .filter((x): x is { file: string; bytes: number } => x !== undefined)
       .sort((a, b) => b.bytes - a.bytes);
     if (measured.length === 0) return [];
@@ -531,9 +555,12 @@ export function parseViteBundleStats(distDir: string, options?: ViteBundleOption
   // gap and report total shipped JS rather than pretending the tier is clean.
   const assetsDir = join(distDir, "assets");
   if (!existsSync(assetsDir)) return [];
-  const jsFiles = readNamesSafe(assetsDir).filter((f) => f.endsWith(".js"));
-  if (jsFiles.length === 0) return [];
-  const totalBytes = jsFiles.reduce((sum, f) => sum + gzipSync(readFileSync(join(assetsDir, f))).length, 0);
+  const assets = readNamesSafe(assetsDir)
+    .filter((f) => f.endsWith(".js"))
+    .map((f) => readBuildFile(join(assetsDir, f), options?.unread))
+    .filter((bytes) => bytes !== undefined);
+  if (assets.length === 0) return [];
+  const totalBytes = assets.reduce((sum, bytes) => sum + gzipSync(bytes).length, 0);
   return [
     {
       id: "M7B-V0",
@@ -546,7 +573,7 @@ export function parseViteBundleStats(distDir: string, options?: ViteBundleOption
       confidence: "N/A",
       taxonomy: "M7 — Vite first-load attribution unavailable",
       location: distDir,
-      evidence: `This dist/ has assets/*.js (${jsFiles.length} chunks, ${kb(totalBytes)} gzipped total) but no index.html to attribute first-load vs. lazy chunks — the total is measurable, the first-load split is not.`,
+      evidence: `This dist/ has assets/*.js (${assets.length} chunks, ${kb(totalBytes)} gzipped total) but no index.html to attribute first-load vs. lazy chunks — the total is measurable, the first-load split is not.`,
       impact: "The audit cannot separate entry-chunk (first-load) JS from on-demand route/feature chunks from this artifact alone — a coverage disclosure, not a defect.",
       fix: "Point `--build` at the directory that contains the built `index.html` (a standard `vite build` writes it at the dist root), and re-run for the first-load number.",
       value: 1,
@@ -554,4 +581,17 @@ export function parseViteBundleStats(distDir: string, options?: ViteBundleOption
       safety: 5,
     },
   ];
+}
+
+/**
+ * One row naming every build file the parsers were given as `unread` (GitLab #4030), none when there is none. A path is
+ * named from `root`; one outside it, by its file name alone, because the folders there are this machine's.
+ */
+export function unreadBuildFileRows(root: string, unread: ReadonlySet<string>, held: readonly string[]): Finding[] {
+  const named = [...unread].map((path) => {
+    const inside = relative(root, path);
+    return inside.startsWith("..") ? basename(path) : inside.split(sep).join("/");
+  });
+  const row = specialFileRow(named, "M7-SPECIAL-00", "the shipped-bundle size checks (M7), whose sizes leave them out,", held);
+  return row ? [row] : [];
 }

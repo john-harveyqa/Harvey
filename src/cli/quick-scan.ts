@@ -70,7 +70,7 @@ import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
 import { comparedFilesByFormat, duplicationSummary, jscpdToFindings } from "../quality-scan.js";
-import { productSourceInventoryForTarget } from "../source-inventory.js";
+import { productSourceInventoryForTarget, withUnlistedNames } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, selectScorecardM5Rows, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
 import { toSarif } from "../sarif.js";
@@ -260,7 +260,7 @@ function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refuse
 // GitLab #2218: the report passes below read the original target, not the scope copy the mechanical scan used, so a
 // path that scan already named in M1-UNREAD-00 (a directory with a trailing `/`) is left out of them too, as is a link
 // out of the target or a FIFO, which it named in M1-ALIAS-00. Any other path the audit may not read still fails loud.
-type Disclosed = ReadonlySet<string>;
+type Disclosed = Pick<ReadonlySet<string>, "has"> & Iterable<string>;
 
 // The scope copy holds only a Git target's tracked files, where the report passes walk the whole checkout, so an
 // untracked directory or file the audit may not read (a database volume, a cache another user owns) was named by
@@ -892,7 +892,7 @@ async function main(): Promise<void> {
     .map((gap) => gap.path);
   const outsideScope = [...new Set([...unreadableOutsideScanScope(absDir, scopeDisclosed), ...linkedUnreadable])];
   const named = [...mechanical.unreadablePaths, ...outsideScope];
-  const disclosedUnreadable: Disclosed = new Set([...withDirectories(named), ...entriesOfTooLongFolders(absDir, named)]);
+  const disclosedUnreadable: Disclosed = withUnlistedNames(sourceInventory, absDir, new Set([...withDirectories(named), ...entriesOfTooLongFolders(absDir, named)]));
   // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
   const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
   const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths) : [];
