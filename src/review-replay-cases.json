@@ -4,6 +4,11 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
+      "issue": 4193,
+      "reason": "MEASURED 2027-01-01: GitLab #4193 (Introduced-by: PR #346, Should-have-caught: defect-review) was timed on a generated file at the merge of that change and at its first parent, 15.2 s against 3.3 s for 22 declarations. The lines that make the time double are not located, so no anchor can be written for a case yet. A case is owed by the change that fixes #4193.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 4193 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
       "issue": 4039,
       "reason": "MEASURED 2026-12-30: GitLab #4039 (Introduced-by: PR #390, Should-have-caught: pipeline) is the same defect as GitLab #4037 in a second place: the render-fidelity job runs run-audit.ts on targets/calibration and names no reviewed repository, so M3 has no git history there. The case 4037-own-repository-rule-leaves-conservation-gate-without-fixture-history replays the same range and expects that job's line too, so a second case would count one escape twice. A separate case, if one is wanted, belongs to the change that fixes #4039.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 4039 && c.kind === \"positive\") ? 0 : 1)'"
