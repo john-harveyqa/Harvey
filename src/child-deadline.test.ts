@@ -17,12 +17,13 @@ import { probeExec } from "./probe-exec.js";
 import { scanSecrets } from "./scan/secrets.js";
 
 // Stands for a folder the system refuses to remove. Permissions do not make one for a test that runs as root.
-const removal = vi.hoisted(() => ({ refuses: undefined as ((path: string) => boolean) | undefined }));
+const removal = vi.hoisted(() => ({ refuses: undefined as ((path: string) => boolean) | undefined, removed: undefined as ((path: string) => void) | undefined }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const rmSync: typeof actual.rmSync = (path, options) => {
     if (removal.refuses?.(String(path))) throw Object.assign(new Error("held"), { code: "ENOTEMPTY" });
     actual.rmSync(path, options);
+    removal.removed?.(String(path));
   };
   return { ...actual, rmSync };
 });
@@ -33,7 +34,7 @@ const waits = (seconds: number): string => `setTimeout(() => {}, ${seconds * 100
 let root = "";
 beforeAll(() => { root = mkdtempSync(join(tmpdir(), "harvey-4031-")); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
-afterEach(() => { removal.refuses = undefined; vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { removal.refuses = removal.removed = undefined; vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 const tree = (files: Record<string, string>): string => {
   const made = mkdtempSync(join(root, "t-"));
@@ -227,6 +228,11 @@ describe("a tool inside a module that never ends", () => {
     vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
     vi.stubEnv("TMPDIR", mkdtempSync(join(root, "tmp-")));
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    // A removal can win against the writer, which then makes the folder again: wait for that before Harvey looks.
+    removal.removed = (path) => {
+      if (!path.includes("harvey-trufflehog-")) return;
+      for (const end = Date.now() + 10_000; !existsSync(path) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    };
     try {
       const findings = scanSecrets(target, target);
       expect(findings.find((finding) => finding.id === "SEC-TH-00")?.evidence).toContain("a temporary folder it used could not be removed from the scanning machine and may hold a copy of the repository's history");
