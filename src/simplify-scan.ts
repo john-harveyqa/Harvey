@@ -59,7 +59,7 @@ interface SimplifyPacket {
   target: string;
   files: { path: string; source: string; hotspotRank?: number }[];
   hotspotRanked: boolean;
-  manifests: { path: string; text: string }[];
+  manifests: { path: string; source: string }[];
   // #1083 — total source files under the target BEFORE --hotspots scoping (scopePacketFiles),
   // so renderPacket can disclose IN THE ARTIFACT when this packet is a subset. Previously this
   // was only logged to stderr (src/cli/simplify-scan.ts), which does not travel with --out.
@@ -112,6 +112,9 @@ export interface PacketPopulation {
   // made before it was recorded, or one that does not hold it for each of those files (completeContents), so whether its
   // files have changed is not known.
   contents?: Record<string, string>;
+  // GitLab #4086: what each package.json in the packet declared (declarationDigest), under its path digest. Absent in a
+  // record made before it was recorded, so whether those declarations have changed is not known.
+  declared?: Record<string, string>;
 }
 
 export interface PacketScope {
@@ -127,10 +130,26 @@ function parseScope(value: unknown): PacketScope | undefined {
 
 export const packetDigest = (packet: string | Buffer): string => createHash("sha256").update(packet).digest("hex");
 
-export const packetPopulation = (paths: readonly string[], held?: readonly { path: string; source: string }[]): PacketPopulation => ({
+const DEPENDENCY_SECTIONS = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+
+// GitLab #4086: the dependencies a package.json declares, whatever the order, layout or other fields. One that does not
+// parse is compared as text.
+export function declarationDigest(text: string): string {
+  try {
+    const manifest = JSON.parse(text.replace(/^\uFEFF/, "")) as Record<string, unknown> | null;
+    return packetDigest(JSON.stringify(DEPENDENCY_SECTIONS.map((section) => Object.entries(Object(manifest?.[section]) as object).sort(([a], [b]) => (a < b ? -1 : 1)))));
+  } catch {
+    return packetDigest(`not parsed\n${text}`);
+  }
+}
+
+const NOTHING_DECLARED = declarationDigest("{}");
+
+export const packetPopulation = (paths: readonly string[], held?: readonly { path: string; source: string }[], manifests?: readonly { path: string; source: string }[]): PacketPopulation => ({
   rule: PACKET_FILE_RULE,
   files: paths.map(packetDigest).sort(),
   ...(held ? { contents: Object.fromEntries(held.map((file) => [packetDigest(file.path), packetDigest(file.source)])) } : {}),
+  ...(manifests ? { declared: Object.fromEntries(manifests.map((manifest) => [packetDigest(manifest.path), declarationDigest(manifest.source)])) } : {}),
 });
 
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -145,12 +164,18 @@ function completeContents(value: unknown, files: readonly string[], packaged: nu
   return entries.every(([path, text]) => DIGEST.test(path) && found.has(path) && typeof text === "string" && DIGEST.test(text)) ? (value as Record<string, string>) : undefined;
 }
 
+function digestMap(value: unknown): Record<string, string> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  return Object.entries(value).every(([path, digest]) => DIGEST.test(path) && typeof digest === "string" && DIGEST.test(digest)) ? (value as Record<string, string>) : undefined;
+}
+
 function parsePopulation(value: unknown, scope: PacketScope | undefined): PacketPopulation | undefined {
-  const { rule, files, contents } = (value ?? {}) as { rule?: unknown; files?: unknown; contents?: unknown };
+  const { rule, files, contents, declared } = (value ?? {}) as { rule?: unknown; files?: unknown; contents?: unknown; declared?: unknown };
   const parsed = parseUnreadableList(files);
   if (typeof rule !== "number" || !parsed) return undefined;
   const texts = scope && completeContents(contents, parsed, scope.packaged);
-  return { rule, files: parsed, ...(texts ? { contents: texts } : {}) };
+  const dependencies = digestMap(declared);
+  return { rule, files: parsed, ...(texts ? { contents: texts } : {}), ...(dependencies ? { declared: dependencies } : {}) };
 }
 
 // GitLab #4006: what `simplify-scan --contents-out` found in the target now. A null digest is a file that is there and was
@@ -161,14 +186,16 @@ export interface PacketContents {
   // GitLab #4093: the source files a packet built now would take, whether or not git lists them. `files` also holds
   // the names it would leave out.
   taken: string[];
+  // GitLab #4086: each package.json there now with its declarationDigest; null is one that was not read.
+  declarations: [string, string | null][];
 }
 
 export function parsePacketContents(value: unknown): PacketContents | undefined {
-  const { files, unlisted, taken } = (value ?? {}) as { files?: unknown; unlisted?: unknown; taken?: unknown };
+  const { files, unlisted, taken, declarations } = (value ?? {}) as { files?: unknown; unlisted?: unknown; taken?: unknown; declarations?: unknown };
   const folders = parseUnreadableList(unlisted);
   const source = parseUnreadableList(taken);
-  const listed = Array.isArray(files) && files.every((entry) => Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === null || typeof entry[1] === "string"));
-  return listed && folders && source ? { files: files as [string, string | null][], unlisted: folders, taken: source } : undefined;
+  const pairs = (list: unknown): list is [string, string | null][] => Array.isArray(list) && list.every((entry) => Array.isArray(entry) && typeof entry[0] === "string" && (entry[1] === null || typeof entry[1] === "string"));
+  return pairs(files) && pairs(declarations) && folders && source ? { files, unlisted: folders, taken: source, declarations } : undefined;
 }
 
 // GitLab #4006: of the files a recorded packet held, those whose text differs now, and those not read now.
@@ -185,12 +212,49 @@ export function heldContentChanges(now: PacketContents, held: Readonly<Record<st
   return { changed, unread };
 }
 
+// GitLab #4086: the manifests of one recorded packet against those there now. `added` declare dependencies and were neither
+// held nor named as left out. `gone` is the path digests of held ones that declared some and are not found: the record
+// keeps no names.
+export function heldManifestChanges(now: PacketContents, left: PacketOmissions & { population: PacketPopulation }): { changed: string[]; added: string[]; unread: string[]; gone: string[] } {
+  const held = left.population.declared ?? {};
+  const changed: string[] = [];
+  const unread: string[] = [];
+  const fresh: string[] = [];
+  const seen = new Set<string>();
+  const unheldUnread: string[] = [];
+  for (const [path, digest] of now.declarations) {
+    const key = packetDigest(path);
+    seen.add(key);
+    if (!Object.hasOwn(held, key)) {
+      if (digest === null) unheldUnread.push(path);
+      else if (digest !== NOTHING_DECLARED) fresh.push(path);
+    } else if (digest === null) unread.push(path);
+    else if (digest !== held[key]) changed.push(path);
+  }
+  // A manifest the walk could not take at all (a link out of the target, a named pipe) is only among the names not read.
+  for (const [path, digest] of now.files) {
+    const key = packetDigest(path);
+    if (digest !== null || seen.has(key) || !Object.hasOwn(held, key)) continue;
+    seen.add(key);
+    unread.push(path);
+  }
+  // One the record already names as left out is not reported again.
+  const heldKeys = new Set(Object.keys(held));
+  const notNamed = (paths: string[]): string[] => neitherHeldNorNamed(paths, heldKeys, left);
+  const gone = Object.entries(held).filter(([key, digest]) => digest !== NOTHING_DECLARED && !seen.has(key)).map(([key]) => key);
+  return { changed, added: notNamed(fresh), unread: [...unread, ...notNamed(unheldUnread)], gone };
+}
+
 // GitLab #3998: the examined paths the packet neither held nor named. A name ending in / covers what is beneath it. One
 // lookup per path and one per folder above it, whatever the lengths of the lists.
 export function unheldByPacket(examined: readonly string[], left: PacketOmissions & { population: PacketPopulation }): string[] {
-  const held = new Set(left.population.files);
+  return neitherHeldNorNamed(examined, new Set(left.population.files), left);
+}
+
+// `held` is path digests.
+function neitherHeldNorNamed(paths: readonly string[], held: ReadonlySet<string>, left: PacketOmissions): string[] {
   const named = new Set([...left.unreadable, ...left.notRegular, ...left.outsideTarget, ...left.unresolved]);
-  return examined.filter((path) => {
+  return paths.filter((path) => {
     if (held.has(packetDigest(path)) || named.has(path)) return false;
     for (let end = path.indexOf("/"); end >= 0; end = path.indexOf("/", end + 1)) if (named.has(path.slice(0, end + 1))) return false;
     return true;
@@ -359,7 +423,7 @@ export function buildPacket(
     // Stable sort (V8): hotspots ascending by rank, then non-hotspots in their original order.
     files.sort((a, b) => (a.hotspotRank ?? Infinity) - (b.hotspotRank ?? Infinity));
   }
-  const manifests = manifestPaths.map((p) => ({ path: relative(targetDir, p), text: readFileInside(targetDir, p) }));
+  const manifests = manifestPaths.map((p) => ({ path: relative(targetDir, p), source: readFileInside(targetDir, p) }));
   return { brief: extractM6Brief(briefText), target: targetDir, files, hotspotRanked: rankOf.size > 0, manifests, totalSourceFiles, unreadable, notRegular, outsideTarget, loops, unresolved };
 }
 
@@ -374,7 +438,7 @@ export function renderPacket(packet: SimplifyPacket): string {
   // manifest to check, not left to assume dependency-tree claims are unverifiable for some other
   // reason (or worse, not notice at all).
   const manifestSection = packet.manifests.length
-    ? packet.manifests.map((m) => `### ${m.path}\n\n\`\`\`json\n${m.text}\n\`\`\``).join("\n\n")
+    ? packet.manifests.map((m) => `### ${m.path}\n\n\`\`\`json\n${m.source}\n\`\`\``).join("\n\n")
     : "No package.json was found under the scanned target. Treat every \"already in the dependency " +
       "tree\" claim as unverifiable and do not assert one.";
   // #1083 — this must be IN the artifact: the CLI's stderr scope line does not travel with --out,

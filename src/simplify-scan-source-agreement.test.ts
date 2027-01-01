@@ -174,6 +174,29 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     expect(await renderedM6(changed)).toContain(said);
   });
 
+  const DECLARES = (name: string): string => JSON.stringify({ name: "p", dependencies: { [name]: "^1.0.0" } });
+  it.each([
+    ["replaced in the held manifest", (repo: string) => writeFileSync(join(repo, "package.json"), DECLARES("lodash")), "1 package.json manifest (package.json) that the review packet behind a recorded M6 verdict held declares different dependencies now"],
+    ["added by a new manifest", (repo: string) => {
+      mkdirSync(join(repo, "web"));
+      writeFileSync(join(repo, "web/package.json"), DECLARES("lodash"));
+    }, "1 package.json manifest (web/package.json) that declares dependencies now was neither held nor listed as left out"],
+    ["removed with its manifest", (repo: string) => rmSync(join(repo, "package.json")), "1 package.json manifest that declared dependencies in the review packet behind a recorded M6 verdict is not found"],
+  ])("M6 is partial, in the rendered report, for a dependency %s after the packet was built (GitLab #4086)", async (_label, change, said) => {
+    const repo = tree({ "package.json": DECLARES("zod"), "src/a.ts": source("a") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const unchanged = await recordedVerdictRow(repo, recorded);
+    expect(unchanged.row?.reason).toBeUndefined();
+    expect(unchanged.row?.status).toBe("ran");
+
+    change(repo);
+    const changed = await recordedVerdictRow(repo, recorded);
+    expect(changed.row?.status).toBe("partial");
+    expect(changed.row?.reason).toContain(said);
+    expect(await renderedM6(changed)).toContain(said.replaceAll('"', "&quot;"));
+  });
+
   // GitLab #4093: git does not list a file that is not yet added, so the indicator layer does not read it.
   const PAIR = { "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") };
   it.each([

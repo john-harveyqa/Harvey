@@ -44,7 +44,7 @@ import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulatio
 import { printedPath, redactedPath, runPrinted } from "./scan/evidence-label.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
-import { heldContentChanges, notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parsePacketContents, type PacketContents, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
+import { heldContentChanges, heldManifestChanges, notRegularFileFinding, outsideTargetLinkFinding, PACKET_FILE_RULE, parsePacketContents, type PacketContents, parseUnreadableList, parseUnreadableSidecar, shownPath, unheldByPacket, unresolvedLinkFinding, type PacketOmissions, type PacketPopulation } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
@@ -2047,6 +2047,7 @@ const REBUILD_PACKET = "Rebuild the packet with simplify-scan --out, have it rev
 // current files, or why they could not be read; absent where no record was built under the current file rule.
 // GitLab #4093: and each file a packet built now would take is looked for there too, since the indicator layer does not
 // read what git does not list.
+// GitLab #4086: and what each package.json the packet held declared is compared with what is declared there now.
 function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[] | null | undefined, now?: PacketContents | { failed: string }): { reason: string; findings: Finding[]; partOnly: boolean } {
   const recorded = passes.map((pass) => parseUnreadableSidecar(pass.packetOmissions));
   const all = (key: Exclude<keyof PacketOmissions, "scope" | "population">): string[] => [...new Set(recorded.flatMap((lists) => lists?.[key] ?? []))].sort();
@@ -2088,12 +2089,41 @@ function verdictGaps(passes: readonly RecordedPass[], examined: readonly string[
   return { reason: (scoped + gaps.reason + unknown + unscoped + olderRule + added + untaken + unopenedNote + unlisted + contents.reason).trim(), findings: gaps.findings, partOnly: partScopes.size > 0 || unheld.length > 0 || unseen.length > 0 || contents.changed > 0 };
 }
 
-function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current: readonly { population: PacketPopulation }[], now: PacketContents | { failed: string } | undefined): { reason: string; changed: number } {
+function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current: readonly (PacketOmissions & { population: PacketPopulation })[], now: PacketContents | { failed: string } | undefined): { reason: string; changed: number } {
+  // GitLab #4086: the same comparison for what the packet's package.json files declared. It stays inside this function:
+  // src/evidence-source-text.test.ts reads the recorded packets handed to another one as a new route to finding text.
+  const declarations = (): string => {
+    const undeclared = current.some((lists) => !lists.population.declared)
+      ? ` Not assessed: a recorded M6 verdict does not record what the package.json manifests in its review packet declared, so whether those dependencies have changed since the reviewers judged against them is not known. ${REBUILD_PACKET}`
+      : "";
+    const recorded = current.filter((lists) => lists.population.declared);
+    if (!now || !recorded.length) return undeclared;
+    if ("failed" in now) return `${undeclared} Not assessed: whether the package.json manifests declare different dependencies now than a recorded M6 verdict's review packet held is not known either.`;
+    const compared = recorded.map((lists) => heldManifestChanges(now, lists));
+    const changed = [...new Set(compared.flatMap((one) => one.changed))];
+    const added = [...new Set(compared.flatMap((one) => one.added))];
+    const unread = [...new Set(compared.flatMap((one) => one.unread))];
+    const gone = new Set(compared.flatMap((one) => one.gone)).size;
+    const noun = (count: number): string => `${count} package.json manifest${count === 1 ? "" : "s"}`;
+    const rewritten = changed.length
+      ? ` Not assessed: ${noun(changed.length)} (${namedPaths(changed)}) that the review packet behind a recorded M6 verdict held ${changed.length === 1 ? "declares" : "declare"} different dependencies now, so the reviewers judged "already in the dependency tree" claims against an earlier list. ${REBUILD_PACKET}`
+      : "";
+    const unheld = added.length
+      ? ` Not assessed: ${noun(added.length)} (${namedPaths(added)}) that ${added.length === 1 ? "declares" : "declare"} dependencies now ${added.length === 1 ? "was" : "were"} neither held nor listed as left out by the review packet behind a recorded M6 verdict, so the reviewers did not judge against what ${added.length === 1 ? "it declares" : "they declare"}. ${REBUILD_PACKET}`
+      : "";
+    const missing = gone
+      ? ` Not assessed: ${noun(gone)} that declared dependencies in the review packet behind a recorded M6 verdict ${gone === 1 ? "is" : "are"} not found where ${gone === 1 ? "it was" : "they were"} (removed, moved, or beneath a folder the audit did not list), so the reviewers may have judged against dependencies the target no longer declares. The record keeps no file names. ${REBUILD_PACKET}`
+      : "";
+    const notRead = unread.length
+      ? ` Not assessed: ${noun(unread.length)} (${namedPaths(unread)}) could not be read now, so whether the dependencies declared there differ from what a recorded M6 verdict's reviewers judged against is not known.`
+      : "";
+    return undeclared + rewritten + unheld + missing + notRead;
+  };
   const unrecorded = current.some((lists) => !lists.population.contents)
     ? ` Not assessed: a recorded M6 verdict does not record the content of the files its review packet held, so whether they have changed since the reviewers read them is not known. ${REBUILD_PACKET}`
     : "";
-  if (!now) return { reason: unrecorded, changed: 0 };
-  if ("failed" in now) return { reason: `${unrecorded} Not assessed: the current content of the target's files could not be read (${now.failed}), so whether a file a recorded M6 verdict's review packet held has changed since, and whether the target holds a source file that packet did not, is not known.`, changed: 0 };
+  if (!now) return { reason: unrecorded + declarations(), changed: 0 };
+  if ("failed" in now) return { reason: `${unrecorded} Not assessed: the current content of the target's files could not be read (${now.failed}), so whether a file a recorded M6 verdict's review packet held has changed since, and whether the target holds a source file that packet did not, is not known.${declarations()}`, changed: 0 };
   const compared = recorded.flatMap((lists) => (lists?.population?.contents ? [{ lists, ...heldContentChanges(now, lists.population.contents) }] : []));
   const changed = [...new Set(compared.flatMap((one) => one.changed))];
   const unread = [...new Set(compared.flatMap((one) => one.unread))];
@@ -2112,7 +2142,7 @@ function contentGaps(recorded: readonly (PacketOmissions | undefined)[], current
   const notListed = closed.length
     ? ` Not assessed: the audit did not list or follow ${closed.length} folder${closed.length === 1 ? "" : "s"} (${namedPaths(closed)}) now, so whether files beneath ${closed.length === 1 ? "it" : "them"} that a recorded M6 verdict's review packet held have changed is not known.`
     : "";
-  return { reason: unrecorded + rewritten + notRead + notListed, changed: changed.length };
+  return { reason: unrecorded + rewritten + notRead + notListed + declarations(), changed: changed.length };
 }
 
 const m6: ModuleRunner = {

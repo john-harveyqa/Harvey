@@ -23,7 +23,7 @@ import { gitRefusalSummary } from "../scan/git-refusal.js";
 import { WORKTREE_DIR } from "../scan/scan-scope.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { type ProductSourceInventory, productSourceInventoryForTarget } from "../source-inventory.js";
-import { buildPacket, packetDigest, packetPopulation, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
+import { buildPacket, declarationDigest, packetDigest, packetPopulation, type PacketScope, renderPacket, scopePacketFiles } from "../simplify-scan.js";
 import { printedPath, redactedPath } from "../scan/evidence-label.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -290,18 +290,19 @@ if (held.length) noPacket(`a submodule or nested repository holds ${held.length}
 // generated output is still compared. No packet is built.
 if (contentsOutPath) {
   const files = walkedFiles.map((file) => [targetRelative(file), readable(file) ? packetDigest(readFileInside(targetDir, file)) : null]);
+  const declarations = manifestPaths.map((file) => [targetRelative(file), readable(file) ? declarationDigest(readFileInside(targetDir, file)) : null]);
   const notRead = [...unreadable, ...notRegular, ...outsideTarget, ...unresolved];
   const folders = notRead.filter((name) => name.endsWith("/")).sort();
-  writeFileSync(contentsOutPath, `${JSON.stringify({ files: [...files, ...notRead.filter((name) => !name.endsWith("/")).map((name) => [name, null])], unlisted: folders, taken: allFiles.map(targetRelative) })}\n`);
+  writeFileSync(contentsOutPath, `${JSON.stringify({ files: [...files, ...notRead.filter((name) => !name.endsWith("/")).map((name) => [name, null])], unlisted: folders, taken: allFiles.map(targetRelative), declarations })}\n`);
   process.exit(0);
 }
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 // GitLab #2942: the digest ties the list to the packet it was built with. A run that writes no packet writes only an
 // explicit --unreadable-out, leaving the list beside an earlier packet as it was.
-const writeUnreadableList = (written?: string, scope?: PacketScope, packed?: readonly { path: string; source: string }[]): void => {
+const writeUnreadableList = (written?: string, scope?: PacketScope, packed?: { files: readonly { path: string; source: string }[]; manifests: readonly { path: string; source: string }[] }): void => {
   const path = written === undefined && unreadableOutIdx < 0 ? undefined : unreadableOutPath;
   const tied = written !== undefined && outPath && path ? { packet: relative(dirname(resolve(path)), resolve(outPath)), packetSha256: packetDigest(written) } : {};
-  if (path) writeFileSync(path, `${JSON.stringify({ target: targetDir, ...tied, unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort(), ...(scope ? { scope, population: packetPopulation(allFiles.map(targetRelative), packed) } : {}) })}\n`);
+  if (path) writeFileSync(path, `${JSON.stringify({ target: targetDir, ...tied, unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort(), unresolved: [...unresolved].sort(), ...(scope ? { scope, population: packetPopulation(allFiles.map(targetRelative), packed?.files, packed?.manifests) } : {}) })}\n`);
 };
 const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit could not ${refusal} ${[...unreadable].sort().map(printedPath).join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().map(printedPath).join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().map(printedPath).join(", ")}.` : ""}${unresolved.size ? ` Not assessed: links that could not be resolved, not read: ${[...unresolved].sort().map(printedPath).join(", ")}.` : ""}`;
 if (!allFiles.length) {
@@ -352,10 +353,10 @@ if (hotspotsPath) {
 const packetScope: PacketScope = { packaged: files.length, total: totalSourceFiles };
 if (outPath) {
   writeFileSync(outPath, packet);
-  writeUnreadableList(packet, packetScope, built.files);
+  writeUnreadableList(packet, packetScope, built);
   console.error(`M6 review packet: ${files.length} file(s) → ${outPath}`);
 } else {
-  writeUnreadableList(packet, packetScope, built.files);
+  writeUnreadableList(packet, packetScope, built);
   console.log(packet);
 }
 console.error("M6 is a judgment pass, not a detector — this packet needs TWO independent reviewers (#813): compare their verdict blocks with `tools/harvey-tsx src/cli/m6-agreement.ts`, send splits to a human adjudicator, and the writeup still needs human triage before a client sees it.");
