@@ -1,9 +1,10 @@
 // GitLab #4098: the copy compared every link with every other link, so a few thousand short links held a scan for minutes.
 // The work is counted, never timed; the other rows hold what the faster lookup must still stage and refuse.
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DIRECTORY_ENTRY_LIMIT, readEntriesSafe, readNamesBounded } from "./fs-walk.js";
 import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
 
 const work = vi.hoisted(() => ({ paths: 0 }));
@@ -32,7 +33,7 @@ const link = (root: string, path: string, target: string): void => {
 
 /** Every entry below `root`, one line each: `dir/`, `file`, or `link -> stored target`. */
 function listing(root: string, dir = ""): string[] {
-  return readdirSync(join(root, dir)).sort().flatMap((name) => {
+  return readNamesBounded(join(root, dir), DIRECTORY_ENTRY_LIMIT, () => new Error(`too many entries in ${dir}`)).flatMap((name) => {
     const path = dir ? `${dir}/${name}` : name;
     const info = lstatSync(join(root, path));
     if (info.isSymbolicLink()) return [`${path} -> ${readlinkSync(join(root, path))}`];
@@ -140,7 +141,7 @@ describe("the copy stages the same entries as the pairwise comparison did (GitLa
     ].sort());
   });
 
-  it.each(readdirSync("targets", { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name))("stages targets/%s entry for entry", (name) => {
+  it.each(readEntriesSafe("targets").entries.filter((entry) => entry.isDirectory).map((entry) => entry.name))("stages targets/%s entry for entry", (name) => {
     const dest = temp();
     copyFilteredSourceTree(join("targets", name), dest, () => true);
     expect(listing(dest)).toEqual(listing(join("targets", name)));
