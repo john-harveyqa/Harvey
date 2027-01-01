@@ -82,3 +82,24 @@ describe("the sibling patterns still match across blank lines (GitLab #4256)", (
     expect(parseYarnLock(text).ranges.sourceVersion).toBe(sourceVersion);
   });
 });
+
+// GitLab #4272: two more patterns of src/scan/leftover-auth.ts whose cost grew faster than the text they read.
+const GATE = "export function P(user) { if (user.role !== 'admin') return null; return 1; }\n";
+const gated = (comments: number) => classifyLeftoverAuth({ path: "src/panel.tsx", content: `${"/* x */\n".repeat(comments)}${GATE}` }).map((finding) => finding.taxonomy);
+
+describe("leading block comments and unclosed Map lines cost little (GitLab #4272)", () => {
+  // 26 comments first: the earlier pattern doubles with each one, so it fails there in seconds and never reaches 40.
+  it(`reads a role gate below 26, then 40, leading block comments under ${CEILING_MS} ms of CPU each`, () => {
+    for (const comments of [26, 40]) {
+      let found: string[] = [];
+      expect(cpuMsPerPass(() => (found = gated(comments)))).toBeLessThan(CEILING_MS);
+      expect(found).toEqual(["Client-side authorization decision"]);
+    }
+  });
+
+  it(`reads 20,000 Map lines that never close their type argument under ${CEILING_MS} ms of CPU`, () => {
+    let found: unknown;
+    expect(cpuMsPerPass(() => (found = classifyLeftoverAuth({ path: "src/a.ts", content: "const a = new Map<\n".repeat(20_000) })))).toBeLessThan(CEILING_MS);
+    expect(found).toEqual([]);
+  });
+});
