@@ -1568,6 +1568,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       const shapes: Record<string, (n: number) => [pre: string, look: string]> = {
         "returns": (n) => ["", by(`(() => { ${lines(n, (i) => `if (input.a${i}) return ${ID};`)} return ${ME}; })()`)],
         "refusals before returns": (n) => ["", by(`(() => { ${lines(n, (i) => `if (!ctx.session?.user?.a${i}) return ${ID};`)} return ${ME}; })()`)],
+        "else if before returns": (n) => ["", by(`(() => { ${lines(n, (i) => `if (input.a${i}) return ${ID}; else`)} return ${ME}; })()`)],
         "chosen filters": (n) => ["", filtered(lines(n, (i) => `...(input.a${i} ? { k${i}: ${ID} } : { k${i}: 1 }),`))],
         "objects merged into a filter": (n) => [`const where = { ${lines(n, (i) => `k${i}: ${ID},`)} }; ${lines(n, (i) => `Object.assign(where, { a${i}: 1 });`)}`, "const m = await ctx.prisma.member.findFirst({ where });"],
         "computed writes to a filter": (n) => [`const where = { ${lines(n, (i) => `k${i}: ${ID},`)} }; ${lines(n, (i) => `where[input.a] = ${i};`)}`, "const m = await ctx.prisma.member.findFirst({ where });"],

@@ -2077,7 +2077,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     let at = n;
     while (at !== fn && at.parent) {
       const p = at.parent;
-      counters.steps += 1;
+      if (overspent(1)) return false; // no fact is found, so the value is not taken to be there
       if (ts.isBinaryExpression(p) && (p.operatorToken.kind === K.AmpersandAmpersandToken || p.operatorToken.kind === K.BarBarToken)) {
         const { top, facts: all, place } = chainOf(p);
         const own = at === p.right ? place.get(p)! : 0;
