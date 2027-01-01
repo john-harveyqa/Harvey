@@ -1380,7 +1380,7 @@ export function inferAuthMethodsFromSource(target: AuthTarget): AuthMethods {
 //
 // Disclosure only, by design: the fix is to point the scan at the schema, not for Harvey to guess
 // which of a repo's .sql files is the schema and which is a one-off dump.
-const SQL_SCOPE_EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__|target)$/;
+export const SQL_SCOPE_EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__|target)$/;
 
 function unreadSqlFiles(target: SqlTarget): string[] {
   const readSurfaces = new Set(readRlsSqlSources(target).map((s) => s.file));
