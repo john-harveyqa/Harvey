@@ -1146,7 +1146,8 @@ function pnpmRanges(text: string): DependencyRangeScope {
 }
 
 function yarnRanges(text: string): DependencyRangeScope {
-  const berry = /^__metadata:/m.test(text) || /^\s+version:/m.test(text);
+  // GitLab #4256: `^\s+version:` in two linear parts: an indented key, or a key right after a blank line.
+  const berry = /^__metadata:/m.test(text) || /^[^\S\n\r\u2028\u2029]+version:|^[^\S\n\r\u2028\u2029]*[\n\r\u2028\u2029]version:/m.test(text);
   const metadata = /^__metadata:\s*\n((?:[ \t]+[^\n]*\n?)*)/m.exec(text)?.[1] ?? "";
   const metadataVersion = /^\s{2}version:\s*["']?([\d.]+)/m.exec(metadata)?.[1];
   const scope = rangeScope("yarn.lock", "yarn", berry ? `Berry ${metadataVersion ?? "unknown"}` : "classic v1");

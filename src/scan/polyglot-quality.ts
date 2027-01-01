@@ -216,7 +216,7 @@ function pythonFindings(file: SourceInput): Finding[] {
 }
 
 function goFindings(file: SourceInput): Finding[] {
-  if (/^\s*package\s+main\b/m.test(file.text)) return [];
+  if (/^[^\S\n\r\u2028\u2029]*package\s+main\b/m.test(file.text)) return [];
   return [...file.text.matchAll(/\bpanic\s*\(/g)].map((match) => {
     const offset = match.index ?? 0;
     return mechanicalFinding({

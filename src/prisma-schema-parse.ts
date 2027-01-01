@@ -56,7 +56,7 @@ const MAP_ATTR = /@map\(\s*"([^"]+)"\s*\)/;
 // The block-level `@@map("db_name")` table rename — anchored to the start of its own line (after
 // leading whitespace) so it's never confused with a field's `@map(...)`, which always sits after a
 // field name and type on that field's line, never alone at line-start.
-const BLOCK_MAP_ATTR = /^\s*@@map\(\s*"([^"]+)"\s*\)/m;
+const BLOCK_MAP_ATTR = /^[^\S\n\r\u2028\u2029]*@@map\(\s*"([^"]+)"\s*\)/m;
 
 // Reads the balanced `{ ... }` body starting at `open` (index of the "{"). Prisma model bodies
 // don't nest braces themselves, but staying depth-aware (rather than assuming a single level, the
