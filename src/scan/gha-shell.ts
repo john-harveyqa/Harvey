@@ -4,7 +4,7 @@
 // leaves the chain open instead of making it firm. It is one pass over the script.
 
 /** One statement, with the words that only introduce it (`then`, `sudo`, `X=y`) left off. */
-export interface ShellStatement {
+interface ShellStatement {
   text: string;
   /** Lines from the start of the script. */
   line: number;
@@ -90,6 +90,7 @@ export function shellStatements(script: string): ShellStatement[] {
     current.cuts = [];
     let index = 0;
     let header = false;
+    let head = "";
     while (index < words.length && words[index] === "") index += 1;
     // An empty line after `&&` or `|` leaves the connector for the statement on the next one.
     if (index >= words.length) {
@@ -127,15 +128,15 @@ export function shellStatements(script: string): ShellStatement[] {
       word = word.replace(/^[({!]+/, "");
       if (word === "") continue;
       if (ASSIGNMENT.test(word)) continue;
-      words[index] = word;
+      head = word;
       break;
     }
-    const command = words.slice(index).filter((word) => word !== "" && word !== "}" && word !== ")");
+    let command = [head, ...words.slice(index + 1)].filter((word) => word !== "" && word !== "}" && word !== ")");
     const last = command.at(-1);
     if (last && last.endsWith(")") && !last.includes("(")) {
       let end = last.length;
       while (last[end - 1] === ")") end -= 1;
-      command[command.length - 1] = last.slice(0, end);
+      command = [...command.slice(0, -1), last.slice(0, end)];
     }
     const conditional: boolean = current.conditional || depth > 0 || functions > 0 || ended || outside || connector === "||"
       || (connector === "&&" && !previousSucceeds) || (connector === "|" && previousConditional);
