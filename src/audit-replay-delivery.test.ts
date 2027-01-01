@@ -1,3 +1,4 @@
+import { buildHtml } from "../report-template/render.mjs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cpSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
@@ -26,6 +27,8 @@ import { plantSteppingLink } from "./__tests__/client-links.js";
 import { reconcileBuiltBundleSarif } from "./sarif.js";
 import { reconcileBuiltBundleHtml } from "../report-template/sections.mjs";
 import { prepareFindings } from "../report-template/dispositions.mjs";
+import { setDeclaredCredentials } from "./secret-redact.js";
+import { recordMaskedNames, treeSecretNames } from "./scan/evidence-label.js";
 import type { Finding, FindingsDocument, ReportMeta } from "./findings.js";
 import type { ProbeReport } from "./audit-runner.js";
 
@@ -536,6 +539,39 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     const only = join(f.root, "only.sarif");
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, sarifOut: only });
     expect(reconcileBuiltBundleSarif(state.member, state.readiness, doc.findings, JSON.parse(readFileSync(only, "utf8")), { baseUri: f.target }).ok).toBe(true);
+  });
+
+  // GitLab#4095: the bundle section prints client text of its own, so it takes the recorded names, and its check reads them.
+  it("masks a recorded name in the bundle section, and checks the written page with it", async () => {
+    const f = retention(state); f.write();
+    const findingsOut = join(f.root, "findings.json");
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut });
+    const maskedNames = [{ name: "client.wasm", shown: "[REDACTED].wasm" }];
+    const html = buildHtml({ ...(JSON.parse(readFileSync(findingsOut, "utf8")) as FindingsDocument), maskedNames });
+    expect(html).not.toContain("client.wasm");
+    expect(html).toContain("[REDACTED].wasm");
+    expect(reconcileBuiltBundleHtml(state.member, state.readiness, html, maskedNames).errors).toEqual([]);
+    expect(reconcileBuiltBundleHtml(state.member, state.readiness, html).ok).toBe(false);
+  });
+
+  // GitLab#4095: the section prints its population names in attributes without the name step.
+  it.each(["candidateOccurrences", "requestedWorkspaces", "selectedRoots"])("renders when a held value is also the population name %s and a folder has that name", async (population) => {
+    const root = await mkdtemp(join(tmpdir(), "harvey-bundle-held-"));
+    roots.push(root);
+    await mkdir(join(root, population));
+    const document: FindingsDocument = { meta, findings: [...structuredClone(state.findings), { ...otherFinding("M1"), location: `${population}/a.ts:3`, evidence: `Reads ${population} here` }], builtBundle: state.member, readiness: state.readiness };
+    let html: string;
+    setDeclaredCredentials([population]);
+    try {
+      recordMaskedNames(document, treeSecretNames([root]).names);
+      html = buildHtml(document);
+    } finally {
+      setDeclaredCredentials([]);
+    }
+    expect(document.maskedNames?.map((entry) => entry.name)).toEqual([population]);
+    expect(html).toMatch(/<code>\[REDACTED\](~\d+)?\/a\.ts:3<\/code>/);
+    expect(html).toMatch(/Reads \[REDACTED\](~\d+)? here/);
+    expect(html).toContain(`data-built-bundle-group="${population}"`);
   });
 
   // GitLab #3416: the renderer withholds a prior audit's label that names a machine path, so the written page is checked

@@ -104,11 +104,11 @@ function dependencies(root: string, copy: string, directories: string[]): string
   return outside;
 }
 
-function packageInfo(cwd: string, name: string, specialManifests: Set<string>): { version: string; directory?: string } {
+function packageInfo(cwd: string, name: string, specialManifests: Map<string, string>): { version: string; directory?: string } {
   try {
     const special = specialManifestOnLookup(cwd, name);
     if (special) {
-      specialManifests.add(special);
+      specialManifests.set(special, name);
       return { version: "unavailable" };
     }
     const require = createRequire(join(cwd, "package.json"));
@@ -360,14 +360,14 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path));
     notMirrored = dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
     const cwd = join(copy, workspace.invocationDirectory);
-    const refused = new Set<string>();
+    const refused = new Map<string, string>();
     const versions = [workspace.runner, "@stryker-mutator/core", `@stryker-mutator/${workspace.runner}-runner`, "typescript"].map(name => {
       const local = packageInfo(join(copy, workspace.directory), name, refused);
       return { name, ...(local.directory ? local : packageInfo(cwd, name, refused)) };
     });
     if (refused.size) {
       // Named as the target holds them; one above the copy has no such name.
-      for (const path of refused) specialManifests.push(manifestUnder(copy, path));
+      for (const [path, name] of refused) specialManifests.push(manifestUnder(copy, path, name));
       return stop("discovery-failed", "A package.json that finding the installed tooling reads is not a regular file, so the tooling was not resolved (M8-SPECIAL-00 says which)");
     }
     versions.push({ name: "node", version: process.version });

@@ -6376,6 +6376,38 @@
   {
     "id": "DD-0402",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- Exit 1 without `FAIL` lines is a crash, for example a `--repo` that does not exist (GitLab #2699): fix the command and run it again.",
+    "recommended": "- Exit 2 with `could not answer` means the check did not run, for example a `--repo` that does not exist (GitLab #2699, #4078): fix the command and run it again. Exit 1 without `FAIL` lines is a crash while the program loads, for example a broken install.",
+    "claim": "A --repo that does not exist is described as exit 1; since PR 518 it is exit 2 with 'could not answer'",
+    "provenance": "Wording approved by the operator (Jenny) 2026-12-31 in her cloud session; behaviour MEASURED by the reviews of GitHub PRs 518 and 523",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-31",
+    "status": "applied",
+    "approvedWording": "- Exit 2 with `could not answer` means the check did not run, for example a `--repo` that does not exist (GitLab #2699, #4078): fix the command and run it again. Exit 1 without `FAIL` lines is a crash while the program loads, for example a broken install.",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-31",
+    "appliedAt": "2026-12-31",
+    "appliedHash": "68c5fb4201eafa556fbaed257f509f152d4148ed9c4857557618d5fbaa739492"
+  },
+  {
+    "id": "DD-0403",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "source files; the report then names what was not put before the reviewers.",
+    "recommended": "source files; the report then names what was not put before the reviewers. M6 also reads `partial` when a source file the packet held has different text now (any change counts), or when the record was made before file contents were recorded. Rebuild the packet, have it reviewed and record the verdict again.",
+    "claim": "The M6 paragraph omits the content rule PR 523 added (GitLab #4006)",
+    "provenance": "Wording approved by the operator (Jenny) 2026-12-31 in her cloud session; behaviour MEASURED by the reviews of GitHub PRs 518 and 523",
+    "reportedBy": "Jenny (cloud session)",
+    "reportedAt": "2026-12-31",
+    "status": "applied",
+    "approvedWording": "source files; the report then names what was not put before the reviewers. M6 also reads `partial` when a source file the packet held has different text now (any change counts), or when the record was made before file contents were recorded. Rebuild the packet, have it reviewed and record the verdict again.",
+    "approvedBy": "Jenny",
+    "approvedAt": "2026-12-31",
+    "appliedAt": "2026-12-31",
+    "appliedHash": "ce963701be73966b24af8728ef9986f1fd937647985062e24f389fa79bfda025"
+  },
+  {
+    "id": "DD-0405",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "Compute the tier from the PR's head checkout:\n\n```bash\ngit diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts\n```",
     "recommended": "Compute the tier with `main`'s copy of the tool, never the PR's own copy (GitLab #1961). Run it from a clean checkout of `main`: `git status --porcelain --untracked-files=no` prints nothing, and `git rev-parse HEAD` prints `main`'s tip as GitHub reports it (`gh api repos/john-harveyqa/Harvey/commits/main --jq .sha`). Name a checkout of the PR's head with `--repo`, after `git fetch origin main` in that checkout:\n\n```bash\ntools/harvey-tsx src/cli/review-scope.ts --repo <PR head checkout> --main-sha <main's tip as GitHub reports it> < /dev/null\n```\n\nThe command computes the PR's full diff itself, so pipe nothing in. Where you ran it is the proof of whose rules answered: the output's `ruleCode` is written by the code that ran and proves nothing. Run from the head of a PR that changes the tool's own rule code, the command exits 1, but such a PR can also remove that refusal. When `main`'s rule code has changed since the PR's base, the command rates the PR by both versions and exits 1 if they disagree; bring the PR up to date as \"Hosted checks\" says and run it again.",
     "claim": "The runbook tells the supervisor to compute the tier from the PR's own checkout, so a PR that edits the rating code rates itself (GitLab #1961, #2639)",
@@ -6390,7 +6422,7 @@
     "appliedHash": "c8de648d01a309e9314d8f548f4271a7aa7d364457659665fc5840dbefc61559"
   },
   {
-    "id": "DD-0403",
+    "id": "DD-0406",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "Before merge, this must exit 0, run from the head checkout:\n\n```bash\ntools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none\n```",
     "recommended": "Before merge, this must exit 0, run from the same kind of checkout as the tier: clean, at `main`'s tip as GitHub reports it, with `--repo` naming a checkout of the PR's head (GitLab #1961):\n\n```bash\ntools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none < /dev/null\n```",
@@ -6406,7 +6438,7 @@
     "appliedHash": "d06a991e5b65f00d1f70ed24e5ec4f5d6479774328e681986290d648aa567b04"
   },
   {
-    "id": "DD-0404",
+    "id": "DD-0407",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "The PR then merges only once that head's required checks are green and the gate passes again at it, run from a checkout fetched to the new head.",
     "recommended": "The PR then merges only once that head's required checks are green and the gate passes again at it, with `--repo` naming a checkout fetched to the new head.",
@@ -6422,7 +6454,7 @@
     "appliedHash": "6571214384f3cc4acde30138b9c7074188a8cdb40fa4a493f040a8fcdc1ba6b9"
   },
   {
-    "id": "DD-0405",
+    "id": "DD-0408",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "- A reviewer that runs a test file uses about as much memory as one light test-running agent (peak 1.25 GB, MEASURED 2026-11-16), so it counts as one of the at most two test-running agents the shared Mac runs at once.",
     "recommended": "- A reviewer that runs a test file uses about as much memory as one light test-running agent (peak 1.25 GB, MEASURED 2026-11-16), so it counts as one of the at most two test-running agents the shared Mac runs at once.\n- On the shared Mac, `pnpm test:file` waits before it starts while a `heavy:*` job is running on the local GitLab runners or queued for one that is online, and from 15 minutes before the next run of an active `heavy` or `connected` pipeline schedule until GitLab moves that schedule's next run time on, at most 30 minutes after the due time (`tools/local-yield.mjs`, GitLab #2650). After 60 minutes of waiting it exits 75, which means the test did not run, not that it failed. The wait follows the jobs and schedules GitLab reports, not a time of day. When the job or schedule listing is not readable, or a schedule record comes back without its variables, it prints a warning and does not wait on that account. A cloud session shares no machine with those jobs and may set `HARVEY_LOCAL_YIELD=off`, which skips the wait.",
@@ -6438,7 +6470,7 @@
     "appliedHash": "c10d81478eda96fdfab7b21c564b94f410e199f418995532cb90a0f36f7b9b7c"
   },
   {
-    "id": "DD-0406",
+    "id": "DD-0409",
     "file": "CLAUDE.md",
     "anchor": "Before merge, `review-scope.ts gate` must exit 0, run with `--main-sha <main's tip as GitHub reports it>`, a value read from GitHub and never from a checkout; a bound `block` verdict still blocks the merge.",
     "recommended": "Before merge, `review-scope.ts gate` must exit 0, run from a clean checkout of `main` with `--repo` naming a checkout of the PR's head, so the PR's own copy of the rules never rates it (GitLab #1961), and with `--main-sha <main's tip as GitHub reports it>`, a value read from GitHub and never from a checkout; a bound `block` verdict still blocks the merge.",
@@ -6454,7 +6486,7 @@
     "appliedHash": "1aaa009ed47270b01394c48984c9482bb5c627e254f4fe54489f9d3cd5067de3"
   },
   {
-    "id": "DD-0407",
+    "id": "DD-0410",
     "file": "docs/runbooks/sweep-supervisor-checks.md",
     "anchor": "tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none < /dev/null",
     "recommended": "tools/harvey-tsx src/cli/review-scope.ts gate --repo <PR head checkout> --head <sha> --main-sha <main's tip as GitHub reports it> --closes <iid>[,<iid>]|none [--verdict <file>]... < /dev/null",
@@ -6467,6 +6499,6 @@
     "approvedBy": "John (operator answer 2027-01-01 on GitLab #2668, 'Add it (Recommended)': note 4614473043)",
     "approvedAt": "2027-01-01",
     "appliedAt": "2027-01-01",
-    "appliedHash": "9b7abcf7f9fb589bd47f3a4cc76c3238e8bc9e1fc1a695bdfc13e8c3e39b963e"
+    "appliedHash": "a56440bc805aba86541da47e67d1f6ad902dc64f2024fd1df8c5ba2b909fe0db"
   }
 ]
