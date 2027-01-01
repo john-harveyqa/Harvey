@@ -8,7 +8,7 @@ import ts from "typescript";
 import { deflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { readAiAuthorshipHistory } from "./ai-authorship-history.js";
-import { runClientGit, runClientGitAsync } from "./client-git.js";
+import { cloneClientRepository, runClientGit, runClientGitAsync } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import type { VitalsReport } from "./hotspot-scan.js";
 import { gitProbeRefusal, gitRefusalOf } from "./scan/git-probe.js";
@@ -239,6 +239,12 @@ describe("a failed push's line prints no host, address or port (GitLab #4160)", 
     ["fatal: remote error:", "fatal: remote error: [withheld]"],
     [url.trimEnd(), `${shown}[withheld]`],
     ["error: remote unpack failed:", "error: remote unpack failed: "],
+    [`${url}CONNECT tunnel failed, response 407`, `${shown}CONNECT tunnel failed, response 407`],
+    [`${url}server certificate verification failed. CAfile: /x/${H} CRLfile: none`, `${shown}server certificate verification failed. CAfile: [withheld] CRLfile: [withheld]`],
+    [`${url}gnutls_handshake() failed: ${H}`, `${shown}gnutls_handshake() failed: [withheld]`],
+    [`${url}SSL certificate problem: ${H}`, `${shown}SSL certificate problem: [withheld]`],
+    [`${url}error setting certificate file: /x/${H}`, `${shown}error setting certificate file: [withheld]`],
+    [`${url}Operation timed out after 30 milliseconds with 0 bytes received`, `${shown}Operation timed out after 30 milliseconds with 0 bytes received`],
     ["fatal: the remote end hung up upon initial contact", "fatal: the remote end hung up upon initial contact"],
     [`fatal: protocol error: bad line length character: ${H}`, "fatal: protocol error: bad line length character: [withheld]"],
     [`fatal: remote error: access denied for ${H}`, "fatal: remote error: [withheld]"],
@@ -319,6 +325,8 @@ describe("a damaged repository's refusal says what stopped the read (GitLab #416
     ["an empty commondir", LOG, "fatal: failed to read (repo-wide)/.git/commondir: Success", () => { const dir = repository(); writeFileSync(join(dir, ".git", "commondir"), ""); return dir; }],
     ["a blank line in packed-refs", LOG, "fatal: unexpected line in .git/packed-refs: [withheld]", () => { const dir = repository(); writeFileSync(join(dir, ".git", "packed-refs"), "\n"); return dir; }],
     ["a blank line in shallow", LOG, "fatal: bad shallow line: [withheld]", () => { const dir = repository(); writeFileSync(join(dir, ".git", "shallow"), "\n"); return dir; }],
+    ["a configuration key with no value", LOG, "error: missing value for 'core.excludesfile'", () => { const dir = repository(); writeFileSync(join(dir, ".git", "config"), "[core]\n\texcludesfile\n", { flag: "a" }); return dir; }],
+    ["an include path too long to print whole", LOG, "fatal: unable to access '[withheld]", () => { const dir = repository(); git(dir, "config", "include.path", MARKER.repeat(500)); return dir; }],
     ["a configuration that includes itself", LOG, "fatal: exceeded maximum include depth (10) while including", () => { const dir = repository(); git(dir, "config", "include.path", "config"); return dir; }],
     ["an exclude file that is a folder", ["ls-files", "--others", "--exclude-standard"], "fatal: cannot use .git/info/exclude as an exclude file", () => {
       const dir = repository();
@@ -329,6 +337,19 @@ describe("a damaged repository's refusal says what stopped the read (GitLab #416
     }],
   ] as const)("%s", (_what, args, expected, arrange) => {
     expect(printed(arrange(), [...args])).toBe(expected);
+  });
+
+  it.each([
+    ["a ref with a null object id", "", "fatal: '[withheld]' has a null OID", `refs/tags/${MARKER}`],
+    ["a ref that names no object", `${"1".repeat(40)}\n`, `fatal: update_ref failed for ref '[withheld]': cannot update ref '[withheld]': trying to write ref '[withheld]' with nonexistent object ${"1".repeat(40)}`, "refs/heads/main"],
+  ])("names why a clone stopped at %s", (_what, content, expected, ref) => {
+    const dir = repository();
+    git(dir, "symbolic-ref", "HEAD", "refs/heads/main");
+    git(dir, "update-ref", "refs/heads/main", git(dir, "commit-tree", "-m", "two", `${git(dir, "write-tree").trim()}`).trim());
+    writeFileSync(join(dir, ".git", ref), content);
+    let thrown: unknown;
+    try { cloneClientRepository(dir, join(scratch(), "clone"), { checkout: false }); } catch (error) { thrown = error; }
+    expect(gitRefusalSummary(gitProbeRefusal(thrown)!, dir)).toBe(expected);
   });
 
   // A file where the object's folder was: nobody opens the object, whatever user runs the suite.

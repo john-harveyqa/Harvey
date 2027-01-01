@@ -557,7 +557,13 @@ function pushSummary(stderr: string, repo: string, destination: readonly string[
   const shown = (line: string): string => {
     if (line === "" || /^(?:To \S|hint:)/.test(line) || /^remote:[\s=*-]*$/.test(line)) return "";
     const printable = pushLineWithoutClientText(line);
-    return printable === undefined ? UNPRINTED : gitRefusalSummary(hidden(printable), repo);
+    if (printable === undefined) return UNPRINTED;
+    // The redaction reads the line first: a spelling replaced before it can cut the scheme or key it goes by. Where both
+    // would change the line, neither result shows what the other hid.
+    const read = gitRefusalSummary(printable, repo);
+    const replaced = hidden(printable);
+    if (replaced === printable) return read;
+    return read === printable ? replaced : UNPRINTED;
   };
   const summary = byLine((line) => shown(line.trim()));
   // The summary of a line redacts it by itself, so each line is given to it as git wrote it.
@@ -1677,7 +1683,8 @@ const operatorEnv = (names: readonly string[], grants: Record<string, string | u
 
 /**
  * GitLab #4160: whether git or curl would take part of a URL's user name or password for its host. git decodes `%XX` in
- * an ssh URL and then ends the host at the first `/`; curl ends it at the first `/`, `?` or `#`. An `@` after such a raw
+ * an ssh URL and then ends the host at the first `/`, so `%2F` moves it there (MEASURED on git 2.43.0: `%3F` and `%23`
+ * do not); curl ends it at the first raw `/`, `?` or `#`. An `@` after such a raw
  * mark is taken as the user part's own when the mark is `?` or `#`, or when what stands before it names no `@` and no
  * dotted host.
  */
@@ -1685,7 +1692,7 @@ function movesHost(url: string): boolean {
   const parts = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)(.*)$/s.exec(url);
   if (!parts) return false;
   const [, authority = "", rest = ""] = parts;
-  if (/%(?:2[Ff]|3[Ff]|23)/.test(authority)) return true;
+  if (/^ssh:/i.test(url) && /%2f/i.test(authority)) return true;
   return rest.includes("@") && (!rest.startsWith("/") || !/[@.]/.test(authority));
 }
 
@@ -1714,7 +1721,7 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
   const url = urls[0]!;
   // git prints a push error a line at a time, with `?` for a control character, and decodes `%XX` before it sends a path.
   if (/[\p{Cc}\u2028\u2029]|%(?:[01][0-9A-Fa-f]|7[Ff])/u.test(url)) throw new Error("client-git: the checkout's remote \"origin\" push URL holds a line break or other control character, written out or percent-encoded; Harvey pushes to no such URL");
-  if (movesHost(url)) throw new Error("client-git: the checkout's remote \"origin\" push URL holds a slash, question mark or hash where its user name or password stands, written out or percent-encoded, so git or curl could take part of that for the host; Harvey pushes to no such URL");
+  if (movesHost(url)) throw new Error("client-git: the checkout's remote \"origin\" push URL holds a slash, question mark or hash where its user name or password stands (written out, or a slash percent-encoded in an ssh URL), so git or curl could take part of that for the host; Harvey pushes to no such URL");
   const host = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url)) {
     let parsed: URL | undefined;

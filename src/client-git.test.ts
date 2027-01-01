@@ -1518,17 +1518,87 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
 
   // A made-up secret, in two halves around the mark that moves the host.
   it.each([
-    ["an encoded slash in an ssh user part", "ssh://git:Zq4160Head%2FZq4160Tail@harvey.invalid/acme/app.git", ""],
-    ["an encoded slash in a user part an operator's rule takes to ssh", "https://Zq4160Head%2fZq4160Tail@harvey.invalid/acme/app.git", `[url "ssh://"]\n\tinsteadOf = https://\n`],
-    ["a raw question mark in an https user name", "https://Zq4160Head?Zq4160Tail@harvey.invalid/acme/app.git", ""],
-    ["a raw slash in an https user name", "https://Zq4160Head/Zq4160Tail@harvey.invalid/acme/app.git", ""],
-  ])("pushes to no URL with %s, and prints none of it", (_what, url, rule) => {
+    ["an encoded slash in an ssh user part", "ssh://git:Zq4160Head%2FZq4160Tail@harvey.invalid/acme/app.git"],
+    ["a raw question mark in an https user name", "https://Zq4160Head?Zq4160Tail@harvey.invalid/acme/app.git"],
+    ["a raw slash in an https user name", "https://Zq4160Head/Zq4160Tail@harvey.invalid/acme/app.git"],
+  ])("pushes to no URL with %s, and prints none of it", (_what, url) => {
     const client = pushClient(() => url);
     unresolvingSsh(client);
-    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, rule);
     const { message } = pushRefused(client);
     expect(message).toContain("where its user name or password stands");
     expect(message).not.toMatch(/zq4160/i);
+  });
+
+  it("withholds the host git takes from an https login's encoded slash under an operator's https-to-ssh rule", () => {
+    const client = pushClient(() => "https://Zq4160Head%2fZq4160Tail@harvey.invalid/acme/app.git");
+    unresolvingSsh(client);
+    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, `[url "ssh://"]\n\tinsteadOf = https://\n`);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr), "ssh is given part of the login").toContain("Zq4160Head");
+    expect(failure.message).toContain("ssh: Could not resolve hostname [withheld]: Name or service not known");
+    expect(failure.message).not.toMatch(/zq4160/i);
+  });
+
+  it("pushes an https URL whose login holds an encoded slash, question mark or hash", async () => {
+    const root = scratch();
+    const [key, cert, server] = [join(root, "key.pem"), join(root, "cert.pem"), join(root, "backend.cjs")];
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=127.0.0.1", "-days", "1"], { stdio: "ignore" });
+    writeFileSync(server, [
+      `const fs = require("node:fs"); const { spawn } = require("node:child_process");`,
+      `require("node:https").createServer({ key: fs.readFileSync(process.argv[2]), cert: fs.readFileSync(process.argv[3]) }, (request, response) => {`,
+      `  const [path, query = ""] = request.url.split("?");`,
+      `  const cgi = spawn("git", ["http-backend"], { env: { PATH: process.env.PATH, GIT_PROJECT_ROOT: "/", GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "operator", PATH_INFO: path, QUERY_STRING: query, REQUEST_METHOD: request.method, CONTENT_TYPE: request.headers["content-type"] || "", HTTP_CONTENT_ENCODING: request.headers["content-encoding"] || "", HTTP_GIT_PROTOCOL: request.headers["git-protocol"] || "" } });`,
+      `  request.pipe(cgi.stdin);`,
+      `  const out = []; cgi.stdout.on("data", (chunk) => out.push(chunk));`,
+      `  cgi.on("close", () => { const all = Buffer.concat(out); const end = all.indexOf("\\r\\n\\r\\n"); let status = 200; const headers = {};`,
+      `    for (const line of all.subarray(0, end).toString().split("\\r\\n")) { const [name, value] = line.split(/: (.*)/); if (name === "Status") status = parseInt(value, 10); else headers[name] = value; }`,
+      `    response.writeHead(status, headers); response.end(all.subarray(end + 4)); });`,
+      `}).listen(0, "127.0.0.1", function () { console.log(this.address().port); });`,
+    ].join("\n"));
+    const child = spawn(process.execPath, [server, key, cert], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const port = await new Promise<string>((done, fail) => {
+        child.stdout.once("data", (chunk: Buffer) => done(chunk.toString().trim()));
+        child.once("exit", () => fail(new Error("the test https server exited")));
+      });
+      for (const mark of ["%2F", "%3F", "%23"]) {
+        const client = pushClient((remote) => `https://operator:Zq4160${mark}x@127.0.0.1:${port}${remote}`, { ssh: false });
+        const fix = fixOf(client);
+        expect(withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix)), mark).toEqual({ pushed: true });
+        expect(pushedBranch(client).commit).toBe(fix.commit);
+      }
+    } finally {
+      child.kill();
+    }
+  });
+
+  it.each([["", "remote:Zq4160Marker"], [", with an encoded space after the colon", "remote:%20Zq4160Marker"]])("withholds the user part of an ssh user named remote%s", (_what, user) => {
+    const client = pushClient(() => `ssh://${user}@harvey.invalid/acme/app.git`);
+    const ssh = join(client.remote, "..", "denying-ssh");
+    writeFileSync(ssh, `#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\nprintf '%s: Permission denied (publickey).\\n' "$1" >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    const failure = pushRefused(client);
+    expect(String(failure.stderr), "ssh repeats the user").toContain("Zq4160Marker");
+    expect(failure.message).toContain("[withheld]: Permission denied (publickey).");
+    expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  // The replaced spelling of a push URL can cut the scheme or key the shared redaction goes by.
+  it.each([
+    ["https://d", "remote: mirror push failed: https://deploy:Zq4160Secret@git.invalid/x"],
+    ["d:password", "remote: 'password'=Zq4160Secret x"],
+  ])("prints no value the redaction hides when the push URL is %s", (url, line) => {
+    const client = pushClient(() => url);
+    const ssh = join(client.remote, "..", "echoing-ssh");
+    writeFileSync(ssh, `#!/bin/sh\ncat >&2 <<'LINE'\n${line}\nLINE\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, `[url "ssh://harvey.invalid/x"]\n\tinsteadOf = ${url}\n`);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr)).toContain("Zq4160Secret");
+    expect(failure.message).toContain("[a line Harvey does not print] | fatal: Could not read from remote repository.");
+    expect(failure.message).not.toContain("Zq4160Secret");
   });
 
   it("says a push URL's path is not valid UTF-8, without the URL", () => {

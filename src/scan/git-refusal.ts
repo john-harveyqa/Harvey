@@ -247,6 +247,10 @@ const MESSAGES: readonly string[] = [
   "cannot chdir to {path}: {reason}",
   "unable to access '{path}': {reason}",
   "unable to access {path}: {reason}",
+  // git cuts a message at 4096 bytes, so an include path too long loses the closing quote and the reason.
+  "unable to access '{value}",
+  "'{value}' has a null OID",
+  "update_ref failed for ref '{value}': cannot update ref '{value}': trying to write ref '{value}' with nonexistent object {own}",
   "{path}: unable to map index file: {reason}",
   "{path}: index file open failed: {reason}",
   "{path}: index file smaller than expected",
@@ -529,6 +533,12 @@ const PUSH_MESSAGES: readonly string[] = [
   `${CURL}Failed to connect to {value}`,
   `${CURL}SSL: no alternative certificate subject name matches target host name '{value}'`,
   `${CURL}SSL certificate problem: {fixed}`,
+  `${CURL}SSL certificate problem: {value}`,
+  `${CURL}CONNECT tunnel failed, response {int}`,
+  `${CURL}server certificate verification failed. CAfile: {value} CRLfile: {value}`,
+  `${CURL}error setting certificate file: {value}`,
+  `${CURL}Operation timed out after {int} milliseconds with {int} bytes received`,
+  `${CURL}gnutls_handshake() failed: {value}`,
   `${CURL}URL rejected: {fixed}`,
   `${CURL}The requested URL returned error: {int}`,
   `${CURL}Received HTTP code {int} from proxy after CONNECT`,
@@ -595,7 +605,7 @@ const PUSH_FIXED: ReadonlySet<string> = new Set([
   "Connection closed by remote host", "read: Connection reset by peer",
 ]);
 
-// The keys git 2.43.0 names when a command Harvey runs refuses their value.
+// The keys git 2.43.0 names when a command Harvey runs refuses their value or finds none.
 const CONFIG_KEYS: ReadonlySet<string> = new Set([
   ...["addembeddedrepo", "addemptypathspec", "addignoredfile", "amworkdir", "ambiguousfetchrefspec", "checkoutambiguousremotebranchname", "commitbeforemerge", "detachedhead", "diverging", "fetchshowforcedupdates", "graftfiledeprecated", "ignoredhook", "implicitidentity", "nestedtag", "objectnamewarning", "pushalreadyexists", "pushfetchfirst", "pushneedsforce", "pushnonffcurrent", "pushnonffmatching", "pushnonfastforward", "pushrefneedsupdate", "pushunqualifiedrefname", "pushupdaterejected", "resetnorefresh", "resolveconflict", "rmhints", "sequencerinuse", "setupstreamfailure", "skippedcherrypicks", "statusaheadbehindwarning", "statushints", "statusuoption", "submodulealternateerrorstrategydie", "submodulesnotupdated", "suggestdetachinghead", "updatesparsepath", "waitingforeditor", "worktreeaddorphan"].map((name) => `advice.${name}`),
   ...["abbrev", "autocrlf", "bare", "bigfilethreshold", "commitgraph", "compression", "deltabasecachelimit", "filemode", "ignorecase", "ignorestat", "logallrefupdates", "loosecompression", "maxtreedepth", "multipackindex", "packedgitlimit", "packedgitwindowsize", "precomposeunicode", "prefersymlinkrefs", "preloadindex", "protecthfs", "protectntfs", "quotepath", "repositoryformatversion", "safecrlf", "sharedrepository", "sparsecheckout", "sparsecheckoutcone", "symlinks", "trustctime", "usereplacerefs", "warnambiguousrefs"].map((name) => `core.${name}`),
@@ -604,6 +614,8 @@ const CONFIG_KEYS: ReadonlySet<string> = new Set([
   ...["abbrevcommit", "diffmerges", "follow", "mailmap", "showroot", "showsignature"].map((name) => `log.${name}`),
   ...["column", "extendedregexp", "fullname", "linenumber"].map((name) => `grep.${name}`),
   ...["compression", "packsizelimit", "readreverseindex", "usebitmapboundarytraversal", "usesparse"].map((name) => `pack.${name}`),
+  "attr.tree", "author.email", "author.name", "committer.email", "committer.name", "core.askpass", "core.attributesfile", "core.commentchar", "core.editor", "core.excludesfile", "core.fsync", "core.fsyncmethod", "core.hookspath", "core.whitespace", "core.worktree", "fetch.negotiationalgorithm", "i18n.commitencoding", "i18n.logoutputencoding", "include.path", "mailmap.blob", "mailmap.file", "user.email", "user.name",
+  "column.status", "column.ui", "diff.external", "diff.orderfile", "diff.wordregex", "format.pretty", "format.subjectprefix", "log.date", "status.showuntrackedfiles",
   "branch.autosetupmerge", "branch.autosetuprebase", "color.advice", "color.diff", "color.grep", "color.pager", "color.status", "color.ui", "commitgraph.generationversion", "commitgraph.readchangedpaths", "extensions.objectformat", "extensions.worktreeconfig", "feature.experimental", "feature.manyfiles", "fetch.writecommitgraph", "format.encodeemailheaders", "format.filenamemaxlength", "gc.writecommitgraph", "index.skiphash", "index.sparse", "index.threads", "index.version", "push.default", "sparse.expectfilesoutsideofpatterns", "user.useconfigonly",
 ]);
 
@@ -697,8 +709,13 @@ export function withoutClientText(stderr: string, known: ReadonlySet<string>, co
 const REF_STATUS = /^! \[(?:rejected|remote rejected|remote failure)\] +[0-9a-f]{40,64} -> [^ ]+ \(/;
 const NOTHING_KNOWN: ReadonlySet<string> = new Set();
 
+// ssh's refused login begins with the URL's user part, which can read as a `remote:` line.
+const LOGIN_REFUSED = inParts("{value}: Permission denied ({methods}).");
+
 /** One trimmed line of a failed push's stderr as Harvey may print it, or undefined when it is not to be printed. */
 export function pushLineWithoutClientText(line: string): string | undefined {
+  const refused = asPrinted(LOGIN_REFUSED, line, NOTHING_KNOWN, true);
+  if (refused !== undefined) return refused;
   if (line.startsWith("remote:") || (REF_STATUS.test(line) && line.endsWith(")"))) return line;
   for (const parts of PUSH_WORDINGS) {
     const printed = asPrinted(parts, line, NOTHING_KNOWN, true);
