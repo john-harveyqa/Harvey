@@ -28,7 +28,7 @@ import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { heldRedactor, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, redactTerminalLine, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeChildOutput } from "./terminal-text.js";
 import { environmentCredentialValues, hideQuotedValuesThrough, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
@@ -916,15 +916,18 @@ export function runDynamicValidation(opts: {
 // written, the pass summary the row names when one is (passLabel, src/audit-pass-artifact.ts).
 const withRefusedNote = (text: string, note: string | undefined): string => (note && !text.includes(note) ? `${text}; ${note}` : text);
 
-// GitLab #4047 — a skip's names and database message are the client's text, and from here they reach the report: redacted like
-// any child output, and a long message is cut with the count of what was cut.
+// GitLab #4047 — a skip's names and database message are the client's text, and from here they reach the report with no later
+// redaction: the message takes the full shared redaction before it is cut (a trigger can put any text in it), the cut states its
+// count, and message and names are each kept on one line.
 const SEED_SKIP_REASON_SHOWN = 300;
 export function disclosedSeedSkips(skips: readonly SeedSkip[] | undefined, credentialValues: readonly string[], targetDir: string): SeedSkip[] {
-  const name = heldNameMask(credentialValues);
+  const mask = heldNameMask(credentialValues);
+  const held = [...credentialValues, ...environmentCredentialValues(process.env)];
+  const name = (written: string): string => redactTerminalLine(mask(written), held);
   return (skips ?? []).map((s) => {
-    const said = redactChildOutput(s.reason, credentialValues, (redacted) => relativizeChildOutput(redacted, targetDir));
+    const said = relativizeChildOutput(redactTerminalLine(s.reason, held), targetDir);
     const cut = said.length - SEED_SKIP_REASON_SHOWN;
-    return { table: name(s.table), constraint: name(s.constraint), reason: cut > 0 ? `${said.slice(0, SEED_SKIP_REASON_SHOWN)}… [${cut} more characters not shown]` : said };
+    return { ...s, table: name(s.table), constraint: name(s.constraint), reason: cut > 0 ? `${said.slice(0, SEED_SKIP_REASON_SHOWN)}… [${cut} more characters not shown]` : said };
   });
 }
 

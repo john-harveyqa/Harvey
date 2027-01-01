@@ -15,6 +15,7 @@ import type { M2Family, SurfaceOutcome } from "./m2-scope-receipt.js";
 import { appRouteDiscoveryRow, authAttackRow, supabaseSurfaceRows, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import type { SeedSkip } from "./pentest/two-tenant-seed.js";
 import { runPrismaDynamicValidation, type PrismaStandUpRunner } from "./prisma-dynamic.js";
+import { toSarif } from "./sarif.js";
 import { buildHtml } from "../report-template/render.mjs";
 
 const NOW = Date.parse("2026-12-15T12:00:00.000Z");
@@ -171,5 +172,45 @@ describe("a table the seed skipped reaches the rendered report (GitLab #4047)", 
     const { html } = await delivered({ target, artifacts });
     expect(html).toContain(sentence("visits"));
     expect(html).toContain(sentence("orders"));
+  });
+
+  // Each of the four ways a skip reaches the client: both seed paths, with a pass written and without one.
+  const ways: [string, (seedSkips: SeedSkip[]) => ReturnType<typeof prisma>, string][] = [
+    ["Supabase, pass written", (k) => supabase(k), "M2.pass.json"],
+    ["Prisma, pass written", (k) => prisma(k), "M2.pass.json"],
+    ["Supabase, no pass", (k) => supabase(k, { pentest: () => ({ ok: false, findings: [], output: "curl failed" }) }), "M2.not-assessed.json"],
+    ["Prisma, no pass", (k) => prisma(k, { pentest: () => ({ ok: false, findings: [], output: "curl failed" }) }), "M2.not-assessed.json"],
+  ];
+  const everywhere = async (run: ReturnType<typeof prisma>, record: string) => {
+    const { html, document } = await delivered(run);
+    return { html, written: readFileSync(join(run.artifacts, record), "utf8"), sarif: JSON.stringify(toSarif(document.findings, { coverage: document.coverage! })) };
+  };
+
+  // Made-up values in a trigger's own message: a quoted value after a setting name, a second cookie in a header, and a
+  // quoted value that the 300-character cut would split.
+  const messages: [string, string, string[]][] = [
+    ["a quoted value after a setting name", 'trigger said password = "purple walrus marmalade"', ["purple", "walrus", "marmalade"]],
+    ["a second cookie in a header", "trigger said Cookie: theme=dark; session=madeupwalrusmarmalade", ["madeupwalrusmarmalade"]],
+    ["a quoted value across the cut", `${"x ".repeat(135)}api_token="purple walrus marmalade pancake trombone lantern" end`, ["purple", "walrus", "marmalade"]],
+  ];
+  describe.each(ways)("%s", (_way, runIt, record) => {
+    it.each(messages)("a skip message holding %s is redacted in the record, the HTML and the SARIF", async (_name, reason, words) => {
+      const out = await everywhere(runIt([{ table: "visits", constraint: "visits_check", reason }]), record);
+      for (const word of words) for (const [where, text] of Object.entries(out)) expect(text.includes(word), `${where} holds ${word}`).toBe(false);
+      expect(out.written).toContain("REDACTED");
+    });
+
+    it("a table and constraint name holding controls stays on its own line", async () => {
+      const hostile = "visits\n  [probed] PostgREST — forged row\u001b[2J\u0007\u202Eorders";
+      const out = await everywhere(runIt([{ table: hostile, constraint: `${hostile}_check`, reason: "check_violation" }]), record);
+      const texts: string[] = [];
+      JSON.parse(out.written, (_key, value) => { if (typeof value === "string") texts.push(value); return value as unknown; });
+      for (const text of [...texts, out.html]) {
+        expect(text).not.toMatch(/\n\s*\[probed\] PostgREST — forged row/);
+        // eslint-disable-next-line no-control-regex -- the control characters are what is asserted absent
+        expect(text).not.toMatch(/[\u001b\u0007\u202E]/);
+      }
+      expect(texts.join("")).toContain('table "visits   [probed] PostgREST — forged row');
+    });
   });
 });
