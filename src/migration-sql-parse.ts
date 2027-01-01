@@ -710,10 +710,9 @@ function blankSqlComments(sql: string, tags: ReadonlyMap<string, number[]>, work
 /**
  * What the execute rights of a file are read from, position for position: `code` has the comments blanked, `topLevel`
  * also every string and dollar quote, so it holds only the statements the file itself runs. `declared` is every
- * `create function` in the file, definer or not, so that two functions of one name are told apart, and `unread` says
- * that the file has a `create function` whose name that list could not take.
+ * `create function` in the file, definer or not, so that two functions of one name are told apart.
  */
-export function readFunctionSql(sql: string): { code: string; topLevel: string; declared: { schema?: string; name: string; parameters: string }[]; unread: boolean } {
+export function readFunctionSql(sql: string): { code: string; topLevel: string; declared: { schema?: string; name: string; parameters: string }[] } {
   const tags = dollarTags(sql);
   const code = blankSqlComments(sql, tags, { characters: 0 });
   const top: string[] = [];
@@ -734,8 +733,7 @@ export function readFunctionSql(sql: string): { code: string; topLevel: string; 
   }
   top.push(code.slice(from));
   const declared = [...code.matchAll(FUNCTION_HEADER)].map((m) => ({ schema: m[1]?.toLowerCase(), name: m[2]!.toLowerCase(), parameters: m[3]!.toLowerCase().replaceAll('"', "").replace(/\s+/g, " ").trim() }));
-  const unread = [...code.matchAll(/create\s+(?:or\s+replace\s+)?function\b/gi)].length > declared.length;
-  return { code, topLevel: top.join(""), declared, unread };
+  return { code, topLevel: top.join(""), declared };
 }
 
 // A schema and a name may each be quoted, as `supabase db dump` writes them.

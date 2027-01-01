@@ -83,8 +83,6 @@ describe("the revoke and grant patterns read a function's statement linearly (Gi
     ["heads with no end", `${"revoke all on function f(".repeat(Math.ceil(M / 25))}`],
     ["one grant naming many functions to a long role list", `grant execute on function ${"f(), ".repeat(M / 50)}f() to ${"anon, ".repeat(M / 50)}anon;`],
     ["a long word before no bracket", `grant execute on function ${"f".repeat(M / 2)}${" ".repeat(M / 2)}f() to anon;`],
-    ["grants of one role to another with no end", `${"grant a, b to ".repeat(M / 14)}`],
-    ["alter heads with no end", `${"alter function ".repeat(M / 15)}`],
   ])("checkMigrationDefinerAuthz reads %s once", (_, statements) => {
     const sql = `create function public.f() returns void language sql security definer as $$ delete from t $$;\n${statements}`;
     const { value, ms } = timed(() => checkMigrationDefinerAuthz(migrations(sql)));

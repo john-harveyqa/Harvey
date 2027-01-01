@@ -35,7 +35,7 @@ import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
 import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
 import { countLeftOut, LEFT_OUT_ROWS } from "./path-identity-coverage.js";
 import { blankBlockComments, squeezeBlanks } from "./sql-linear.js";
-import { bypassRlsRoles, executeGrantLookup, executeStatements, mayRestoreExecute, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
+import { bypassRlsRoles, executeGrantLookup, executeStatements, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
 
 // What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
 // or a mechanical scan context's admitted files (GitLab #2116).
@@ -898,23 +898,14 @@ type DefinerFn = ReturnType<typeof parseDefinerFunctions>[number];
 type ClientRole = "public" | "anon" | "authenticated";
 const CLIENT_ROLES: readonly ClientRole[] = ["public", "anon", "authenticated"];
 
-// GitLab #3860: which client roles hold execute on a definer function. PostgreSQL gives a new function to PUBLIC, and
-// Supabase's default privileges give it to anon and authenticated by name as well. The statements are applied in order.
-// Every grant that may name the function counts, wherever it stands. A revoke takes a role away only where it is
-// certain: a statement the declaring file itself runs, after the declaration, naming one function that the migrations
-// declare once. A function is locked only when public, anon and authenticated are each revoked by name, on a name
-// declared once, with no other way of reaching it in the migrations. Otherwise the answer is the one main gave:
-// no finding where `revokedFromClient` found a revoke and no grant stands, a finding everywhere else.
-function executeRights(migrations: { file: string; sql: string }[]): (at: number, fn: DefinerFn) => { held: ClientRole[]; anonNamed: boolean } {
+// GitLab #3860: which client roles a definer function's rows are about. A revoke clears a function only where
+// `revokedFromClient` finds one and no grant stands; every other function is held by all three. Where it finds one, the
+// statements are applied in order to see what stands: PostgreSQL gives a new function to PUBLIC, every grant that may
+// name the function counts, wherever it stands, and a revoke counts where the declaring file itself runs it, after the
+// declaration, naming one function.
+function executeRights(migrations: { file: string; sql: string }[]): (at: number, fn: DefinerFn) => { held: readonly ClientRole[]; anonNamed: boolean } {
   const read = migrations.map(({ sql }) => readFunctionSql(sql));
   const revokedByName = migrations.map(({ sql }) => revokedFromClient(sql));
-  const unsure = read.some(({ code, topLevel, unread }) => unread || mayRestoreExecute(code, topLevel));
-  const declarations = new Map<string, number>();
-  for (const { declared } of read) {
-    for (const { name } of declared) declarations.set(name, (declarations.get(name) ?? 0) + 1);
-  }
-  // Where the last revoke naming a role stands, per file, key and role.
-  const named = new Map<string, number>();
   const signatures = new Map<string, Map<string, Set<string>>>();
   for (const { declared } of read) {
     for (const fn of declared) {
@@ -965,7 +956,6 @@ function executeRights(migrations: { file: string; sql: string }[]): (at: number
       if (statement.verb !== "revoke" || !statement.terminated || !target?.listed || !namesOneFunction(target.name, target.schema)) continue;
       for (const key of keys(target.name, target.schema)) {
         for (const role of statement.roles) apply(key, role, statement.index, false);
-        for (const role of CLIENT_ROLES) if (statement.grantees.includes(role)) named.set(`${file}|${key}|${role}`, statement.index);
       }
     }
   });
@@ -985,12 +975,7 @@ function executeRights(migrations: { file: string; sql: string }[]): (at: number
       }
       return last ? last.grant : role === "public" || granted !== -1;
     };
-    const granted = CLIENT_ROLES.filter(holds);
-    const main = revokedByName[file]!(fn.name);
-    const once = !unsure && declarations.get(name) === 1;
-    const revoked = (role: ClientRole): boolean => once && own.some((key) => (named.get(`${file}|${key}|${role}`) ?? -1) > fn.end);
-    const locked = granted.length === 0 && (main || CLIENT_ROLES.every(revoked));
-    const held = locked ? [] : CLIENT_ROLES.filter((role) => granted.includes(role) || (!main && !revoked(role)));
+    const held = revokedByName[file]!(fn.name) ? CLIENT_ROLES.filter(holds) : CLIENT_ROLES;
     return { held, anonNamed: own.some((key) => anonNamed.has(key)) };
   };
 }
