@@ -224,6 +224,57 @@ describe("a value whose receiver is not certain prints as on main", () => {
   });
 });
 
+// Review findings 545-R3-1, 545-R3-2 and 545-R3-3, and the shapes beside them. Each runs the program that stands behind the value.
+describe("a script the reader cannot read as the shell runs it prints the program as on main", () => {
+  const P = "./r1.sh";
+  const C = `mongo -p "a/;${P}"`;
+  const git = (call: string): string => `git ${call} "${address(`a/;${P};b`, "https", "h")}" ./repo`;
+  const tick = ["`", String.raw`mongo -p \"a\\\";./r1.sh;\\\"\"`, "`"].join("");
+  it.each([
+    // 545-R3-1
+    ["a brace in single quotes in a default", `mongo -p \${P:-'a}b'} && ${P} # don't`],
+    ["a JSON default behind mysql's attached flag", `mysql -p\${P:-'{"a":1}'} x; ${P}; cat <<E\nit's\nE\n`],
+    ["braces inside double quotes", `{ mongo -p "\${P%'"'}"; } && ${P} # 5"`],
+    ["a dollar-quoted default with an escaped apostrophe", `mongo -p \${P:-$'a\\'}b'} && ${P} # don't`],
+    ["a default in a default", `mongo -p \${Q:-\${P:-'a}b'}} && ${P} # don't`],
+    ["backquotes with an escaped double quote in a here-document for a shell", `sh <<E\n${tick}\nE\n`],
+    ["the same in a here-document for another command", `cat <<E\n${tick}\nE\n`],
+    ["the same in a default in double quotes", `echo "\${P:-${tick}}"`],
+    // 545-R3-2
+    ["for PATH in", `for PATH in ./alt:/bin; do ${C}; done`],
+    ["select PATH in", `select PATH in ./alt:/bin; do ${C}; done`],
+    ["read PATH", `read PATH < f; ${C}`],
+    ["printf -v PATH", `printf -v PATH %s ./alt:/bin; ${C}`],
+    ["mapfile PATH", `mapfile -t PATH < f; ${C}`],
+    ["for PATH in before a database's address", `for PATH in ./alt:/bin; do psql "${address(`a/;${P}`, "postgres")}"; done`],
+    ["export of a name held in a variable", `export $VARS; ${C}`],
+    ["read into a name held in a variable", `read $V < f; ${C}`],
+    ["declare of one", `declare "$K=./alt"; ${C}`],
+    ["typeset of one", `typeset $K=./alt; ${C}`],
+    ["local of one", `f() { local $K=./alt; ${C}; }; f`],
+    ["readonly of one", `readonly $K=./alt; ${C}`],
+    ["printf -v of one", `printf -v "$V" %s ./alt; ${C}`],
+    ["printf whose first argument is a variable", `printf $FLAGS ./alt; ${C}`],
+    ["mapfile into one", `mapfile -t "$V" < f; ${C}`],
+    ["getopts into one", `getopts p: $V; ${C}`],
+    ["read of one behind command", `command read "$V" < f; ${C}`],
+    ["builtin eval", `builtin eval ":;$DEFS"; ${C}`],
+    ["an interactive shell", `ENV=./l.sh sh -ic '${C}'`],
+    ["a login shell", `HOME=. bash -lc '${C}'`],
+    ["an interactive shell with the option apart", `HOME=. bash -i -c '${C}'`],
+    // 545-R3-3
+    ["git pull --upload-pack", git("pull --upload-pack")],
+    ["git push --receive-pack", git("push --receive-pack")],
+    ["git push --exec", git("push --exec")],
+  ])("%s", (_name, script) => {
+    expect(printed(script)).toBe(without(() => printed(script)));
+    expect(printed(script)).toContain(P);
+  });
+  it("still hides behind a setter whose names are written", () => {
+    for (const lead of [`export A="$B" C=$(date); `, "read -r LINE < f; ", `printf '%s\\n' "$X"; `, `printf -v OUT %s "$X"; `, "echo $PATH ${PATH}; ", `echo "\${P:-x}" \`echo \\"a\\"\`; `]) hiddenEverywhere(`${lead}mysql -p "${SLASH}" x`);
+  });
+});
+
 // The two properties, over generated scripts. Each piece of a value and each program is a name of its own, so where one prints is counted.
 let seed = 1;
 const random = (): number => {

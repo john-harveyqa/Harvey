@@ -40,6 +40,7 @@ class ShellReader {
   readonly bodies: Body[] = [];
   private i = 0;
   private nesting = 0;
+  private expanding = 0; // inside a here-document the shell expands, or a `${...}`
   private readonly heredocs: { end: string; tabs: boolean; literal: boolean; command: Word[] }[] = [];
   constructor(private readonly text: Text, private readonly ansi: boolean) {}
 
@@ -144,6 +145,7 @@ class ShellReader {
       else {
         // The shell runs a substitution in it, quote marks or not, and takes the backslash off what it would act on.
         const body = this.blank();
+        this.expanding++;
         while (this.i < stop) {
           if (this.c === "\\" && /[$`\\\n]/.test(chars[this.i + 1] ?? "")) {
             if (chars[this.i + 1] !== "\n") this.add(body, this.i + 1, chars[this.i + 1]!, LITERAL, false, this.i);
@@ -151,6 +153,7 @@ class ShellReader {
           } else if (this.c === "`" || (this.c === "$" && this.opening() !== undefined)) this.substitution(body);
           else this.add(body, this.i, chars[this.i++]!, LITERAL, false);
         }
+        this.expanding--;
         this.bodies.push({ text: body, command });
       }
       this.i = next;
@@ -258,6 +261,7 @@ class ShellReader {
     const start = this.i;
     if (next === "{") {
       this.i += 2;
+      this.expanding++;
       for (let quoted = false; this.c !== "}" || quoted; this.i++) {
         if (this.c === undefined) throw new Unread();
         if (this.c === '"') quoted = !quoted;
@@ -273,6 +277,9 @@ class ShellReader {
         }
       }
       this.i++;
+      this.expanding--;
+      // Where a single quote mark stands in it, the brace that ends it depends on how the shell reads the mark.
+      if (chars.slice(start, this.i).includes("'")) throw new Unread();
     } else if (next === "[") {
       const close = chars.indexOf("]", start);
       if (close < 0) throw new Unread();
@@ -290,6 +297,8 @@ class ShellReader {
       const body: Text = { chars: "", from: [], to: [], kinds: [] };
       let k = start + 1;
       for (; chars[k] !== "`"; k++) {
+        // In a here-document or a `${...}` one shell takes the backslash off `\"` here and another does not.
+        if (this.expanding > 0 && chars[k] === "\\" && chars[k + 1] === '"') throw new Unread();
         if (k >= chars.length) throw new Unread();
         const first = k;
         if (chars[k] === "\\" && (quoted ? /[`\\$"]/ : /[`\\$]/).test(chars[k + 1] ?? "")) k++;
@@ -331,14 +340,16 @@ function arithmeticEnd(chars: string, open: number): number | undefined {
 const words = (list: string): Set<string> => new Set(list.split(" ").filter(Boolean));
 
 // What a script can hold that may give a listed name another meaning, or bring back an argument of an earlier command: a file or a text
-// that is not in the script and is read as commands, an alias, another search path, the shell's own record of what it ran or its trace of it.
+// that is not in the script and is read as commands, an alias, a builtin called past its name, the search path named to be set, the shell's own record of what it ran or its trace of it.
 const UNSETTLED: readonly RegExp[] = [
-  /(?<![\w.-])source\s+\S/, /(?<![\w-])(?:alias|hash|enable|fc)(?![\w-])/, /(?<![\w-])eval(?![\w-])[^;\n]*[$`]/, /(?<!\w)PATH\+?=/, /\$\{?_(?!\w)|\$\{!|BASH_|\bXTRACEFD\b/,
+  /(?<![\w.-])source\s+\S/, /(?<![\w-])(?:alias|hash|enable|fc|builtin)(?![\w-])/, /(?<![\w-])eval(?![\w-])[^;\n]*[$`]/, /(?<![\w$]|\$\{)PATH(?!\w)/, /\$\{?_(?!\w)|\$\{!|BASH_|\bXTRACEFD\b/,
   /(?<![\w-])set\s+(?:-\w+\s+)*-\w*[xv]|xtrace|-o\s+verbose/, /["'$}]\s*\(\s*\)/,
 ];
 // Names the script itself defines as functions.
 const FUNCTIONS = /(?<![\w./+:@-])([\w./+:@-]+)\s*\(\s*\)|(?<![\w-])function\s+([^\s(){}]+)/g;
 
+// Builtins that set the variables their arguments name.
+const SETTERS = words("export declare typeset local readonly read mapfile readarray getopts printf");
 const SHELLS = words("sh bash dash ash zsh ksh");
 // Commands that start one other command, given as words. `switches` and `valued`: their options, every one of them: one that is not here
 // (one that prints the command, too) leaves the command unread. `operands`: the words before that command. `dashes`: it stands behind the first `--`.
@@ -368,7 +379,8 @@ const CONTAINER_OPTIONS = {
 };
 const GIT_OPTIONS = { switches: words("-P --no-pager --bare"), valued: words("-C -c --git-dir --work-tree") };
 const SSH_OPTIONS = { switches: words("-4 -6 -A -a -C -f -g -K -k -M -N -n -q -s -T -t -v -X -x -Y -y"), valued: words("-p -i -l -o -F -J -L -R -D -b -c -E -e -I -m -O -Q -S -W -w -B") };
-const SHELL_OPTIONS = { switches: words("-a -b -e -f -h -i -l -m -n -p -u -B -E -H -T"), valued: words("-o") };
+// Not `-i` or `-l`: such a shell reads a start file first, which can give a listed name another meaning.
+const SHELL_OPTIONS = { switches: words("-a -b -e -f -h -m -n -p -u -B -E -H -T"), valued: words("-o") };
 const SSHPASS_OPTIONS = { switches: words("-e -v"), valued: words("-P -f -d") };
 interface Options { switches: ReadonlySet<string>; valued: ReadonlySet<string> }
 
@@ -518,10 +530,22 @@ class ValueFinder {
     while (i < list.length && /^[A-Za-z_]\w*\+?=/.test(list[i]!.chars)) i++;
     if (i < list.length && !isLiteral(list[i]!) && sure) this.settled = false; // what a variable or an output names can be `eval` or `alias`
     if (sure && list.slice(i, i + 2).some(({ chars }) => chars === ".") && (list[i]!.chars === "." || /^(?:command|builtin)$/.test(list[i]!.chars))) this.settled = false; // reads a file as commands
+    if (sure && this.namesAtRun(list, i)) this.settled = false; // the name can be PATH
     const client = sure ? this.read(list, i, depth) : undefined;
     for (let k = at; k < i; k++) this.assignment(list[k]!, client ?? "", sure);
     if (client === undefined && i < list.length) this.unsure(list, i, depth);
     this.behind--;
+  }
+
+  // Whether the command at `at` sets a variable whose name is not written in the script (`read $V`).
+  private namesAtRun(list: readonly Word[], at: number): boolean {
+    const program = programOf(list[at]);
+    if (!SETTERS.has(program)) return false;
+    const given = list.slice(at + 1);
+    // `printf` sets one only behind `-v`, which a first argument that is not written here can be.
+    if (program === "printf") return given.slice(0, given[0]?.chars === "-v" ? 2 : 1).some((word) => !isLiteral(word));
+    if (/^(?:read|mapfile|readarray|getopts)$/.test(program)) return !given.every(isLiteral);
+    return !given.every(({ chars, kinds }) => kinds.slice(0, /=|$/.exec(chars)!.index).every((kind) => kind === LITERAL));
   }
 
   // Reads a command that is listed, and returns the client that its variables are given to (or ""). Undefined when it is not, or when
@@ -691,7 +715,9 @@ class ValueFinder {
     const call = `${list[verb]!.chars} ${list.slice(verb + 1).find(({ chars }) => !chars.startsWith("-"))?.chars ?? ""}`;
     if (!(git ? /^(?:clone|fetch|pull|push|ls-remote) |^remote (?:add|set-url)$|^submodule add$/ : /^(?:install|i|add) /).test(call)) return false;
     // The value of these is a command or a setting that can name one.
-    for (let k = verb + 1; k < list.length; k++) if (!/^(?:-c|--config|-u|--upload-pack|--exec|--receive-pack|--template)$/.test(git && !(call.startsWith("push ") || call.startsWith("pull ")) ? list[k - 1]!.chars : "")) this.address(list[k]!, 0, true, true);
+    // For `push` and `pull`, `-u` and `-c` take no such value.
+    const named = /^(?:push|pull) /.test(call) ? /^(?:--config|--upload-pack|--exec|--receive-pack|--template)$/ : /^(?:-c|--config|-u|--upload-pack|--exec|--receive-pack|--template)$/;
+    for (let k = verb + 1; k < list.length; k++) if (!git || !named.test(list[k - 1]!.chars)) this.address(list[k]!, 0, true, true);
     return true;
   }
 
