@@ -2867,7 +2867,8 @@ const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/
 // call parens — did not match here, so a module-scope counter declared with an explicit value
 // type (the idiomatic TS form the fixture and most real code use) silently missed this detector
 // entirely. `(?:<[^>]*>)?` admits it without weakening the Map/Set/WeakMap requirement.
-const PROCESS_LOCAL_STORE = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+|globalThis\.[\w$]+)\s*=\s*(?:new\s+(?:Map|Set|WeakMap)\s*(?:<[^>]*>)?\s*\(|\{\s*\}|\[\s*\])/m;
+// GitLab #4256: under the m flag a leading `\s*` rescans a blank run from every line in it; an indent stops at the line end.
+const PROCESS_LOCAL_STORE = /^[^\S\n\r\u2028\u2029]*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+|globalThis\.[\w$]+)\s*=\s*(?:new\s+(?:Map|Set|WeakMap)\s*(?:<[^>]*>)?\s*\(|\{\s*\}|\[\s*\])/m;
 const SHARED_STORE_HINT = /(redis|upstash|@vercel\/kv|\bkv\.|memcach|dynamo|durable ?object|cloudflare|\.rpc\(|supabase|prisma|\bsql`|\bpool\.query|\bdb\.query)/i;
 
 // A file the parser reports an error in (mostly Flow) has no tree to trust, and the bare scanner reads
@@ -2961,7 +2962,7 @@ const SERVER_ONLY_PATH = /^(?:(?:src|app)\/|(?:apps|packages)\/[^/]+\/(?:src\/)?
 const BROWSER_ONLY_SIGNAL = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect|localStorage|sessionStorage)\b|window\.location|<Navigate\b/;
 const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/;
 const USE_SERVER = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/;
-const SERVER_ONLY_IMPORT = /^\s*import\s+['"]server-only['"]/m;
+const SERVER_ONLY_IMPORT = /^[^\S\n\r\u2028\u2029]*import\s+['"]server-only['"]/m;
 
 function runsOnlyOnServer(file: SourceFile): boolean {
   const { path, content } = file;

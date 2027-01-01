@@ -26,7 +26,9 @@ export function fileOfLocation(location: string): string {
 // names the changed module stays in the set as a conservative CANDIDATE (the blast radius must not
 // shrink because a loader alias was unmodelled) and is returned separately so the plan discloses it
 // rather than presenting a guess as a resolved caller.
-const SPECIFIER = /(?:\bfrom|\brequire\(|\bimport\(|^\s*import)\s*['"]([^'"]+)['"]/gm;
+// The `import` alternative may not cross a line end before the keyword (GitLab #4264): `^\s*` rescanned a run
+// of blank lines from every line in it.
+const SPECIFIER = /(?:\bfrom|\brequire\(|\bimport\(|^[^\S\n\r\u2028\u2029]*import)\s*['"]([^'"]+)['"]/gm;
 const MODULE_EXT = /\.[cm]?[jt]sx?$/;
 
 interface CallerDiscovery {

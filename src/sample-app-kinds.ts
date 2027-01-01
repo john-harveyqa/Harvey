@@ -45,6 +45,19 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+// GitLab #4274: these patterns read Harvey's own rule files, and each leading run of white space stays on its line
+// (`[^\S\n\r\u2028\u2029]`). A `\s*` there crossed the blank lines, so a long run was rescanned from every line in it.
+
+/** The `harvey-*` rule ids a Semgrep rule file declares, in file order. */
+export function semgrepRuleIds(text: string): string[] {
+  return [...text.matchAll(/^[^\S\n\r\u2028\u2029]*(?:-\s*)?id:\s*(harvey-[a-z0-9-]+)/gm)].map((m) => m[1]!);
+}
+
+/** The labels of the M10 classifier rows in `tools/pii-classify.mjs`: `[/regex/flags, "LABEL", "CATEGORY"`. */
+export function piiClassifierLabels(text: string): string[] {
+  return [...text.matchAll(/^[^\S\n\r\u2028\u2029]*\[\/.*\/[a-z]*,\s*"([A-Z_]+)",\s*"[A-Z_]+"/gm)].map((m) => m[1]!);
+}
+
 /**
  * Each module's kinds, as `semgrep:<rule id>`, `tax:<taxonomy>` and `pii:<label>` strings: the Semgrep rule ids, the
  * taxonomies the mechanical registry declares and the ones the owning files write, and the M10 classifier rows.
@@ -57,7 +70,7 @@ export function registryKinds(root: string): ReadonlyMap<KindModule, ReadonlySet
   const keyModule = (module: string): KindModule => (module === "M11" ? "M1" : module as KindModule);
   for (const row of operatorMechanicalScopeRows()) for (const taxonomy of row.taxonomies) kinds.get(keyModule(row.module))?.add(`tax:${taxonomy}`);
   for (const file of walk(join(root, "src/scan/rules/semgrep")).filter((p) => p.endsWith(".yml"))) {
-    for (const m of readRegularFileText(file).matchAll(/^\s*-?\s*id:\s*(harvey-[a-z0-9-]+)/gm)) if (m[1]) kinds.get("M1")!.add(`semgrep:${m[1]}`);
+    for (const id of semgrepRuleIds(readRegularFileText(file))) kinds.get("M1")!.add(`semgrep:${id}`);
   }
   for (const [rel, owner] of Object.entries(KIND_OWNERS)) {
     const abs = join(root, rel);
@@ -71,7 +84,7 @@ export function registryKinds(root: string): ReadonlyMap<KindModule, ReadonlySet
       }
     }
   }
-  for (const m of readRegularFileText(join(root, "tools/pii-classify.mjs")).matchAll(/^\s*\[\/.*\/[a-z]*,\s*"([A-Z_]+)",\s*"[A-Z_]+"/gm)) if (m[1]) kinds.get("M10")!.add(`pii:${m[1]}`);
+  for (const label of piiClassifierLabels(readRegularFileText(join(root, "tools/pii-classify.mjs")))) kinds.get("M10")!.add(`pii:${label}`);
   return kinds;
 }
 
@@ -79,7 +92,7 @@ export function registryKinds(root: string): ReadonlyMap<KindModule, ReadonlySet
 export function semgrepTaxonomyById(root: string): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
   for (const file of walk(join(root, "src/scan/rules/semgrep")).filter((p) => p.endsWith(".yml"))) {
-    for (const block of readRegularFileText(file).split(/^\s*-\s+id:\s*/m).slice(1)) {
+    for (const block of readRegularFileText(file).split(/^[^\S\n\r\u2028\u2029]*-\s+id:\s*/m).slice(1)) {
       const id = /^(harvey-[a-z0-9-]+)/.exec(block)?.[1];
       const label = /^\s*harveyTaxonomy:\s*"([^"]+)"/m.exec(block)?.[1];
       if (id && label) out.set(id, label);
