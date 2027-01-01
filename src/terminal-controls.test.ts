@@ -688,6 +688,10 @@ describe("redactTerminalText", () => {
     expect(clientFailureExcerpt(`adds \x1b]8;;http://a/?d=my token: \x07\x9d8;;\x9cpwd ${BODY} end`, 600, [])).toBe("adds [REDACTED]");
   });
 
+  it("hides in an error's excerpt what follows an 8-bit introducer that starts no whole sequence", () => {
+    expect(clientFailureExcerpt(`\x9d8;;https://ci.test/run/12\x9c-p \x1b[564329282\x9b1;4361864" end`, 600, [])).toBe("-p [[REDACTED]");
+  });
+
   it("hides what only a later reading with the 8-bit controls left in it finds", () => {
     const text = `https\x9d8;;\x9c://ci.test/a?token=\x1b]0;a b\x1b]8;;https://ci.test/a?d=1\x07${BODY.slice(0, 12)}\x9eq x\x1b]8;;https://ci.test/12\x1b\\${BODY.slice(12)}?`;
     expect(redactTerminalText(text, heldRedactor([], redactSecrets), { removes: NOTHING_REMOVED })).not.toContain(BODY.slice(12));
@@ -723,6 +727,32 @@ describe("redactTerminalText", () => {
       }
       // Hidden before the 8-bit link was left out of the text, and so still hidden.
       for (const word of [BODY, "Qzkfjwmvbrtplxnh", "nYbErQzkf", "Qzkf5aB", "Qk7m\x1b[0mZ2vR9t", "cart\x85Qk7mZ2vR"]) expect(read(link("\x9d", "\x9c", "https://ci.test/run?d=1", word)), JSON.stringify(word)).not.toMatch(/Zk4nBy|Qzkf|Z2vR/);
+    });
+    // The second review of GitHub PR 570: a word is let through only where it is letters alone and nothing before it names a credential.
+    const shown = (read: (text: string) => string, before: string, word: string): boolean => ["https://ci.test/run?d=1", "https://ci.test/run#L3"].some((address) => read(`${before}${link("\x9d", "\x9c", address, word)} end`).includes(word));
+    const OTHERS: typeof readers = [
+      ...readers,
+      ["redactTerminalLine", (text) => redactTerminalLine(`✖ adds ${text}`, [])],
+      ["the two passes of heavy evidence", (text) => redactTerminalLine(redactTerminalText(`✖ adds ${text}`, heldRedactor([], redactSecrets), { removes: NODE_REMOVED }), [])],
+      ["an error's excerpt", (text) => clientFailureExcerpt(`✖ adds ${text}`, 600, [])],
+      ["a child's output", (text) => redactChildOutput(`✖ adds ${text}`, [])],
+    ];
+    const SHAPES: [string, string[]][] = [
+      ["dotted hex groups", ["3f9a1c7.b02e4d8.91ac5f0.7de2b36"]], ["dotted base32 groups", ["MFRGGZD.FMZTWQ2.LKNN2W4"]], ["hex pairs with colons", ["3f:9a:1c:7b:02:e4:d8:91:ac:5f:07:de"]],
+      ["a long dotted word", [Array.from({ length: 30 }, () => "3f9a1c7").join(".")]], ["dotted groups of letters", ["qzkfj.wmvbr.tplxn.hgdsq.zkfjw.mvbrt"]], ["15 digits", ["482915073648201"]],
+      ["a short mix", ["a1b2c3d", "7", "4829", "b7"]], ["a provider's bare prefix", ["rk_live_", "npm_", "hf_", "pypi-", "ghp_", "glpat-", "sk-", "AKIA", "ASIA", "AIza", "eyJ", "xoxb"]],
+      ["a hyphenated word", ["blue-kite-river"]], ["a mix with symbols", ["qz!kf@jwm", "tr0ub4dor&", "cart,", "café"]], ["16 letters", ["qzkfjwmvbrtplxnh"]],
+    ];
+    it.each(OTHERS.flatMap(([name, read]) => SHAPES.map(([shape, words]) => [name, shape, read, words] as const)))("stays hidden in %s where it is %s", (_name, _shape, read, words) => {
+      expect(words.filter((word) => shown(read, "", word))).toEqual([]);
+    });
+    it.each(OTHERS)("stays hidden in %s after a label in any wording", (_name, read) => {
+      const labels = ["pwd: ", "the pwd is ", "the password was ", "my token ", "login with ", "pass\x1b[0mword ", "p\u200bwd is ", "pwd:\r", "\x1b[1secret is ", "api key, rotated: ", "mysql -p ", "dbPassword ", "postgres://u:x "];
+      expect(labels.flatMap((label) => ["kite", "qzkfjwmvbrtplxn", "48291507", "4829", "a1b2c3d", "blue-kite", "qz!kf@jwm"].filter((word) => shown(read, label, word)).map((word) => label + word))).toEqual([]);
+    });
+    it.each(OTHERS)("prints in %s where it is letters alone with no label before it on its line", (_name, read) => {
+      expect(["cart", "Cart", "addsCart", "HTTP", "internationally"].filter((word) => !shown(read, "3 passed ", word))).toEqual([]);
+      if (!/M8|Line|heavy/.test(_name)) expect(shown(read, "the pwd is\n", "cart")).toBe(true);
     });
     it("stays hidden in an error's excerpt after a linked label", () => {
       const text = link("\x9d", "\x07", "https://ci.test/run?d=1", "password: \x1b]8;;https://ci.test/run?d=1\x07word: Qzkfjwmvbrtplxnh");

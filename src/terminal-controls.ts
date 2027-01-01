@@ -281,7 +281,7 @@ function carried(redacted: string, places: Placed, hidden: Uint8Array): Uint8Arr
 // that holds one) stay, so the steps find the same lines, words and sequences.
 const HIDDEN = "\ue000";
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const FRAME = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[@-_]?/g;
+const FRAME = /(?:\x1b\[[0-?]*[ -/]*|\x9b[0-?]*)[@-~]|\x1b[@-_]?/g;
 const STAYS = /[\s\p{Cc}\p{Cf}\u2500-\u25ff]/u;
 function standIn(text: string, hidden: Uint8Array): string {
   const frames = new Uint8Array(text.length);
@@ -476,26 +476,45 @@ const LINK_END = /^(?:\x1b\]|\x9d)8;;(?:\x07|\x1b\x5c|\x9c)$/;
 /** `whole` with a space for each link that parts from its text, and without the links' ends. */
 const withoutLinks = (whole: Reading): Reading => without(whole, HYPERLINK, (link) => (partsFromText(link) ? { text: " " } : LINK_END.test(link) ? { text: "" } : { text: link, from: 0 }));
 // The former removals kept the address of a link an 8-bit opener starts, and so hid its first word. Such a link is left out of
-// what is printed where that word is an ordinary one: no control cuts it but a colour or the link's end, and it is neither
-// long, nor a mix of letters and digits or of capitals, nor the start of a provider's key, nor a credential's name with a
-// colon or an equals sign after it.
+// what is printed only where that word is one unbroken run of at most 15 letters, with nothing but colours or the link's end
+// beside it, after a space, a line end or the start of the text, and where nothing before the link on its line can name or
+// start a credential. No other word is let through: a digit, a symbol or a punctuation mark anywhere in it keeps it hidden.
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const LINKED_WORD = /^(?:[^\s\x00-\x1f\x7f-\x9f]|\x1b\[[\d;]*m|(?:\x1b\]|\x9d)8;;(?:\x07|\x1b\x5c|\x9c))*(?=[ \n]|$)/;
-const LIKE_A_KEY = /(?=[\w+/=-]{0,255}\d)(?=[\w+/=-]{0,255}[A-Za-z])[\w+/=-]{8}|[\w+/=-]{16}|^(?=.*\d)(?=.*[a-z]).*[A-Z]|^\W*(?:AKIA|ASIA|AIza|eyJ|gh[oprsu]_|glpat|sk[-_]|xox)/;
-// The letters of a word as a person writes them: small, with a capital first, all capitals or in camel case.
-const PLAIN_LETTERS = /^(?:[A-Z]{1,8}|[A-Z]?[a-z]*(?:[A-Z][a-z]{2,})*)$/;
-const likeAKey = (word: string): boolean => LIKE_A_KEY.test(word) || (word.match(/[A-Za-z]+/g) ?? []).some((letters) => !PLAIN_LETTERS.test(letters));
+const LINKED_WORD = /^(?:\x1b\[[\d;]*m)*([A-Za-z]{1,15})(?:\x1b\[[\d;]*m|(?:\x1b\]|\x9d)8;;(?:\x07|\x1b\x5c|\x9c))*(?=[ \n]|$)/;
 const MAX_WORD = 256;
-// What stands before a link that starts a word, with colours between. After a letter the linked word can be the rest of a value,
-// and a stray opener would take its first letter.
+// The letters of a word as a person writes them: small, with a capital first, all capitals or in camel case.
+const PLAIN_LETTERS = /^(?!AKIA|ASIA|AIza|eyJ|glpat|xox)(?:[A-Z]{1,8}|[A-Z]?[a-z]*(?:[A-Z][a-z]{2,})*)$/;
 // eslint-disable-next-line no-control-regex -- matching escape sequences is this module's job
-const WORD_STARTS = /[\s([{<>›"'`](?:\x1b\[[\d;]*m)*$/;
+const WORD_STARTS = /(?:^|[ \n])(?:\x1b\[[\d;]*m)*$/;
 const MAX_BEFORE = 64;
+// A credential's name in any wording, the name's letters inside a longer word included, a short flag, a user and password in an
+// address, and the start of a provider's key. Where one of them stands, the word after the link may be the value or the rest of it.
+const MAY_LABEL = [
+  /pass(?!e[sd]|ing)|pwd|pswd|(?<![a-z])p(?:w|in|sk)(?![a-z])|secret|token|key|auth|cred|signature|(?<![a-z])sig(?![a-z])|session|cookie|code|bearer|basic|login|(?<![a-z])(?:otp|sid|dsn|jwt)(?![a-z])|private|certificate|(?<![\w-])-[pu]/gi,
+  /:\/\/[^\s/?#:]{0,256}:(?!\d{1,5}(?:[/?#\s]|$))|AKIA|ASIA|AIza|eyJ|gh[oprsu]_|github_|glpat|[sr]k[-_]|xox|npm_|hf_|pypi-/g,
+];
+/** Whether such a name stands before a place of `whole`, on its line. */
+function labelledIn(whole: Reading): (place: number) => boolean {
+  const starts = new Int32Array(whole.text.length);
+  for (let i = 1; i < starts.length; i++) starts[i] = whole.text[i - 1] === "\n" ? i : starts[i - 1]!;
+  const first = new Map<number, number>();
+  // A control can cut a name, and a malformed one takes a letter of it, so the line is read with each of them out.
+  for (const removes of [SEQUENCE, OPENERS, TITLE_MARKS, /(?!\n)\p{Cc}|\p{Cf}/gu]) {
+    const one = without(whole, removes);
+    for (const label of MAY_LABEL) for (const { index } of one.text.matchAll(label)) {
+      const place = one.at[index]!;
+      const line = starts[place]!;
+      first.set(line, Math.min(first.get(line) ?? place, place));
+    }
+  }
+  return (place) => (first.get(starts[place]!) ?? place) < place;
+}
 /** A link left out, and the place of the word after it. */
 interface LinkedWord { link: number; from: number; to: number }
 function withoutEightBitLinks(whole: Reading): { left: Reading; words: LinkedWord[] } {
   const words: LinkedWord[] = [];
   const text = whole.text;
+  let labelled: ((place: number) => boolean) | undefined;
   let open = false;
   const left = without(whole, HYPERLINK, (link, index) => {
     const kept = { text: link, from: 0 };
@@ -506,14 +525,13 @@ function withoutEightBitLinks(whole: Reading): { left: Reading; words: LinkedWor
       return ends ? { text: "" } : kept;
     }
     open = true;
-    if (!link.startsWith("\x9d") || !partsFromText(link) || !WORD_STARTS.test(index > MAX_BEFORE ? text.slice(index - MAX_BEFORE, index) : ` ${text.slice(0, index)}`)) return kept;
+    if (!link.startsWith("\x9d") || !partsFromText(link) || !WORD_STARTS.test(index > MAX_BEFORE ? `.${text.slice(index - MAX_BEFORE, index)}` : text.slice(0, index))) return kept;
     const from = index + link.length;
-    const word = LINKED_WORD.exec(text.slice(from, from + MAX_WORD))?.[0];
-    if (!word || word.length === MAX_WORD) return kept;
-    const plain = withoutSequences(word);
-    // The character put after the word keeps its own last colon from counting as an address that asks for a value.
-    if (likeAKey(plain) || ASKS_FOR_VALUE.test(`${plain}.`)) return kept;
-    words.push({ link: index, from, to: from + word.length });
+    const word = LINKED_WORD.exec(text.slice(from, from + MAX_WORD));
+    if (!word || word[0].length === MAX_WORD || !PLAIN_LETTERS.test(word[1]!)) return kept;
+    labelled ??= labelledIn(whole);
+    if (labelled(index)) return kept;
+    words.push({ link: index, from, to: from + word[0].length });
     return { text: "" };
   });
   return { left, words };
@@ -631,12 +649,12 @@ function hiddenInReadings({ whole, short, words, left }: Taken, redactor: Termin
   // Two steps make what some sites print: this one, and a removal after it. What the two left out before stays out.
   const before = site.removes === NODE_REMOVED ? formerly(formerly(whole, NODE_PARTLY_REMOVED, redactor), FORMER_REMOVED, redactor)
     : site.rewrite && removes.length === 0 ? removedFrom(formerly(whole, removes, redactor), FORMER_REMOVED) : undefined;
+  readings.forEach(mark);
   if (before) {
     const shown = new Set(before.at);
     for (const { from, to } of words) for (let place = from; place < to; place++) shown.add(place);
     for (const place of (site.rewrite ? removedFrom(left, REMOVED) : left).at) if (!shown.has(place)) hidden[place] = 1;
   }
-  readings.forEach(mark);
   return hidden;
 }
 
