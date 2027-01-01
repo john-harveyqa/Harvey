@@ -1242,6 +1242,11 @@ function alwaysEnds(s: ts.Statement | undefined): boolean {
   return ts.isTryStatement(s) && alwaysEnds(s.tryBlock) && (!s.catchClause || alwaysEnds(s.catchClause.block));
 }
 // Whether `n` holds a node `is` accepts, outside nested functions.
+// `list.some` of `list.some(…)`.
+function isCallee(n: ts.Expression): boolean {
+  return ts.isCallExpression(n.parent) && n.parent.expression === n;
+}
+
 function holdsNode(n: ts.Node, is: (n: ts.Node) => boolean): boolean {
   return is(n) || ts.forEachChild(n, (c) => !ts.isFunctionLike(c) && holdsNode(c, is)) === true;
 }
@@ -1320,15 +1325,15 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     return e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === "undefined");
   };
   // Each member written to after its object was made, by name: what is written, or undefined where that is not read
-  // (`delete`, a pattern, `+=`), and to which object (GitLab #3810).
-  const written = new Map<string, { to: ts.Expression; value?: ts.Expression }[]>();
-  const mergedIn: { to: ts.Expression; value: ts.Expression }[] = []; // `Object.assign(<a name>, …)`: its sources
+  // (`delete`, a pattern, `+=`), to which object, and where it stands (GitLab #3810).
+  const written = new Map<string, { to: ts.Expression; at: number; value?: ts.Expression }[]>();
+  const mergedIn: { to: ts.Expression; at: number; value: ts.Expression }[] = []; // `Object.assign(<a name>, …)`: its sources
   const write = (target: ts.Expression, value?: ts.Expression): void => {
     const name = ts.isPropertyAccessExpression(target) ? target.name.text : ts.isElementAccessExpression(target) ? literalKey(target.argumentExpression) : undefined;
     if (name === undefined) return;
     const known = written.get(name) ?? [];
     written.set(name, known);
-    known.push({ to: (target as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression, value });
+    known.push({ to: (target as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression, at: target.pos, value });
   };
   const assign = (to: ts.Node, value?: ts.Expression): void => {
     const targets: { target: ts.Expression; sub: string[] }[] = [];
@@ -1361,8 +1366,8 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     const to = ts.isCallExpression(n) && OBJECT_WRITERS.has(calleeName(n.expression) ?? "") ? n.arguments[0] : undefined;
     if (to && !ts.isObjectLiteralExpression(unwrap(to))) {
       const { expression, arguments: args } = n as ts.CallExpression;
-      if (calleeName(expression) === "Object.assign") mergedIn.push(...args.slice(1).map((value) => ({ to, value })));
-      else written.set(ANY, [...(written.get(ANY) ?? []), { to }]);
+      if (calleeName(expression) === "Object.assign") mergedIn.push(...args.slice(1).map((value) => ({ to, at: n.pos, value })));
+      else written.set(ANY, [...(written.get(ANY) ?? []), { to, at: n.pos }]);
     }
     ts.forEachChild(n, visitDecls);
   };
@@ -1587,8 +1592,10 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
         if ((LIST_READ.test(method) || PREDICATE.test(method)) && mixed((x.expression as ts.PropertyAccessExpression).expression)) return false;
         if (PREDICATE.test(method)) return reads(x.expression, depth, judges) || x.arguments.some((a) => reads(a, depth, true));
       }
-      // A member of an object written out is what it holds there, not whatever else the object holds.
-      if ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && [...gives(x.expression)].some((g) => typeof g !== "string") && gives(x).has("other")) return false;
+      // A member of an object written out is what it holds there, not whatever else the object holds. A step on a list
+      // (`(<the caller's> ?? []).some(…)`) and its length are no member of it: the list is read as a whole.
+      const onList = ts.isPropertyAccessExpression(x) && (isCallee(x) || x.name.text === "length");
+      if ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && [...gives(x.expression)].some((g) => isMade(g) && !(onList && isEmptyArray(g))) && gives(x).has("other")) return false;
       if (ts.isConditionalExpression(x)) return each(x, (side) => reads(side, depth, judges));
       if (!judges && asksOnly(x)) return false;
       if (ts.isBinaryExpression(x) && (x.operatorToken.kind === K.QuestionQuestionToken || (!judges && x.operatorToken.kind === K.BarBarToken))) return each(x, (side) => reads(side, depth, judges));
@@ -1672,17 +1679,23 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     return handed.length > 0 && handed.every((a) => isAbsent(a) || isUnprovenWhole(a));
   };
   // Whether `n` names the caller at all.
-  const naming = new Map<ts.Node, boolean>();
+  const naming = new Map<ts.Node | string, boolean>(); // of a name, once for all its uses
+  const mentioning = new Set<string>(); // the names that do, with the depth they were read at
   const mentions = (n: ts.Node, depth = 0, seen = new Set<string>()): boolean => {
     if (ts.isIdentifier(n) && !isReference(n)) return false;
     if (isIdentity(n)) return true;
-    const known = depth === 0 && seen.size === 0 ? naming.get(n) : undefined;
-    if (known !== undefined) return known;
+    counters.steps += 1;
     const fresh = depth === 0 && seen.size === 0;
+    const at = ts.isIdentifier(n) ? n.text : n;
+    const known = fresh ? naming.get(at) : undefined;
+    if (known !== undefined) return known;
     const b = ts.isIdentifier(n) && depth < 4 && !seen.has(n.text) ? inits.get(n.text) : undefined;
+    const inner = b ? `${(n as ts.Identifier).text}:${depth}` : "";
+    if (mentioning.has(inner)) return true;
     if (b) seen.add((n as ts.Identifier).text);
     const r = b ? mentions(b.init, depth + 1, seen) : ts.forEachChild(n, (c) => mentions(c, depth, seen)) === true;
-    if (fresh) naming.set(n, r);
+    if (b && r) mentioning.add(inner);
+    if (fresh) naming.set(at, r);
     return r;
   };
   // `and(…)` or `eq(…)`, where the module has no function of its own by that name.
@@ -1841,12 +1854,22 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
     return b && !(b.fallback && !isEmptyObject(b.fallback)) ? (b.prop === undefined ? callerPart(b.init, depth + 1) : member(b.init, b.prop)) : undefined;
   };
-  // `ctx.user` for `auth.user` of `auth = { user: ctx.user }`, where nothing spreads over that member or writes to one.
+  // Whether the function writes to a member of anything, or hands a call (but a lookup or `next`) the context or an
+  // object of the caller's, which that call may write to. Either can change the caller a guard has judged (576-S2-2).
+  let changed: boolean | undefined;
+  const mayChange = (): boolean => (changed ??= written.size > 0 || mergedIn.length > 0 || handsOver(body));
+  const handsOver = (n: ts.Node): boolean => (ts.isCallExpression(n) && !runsNext(n) && !dropsUndefined(n) && !BUILT_IN.test(accessChain(n.expression).root.getText()) && n.arguments.some(isWhole)) || ts.forEachChild(n, handsOver) === true;
+  const isWhole = (n: ts.Node): boolean => {
+    if (ts.isFunctionLike(n) || (ts.isIdentifier(n) && !isReference(n))) return false;
+    if (ts.isPropertyAccessExpression(n) || ts.isIdentifier(n)) return !CALLER_ID.test(ts.isIdentifier(n) ? n.text : n.name.text) && (mentions(n) || isCtx(n));
+    return ts.forEachChild(n, isWhole) === true;
+  };
+  // `ctx.user` for `auth.user` of `auth = { user: ctx.user }`, where nothing spreads over that member or changes one.
   const writtenOut = (e: ts.PropertyAccessExpression | ts.ElementAccessExpression): ts.Expression | undefined => {
     const o = objectOf(e.expression);
     const name = ts.isPropertyAccessExpression(e) ? e.name.text : literalKey(e.argumentExpression);
     const at = o && layersOf(o).names.get(name);
-    return o === undefined || at === undefined || layersOf(o).loose.some((i) => i > at) || written.has(name) || written.has(ANY) || mergedIn.length > 0 ? undefined : valueOf(o.properties[at]!);
+    return o === undefined || at === undefined || layersOf(o).loose.some((i) => i > at) || mayChange() ? undefined : valueOf(o.properties[at]!);
   };
   // The members `e` is read through from its root, consts followed. `sure`: how many of them must hold a value
   // for `e` to have one: those an optional chain steps over. A const of anything else is a root of its own.
@@ -1891,6 +1914,17 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     const { t, empty } = orEmpty(b.init, depth + 1);
     return t && { path: [...t.path, b.prop!], sure: empty ? t.path.length : 0 };
   };
+  // Whether a member on `path`, of an object written out here, is written to after the place `from`: a check there says
+  // nothing of what it holds then (576-R2-5).
+  const isOverwritten = (path: readonly string[], from: number): boolean => {
+    const b = written.size > 0 || mergedIn.length > 0 ? inits.get(path[0]!) : undefined;
+    const o = b && b.prop === undefined ? unwrap(b.init) : undefined;
+    if (!o || !(ts.isObjectLiteralExpression(o) || ts.isArrayLiteralExpression(o) || (ts.isCallExpression(o) && calleeName(o.expression) === "Object.assign"))) return false;
+    return path.slice(1).some((name, i) => {
+      const writes = written.get(name) ?? [];
+      return overspent(writes.length + mergedIn.length) || [...writes, ...mergedIn].some((w) => w.at > from && reaches(w.to, o, i > 0));
+    });
+  };
   // What a condition says of a value: it is not null, not undefined, or neither.
   type Fact = { path: string[]; not: "null" | "undefined" | "either" };
   const facts = new Map<string, Fact[]>();
@@ -1900,6 +1934,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     counters.steps += 1;
     const of = (x: ts.Expression, not: Fact["not"]): Fact[] => {
       const t = trail(x);
+      if (t && isOverwritten(t.path, x.pos)) return [];
       // A value that is not undefined has every member its optional chain steps over.
       return t ? [{ path: t.path, not }, ...(not === "undefined" && t.sure > 0 ? [{ path: t.path.slice(0, t.sure), not: "either" as const }] : [])] : [];
     };
@@ -2150,7 +2185,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       const all = [...without(gives(e), "throws")];
       return all.length > 0 && all.every((g) => {
         if (!isMade(g)) return g === "nobody" || g === "null" || g === "missing";
-        if (ts.isCallExpression(g) || written.size > 0) return false;
+        if (ts.isCallExpression(g) || isTouched(g)) return false;
         const parts = ts.isObjectLiteralExpression(g) ? g.properties.map(valueOf) : g.elements;
         return depth < 4 && parts.every((v) => v !== undefined && givesNobody(v, depth + 1));
       });
@@ -2273,10 +2308,25 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     const settled = sameValue(from);
     const r =
       // `Promise.resolve(ctx.session).then((s) => …)`: the callback is given a caller who may be missing.
-      isAbsent(settled) || isUnprovenWhole(settled) ? only("unsure")
+      // What is no caller's in what it is handed, or in what it gives, stays so behind a check of the result.
+      isAbsent(settled) || gives(settled).has("null") || isUnprovenWhole(settled) ? only("unsure", ...(gives(settled).has("other") || (e.arguments[0] && (f ? adds(f) : foreign(e.arguments[0]))) ? (["other"] as const) : []))
       : f && f.parameters.length === 0 ? union([resultOf(f, depth + 1), of.has("throws") ? only("throws") : only()])
       : contents(e, depth);
     return e.arguments[1] ? handled(union([r, only("throws")]), e.arguments[1]) : r;
+  };
+  // Whether a callback can give something of the request's, or an id it makes up, beside what it is handed (576-R2-2).
+  const added = new Map<ts.Node, boolean>();
+  const usesHanded = (n: ts.Node): boolean => (ts.isIdentifier(n) && isReference(n) && shadowed(n)) || ts.forEachChild(n, usesHanded) === true;
+  const adds = (x0: ts.Expression): boolean => {
+    const x = unwrap(x0);
+    const f = writtenFunction(x);
+    if (f && !added.has(f)) added.set(f, ts.isBlock(f.body) ? returnsOf(f.body).some((y) => y.expression !== undefined && adds(y.expression)) : adds(f.body));
+    if (f) return added.get(f)!;
+    if (ts.isConditionalExpression(x)) return adds(x.whenTrue) || adds(x.whenFalse);
+    if (ts.isBinaryExpression(x) && (FALLBACK_OPS.has(x.operatorToken.kind) || x.operatorToken.kind === K.AmpersandAmpersandToken)) return adds(x.left) || adds(x.right);
+    if (!usesHanded(x)) return gives(x).has("other");
+    if (mentions(x)) return false;
+    return ts.isCallExpression(x) ? foreignCallee(x.expression) || x.arguments.some(foreign) : foreign(x);
   };
   // What `e` holds, followed through consts, `Promise.resolve` and the like.
   const sameValue = (e0: ts.Expression): ts.Expression => {
@@ -2310,29 +2360,85 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     return g === "perhaps" ? only(member, step === "optional" ? "missing" : "throws") : only(g);
   };
   const memberOf = (of: ts.Expression, name: string, step: Step, depth: number): Given =>
-    union([...gives(of, depth + 1)].map((g): Given => (isMade(g) ? memberIn(g, name, depth + 1) : g === "nobody" ? only("missing") : stepFrom(g, step, name))));
+    union([...gives(of, depth + 1)].map((g): Given => (isMade(g) ? unsettled(memberIn(g, name, depth + 1), name, step) : g === "nobody" ? only("missing") : stepFrom(g, step, name))));
+  // A caller kept in an object, where the function may change one: a guard elsewhere does not speak for its id, and
+  // neither does a `?.` on the object for an id written to one of the caller's (576-S2-2).
+  const unsettled = (g: Given, name: string, step: Step): Given => {
+    if (!g.has("caller")) return g;
+    if (!OWN_ID.test(name)) return mayChange() ? union([without(g, "caller"), only("perhaps")]) : g;
+    if (step === "optional" && !rewrites.has(name)) rewrites.set(name, (written.get(name) ?? []).some((w) => !objectOf(w.to) && mentions(w.to)));
+    return step === "optional" && rewrites.get(name) ? union([g, only("other")]) : g;
+  };
+  const rewrites = new Map<string, boolean>();
   const memberIn = (o: Made, name: string, depth: number): Given => {
     if (depth > MAX_VALUE_DEPTH) return only("other");
     if (ts.isArrayLiteralExpression(o)) {
       if (!/^\d+$/.test(name) || o.elements.some(ts.isSpreadElement)) return contents(o, depth);
+      if (overspent((written.get(name)?.length ?? 0) + (written.get(ANY)?.length ?? 0) + mergedIn.length)) return only("other");
       const el = o.elements[Number(name)];
       return union([el && !ts.isOmittedExpression(el) ? gives(el, depth + 1) : only("missing"), ...writesTo(o, name, depth)]);
     }
     const { found, more } = propertyOf(o, name, depth);
     return more ? union([found, only("missing")]) : found;
   };
-  // What the function writes to the member `name` of `o` after it was made. A write to a member of the const that holds
-  // an object is that object's alone; which object any other write reaches is not followed, so it counts for each.
+  // Whether a write to a member of `to` can be one to `o`, or with `inside` to an object in `o`. Where only the name of
+  // `o` leads to it, a write through that name is (576-R2-4). Else a write to a member of the const that holds an object
+  // is that object's alone, and which object any other write reaches is not followed, so it counts for each.
+  const reaches = (to: ts.Expression, o: Made, inside = false): boolean => {
+    const e = unwrap(to);
+    const home = inside ? undefined : homeOf(o);
+    if (home !== undefined) return home !== "" && names(e, home);
+    const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
+    const init = b && b.prop === undefined ? unwrap(b.init) : undefined;
+    return !init || !(ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init)) || init === o;
+  };
+  const names = (n: ts.Node, name: string): boolean => (ts.isIdentifier(n) && n.text === name) || ts.forEachChild(n, (c) => names(c, name)) === true;
+  // The one name that leads to `o`, "" when none does; undefined when something else may (a getter's `this`).
+  const homeOf = (o: Made): string | undefined => {
+    if (!homes.has(o)) homes.set(o, (ts.isCallExpression(o) ? !ts.isObjectLiteralExpression(unwrap(o.arguments[0]!)) : ts.isObjectLiteralExpression(o) && o.properties.some(ts.isAccessor)) ? undefined : endsIn(o));
+    return homes.get(o);
+  };
+  const homes = new Map<Made, string | undefined>();
+  // Where the object at `n` goes: "" when it is read there, copied, or handed to a lookup, and the name of a const when
+  // it is kept in one and each use of the name ends so too. `deep`: it is in another object, a member of which is it.
+  const endsIn = (n: ts.Node, follow = true, inside = false): string | undefined => {
+    let deep = inside;
+    for (let [at, p] = [n, n.parent]; ; [at, p] = [p, p.parent]) {
+      if (ts.isCallExpression(p) && at !== p.expression) {
+        if (calleeName(p.expression) === "Object.assign") return at === p.arguments[0] ? (ts.isExpressionStatement(p.parent) ? "" : undefined) : deep ? undefined : "";
+        return dropsUndefined(p) ? "" : undefined;
+      }
+      if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) return at !== p.expression || deep || (isCallee(p) && !(ts.isPropertyAccessExpression(p) && (LIST_READ.test(p.name.text) || PREDICATE.test(p.name.text) || LIST_STEP.test(p.name.text)))) ? undefined : "";
+      if (ts.isVariableDeclaration(p)) {
+        if (!follow || !ts.isIdentifier(p.name) || inits.get(p.name.text) == null) return undefined;
+        return usesOf(p.name.text).every((id) => id === p.name || (!deep && ts.isSpreadAssignment(id.parent)) || endsIn(id, false, deep) === "") ? p.name.text : undefined;
+      }
+      if (ts.isObjectLiteralExpression(p) || ts.isArrayLiteralExpression(p)) deep = true;
+      else if (!(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isSpreadAssignment(p) || ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isNonNullExpression(p) || ts.isConditionalExpression(p) || (ts.isBinaryExpression(p) && FALLBACK_OPS.has(p.operatorToken.kind)))) return undefined;
+    }
+  };
+  let uses: Map<string, ts.Identifier[]> | undefined;
+  const usesOf = (name: string): readonly ts.Identifier[] => {
+    if (!uses) {
+      const all = (uses = new Map<string, ts.Identifier[]>());
+      const visit = (n: ts.Node): void => {
+        if (ts.isIdentifier(n) && isReference(n)) {
+          const known = all.get(n.text);
+          if (known) known.push(n);
+          else all.set(n.text, [n]);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(body);
+    }
+    return uses.get(name) ?? [];
+  };
+  const isTouched = (o: Made): boolean => written.size > 0 && homeOf(o) !== "" && [...written.values()].some((all) => overspent(all.length) || all.some((w) => reaches(w.to, o)));
+  // What the function writes to the member `name` of `o` after it was made.
   const writesTo = (o: Made, name: string, depth: number): Given[] => {
-    const reaches = (to: ts.Expression): boolean => {
-      const e = unwrap(to);
-      const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
-      const init = b && b.prop === undefined ? unwrap(b.init) : undefined;
-      return !init || !(ts.isObjectLiteralExpression(init) || ts.isArrayLiteralExpression(init)) || init === o;
-    };
     return [
-      ...[...(written.get(name) ?? []), ...(written.get(ANY) ?? [])].filter((w) => reaches(w.to)).map(({ value }) => (value ? gives(value, depth + 1) : only("other"))),
-      ...mergedIn.filter((w) => reaches(w.to)).map(({ value }) => layerOf(value, name, depth).found),
+      ...[...(written.get(name) ?? []), ...(written.get(ANY) ?? [])].filter((w) => reaches(w.to, o)).map(({ value }) => (value ? gives(value, depth + 1) : only("other"))),
+      ...mergedIn.filter((w) => reaches(w.to, o)).map(({ value }) => layerOf(value, name, depth).found),
     ];
   };
   // What the property `name` of an object holds. `more`: it may have no such property, which is not the same as one
@@ -2434,7 +2540,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     if (trail(e)?.path.length === 1 && isCtx(e)) return only();
     const lit = literal(e);
     if (lit !== undefined) return LITERAL_VALUE[lit] ? only() : gives(e, depth);
-    return union([...gives(e, depth)].map((g) => (isMade(g) || g === "caller" ? only() : only(g === "perhaps" || g === "other" ? "missing" : g))));
+    return union([...gives(e, depth)].map((g) => (isMade(g) || g === "caller" ? only() : g === "perhaps" || g === "other" ? only("missing", "null") : only(g))));
   };
   // Whether a value that does not name the caller is more than a constant of the program: what the request sends, a
   // call gives or a name written to again holds. A function is judged by what it gives.
@@ -2540,8 +2646,16 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     const f = b && b.prop === undefined ? unwrap(b.init) : e;
     return (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && !f.asteriskToken ? f : undefined;
   };
-  // What a function written in the middleware gives where it is called.
+  // What a function written in the middleware gives where it is called, read once for all its calls (576-R2-6).
+  const results = new Map<ts.Node, Given>();
   const resultOf = (f: ts.SignatureDeclaration, depth: number): Given => {
+    let r = results.get(f);
+    if (r !== undefined) return r;
+    results.set(f, only("other")); // one that calls itself
+    results.set(f, (r = readResult(f, depth)));
+    return r;
+  };
+  const readResult = (f: ts.SignatureDeclaration, depth: number): Given => {
     const block = "body" in f ? (f.body as ts.Node | undefined) : undefined;
     if (!block || ("asteriskToken" in f && f.asteriskToken)) return only("other");
     const judged = (x: ts.Expression): Given => (isCoerced(x) ? contents(x, depth) : gives(x, depth));
@@ -2551,7 +2665,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     };
     // A promise of it may be rejected, and the rejection replaced: by a throw, a call, or a plain read of a missing value.
     const rejects = (x: ts.Node): boolean => ts.isThrowStatement(x) || ts.isCallExpression(x) || ts.isNewExpression(x) || ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && mentions(x) && gives(x).has("throws"));
-    const throws = holdsNode(block, (x) => rejects(x) && reached(x)) ? only("throws") : only();
+    const throws = holdsNode(block, (x) => (counters.steps += 1) > 0 && rejects(x) && reached(x)) ? only("throws") : only();
     if (!ts.isBlock(block)) return union([judged(block as ts.Expression), throws]);
     return union([...returnsOf(block).filter(reached).map((x) => (x.expression ? judged(x.expression) : only("missing"))), alwaysEnds(block) ? only() : only("missing"), throws]);
   };
@@ -3001,8 +3115,19 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     if (!lookup || (cautious && (!awaited || (LOOKUP_NUMBER.test(method) && objectOf(e.arguments[0]!)?.properties.some((p) => p.name && keyText(p.name) === "select"))))) return undefined;
     // `filterOf` reads a filter where it is written out; what is written to it later must leave it the caller's too.
     if (strict && !helper && dropsUndefined(e) && e.arguments.some((a) => objectOf(a) !== undefined) && !readsCaller(e)) return undefined;
+    if (e.arguments.some((a) => isReplaced(a))) return undefined;
     sawLookup = true;
     return made(awaited ? lookup : { ...lookup, kind: "list" });
+  };
+  // Whether the key or the AND list of a filter is written to later: `delete where.projectId` (576-S2-2).
+  const isReplaced = (a: ts.Expression, options = true): boolean => {
+    const o = objectOf(a);
+    return o?.properties.some((p) => {
+      const [name, v] = [nameOf(p), valueOf(p)];
+      if (v && name === "where") return options && isReplaced(v, false);
+      const later = v && (name === "AND" || inputKey(v) !== undefined) ? (written.get(name) ?? []) : [];
+      return overspent(later.length) || later.some((w) => reaches(w.to, o) && !(w.value && inputKey(v!) !== undefined && inputKey(w.value) === inputKey(v!)));
+    }) === true;
   };
   // A lookup read since fix round 1, credited only by the operands that filter it (346-R1-1): TypeORM's
   // getOne, getMany, getCount, existsBy and a verb handed the entity first, Drizzle's `$count(table, filter)`,

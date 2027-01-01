@@ -1336,6 +1336,165 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       for (const [name, row] of Object.entries(rows)) await judged(name, row, { rows: 0, signedOut: false });
     });
 
+    it("clears the caller's own list with an empty default under any step (576-R2-1)", async () => {
+      const LIST = "ctx.session?.user?.projectIds";
+      const is = "(p) => p === input.projectId";
+      const lists: Record<string, [pre: string, list: string]> = {
+        "?? []": ["", `(${LIST} ?? [])`],
+        "|| []": ["", `(${LIST} || [])`],
+        ": []": ["", "(ctx.session?.user ? ctx.session.user.projectIds : [])"],
+        "a destructuring default": ["const { projectIds = [] } = ctx.session?.user ?? {};", "projectIds"],
+        "a const": [`const ids = ${LIST} ?? [];`, "ids"],
+        "a const, beside a write to another list": [`const ids = ${LIST} ?? []; ctx.projectId = input.projectId;`, "ids"],
+        "mapped": ["", `(${LIST} ?? []).map((p) => p)`],
+      };
+      const steps: Record<string, (list: string) => string> = {
+        "some": (l) => `!${l}.some(${is})`,
+        "find": (l) => `!${l}.find(${is})`,
+        "filter": (l) => `${l}.filter(${is}).length === 0`,
+        "includes": (l) => `!${l}.includes(input.projectId)`,
+        "a Set": (l) => `!new Set(${l}.map((p) => p)).has(input.projectId)`,
+      };
+      for (const [list, [pre, l]] of Object.entries(lists)) for (const [step, of] of Object.entries(steps)) for (const guard of ["", GUARD]) {
+        await judged(`${list}, ${step}${guard && ", behind a throw"}`, [`${guard} ${pre}`, of(l)], { rows: 0, signedOut: false });
+      }
+      await judged("rows looked up, or none", [`const rows = (await ctx.prisma.member.findMany({ where: { userId: ${ME} } })) ?? [];`, "!rows.some((m) => m.projectId === input.projectId)"], { rows: 0, signedOut: false });
+      // The request's list in the default, in an object and joined on.
+      await judged("?? input.ids", ["", `!(${LIST} ?? input.ids ?? []).some(${is})`], { rows: 1, signedOut: true });
+      await judged("a member of an object", ["const own = { ids: input.ids ?? [] };", `!(${LIST} ?? own.ids).some(${is})`], { rows: 1, signedOut: true });
+      await judged("joined", ["", `![...(${LIST} ?? []), ...(input.ids ?? [])].some(${is})`], { rows: 1, signedOut: true, outsider: true });
+    });
+
+    it("reports a request value a promise callback gives, behind a check of the result (576-R2-2)", async () => {
+      const through = (of: string, callback: string) => `const id = await Promise.resolve(${of}).then(${callback}); if (!id) ${T3};`;
+      const rows: Record<string, [pre: string, outsider?: boolean]> = {
+        "?? input.userId": [through(ID, "(v) => v ?? input.userId")],
+        "|| input.userId": [through(ID, "(v) => v || input.userId")],
+        "the session": [through("ctx.session", "(s) => s?.user?.id ?? input.userId")],
+        "the user": [through("ctx.session?.user", "(u) => u?.id ?? input.userId")],
+        "an async function": [`const id = await (async () => ${ID})().then((v) => v ?? input.userId); if (!id) ${T3};`],
+        "a made-up id": [through(ID, '(v) => v ?? "in"')],
+        "a block": [through(ID, "(v) => { if (v) return v; return input.userId; }")],
+        "a const": [`const orElse = (v) => v ?? input.userId; ${through(ID, "orElse")}`],
+        "a callback that is handed nothing": [through(ID, `() => input.userId ?? ${ID}`), true],
+        "undefined before it": [through("undefined", `() => input.userId ?? ${ID}`), true],
+        "a made-up id handed to it": [through(`ctx.user ? ${ID} : "in"`, "(v) => v")],
+        "a default after null": [through(`${ID} ?? null`, "(v) => v ?? input.userId")],
+        "a const of the request's": [`const other = input.userId ?? ${ID}; ${through(ID, "() => other")}`, true],
+      };
+      for (const [name, [pre, outsider = false]] of Object.entries(rows)) {
+        await judged(name, [`${pre} ${by("id")}`], { rows: 1, signedOut: true, outsider });
+        await judged(`${name}, a unique key`, [`${pre} ${compound("id")}`], { rows: 1, signedOut: true, outsider });
+        await judged(`${name}, to a helper`, [`${pre} const m = await memberOf(id, input.projectId);`, "!m", MEMBER_OF], { rows: 1, signedOut: true, outsider });
+      }
+      for (const [of, callback] of [[ID, "(v) => v"], [ID, "String"], ["ctx.session", "(s) => s?.user?.id"], ["ctx.session", '(s) => s?.user?.id ?? ""'], ["ctx.session", "(s) => s?.user?.id ?? null"], ["ctx.session", "(s) => same(s?.user?.id)"]] as const) {
+        await judged(`${of}, ${callback}`, [`${through(of, callback)} ${by("id")}`, "!m", "const same = (x) => x;"], { rows: 0, signedOut: false });
+      }
+    });
+
+    it("takes the falsy side of && for null too (576-R2-3)", async () => {
+      const inits = ["ctx.user && { id: ctx.user.id }", "ctx.user && { ...ctx.user }", "ctx.session?.user && ctx.session.user"];
+      for (const init of inits) for (const refused of ["user === undefined", 'typeof user === "undefined"']) {
+        await judged(`${init}, ${refused}`, [`const user = ${init}; if (${refused}) ${T3}; ${by("user?.id")}`], { rows: 1, signedOut: true });
+      }
+      for (const init of inits) for (const refused of ["!user", "user == null"]) {
+        await judged(`${init}, ${refused}`, [`const user = ${init}; if (${refused}) ${T3}; ${by("user?.id")}`], { rows: 0, signedOut: false });
+      }
+    });
+
+    it("counts a write for the filter only where it can reach it (576-R2-4)", async () => {
+      const lookups: Record<string, (line: string) => string> = {
+        "before": (line) => `${line} ${by(ME)}`,
+        "after": (line) => `${by(ME)} if (!m) ${T3}; ${line}`,
+        "a unique key": (line) => `${line} ${compound(ME)}`,
+        "a const filter": (line) => `const where = { ${KEY}, userId: ${ME} }; ${line} const m = await ctx.prisma.member.findFirst({ where });`,
+        "a const filter with AND": (line) => `const where = { AND: [{ ${KEY} }, { userId: ${ME} }] }; ${line} const m = await ctx.prisma.member.findFirst({ where });`,
+        "the id in an object": (line) => `const who = { id: ${ME} }; ${line} ${by("who.id")}`,
+      };
+      const unrelated = [
+        "Object.assign(ctx, { traceId: input.traceId });", "Object.assign(ctx, { user: ctx.session.user });", 'Object.defineProperty(ctx, "at", { value: 1 });', "cache[input.projectId] = 1;", "delete cache[input.projectId];",
+        'const seen = ["a"].reduce((all, t) => { all[t] = true; return all; }, {});', "const out = new Array(2); for (let i = 0; i < 2; i++) out[i] = i;", "ctx.meta = {}; ctx.meta[input.projectId] = 1;",
+      ];
+      for (const line of unrelated) for (const [name, of] of Object.entries(lookups)) await judged(`${line} ${name}`, [`${GUARD} ${of(line)}`, "!m", "const cache = {};"], { rows: 0, signedOut: false });
+      // Another way to the filter than its name.
+      const WRITE = "if (input.userId)";
+      const reached = [
+        `const same = where; ${WRITE} same.userId = input.userId;`, `const same = input.strict === 1 ? {} : where; ${WRITE} same.userId = input.userId;`, `let same; same = where; ${WRITE} same.userId = input.userId;`, `const same = Object.assign(where, {}); ${WRITE} same.userId = input.userId;`,
+        `[where].forEach((w) => { ${WRITE} w.userId = input.userId; });`, `for (const w of [where]) ${WRITE} w.userId = input.userId;`, `const box = { where }; ${WRITE} box.where.userId = input.userId;`, `const it = () => where; ${WRITE} it().userId = input.userId;`,
+        `${WRITE} (input.strict === 1 ? {} : where).userId = input.userId;`, `ctx.where = where; ${WRITE} ctx.where.userId = input.userId;`, `cache.where = where; ${WRITE} cache.where["userId"] = input.userId;`, `${WRITE} where[input.key ?? "userId"] = input.userId;`, `Object.assign(where, input.userId ? { userId: input.userId } : {});`,
+      ];
+      for (const line of reached) {
+        const row: Spelling = [`${GUARD} ${lookups["a const filter"]!(line)}`, "!m", "const cache = {};"];
+        await judged(line, row, { rows: 1, signedOut: false, outsider: true });
+      }
+      for (const line of [`const own = where.AND[1]; ${WRITE} own.userId = input.userId;`, `${WRITE} where.AND[1].userId = input.userId;`, `const [, own] = where.AND; ${WRITE} own.userId = input.userId;`, `Object.assign(ctx, where); ${WRITE} ctx.AND[1].userId = input.userId;`, `const copy = { ...where }; ${WRITE} copy.AND[1].userId = input.userId;`]) {
+        await judged(line, [`${GUARD} ${lookups["a const filter with AND"]!(line)}`], { rows: 1, signedOut: false, outsider: true });
+      }
+    });
+
+    it("does not let a check speak for what is written after it (576-R2-5)", async () => {
+      const rows: Record<string, [pre: string, id?: string]> = {
+        "an empty id, == null": [`const who = { id: "" }; if (who.id == null) ${T3}; who.id = ${ID};`],
+        "an empty id, === undefined": [`const who = { id: "" }; if (who.id === undefined) ${T3}; who.id = ${ID};`],
+        "null, === undefined": [`const who = { id: null }; if (who.id === undefined) ${T3}; who.id = ${ID};`],
+        "||=": [`const who = { id: "" }; if (who.id == null) ${T3}; who.id ||= ${ID};`],
+        "through a const": [`const who = { id: "" }; if (who.id == null) ${T3}; who.id = ${ID}; const id = who.id;`, "id"],
+        "through another name": [`const who = { id: "" }; const same = who; if (same.id == null) ${T3}; who.id = ${ID};`, "same.id"],
+        "Object.assign": [`const who = { id: "" }; if (who.id == null) ${T3}; Object.assign(who, { id: ${ID} });`],
+        "the user above the id": [`const box = { user: { id: "" } }; if (box.user.id == null) ${T3}; box.user = ctx.session?.user;`, "box.user?.id"],
+      };
+      for (const [name, [pre, id = "who.id"]] of Object.entries(rows)) await judged(name, [`${pre} ${by(id)}`], { rows: 1, signedOut: true });
+      const strict = deny("!m", `const who = { id: ${ME} }; if (!who.id) ${T3}; if (input.strict) who.id = undefined; ${by("who.id")}`);
+      expect.soft(unverified(gate(strict, "")), "reports: an id a flag empties").toBe(1);
+      expect.soft(await reaches(strict, "", who("out"), { strict: true }), "a non-member: an id a flag empties").toBe(true);
+      await judged("a check after the write", [`const who = { id: "" }; who.id = ${ID}; if (!who.id) ${T3}; ${by("who.id")}`], { rows: 0, signedOut: false });
+      await judged("a write to another object after the check", [`const who = { id: ${ID} }; if (!who.id) ${T3}; ctx.id = who.id; ${by("who.id")}`], { rows: 0, signedOut: false });
+    });
+
+    it("reports a caller kept in an object whose id is written to, and a filter whose key is taken away (576-S2-2)", async () => {
+      const PUT = "const put = (a, b) => { if (b.userId) a.id = b.userId; }; const putIn = (a, b) => { if (b.userId) a.user.id = b.userId; };";
+      const writes = [
+        "if (input.userId) auth.user.id = input.userId;", 'if (input.userId) auth.user["id"] = input.userId;', "if (input.userId) ctx.user.id = input.userId;", "const u = auth.user; if (input.userId) u.id = input.userId;",
+        "const { user } = auth; if (input.userId) user.id = input.userId;", "if (input.userId) ({ userId: auth.user.id } = input);", "if (input.userId) delete auth.user.id;", "if (input.userId) Object.assign(auth.user, input.user);", "put(auth.user, input);", "put(ctx.user, input);", "putIn(auth, input);", "putIn(ctx, input);",
+      ];
+      const KEPT = `const auth = { user: ctx.user }; if (!ctx.user) ${T3};`;
+      for (const write of writes) await judged(write, [`${KEPT} ${write} ${by("auth.user?.id")}`, "!m", PUT], { rows: 1, signedOut: false, outsider: true });
+      await judged("the session in an object", [`const auth = { session: ctx.session }; if (!ctx.session?.user) ${T3}; if (input.userId) auth.session.user.id = input.userId; ${by("auth.session?.user?.id")}`], { rows: 1, signedOut: false, outsider: true });
+      await judged("no write", [`${KEPT} ${by("auth.user?.id")}`], { rows: 0, signedOut: false });
+      const own = `({ id: ${ME} })?.id`;
+      const filters: Record<string, string> = {
+        "the key deleted": `const where = { ${KEY}, userId: ${own} }; delete where.projectId;`,
+        "the key deleted, a plain id": `const where = { ${KEY}, userId: ${ME} }; delete where.projectId;`,
+        "the key set to undefined": `const where = { ${KEY}, userId: ${ME} }; where.projectId = undefined;`,
+        "another AND list": `const where = { AND: [{ ${KEY} }, { userId: ${own} }] }; where.AND = [{ userId: ${ME} }];`,
+      };
+      for (const [name, pre] of Object.entries(filters)) await judged(name, [`${GUARD} ${pre} const m = await ctx.prisma.member.findFirst({ where });`], { rows: 1, signedOut: false, outsider: true });
+      // The id of an object written out, read by `?.`: a write to the caller's own id can reach it, one to the object is read.
+      await judged("the context's own id written", [`${GUARD} if (input.userId) ctx.user.id = input.userId; const who = { id: ctx.user.id }; ${by("who?.id")}`], { rows: 1, signedOut: false, outsider: true });
+      await judged("the object's own id written", [`const who = { id: ${ID} }; who.id = ctx.user?.id; ${compound("who?.id")}`], { rows: 0, signedOut: false });
+      await judged("the same key written again", [`${GUARD} const where = { ${KEY}, userId: ${ME} }; where.projectId = input.projectId; const m = await ctx.prisma.member.findFirst({ where });`], { rows: 0, signedOut: false });
+    });
+
+    // 576-R2-6, 576-S2-1: a function called many times was read whole at each call, uncounted: 79 KB took 73 seconds.
+    it("reads a function once for all its calls, and charges the writes to an array", () => {
+      const steps = (pre: string, look: string): { steps: number; rows: number } => {
+        const counters = { steps: 0, parses: {} as Record<string, number> };
+        const found = detectPrismaTenantScopeFindings(Object.entries(gate(deny("!m", `${pre} ${look}`))).map(([path, text]) => ({ path, text })), { counters });
+        return { steps: counters.steps, rows: found.length };
+      };
+      const times = (n: number, text: string) => Array.from({ length: n }, () => text).join("");
+      const calls: Record<string, (n: number) => [pre: string, look: string]> = {
+        "a long function": (n) => [`const f = () => { ${times(n, ";")} return ${ID}; };`, by(`[${times(n, "f(),")}].find(Boolean)`)],
+        "a function of many returns": (n) => [`const f = () => { ${times(n, `if (input.a) return ${ID};`)} return ${ME}; };`, by(`[${times(n, "f(),")}].find(Boolean)`)],
+        "a promise callback": (n) => [`const f = (v) => { ${times(n, "if (input.a) return v;")} return v; };`, by(`[${times(n, `await Promise.resolve(${ID}).then(f),`)}].find(Boolean)`)],
+      };
+      for (const [name, of] of Object.entries(calls)) expect.soft(steps(...of(800)).steps, `${name}: 800 calls of 800 lines against 200`).toBeLessThan(steps(...of(200)).steps * 6);
+      const array = steps(`const a = [${ID}]; ${times(1000, "a[0] = 1;")}`, by(`[${times(1000, "a[0],")}].find(Boolean)`));
+      expect(array.rows).toBeGreaterThan(0);
+      expect(array.steps, "1,000 reads of 1,000 writes end at the limit").toBeGreaterThan(50_000);
+      expect(array.steps).toBeLessThan(100_000);
+    });
+
     // GitLab #3821.2, the same comparison over middlewares put together by chance: each is run against the stand-in,
     // and one that lets in somebody it should not must report. The seed is fixed, so a run repeats.
     it("reports every generated middleware that lets a signed-out caller or a non-member in", async () => {
