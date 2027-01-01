@@ -12,7 +12,7 @@ import { runClientGit, runClientGitAsync } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import type { VitalsReport } from "./hotspot-scan.js";
 import { gitProbeRefusal, gitRefusalOf } from "./scan/git-probe.js";
-import { gitRefusalSummary, withoutClientText } from "./scan/git-refusal.js";
+import { gitRefusalSummary, pushLineWithoutClientText, withoutClientText } from "./scan/git-refusal.js";
 import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./vitals-history.js";
 
 // GitLab #2494: git echoes a client's own configuration value in its refusal ("bad numeric config value '<value>' for
@@ -209,6 +209,37 @@ describe("a git refusal prints nothing a client wrote under .git (GitLab #4160)"
     ["a pack folder git does not open", "error: unable to open object pack directory: .git/objects/pack: Permission denied", "error: unable to open object pack directory: (local path): Permission denied"],
   ])("%s", (_what, stderr, printed) => {
     expect(withoutClientText(stderr, new Set(["/repo", "/repo/.git/commondir"]), "log")).toBe(printed);
+  });
+});
+
+// GitLab #4160: git and curl can take part of a URL's user part for the host, so no push line prints one.
+describe("a failed push's line prints no host, address or port (GitLab #4160)", () => {
+  const H = "zq4160.invalid";
+  const url = "fatal: unable to access 'https://x.invalid/': ";
+  const shown = "fatal: unable to access '[withheld]': ";
+  it.each([
+    [`ssh: Could not resolve hostname ${H}: Name or service not known`, "ssh: Could not resolve hostname [withheld]: Name or service not known"],
+    [`ssh: Could not resolve hostname ${H}: some other words`, "ssh: Could not resolve hostname [withheld]"],
+    [`ssh: connect to host ${H} port 4160: Connection refused`, "ssh: connect to host [withheld] port [withheld]: Connection refused"],
+    [`ssh: ${H} said something else`, undefined],
+    [`${url}Could not resolve host: ${H}`, `${shown}Could not resolve host: [withheld]`],
+    [`${url}Failed to connect to ${H} port 4160 after 3 ms: Couldn't connect to server`, `${shown}Failed to connect to [withheld] port [withheld] after 3 ms: Couldn't connect to server`],
+    [`${url}Failed to connect to ${H} port 4160: Connection refused`, `${shown}Failed to connect to [withheld] port [withheld]: Connection refused`],
+    [`${url}OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to ${H}:443`, `${shown}[withheld]`],
+    [`error: RPC failed; curl 6 Could not resolve host: ${H}`, "error: RPC failed; [withheld]"],
+    [`Connection closed by ${H} port 22`, "Connection closed by [withheld] port [withheld]"],
+    [`Unable to negotiate with ${H} port 22: no matching host key type found. Their offer: ssh-rsa`, "Unable to negotiate with [withheld] port [withheld]: no matching host key type found. Their offer: [withheld]"],
+    [`Received disconnect from ${H} port 22:2: Too many authentication failures`, "Received disconnect from [withheld] port [withheld]: Too many authentication failures"],
+    [`Permissions 0644 for '/home/x/${H}' are too open.`, "Permissions 0644 for '[withheld]' are too open."],
+    ["Permission denied (publickey).", "Permission denied (publickey)."],
+    ["kex_exchange_identification: Connection closed by remote host", "kex_exchange_identification: Connection closed by remote host"],
+    [`kex_exchange_identification: banner from ${H}`, "kex_exchange_identification: [withheld]"],
+    ["ERROR: This repository was archived so it is read-only.", "ERROR: This repository was archived so it is read-only."],
+    ["fatal: the remote end hung up upon initial contact", "fatal: the remote end hung up upon initial contact"],
+    [`fatal: protocol error: bad line length character: ${H}`, "fatal: protocol error: bad line length character: [withheld]"],
+    [`fatal: remote error: access denied for ${H}`, "fatal: remote error: [withheld]"],
+  ])("%s", (line, printed) => {
+    expect(pushLineWithoutClientText(line)).toBe(printed);
   });
 });
 

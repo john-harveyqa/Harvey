@@ -470,6 +470,7 @@ const MESSAGES: readonly string[] = [
   "unable to parse object: {own}",
   "hash mismatch {own}",
   "too-short tree file",
+  "too-short tree object",
   "exceeded maximum allowed tree depth",
   "Object {own} not a tree",
   "Object {own} not a tag",
@@ -510,16 +511,35 @@ const MESSAGES: readonly string[] = [
 
 // A failed push also carries what ssh, curl and the server wrote, and quotes the push URL, which is the client's text, in
 // whatever spelling git or the operator's url rewrites made of it. So what stands where git puts the URL is withheld
-// whatever it holds, and a line that is none of these wordings, a `remote:` line or a status line is not printed.
-//   {any}     kept as written: curl's, ssh's or the server's reason (GitLab #4267 tracks the host name and server text)
+// whatever it holds, and so is every host, address and port: git and curl can take part of a URL's user part for the host.
+// A line that is none of these wordings, a `remote:` line or a status line is not printed.
+//   {fixed}   one of PUSH_FIXED
+//   {any}     kept as written: the server's reason (GitLab #4267 tracks server text)
 //   {methods} ssh's list of authentication methods
+// A row that ends in a withheld slot where an earlier one has a fixed one is its fallback, so the order matters.
+const CURL = "fatal: unable to access '{value}': ";
 const PUSH_MESSAGES: readonly string[] = [
   "error: failed to push some refs to '{value}'",
-  "fatal: unable to access '{value}': {any}",
+  `${CURL}Could not resolve host: {value}`,
+  `${CURL}Could not resolve proxy: {value}`,
+  `${CURL}Failed to connect to {value} port {value} after {int} ms: {fixed}`,
+  `${CURL}Failed to connect to {value} port {value}: {reason}`,
+  `${CURL}Failed to connect to {value}`,
+  `${CURL}SSL: no alternative certificate subject name matches target host name '{value}'`,
+  `${CURL}SSL certificate problem: {fixed}`,
+  `${CURL}URL rejected: {fixed}`,
+  `${CURL}The requested URL returned error: {int}`,
+  `${CURL}Received HTTP code {int} from proxy after CONNECT`,
+  `${CURL}Connection timed out after {int} milliseconds`,
+  `${CURL}Recv failure: {reason}`,
+  `${CURL}{fixed}`,
+  `${CURL}{value}`,
   "fatal: repository '{value}' not found",
   "fatal: Authentication failed for '{value}'",
-  "fatal: could not read Username for '{value}': {any}",
-  "fatal: could not read Password for '{value}': {any}",
+  "fatal: could not read Username for '{value}': {fixed}",
+  "fatal: could not read Username for '{value}': {reason}",
+  "fatal: could not read Password for '{value}': {fixed}",
+  "fatal: could not read Password for '{value}': {reason}",
   "fatal: '{value}' does not appear to be a git repository",
   "fatal: url contains a newline in its {value}",
   "fatal: credential url cannot be parsed: {value}",
@@ -528,21 +548,50 @@ const PUSH_MESSAGES: readonly string[] = [
   "and the repository exists.",
   "fatal: the remote end hung up unexpectedly",
   "fatal: The remote end hung up unexpectedly",
+  "fatal: the remote end hung up upon initial contact",
+  "fatal: protocol error: bad line length character: {value}",
+  // Free text of the server's, which also received the URL's user name: withheld.
+  "fatal: remote error: {value}",
   "send-pack: unexpected disconnect while reading sideband packet",
-  "error: RPC failed; {any}",
+  "error: RPC failed; HTTP {int} curl {int} The requested URL returned error: {int}",
+  "error: RPC failed; {value}",
   "error: remote unpack failed: {any}",
   "error: cannot run {value}: {reason}",
   "fatal: unable to fork",
   "fatal: transport '{value}' not allowed",
   "fatal: ssh variant 'simple' does not support setting port",
-  "ssh: {any}",
+  "ssh: Could not resolve hostname {value}: {fixed}",
+  "ssh: Could not resolve hostname {value}",
+  "ssh: connect to host {value} port {value}: {reason}",
+  "ssh: connect to host {value}",
   "Host key verification failed.",
   "{value}: Permission denied ({methods}).",
-  "Connection closed by {value} port {int}",
-  "Connection reset by {value} port {int}",
+  "Permission denied ({methods}).",
+  "Unable to negotiate with {value} port {value}: no matching {fixed} found. Their offer: {value}",
+  "Received disconnect from {value} port {value}: Too many authentication failures",
+  "Permissions {int} for '{value}' are too open.",
+  "Permissions {int} for {value} are too open.",
+  "kex_exchange_identification: {fixed}",
+  "kex_exchange_identification: {value}",
+  "Connection closed by {value} port {value}",
+  "Connection reset by {value} port {value}",
   "ERROR: Repository not found.",
   "ERROR: Permission to {value} denied to {value}.",
+  "ERROR: The key you are authenticating with has been marked as read only.",
+  "ERROR: This repository was archived so it is read-only.",
 ];
+
+/** The fixed words of curl, ssh and git that a push line's {fixed} slot prints. */
+const PUSH_FIXED: ReadonlySet<string> = new Set([
+  "Couldn't connect to server", "Timeout was reached", "Empty reply from server", "terminal prompts disabled",
+  "self-signed certificate", "self signed certificate", "self-signed certificate in certificate chain", "self signed certificate in certificate chain",
+  "unable to get local issuer certificate", "certificate has expired",
+  "Bad hostname", "Port number was not a decimal number between 0 and 65535", "Malformed input to a URL function",
+  "Name or service not known", "Temporary failure in name resolution", "No address associated with hostname", "Name does not resolve",
+  "nodename nor servname provided, or not known", "Non-recoverable failure in name resolution",
+  "host key type", "key exchange method", "cipher", "MAC", "compression method",
+  "Connection closed by remote host", "read: Connection reset by peer",
+]);
 
 // The keys git 2.43.0 names when a command Harvey runs refuses their value.
 const CONFIG_KEYS: ReadonlySet<string> = new Set([
@@ -577,11 +626,12 @@ const SLOTS: Readonly<Record<string, (text: string, known: ReadonlySet<string>) 
   reason: (text) => (isGitReason(text, 0) ? text : undefined),
   zlib: (text) => (ZLIB_REASONS.has(text) ? text : undefined),
   any: (text) => text,
+  fixed: (text) => (PUSH_FIXED.has(text) ? text : undefined),
   methods: (text) => (/^[a-z0-9,-]+$/.test(text) ? text : undefined),
 };
 
 // Fixed words and slot names, in turn: ["bad object ", "own", ""].
-const inParts = (message: string): string[] => message.split(/\{(value|path|key|own|int|unit|reason|zlib|any|methods)\}/);
+const inParts = (message: string): string[] => message.split(/\{(value|path|key|own|int|unit|reason|zlib|any|fixed|methods)\}/);
 const WORDINGS = MESSAGES.map(inParts);
 const PUSH_WORDINGS = PUSH_MESSAGES.map(inParts);
 

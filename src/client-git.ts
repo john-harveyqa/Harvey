@@ -1675,6 +1675,20 @@ const PUSH_CONFIG = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=a
 const operatorEnv = (names: readonly string[], grants: Record<string, string | undefined> = {}): Record<string, string> =>
   clientChildEnv(process.env, { ...Object.fromEntries(names.map((name) => [name, process.env[name]])), ...grants });
 
+/**
+ * GitLab #4160: whether git or curl would take part of a URL's user name or password for its host. git decodes `%XX` in
+ * an ssh URL and then ends the host at the first `/`; curl ends it at the first `/`, `?` or `#`. An `@` after such a raw
+ * mark is taken as the user part's own when the mark is `?` or `#`, or when what stands before it names no `@` and no
+ * dotted host.
+ */
+function movesHost(url: string): boolean {
+  const parts = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)(.*)$/s.exec(url);
+  if (!parts) return false;
+  const [, authority = "", rest = ""] = parts;
+  if (/%(?:2[Ff]|3[Ff]|23)/.test(authority)) return true;
+  return rest.includes("@") && (!rest.startsWith("/") || !/[@.]/.test(authority));
+}
+
 /** The one push URL of the client checkout's remote "origin", as host and repository path; the reason names no URL, which can hold a credential. */
 function originPushTarget(repo: string, operator: OperatorGit): { url: string; host: string; path: string } {
   const values = (key: string): string[] => {
@@ -1691,6 +1705,7 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
   const url = urls[0]!;
   // git prints a push error a line at a time, with `?` for a control character, and decodes `%XX` before it sends a path.
   if (/[\p{Cc}\u2028\u2029]|%(?:[01][0-9A-Fa-f]|7[Ff])/u.test(url)) throw new Error("client-git: the checkout's remote \"origin\" push URL holds a line break or other control character, written out or percent-encoded; Harvey pushes to no such URL");
+  if (movesHost(url)) throw new Error("client-git: the checkout's remote \"origin\" push URL holds a slash, question mark or hash where its user name or password stands, written out or percent-encoded, so git or curl could take part of that for the host; Harvey pushes to no such URL");
   const host = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url)) {
     let parsed: URL | undefined;

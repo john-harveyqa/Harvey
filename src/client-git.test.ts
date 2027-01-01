@@ -1508,6 +1508,50 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(failure.message).not.toContain("Zq4160Marker");
   });
 
+  /** An ssh that answers as OpenSSH does for a name it does not resolve, naming the destination git gave it. */
+  const unresolvingSsh = (client: PushClient): void => {
+    const ssh = join(client.remote, "..", "unresolving-ssh");
+    writeFileSync(ssh, `#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\ndestination="$1"\necho "ssh: Could not resolve hostname \${destination##*@}: Name or service not known" >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+  };
+
+  // A made-up secret, in two halves around the mark that moves the host.
+  it.each([
+    ["an encoded slash in an ssh user part", "ssh://git:Zq4160Head%2FZq4160Tail@harvey.invalid/acme/app.git", ""],
+    ["an encoded slash in a user part an operator's rule takes to ssh", "https://Zq4160Head%2fZq4160Tail@harvey.invalid/acme/app.git", `[url "ssh://"]\n\tinsteadOf = https://\n`],
+    ["a raw question mark in an https user name", "https://Zq4160Head?Zq4160Tail@harvey.invalid/acme/app.git", ""],
+    ["a raw slash in an https user name", "https://Zq4160Head/Zq4160Tail@harvey.invalid/acme/app.git", ""],
+  ])("pushes to no URL with %s, and prints none of it", (_what, url, rule) => {
+    const client = pushClient(() => url);
+    unresolvingSsh(client);
+    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, rule);
+    const { message } = pushRefused(client);
+    expect(message).toContain("where its user name or password stands");
+    expect(message).not.toMatch(/zq4160/i);
+  });
+
+  it("names why ssh did not resolve the host, without the host", () => {
+    const client = pushClient(() => "ssh://zq4160host.invalid/acme/app.git");
+    unresolvingSsh(client);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr)).toContain("zq4160host.invalid");
+    expect(failure.message).toContain("ssh: Could not resolve hostname [withheld]: Name or service not known");
+    expect(failure.message).not.toContain("zq4160host");
+  });
+
+  it.each([
+    ["a read-only deploy key", "ERROR: The key you are authenticating with has been marked as read only.", "ERROR: The key you are authenticating with has been marked as read only."],
+    ["a host key type mismatch", "Unable to negotiate with harvey.invalid port 22: no matching host key type found. Their offer: ssh-rsa", "Unable to negotiate with [withheld] port [withheld]: no matching host key type found. Their offer: [withheld]"],
+  ])("says that ssh refused the push for %s", (_what, said, printed) => {
+    const client = pushClient(sshUrl);
+    const ssh = join(client.remote, "..", "refusing-ssh");
+    writeFileSync(ssh, `#!/bin/sh\necho '${said}' >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+    expect(pushRefused(client).message).toContain(`${printed} | fatal: Could not read from remote repository.`);
+  });
+
   it("prints no line of a failed push that is not a wording it knows", () => {
     const client = pushClient(sshUrl);
     const ssh = join(client.remote, "..", "talking-ssh");
