@@ -509,6 +509,8 @@ export interface ScorecardInput {
    * `semgrepGap` is what Semgrep's workflow rules left unread (pipelineSemgrepGap), null when nothing; it marks the row partial.
    */
   pipeline?: { workflowFiles: number; semgrepGap: string | null; findings: readonly Finding[] };
+  /** The pipeline's rows when there is no receipt: a stopped workflow pass writes one, and the M11 row names it (GitLab #4138). */
+  pipelineRows?: readonly Finding[];
   /** Measured absence of admitted JS/TS product source, including configuration exclusions. */
   sourcePopulationGap?: string;
   /** M1's own mechanically admitted population may differ from independent module inputs. */
@@ -844,13 +846,15 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   const pipelineDefects = input.pipeline?.findings.filter((f) => !isDisclosureRow(f)) ?? [];
   const pipelineCoverage = coverageParts(input.pipeline?.findings.filter(isDisclosureRow) ?? [], locationTitleImpact);
   if (!input.pipeline) {
-    dimensions.push(notAssessedRow(
-      spec("M11"),
-      input.mechanicalNotRun
-        ? "The workflow files are read inside the mechanical scan, which did not run on this target."
-        : "The scan carried no receipt of the workflow files it read, so no delivery-pipeline result is stated.",
-      input.mechanicalNotRun?.needs ?? "rerun the scan; its report then counts the workflow files read",
-    ));
+    const noReceipt = input.mechanicalNotRun
+      ? "The workflow files are read inside the mechanical scan, which did not run on this target."
+      : "The scan carried no receipt of the workflow files it read, so no delivery-pipeline result is stated.";
+    const stopped = coverageParts(input.pipelineRows?.filter(isDisclosureRow) ?? [], locationTitleImpact);
+    dimensions.push({
+      ...notAssessedRow(spec("M11"), noReceipt, input.mechanicalNotRun?.needs ?? "rerun the scan; its report then counts the workflow files read"),
+      ...coverageFields(stopped),
+      ...(stopped.count ? { reason: [noReceipt, ...stopped.reasons].join("\n") } : {}),
+    });
   } else if (input.pipeline.workflowFiles === 0) {
     dimensions.push({
       ...notAssessedRow(spec("M11"), PIPELINE_NO_WORKFLOWS, "a GitHub Actions workflow file under .github/workflows; pipeline definitions of other systems are not read"),

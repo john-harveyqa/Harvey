@@ -145,6 +145,13 @@ const NON_PRODUCER_REGISTRY_CALLS = new Set([
   // The digest a receipt binds to an examined-unit population (GitLab #2770: the dependency registry
   // binds a not-assessed producer's selected population with it). It emits no finding.
   "src/scan/mechanical-phase-cache.ts#mechanicalExaminedUnitDigest",
+  // GitLab #4138: the configuration runner's record of a detector that overflowed the call stack. The first three
+  // emit no finding. The fourth writes the row that stopped detector's own record counts, so it has no single owner;
+  // in the structural phase the same rows are unwalkable-source-disclosure's.
+  "src/scan/walk-depth.ts#isStackOverflow",
+  "src/scan/mechanical-phase-cache.ts#createMechanicalProducerRecord",
+  "src/corpus-scanner-scope.ts#digestObservedPaths",
+  "src/scan/walk-depth.ts#detectorOverflowFinding",
 ]);
 
 interface DiscoveredMechanicalFindingProducer {
