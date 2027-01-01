@@ -1796,6 +1796,12 @@ function installScriptForReport(scripts: readonly { lead: string; command: strin
   const rows = scripts.map(({ lead, command }) => ({ lead, ...readingScript(command, () => scriptRow(command)) }));
   const base = rows.map(({ lead, row, tail }) => `${lead}${row}${tail}`).join("; ");
   if (rows.every(({ values }) => values.length === 0)) return base;
+  // 545-S5-1: a value ends where the shell ends its word, and a credential this run holds can go on behind it. Hidden in part, it no longer
+  // matches the recorded name that would mask the rest, so it is hidden whole. A row holds SCRIPT_PRINT_MAX characters at most.
+  const credentials = heldCredentials().filter((held) => held !== "");
+  for (const script of rows) for (const held of credentials) for (let at = script.row.indexOf(held); at >= 0; at = script.row.indexOf(held, at + 1)) {
+    if (script.values.some(([a, b]) => a < at + held.length && at < b)) script.values = mergeSpans([...script.values, [at, at + held.length]]);
+  }
   const masked = new Uint8Array(base.length); // what the report hides of `base`
   for (const [a, b] of maskedPlaces(base).flatMap((place) => hiddenPart(base, place, false))) masked.fill(1, a, b);
   for (let round = 0; round < REPORT_ROUNDS; round++) {

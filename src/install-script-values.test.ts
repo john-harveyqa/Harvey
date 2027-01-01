@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { assembleEngagementDocument } from "./audit-report.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { toSarif } from "./sarif.js";
+import { recordMaskedNames, redactedPath } from "./scan/evidence-label.js";
 import { installScriptValues } from "./scan/install-script-values.js";
 import { checkInstallScripts } from "./scan/supply-chain.js";
 import { redactSecrets } from "./secret-redact.js";
@@ -276,6 +277,71 @@ describe("a script the reader cannot read as the shell runs it prints the progra
   });
   it("still hides behind a setter whose names are written", () => {
     for (const lead of [`export A="$B" C=$(date); `, "read -r LINE < f; ", `printf '%s\\n' "$X"; `, `printf -v OUT %s "$X"; `, "echo $PATH ${PATH}; ", `echo "\${P:-x}" \`echo \\"a\\"\`; `]) hiddenEverywhere(`${lead}mysql -p "${SLASH}" x`);
+  });
+});
+
+// Review finding 545-S5-1: the run holds a credential, and a script writes it without quote marks over a character where the shell ends the
+// word. Main's HTML masks the whole of it when the client's tree has an entry of that name, so part of it must not print here.
+describe("a credential the run holds that runs past the shell's word", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  // The first part is shorter than what the shared redactor takes for a password by itself, so main's row prints the whole.
+  const FRONT = A.slice(0, 7);
+  const BACK = Z.slice(0, 4);
+  const reports = (entry: string | undefined, ...scripts: string[]): Record<string, string> => {
+    const finding = row(...scripts);
+    const document = assembleEngagementDocument([{ module: "M3", status: "ran", detail: "fixture" }], { connected: false, dynamic: false, llm: false }, [finding], meta);
+    recordMaskedNames(document, new Map(entry === undefined ? [] : [[entry, redactedPath(entry)]]));
+    return { finding: finding.evidence, document: JSON.stringify(document), html: buildHtml(document), sarif: JSON.stringify(toSarif([finding], { coverage: [{ module: "M3", status: "ran" }] } as never)) };
+  };
+  const SHAPES: [string, string, (held: string) => string][] = [
+    ...[";", "&", " ", "|"].map((mark): [string, string, (held: string) => string] => [`a client's flag over ${JSON.stringify(mark)}`, `${FRONT}${mark}${BACK}`, (held) => `mongo -p ${held} app`]),
+    ["MYSQL_PWD", `${FRONT};${BACK}`, (held) => `MYSQL_PWD=${held} mysql app`],
+    ["an address whose password starts with a slash", `${FRONT}&${BACK}`, (held) => `git clone https://bob:/${held}@h.invalid/r`],
+  ];
+  it.each(SHAPES)("is hidden whole: %s", (_name, held, script) => {
+    vi.stubEnv("APP_DB_PASSWORD", held);
+    for (const entry of [held, `${held}.txt`, undefined]) {
+      // Alone, and with a script that holds no value, before and behind it.
+      for (const scripts of [[script(held)], [script(held), "node a.js"], ["node a.js", script(held)], [script(held), script(held)]]) {
+        for (const [place, text] of Object.entries(reports(entry, ...scripts))) {
+          const where = `${place}, tree entry ${entry ?? "none"}, ${scripts.length} script(s)`;
+          expect.soft(text, where).toContain("postinstall");
+          for (const part of [FRONT, BACK]) expect.soft(text, where).not.toContain(part);
+        }
+      }
+    }
+    expect(printed(script(held))).toContain(H);
+  });
+  it("prints what stands around it, and a credential beside no hidden value as on main", () => {
+    const held = `${FRONT};${BACK}`;
+    vi.stubEnv("APP_DB_PASSWORD", held);
+    expect(printed(`mongo -p ${held} app && ./x.sh`)).toBe(`mongo -p ${H} app && ./x.sh`);
+    const beside = `mongo -p "${SLASH}" && ./tool ${held}`;
+    expect(printed(beside)).toBe(`mongo -p "${H}" && ./tool ${held}`);
+    expect(without(() => printed(beside))).toContain(`./tool ${held}`);
+  });
+  it("still prints as on main what stands behind a first part that the shared redactor hides by itself", () => {
+    vi.stubEnv("APP_DB_PASSWORD", `${A};${Z}`);
+    const script = `mongo -p ${A};${Z} app`;
+    expect(printed(script)).toBe(`mongo -p ${H};${Z} app`);
+    expect(printed(script)).toBe(without(() => printed(script)));
+  });
+  it("looks for one at most once for each character of the row", () => {
+    const held = "q".repeat(9);
+    vi.stubEnv("APP_DB_PASSWORD", held);
+    const search = String.prototype.indexOf;
+    let searches = 0;
+    String.prototype.indexOf = function (this: string, ...args: [string, number?]): number {
+      if (args[0] === held) searches++;
+      return search.apply(this, args);
+    };
+    try {
+      row(`mongo -p "${SLASH}" ${"q".repeat(3_000)}`);
+    } finally {
+      String.prototype.indexOf = search;
+    }
+    expect(searches).toBeGreaterThan(1_000);
+    expect(searches).toBeLessThanOrEqual(4_001);
   });
 });
 
