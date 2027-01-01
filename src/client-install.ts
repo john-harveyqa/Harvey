@@ -491,7 +491,6 @@ export function releaseCopy(path: string): void {
   liveCopies.delete(path);
 }
 
-/** `prefix` with this process's id, the owner record a later run's sweep reads: `<prefix><pid>-`. */
 /**
  * `bin args` run in `cwd` inside `copy`, a copy Harvey made for this step at its real path, under the client-code sandbox
  * with the registry network; the child may write the whole copy. A sandbox that did not start, a copy that is no longer
