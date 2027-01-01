@@ -58,6 +58,11 @@ export function parseFresh(path: string, text: string): ts.SourceFile {
  * Method calls are applied to the underlying TypeScript object because several SourceFile methods
  * have internal receiver assumptions.  Arguments are unwrapped and object results are re-wrapped,
  * preserving recursive mutation protection for values returned by getChildren()/getSourceFile().
+ *
+ * Only the tree is wrapped, never an object a detector made: a proxy of one is not `===` to it, so a
+ * proof compared with a module constant was read as another proof (GitLab #4268).  Array methods
+ * therefore run on the proxy itself, which hands out protected elements and returns what the callback
+ * made, and an object a callback returns to any other method comes back as it is.
  */
 export interface AstMembraneMetrics {
   objectsWrapped: number;
@@ -67,10 +72,11 @@ export interface AstMembraneMetrics {
   rejectedMutations: number;
 }
 
-// Every membrane proxy, whichever file's membrane made it: wrapping one again protects nothing. An array method on a
-// shared node returns detector objects that hold proxies, and re-wrapping them on each `reduceRight` step made one
-// read cost twice as much per statement (GitLab #4253: quick-scan did not finish on 30 loop lines).
-const membraneProxies = new WeakSet<object>();
+// What a membrane returns as it is. Every membrane proxy, whichever file's membrane made it: wrapping one again
+// protects nothing, and on each `reduceRight` step it made one read cost twice as much per statement (GitLab #4253:
+// quick-scan did not finish on 30 loop lines). And every object a detector's callback returned, which is no tree node:
+// a detector only ever holds proxies of those.
+const neverWrapped = new WeakSet<object>();
 
 export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembraneMetrics): ts.SourceFile {
   // TypeScript memoizes these public queries by writing private cache fields onto nodes. Materialize
@@ -79,6 +85,7 @@ export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembr
     if (ts.canHaveModifiers(node)) void ts.getModifiers(node);
     if (ts.canHaveDecorators(node)) void ts.getDecorators(node);
     void ts.getJSDocCommentsAndTags(node);
+    void ts.getCombinedModifierFlags(node as ts.Declaration);
     ts.forEachChild(node, warm);
   };
   warm(sourceFile);
@@ -96,7 +103,7 @@ export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembr
   const wrap = <T>(value: T): T => {
     if ((!value || (typeof value !== "object" && typeof value !== "function"))) return value;
     const target = value as object;
-    if (membraneProxies.has(target)) return value;
+    if (neverWrapped.has(target)) return value;
     const existing = proxies.get(target);
     if (existing) return existing as T;
     if (metrics) metrics.objectsWrapped += 1;
@@ -104,7 +111,9 @@ export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembr
       if (typeof argument !== "function") return unwrap(argument);
       if (metrics) metrics.callbacksWrapped += 1;
       return function callbackMembrane(this: unknown, ...callbackArguments: unknown[]): unknown {
-        return unwrap(Reflect.apply(argument, wrap(this), callbackArguments.map(wrap)));
+        const result = Reflect.apply(argument, wrap(this), callbackArguments.map(wrap)) as unknown;
+        if (result && (typeof result === "object" || typeof result === "function")) neverWrapped.add(result);
+        return unwrap(result);
       };
     });
     const proxy = new Proxy(target, {
@@ -115,6 +124,7 @@ export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembr
           && ["copyWithin", "fill", "pop", "push", "reverse", "shift", "sort", "splice", "unshift"].includes(String(property))) return reject;
         const member = Reflect.get(raw, property, raw) as unknown;
         if (typeof member !== "function") return wrap(member);
+        if (Array.isArray(raw) && !Object.hasOwn(raw, property)) return member;
         const byProperty = methods.get(raw) ?? new Map<PropertyKey, (...args: unknown[]) => unknown>();
         methods.set(raw, byProperty);
         const cached = byProperty.get(property);
@@ -162,7 +172,7 @@ export function readonlySourceFile(sourceFile: ts.SourceFile, metrics?: AstMembr
     });
     proxies.set(target, proxy);
     targets.set(proxy, target);
-    membraneProxies.add(proxy);
+    neverWrapped.add(proxy);
     return proxy as T;
   };
   return wrap(sourceFile);

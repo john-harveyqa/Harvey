@@ -1,6 +1,29 @@
-import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { parseFresh, withSourceParseCache } from "../detectors/common.js";
-import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
+import * as detector from "./prisma-tenant-scope.js";
+
+// A scan hands the detector the shared read-only tree, a bare call an ordinary one. Every row below is judged on
+// both, so a comparison that holds on only one of them fails here (GitLab #4268).
+const emptyRoot = mkdtempSync(join(tmpdir(), "harvey-prisma-scope-"));
+afterAll(() => rmSync(emptyRoot, { recursive: true, force: true }));
+const detectPrismaTenantScopeFindings: typeof detector.detectPrismaTenantScopeFindings = (files, options) => {
+  const fresh = detector.detectPrismaTenantScopeFindings(files, options);
+  const context = new MechanicalScanContext(emptyRoot);
+  try {
+    const shared = context.withAstCache(() => detector.detectPrismaTenantScopeFindings(files));
+    const { astCacheRejectedEntries, astCacheMaxEntries } = context.metrics();
+    expect(astCacheRejectedEntries, "files the shared tree did not hold").toBeLessThanOrEqual(Math.max(0, files.length - astCacheMaxEntries));
+    expect.soft(shared, "on the shared tree").toEqual(fresh);
+  } finally {
+    context.dispose();
+  }
+  return fresh;
+};
 
 // Each negative differs from the positive by exactly one gate, so a single-gate regression fails a
 // specific test rather than only the whole-target calibration count.
@@ -1082,6 +1105,29 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     for (const [name, [body, findings]] of Object.entries(absent)) {
       expect.soft(scan(flow(body)), name).toBe(findings);
       expect.soft(told(flow(body)), name).toEqual([]);
+    }
+  });
+
+  // GitLab #4268: the same through the registry a scan runs, over a target on disk. Three procedures share the run.
+  it("reports a write behind an administrators-only middleware in a real scan (GitLab #4268)", () => {
+    const only = `if (!ctx.session.user.isAdmin) ${T3};`;
+    const kinds: Record<string, string> = { Only: only, Member: THROW, Bypassed: `if (ctx.session.user.isAdmin) return next(); ${THROW}` };
+    const names = Object.keys(kinds);
+    for (const order of [names, [...names].reverse()]) {
+      const root = mkdtempSync(join(tmpdir(), "harvey-prisma-target-"));
+      mkdirSync(join(root, "src/server/routers"), { recursive: true });
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "target", dependencies: { "@prisma/client": "6.0.0", "@trpc/server": "11.0.0" } }));
+      writeFileSync(join(root, "src/server/trpc.ts"), `${TRPC}${order.map((n) => `export const protected${n}ProjectProcedure = t.procedure.use(t.middleware(${P3} ${kinds[n]} return next(); }));`).join("\n")}\n`);
+      order.forEach((n, i) => writeFileSync(join(root, `src/server/routers/r${i}${n}.ts`), router(`import { protected${n}ProjectProcedure } from "../trpc";`).replace("protectedProjectProcedure", `protected${n}ProjectProcedure`)));
+      const context = new MechanicalScanContext(root);
+      try {
+        const rows = runRegisteredMechanicalDetectors(context).findings.filter((f) => f.id === ADMIN_ROW || f.evidence.includes("prisma-tenant-scope"));
+        expect(rows.filter((f) => f.id !== ADMIN_ROW).map((f) => [f.severity, f.location])).toEqual([["High", `src/server/routers/r${order.indexOf("Only")}Only.ts:3`]]);
+        expect(rows.filter((f) => f.id === ADMIN_ROW).map((f) => f.title)).toEqual(["1 membership check credited although a platform-administrator flag lets a caller through"]);
+      } finally {
+        context.dispose();
+        rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 
