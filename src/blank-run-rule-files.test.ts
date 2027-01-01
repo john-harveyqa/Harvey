@@ -39,6 +39,12 @@ describe("a long run of blank lines in a rule file", () => {
     writeFileSync(join(root, "src/scan/rules/semgrep/blank.yml"), `${newline.repeat(LINEAR_LINES)}x\n`);
     expect(cpuMsPerPass(() => semgrepTaxonomyById(root))).toBeLessThan(CEILING_MS);
   });
+
+  // GitLab #4288: the label reader runs only inside a rule's block, so the run has to follow a rule id.
+  it.each(ENDINGS)("does not stall the taxonomy label reader (%s)", (_name, newline) => {
+    writeFileSync(join(root, "src/scan/rules/semgrep/blank.yml"), `- id: harvey-a${newline.repeat(LINEAR_LINES)}x\n`);
+    expect(cpuMsPerPass(() => semgrepTaxonomyById(root))).toBeLessThan(CEILING_MS);
+  });
 });
 
 describe("the rule readers still find the same rules around blank lines", () => {

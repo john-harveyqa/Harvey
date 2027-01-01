@@ -1352,7 +1352,7 @@ function semgrepFamilyPolicy(family: OwnedSemgrepFamily): {
 }
 
 function declaredFamilyRuleIds(configPath: string): string[] {
-  return [...new Set([...readFileSync(configPath, "utf8").matchAll(/^\s*-\s*id:\s*([\w.-]+)\s*$/gm)].map((match) => match[1]!))].sort();
+  return [...new Set([...readFileSync(configPath, "utf8").matchAll(/^[^\S\n\r\u2028\u2029]*-\s*id:\s*([\w.-]+)\s*$/gm)].map((match) => match[1]!))].sort();
 }
 
 function declaredFamilyTaintRuleIds(configPath: string): string[] {
@@ -3239,13 +3239,11 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
 // longer exists would otherwise "not fire" and read as a fixed bug). A `p/*` REGISTRY-pack rule is a
 // separate path (runRegistrySnapshotOnFile below): since #1365 it replays the original scan's recorded
 // rule-pack bytes rather than a live fetch, because an unchanged rule id does not prove unchanged rules.
-export function harveyRuleIds(): Set<string> {
+export function harveyRuleIds(dir = CUSTOM_RULES): Set<string> {
   const ids = new Set<string>();
-  for (const file of readNamesSafe(CUSTOM_RULES)) {
+  for (const file of readNamesSafe(dir)) {
     if (!file.endsWith(".yml")) continue;
-    for (const m of readFileSync(join(CUSTOM_RULES, file), "utf8").matchAll(/^\s*-\s*id:\s*(harvey-[\w-]+)\s*$/gm)) {
-      ids.add(m[1] as string);
-    }
+    for (const id of declaredFamilyRuleIds(join(dir, file))) if (/^harvey-[\w-]+$/.test(id)) ids.add(id);
   }
   return ids;
 }

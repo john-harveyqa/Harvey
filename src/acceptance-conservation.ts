@@ -807,7 +807,7 @@ function pageAcceptanceItems(html: string): PageAcceptance {
  */
 const ACCEPTANCE_ANNOUNCE = /^\**\s*(?:revised|updated|corrected|amended|new|replacement|final|restated)?\s*acceptance\b/i;
 const UNCHECKED_BOX = /^\s*[-*+]\s+\[ \]\s+\S/;
-const CLOSE_GATE_BANNER = /^\**\s*Acceptance conservation \(#\d+\)/im;
+const CLOSE_GATE_BANNER = /^(?:\*+\s*|[^\S\n\r\u2028\u2029]*)Acceptance conservation \(#\d+\)/im;
 const BULLET_VERDICT = /\[[xX]\]|✅|❌|\*\*\s*(?:done|met|not met|shipped|held)\b|\b(?:MET|DONE)\b/;
 
 /**

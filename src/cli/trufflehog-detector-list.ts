@@ -16,6 +16,7 @@
 import "./sync-stdio.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { importsOf } from "../trufflehog-go-imports.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { readNamesSafe } from "../fs-walk.js";
 
@@ -36,16 +37,6 @@ function goSources(dir: string): string {
     .join("\n");
 }
 
-function importsOf(text: string): Map<string, string> {
-  const imports = new Map<string, string>();
-  for (const m of text.matchAll(/^\s*(?:(\w+)\s+)?"([^"]+)"\s*$/gm)) {
-    const path = m[2]!;
-    if (!path.startsWith(MODULE)) continue;
-    imports.set(m[1] ?? path.split("/").pop()!, path.slice(MODULE.length));
-  }
-  return imports;
-}
-
 function detectorType(dir: string, seen: Set<string> = new Set()): string {
   if (seen.has(dir)) throw new Error(`${dir}: embedded Scanner chain loops`);
   seen.add(dir);
@@ -53,7 +44,7 @@ function detectorType(dir: string, seen: Set<string> = new Set()): string {
   const own = /\)\s*Type\(\)\s*detector_typepb\.DetectorType\s*\{\s*return\s+detector_typepb\.DetectorType_(\w+)/.exec(text);
   if (own) return own[1]!;
   const embedded = /type\s+Scanner\s+struct\s*\{\s*(\w+)\.Scanner\b/.exec(text);
-  const target = embedded ? importsOf(text).get(embedded[1]!) : undefined;
+  const target = embedded ? importsOf(text, MODULE).get(embedded[1]!) : undefined;
   if (target === undefined) throw new Error(`${dir}: no Type() and no embedded detector Scanner to inherit one from`);
   return detectorType(target, seen);
 }
@@ -62,7 +53,7 @@ const defaults = readFileSync(join(source, "pkg/engine/defaults/defaults.go"), "
 const start = defaults.indexOf("func buildDetectorList");
 const end = defaults.indexOf("\nfunc ", start + 1);
 if (start < 0 || end < 0) throw new Error("pkg/engine/defaults/defaults.go: buildDetectorList not found");
-const imports = importsOf(defaults);
+const imports = importsOf(defaults, MODULE);
 const body = defaults.slice(start, end).split("\n");
 const open = body.findIndex((line) => /^\s*dets\s*:=\s*\[\]detectors\.Detector\{\s*$/.test(line));
 const close = body.findIndex((line, i) => i > open && /^\s*\}\s*$/.test(line));

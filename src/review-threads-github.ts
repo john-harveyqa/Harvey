@@ -610,7 +610,7 @@ interface ThreadNode { id: string; isResolved: boolean; comments: { totalCount: 
 interface Thread { d: Discussion; resolved: boolean; pending: boolean; ours: boolean; foreignAnswers: string[]; ownAnswer?: string }
 
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-const RESOLUTION_LINE = /^\s*Resolution:/im;
+const RESOLUTION_LINE = /^[^\S\n\r\u2028\u2029]*Resolution:/im;
 const trusted = (c: CommentNode): boolean => c.viewerDidAuthor === true || TRUSTED_ASSOCIATIONS.has(c.authorAssociation);
 
 function listThreads(api: GhApi, repo: GhRepo, pr: number): Thread[] {

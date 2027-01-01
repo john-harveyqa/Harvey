@@ -94,7 +94,7 @@ export function semgrepTaxonomyById(root: string): ReadonlyMap<string, string> {
   for (const file of walk(join(root, "src/scan/rules/semgrep")).filter((p) => p.endsWith(".yml"))) {
     for (const block of readRegularFileText(file).split(/^[^\S\n\r\u2028\u2029]*-\s+id:\s*/m).slice(1)) {
       const id = /^(harvey-[a-z0-9-]+)/.exec(block)?.[1];
-      const label = /^\s*harveyTaxonomy:\s*"([^"]+)"/m.exec(block)?.[1];
+      const label = /^[^\S\n\r\u2028\u2029]*harveyTaxonomy:\s*"([^"]+)"/m.exec(block)?.[1];
       if (id && label) out.set(id, label);
     }
   }
