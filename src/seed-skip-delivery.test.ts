@@ -28,6 +28,8 @@ const meta: ReportMeta = {
 const skip = (table: string): SeedSkip => ({ table, constraint: `${table}_check`, reason: "check_violation" });
 const sentence = (table: string) =>
   `seed: table "${table}" was SKIPPED — its seed rows were refused on ${table}_check (check_violation); Harvey's generic two-tenant seed could not produce valid rows for this table, so its cross-tenant isolation was NOT probed`;
+const refilled = (table: string) =>
+  `seed: table "${table}" was SKIPPED by Harvey's generic two-tenant seed — its seed rows were refused on ${table}_check (check_violation); the membership step then wrote its own rows to this table, and what was probed through them is reported in M2-APP-XTENANT-BOLA`;
 const many = (n: number) => Array.from({ length: n }, (_, i) => `table_${String(i).padStart(3, "0")}`);
 
 const dirs: string[] = [];
@@ -212,5 +214,26 @@ describe("a table the seed skipped reaches the rendered report (GitLab #4047)", 
       }
       expect(texts.join("")).toContain('table "visits   [probed] PostgREST — forged row');
     });
+  });
+
+  it("a skipped table the membership step filled is named without saying it was not probed; another keeps the sentence", async () => {
+    const seedSkips = [{ ...skip("TeamMember"), refilled: true }, skip("visits")];
+    const run = prisma(seedSkips, { pentest: () => ({ ok: true, findings: [], output: "probed", xtenantExercised: true }) });
+    const { html, written } = await everywhere(run, "M2.pass.json");
+    expect(html).toContain(refilled("TeamMember"));
+    expect(html).not.toContain(sentence("TeamMember"));
+    expect(html).toContain(sentence("visits"));
+    expect(html).toContain("[assessed in part] tables Harvey's two-tenant seed skipped (1)");
+    expect(html).toContain("[not probed] tables Harvey's two-tenant seed skipped (1)");
+    expect(JSON.parse(written).summary).toContain("1 table(s) skipped by the two-tenant seed and NOT probed");
+  });
+
+  it("a filled table the cross-tenant probe did not run over keeps the not-probed sentence", async () => {
+    const seedSkips = [{ ...skip("TeamMember"), refilled: true }];
+    for (const over of [{}, { pentest: () => ({ ok: false, findings: [], output: "curl failed" }) }]) {
+      const { html } = await delivered(prisma(seedSkips, over));
+      expect(html).toContain(sentence("TeamMember"));
+      expect(html).not.toContain("the membership step then wrote");
+    }
   });
 });

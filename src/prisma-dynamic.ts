@@ -186,7 +186,7 @@ export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
   // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908; installNote: 438-S6-1 (checkoutRootCopyNote), GitLab #4049
   runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean; installNote?: string };
-  pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[]; sourcesNotRead?: string }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786; sourcesNotRead: GitLab #2946, as the Supabase runner's
+  pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[]; sourcesNotRead?: string; xtenantExercised?: boolean }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786; sourcesNotRead: GitLab #2946, as the Supabase runner's; xtenantExercised: GitLab #4047
   credentialEnvironment?: StandUpRunner["credentialEnvironment"]; // GitLab #2082: as the Supabase runner's
 }
 
@@ -263,8 +263,8 @@ function prismaOutcome(opts: {
   let coverage = verdict.coverage;
   const limitations = [...verdict.limitations];
   const notes: string[] = [db.output];
-  const seedSkips = disclosedSeedSkips(db.seedSkips, standUpCredentials(runner), targetDir);
-  limitations.push(...seedSkips.map(seedSkipSentence));
+  let seedSkips = disclosedSeedSkips(db.seedSkips, standUpCredentials(runner), targetDir);
+  const skipLinesAt = limitations.length;
   // GitLab #3953: why no app route was probed, held by name because other limitations follow it in the list.
   let notProbedReason = NO_RUNNABLE_APP;
 
@@ -282,6 +282,9 @@ function prismaOutcome(opts: {
   }
 
   const pt = runner.pentest(coverage);
+  // A refill counts only where the cross-tenant probe ran over the rows (GitLab #4047).
+  if (!pt.ok || !pt.xtenantExercised) seedSkips = seedSkips.map((s) => ({ ...s, refilled: false }));
+  limitations.splice(skipLinesAt, 0, ...seedSkips.map(seedSkipSentence));
   if (!pt.ok) {
     return { ...base, coverage, reason: `app-route pen-test failed against the local stack: ${pt.output}`, limitations, notes, seedSkips };
   }
@@ -317,10 +320,11 @@ function prismaOutcome(opts: {
 
   let artifactPath: string | null = null;
   if (producedEvidence) {
+    const notProbedSkips = seedSkips.filter((s) => !s.refilled).length;
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
       // GitLab #2946 (388-R1-1): the pass summary is what the M2 row names, so the sentence is written into it.
-      summary: `Prisma dynamic validation (${coverage} coverage; RLS matrix not-applicable, app-route probing is the tenancy surface); ${findings.length} finding(s)${pt.sourcesNotRead ? `; ${pt.sourcesNotRead}` : ""}${seedSkips.length ? `; ${seedSkipSummary(seedSkips.length)}` : ""}`,
+      summary: `Prisma dynamic validation (${coverage} coverage; RLS matrix not-applicable, app-route probing is the tenancy surface); ${findings.length} finding(s)${pt.sourcesNotRead ? `; ${pt.sourcesNotRead}` : ""}${notProbedSkips > 0 ? `; ${seedSkipSummary(notProbedSkips)}` : ""}`,
       findings,
     });
     artifactPath = writePassArtifact(artifactsDir, artifact);
