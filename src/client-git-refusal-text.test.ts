@@ -1,14 +1,16 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
+import { readAiAuthorshipHistory } from "./ai-authorship-history.js";
 import { runClientGit, runClientGitAsync } from "./client-git.js";
 import type { VitalsReport } from "./hotspot-scan.js";
 import { gitProbeRefusal, gitRefusalOf } from "./scan/git-probe.js";
-import { withoutClientText } from "./scan/git-refusal.js";
+import { gitRefusalSummary, withoutClientText } from "./scan/git-refusal.js";
 import { prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding } from "./vitals-history.js";
 
 // GitLab #2494: git echoes a client's own configuration value in its refusal ("bad numeric config value '<value>' for
@@ -173,30 +175,153 @@ describe("a git refusal prints nothing a client wrote under .git (GitLab #4160)"
     expect(runClientGit(dir, ["rev-parse", "--is-inside-work-tree"]).trim()).toBe("true");
   });
 
-  // The other layer, for a message no check reaches before git does: what git printed for the layouts above, and its
-  // other places for a client's text.
-  it.each(Object.entries(LAYOUTS))("withholds the quoted or printed path in git's own message for %s", (_layout, arrange) => {
+  // The other layer, for a message no check reaches before git does: what git printed for the layouts above.
+  it.each(Object.entries(LAYOUTS))("withholds the quoted path in git's own message for %s", (_layout, arrange) => {
     const dir = repository(arrange);
-    const printed = withoutClientText(raw(dir), new Set([dir]));
+    const printed = withoutClientText(raw(dir), new Set([dir]), "rev-parse");
     expect(printed).not.toContain(MARKER);
-    expect(printed).toMatch(/^fatal: (?:Invalid path|More than 32 nested symlinks on path) '\[withheld\]'$/);
+    // git cuts an over-long message short, which leaves its quote open.
+    expect(printed).toMatch(/^fatal: (?:Invalid path|More than 32 nested symlinks on path) '(?:\(local path\)'|\[withheld\])$/);
   });
 
   it.each([
-    ["a quoted value that holds quotes and a line end", `fatal: bad boolean config value 'a' Zq4160Marker 'b\nZq4160Marker' for 'core.bare'`, "fatal: bad boolean config value '[withheld]'"],
-    ["a value shaped like a key", `fatal: bad boolean config value 'a.b' Zq4160Marker' for 'core.bare'`, "fatal: bad boolean config value '[withheld]' for 'core.bare'"],
+    ["a quoted value that holds quotes and a line end", `fatal: bad boolean config value 'a' Zq4160Marker 'b\nZq4160Marker' for 'core.bare'`, "fatal: bad boolean config value '[withheld]"],
+    ["a value that ends the line like git's own words", `fatal: bad boolean config value 'x' for 'Zq4160Marker.Confidential'\nmore' for 'core.bare'`, "fatal: bad boolean config value '[withheld]' for '[withheld]'"],
+    ["a value that ends the line with a key git reads", `fatal: bad boolean config value 'x' for 'core.pager'\nmore' for 'core.bare'`, "fatal: bad boolean config value '[withheld]' for '[withheld]'"],
     ["the key the value belongs to", "fatal: bad numeric config value 'Zq4160Marker' for 'index.threads': invalid unit", "fatal: bad numeric config value '[withheld]' for 'index.threads': invalid unit"],
     ["a key named first", "error: invalid value for 'extensions.objectformat': 'Zq4160Marker'", "error: invalid value for 'extensions.objectformat': '[withheld]'"],
     ["a path printed bare, with git's reason", "fatal: failed to read /elsewhere/Zq4160Marker: Permission denied", "fatal: failed to read (local path): Permission denied"],
-    ["a ref's name", "fatal: bad object refs/heads/Zq4160Marker", "fatal: bad object (local path)"],
+    ["a ref's name", "fatal: bad object refs/heads/Zq4160Marker", "fatal: bad object [withheld]"],
     ["a fixed entry of the repository", "fatal: failed to read /repo/.git/commondir: Too many levels of symbolic links", "fatal: failed to read /repo/.git/commondir: Too many levels of symbolic links"],
     ["the repository itself", "fatal: detected dubious ownership in repository at '/repo'", "fatal: detected dubious ownership in repository at '/repo'"],
-    ["an apostrophe of git's own", "fatal: couldn't find the index", "fatal: couldn't find the index"],
     ["a value printed bare after a label", "error: invalid color value: Zq4160Marker two", "error: invalid color value: [withheld]"],
     ["a value printed bare after the key", "error: malformed value for push.default: Zq4160Marker", "error: malformed value for push.default: [withheld]"],
     ["a date format", "fatal: unknown date format Zq4160Marker", "fatal: unknown date format [withheld]"],
+    ["a wording Harvey does not know", "error: Zq4160Marker is a new message of some later git: .git/index", "error: git log gave a message Harvey does not print, because it can quote files the client wrote"],
+    ["a line with no severity", "Zq4160Marker says something", "fatal: git log gave a message Harvey does not print, because it can quote files the client wrote"],
   ])("%s", (_what, stderr, printed) => {
-    expect(withoutClientText(stderr, new Set(["/repo", "/repo/.git/commondir"]))).toBe(printed);
+    expect(withoutClientText(stderr, new Set(["/repo", "/repo/.git/commondir"]), "log")).toBe(printed);
+  });
+});
+
+// GitLab #4160: real damaged repositories. What stopped the read and which entry stay; nothing the client wrote does.
+describe("a damaged repository's refusal says what stopped the read (GitLab #4160)", () => {
+  const MARKER = "Zq4160Marker";
+  const git = (dir: string, ...args: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, encoding: "utf8", stdio: "pipe" });
+  const repository = (commit = true): string => {
+    const dir = join(scratch(), "repo");
+    execFileSync("git", ["init", "-q", dir]);
+    if (commit) {
+      writeFileSync(join(dir, "a.txt"), "one\n".repeat(20));
+      git(dir, "add", "a.txt");
+      git(dir, "commit", "-qm", "one");
+    }
+    return dir;
+  };
+  const overwrite = (path: string, bytes: string | Buffer): void => {
+    rmSync(path, { force: true, recursive: true });
+    writeFileSync(path, bytes);
+  };
+  const looseObject = (dir: string, revision: string): string => {
+    const id = git(dir, "rev-parse", revision).trim();
+    return join(dir, ".git", "objects", id.slice(0, 2), id.slice(2));
+  };
+  const packed = (dir: string, extension: string): string => {
+    git(dir, "gc", "-q");
+    const folder = join(dir, ".git", "objects", "pack");
+    return join(folder, readdirSync(folder).find((name) => name.endsWith(extension))!);
+  };
+  const printed = (dir: string, args: string[]): string => {
+    let thrown: unknown;
+    try { runClientGit(dir, args); } catch (error) { thrown = error; }
+    expect(thrown, args.join(" ")).toBeInstanceOf(Error);
+    return gitRefusalSummary(gitProbeRefusal(thrown)!, dir);
+  };
+  const LOG = ["log", "-1", "--format=%H"];
+
+  it.each([
+    ["a truncated index", ["ls-files", "-z"], "fatal: .git/index: index file smaller than expected", () => { const dir = repository(); overwrite(join(dir, ".git", "index"), "xx"); return dir; }],
+    ["an index that is a folder", ["ls-files", "-z"], "fatal: .git/index: unable to map index file: No such device", () => { const dir = repository(); rmSync(join(dir, ".git", "index")); mkdirSync(join(dir, ".git", "index")); return dir; }],
+    ["no commits yet, asked for the log", LOG, "fatal: your current branch '[withheld]' does not have any commits yet", () => repository(false)],
+    ["no commits yet, asked for HEAD", ["rev-parse", "HEAD"], "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.", () => repository(false)],
+    ["a bad packed-refs line", LOG, "fatal: unexpected line in .git/packed-refs: [withheld]", () => { const dir = repository(); writeFileSync(join(dir, ".git", "packed-refs"), `${MARKER}: own words\n`); return dir; }],
+    ["an empty commit object", LOG, "error: object file (loose object) is empty", () => { const dir = repository(); overwrite(looseObject(dir, "HEAD"), ""); return dir; }],
+    ["a corrupt commit object", LOG, "error: inflate: data stream error (incorrect header check)", () => { const dir = repository(); overwrite(looseObject(dir, "HEAD"), MARKER); return dir; }],
+    ["a damaged pack", LOG, "error: file (pack) is not a GIT packfile", () => { const dir = repository(); overwrite(packed(dir, ".pack"), MARKER.repeat(8)); return dir; }],
+    ["a damaged pack index", LOG, "error: index file (pack index) is too small", () => { const dir = repository(); overwrite(packed(dir, ".idx"), "junk"); return dir; }],
+    ["an index extension git does not know", ["ls-files", "-z"], "error: index uses [withheld] extension, which we do not understand", () => {
+      const dir = repository();
+      const index = join(dir, ".git", "index");
+      const body = Buffer.concat([readFileSync(index).subarray(0, -20), Buffer.from("zqMK\0\0\0\0", "latin1")]);
+      overwrite(index, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+      return dir;
+    }],
+  ] as const)("%s", (_what, args, expected, arrange) => {
+    expect(printed(arrange(), [...args])).toBe(expected);
+  });
+
+  // The value ends git's first line like the key git names after it; the words are the client's.
+  it.each([["core.bare", ["rev-parse", "--show-toplevel"]], ["index.threads", ["ls-files", "-z"]]] as const)("keeps no key a value of %s wrote", (key, args) => {
+    const dir = repository();
+    git(dir, "config", key, "x' for 'AcmeCorp.Confidential'\nmore");
+    const text = printed(dir, [...args]);
+    expect(text).not.toContain("AcmeCorp");
+    expect(text).toMatch(/^fatal: bad (?:boolean|numeric) config value '\[withheld\]/);
+    expect(gitRefusalOf(dir) ?? "").not.toContain("AcmeCorp");
+  });
+
+  it("names a malformed .git/config.worktree in SEC-TH-GH-00's reason", () => {
+    const dir = repository();
+    git(dir, "config", "extensions.worktreeConfig", "true");
+    writeFileSync(join(dir, ".git", "config.worktree"), `[core]\n[${MARKER}\n`);
+    expect(gitRefusalOf(dir)).toBe("fatal: bad config line 2 in file .git/config.worktree");
+  });
+
+  it("names .git/packed-refs in the AI-authorship reason", () => {
+    const dir = repository();
+    writeFileSync(join(dir, ".git", "packed-refs"), `${MARKER}\n`);
+    const read = JSON.stringify(readAiAuthorshipHistory(dir));
+    expect(read).toContain(".git/packed-refs");
+    expect(read).not.toContain(MARKER);
+  });
+
+  // Every other file under `.git` that a client writes and git reads as text.
+  it.each(["info/attributes", "info/exclude", "info/grafts", "shallow", "packed-refs", "objects/info/alternates", "HEAD"])("prints nothing written in .git/%s", (entry) => {
+    const dir = repository();
+    writeFileSync(join(dir, ".git", entry), `${MARKER},own words: ${MARKER} '${MARKER}'\n`);
+    const commands = [["rev-parse", "--show-toplevel"], ["rev-parse", "HEAD"], ["ls-files", "-z"], ["status", "--porcelain"], LOG, ["log", "--name-only", "--pretty=format:"], ["rev-list", "--count", "HEAD"]];
+    for (const args of commands) {
+      try { runClientGit(dir, args); } catch (error) {
+        expect(inspect(error, { depth: 6 }), args.join(" ")).not.toContain(MARKER);
+        expect(gitRefusalSummary(gitProbeRefusal(error) ?? "", dir), args.join(" ")).not.toContain(MARKER);
+      }
+    }
+  });
+
+  // The seam of the acceptance check: git prints an invalid attribute name at the start of its line, when it compares a
+  // renamed and edited file and a later commit's tree is gone.
+  it("keeps an attribute name out of the M3-AIAUTHOR-00 finding hotspot-scan writes", async () => {
+    const dir = repository();
+    const old = git(dir, "rev-parse", "HEAD^{tree}").trim();
+    git(dir, "mv", "a.txt", "b.txt");
+    writeFileSync(join(dir, "b.txt"), `${"one\n".repeat(20)}two\n`);
+    git(dir, "commit", "-qam", "two");
+    writeFileSync(join(dir, "c.txt"), "three\n");
+    git(dir, "add", "c.txt");
+    git(dir, "commit", "-qm", "three");
+    git(dir, "mv", "c.txt", "d.txt");
+    writeFileSync(join(dir, "d.txt"), "three\nfour\n");
+    git(dir, "commit", "-qam", "four");
+    // An attributed commit in the window is what makes the AI-authorship read ask git for the window's files.
+    git(dir, "commit", "-q", "--allow-empty", "-m", "five\n\nCo-Authored-By: Claude <noreply@anthropic.com>");
+    writeFileSync(join(dir, ".git", "info", "attributes"), `* ${MARKER}%x\n`);
+    rmSync(join(dir, ".git", "objects", old.slice(0, 2), old.slice(2)));
+    const out = join(scratch(), "M3.json");
+    const run = await child(cli("hotspot-scan.ts"), [dir, "--report", join(ROOT, "src/__fixtures__/vitals-report.json"), "--out", out]);
+    const written = readFileSync(out, "utf8");
+    expect(written).toContain("M3-AIAUTHOR-00");
+    expect(written).toContain("[withheld] is not a valid attribute name: .git/info/attributes:1");
+    expect(written + run.stdout + run.stderr).not.toContain(MARKER);
   });
 });
 

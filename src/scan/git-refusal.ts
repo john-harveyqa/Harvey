@@ -182,37 +182,181 @@ function rewriteBarePaths(line: string): string {
   return out + line.slice(at);
 }
 
-// GitLab #4160: git quotes what a client wrote under `.git` (a configuration value, the path a `commondir` or `.git` file
-// names, a link's or ref's name) inside its own message. Everything from the first quote, path or labelled value on the
-// line is that text, except what `known` names (the audited folder and the fixed entries of its `.git`, which the caller lists), and what is
-// kept after it: git's own reason, and the configuration key the refused value belongs to. A value can hold quotes and
-// line ends, so only the first line is read, and a quoted part runs to the last quote of its kind.
-const KEY_TAIL = / for '[A-Za-z]+\.[A-Za-z]+'(?: in file \.git\/config)?(?:: (?:invalid unit|out of range))?$/;
-// A quote that no letter precedes (not the apostrophe of "couldn't"), unless it is a key git names after "for "; a word
-// holding a slash; or what git prints bare after a label and a colon that is not the severity's ("invalid color value:
-// <value>"), and after "unknown date format ". MEASURED on git 2.43.0 by setting every key of `git help
-// --config-for-completion` to a marker. Each alternative starts only where it can end, so a line is read a fixed number
-// of times.
-const CLIENT_TEXT_START = /(?<!for )(?<![A-Za-z])['"`]|(?<![A-Za-z])['"`](?![A-Za-z]+\.[A-Za-z]+['"`])|(?<!\S)[^\s'"`/\\]*[/\\]|(?<=\S: |unknown date format )(?<!^(?:fatal|error|warning|hint): )(?=[^\s'"`])/;
-const AFTER_QUOTE = " does not appear to be a git repository";
+// GitLab #4160: git writes what a client put under `.git` into its own messages, quoted, bare, and at the start of a
+// line, and a value can be shaped like git's own words. So no text is judged by its shape: a message prints only when it
+// is one of the wordings below, and then only its fixed words and what each slot allows. Any other message is withheld.
+//   {path}  a path the caller knows (the audited folder, a fixed entry of its `.git`), else the kind of file it is
+//   {key}   a configuration key of CONFIG_KEYS
+//   {own}   an argument Harvey passes itself, or an object id
+//   {value} always withheld
+// MEASURED on git 2.43.0 by setting every key of `git help --config-for-completion` to a marker and by damaging each
+// file git reads under `.git`.
+const MESSAGES: readonly string[] = [
+  "bad boolean config value '{value}' for '{key}'",
+  "bad numeric config value '{value}' for '{key}' in file {path}: {unit}",
+  "bad numeric config value '{value}' for '{key}': {unit}",
+  "invalid value for '{key}': '{value}'",
+  // A value with a line end, or a message git cut short, leaves the quote open.
+  "bad boolean config value '{value}",
+  "bad numeric config value '{value}",
+  "invalid value for '{key}': '{value}",
+  "bad config variable '{key}' in file '{path}' at line {int}",
+  "bad config line {int} in file {path}",
+  "unable to parse '{key}' from command-line config",
+  "malformed value for {key}: {value}",
+  "malformed value for {key}",
+  "invalid color value: {value}",
+  "invalid mode for object creation: {value}",
+  "bad --ignore-submodules argument: {value}",
+  "invalid --pretty format: {value}",
+  "bad grep.patterntype argument: {value}",
+  "unknown date format {value}",
+  "unsupported option '{value}'",
+  "Invalid untracked files mode '{value}'",
+  "unknown fetch negotiation algorithm '{value}'",
+  "unknown color-moved-ws mode '{value}', possible values are 'ignore-space-change', 'ignore-space-at-eol', 'ignore-all-space', 'allow-indentation-change'",
+  "color moved setting must be one of 'no', 'default', 'blocks', 'zebra', 'dimmed-zebra', 'plain'",
+  "core.commentChar should only be one ASCII character",
+  "core.fsyncObjectFiles is deprecated; use core.fsync instead",
+  "unknown repository extension found:",
+  "unknown repository extensions found:",
+  "Expected git repo version <= {int}, found {int}",
+  "detected dubious ownership in repository at '{path}'",
+  "'{path}' does not appear to be a git repository",
+  "not a git repository (or any of the parent directories): .git",
+  "not a git repository (or any parent up to mount point {path})",
+  "not a git repository: '{path}'",
+  "not a git repository: {path}",
+  "invalid gitfile format: {path}",
+  "Invalid path '{path}'",
+  "Invalid path '{value}",
+  "More than {int} nested symlinks on path '{path}'",
+  "More than {int} nested symlinks on path '{value}",
+  "failed to read orderfile '{path}': {reason}",
+  "failed to read {path}: {reason}",
+  "couldn't read {path}: {reason}",
+  "could not read '{path}': {reason}",
+  "could not open '{path}' for reading: {reason}",
+  "could not lock config file {path}: {reason}",
+  "cannot stat {path}: {reason}",
+  "cannot change to '{path}': {reason}",
+  "cannot chdir to '{path}': {reason}",
+  "cannot chdir to {path}: {reason}",
+  "unable to access '{path}': {reason}",
+  "unable to access {path}: {reason}",
+  "{path}: unable to map index file: {reason}",
+  "{path}: index file open failed: {reason}",
+  "{path}: index file smaller than expected",
+  "index file corrupt",
+  "bad signature 0x{value}",
+  "index uses {value} extension, which we do not understand",
+  "your current branch '{value}' does not have any commits yet",
+  "your current branch appears to be broken",
+  "ambiguous argument '{own}': unknown revision or path not in the working tree.",
+  "bad revision '{own}'",
+  "bad default revision '{own}'",
+  "bad object {own}",
+  "bad object {value}",
+  "Needed a single revision",
+  "unexpected line in .git/packed-refs: {value}",
+  "unterminated line in .git/packed-refs: {value}",
+  "unexpected line in {path}: {value}",
+  "unterminated line in {path}: {value}",
+  "object file {path} is empty",
+  "loose object {own} (stored in {path}) is corrupt",
+  "inflate: data stream error ({zlib})",
+  "unable to unpack {own} header",
+  "file {path} is not a GIT packfile",
+  "index file {path} is too small",
+  "bad shallow line: {value}",
+  "unable to normalize alternate object path: {path}",
+  "unable to read tree {own}",
+  "unable to read {own}",
+  "bad tree object {own}",
+  "missing blob object '{own}'",
+  "could not parse commit {own}",
+  "Could not read {own}",
+  "Failed to traverse parents of commit {own}",
+  "revision walk setup failed",
+  "lazy fetching disabled; some objects may not be available",
+  "could not fetch {own} from promisor remote",
+  "transport '{value}' not allowed",
+  "{value} is not a valid attribute name: {path}:{int}",
+  "{path}: {reason}",
+];
 
-export function withoutClientText(stderr: string, known: ReadonlySet<string>): string {
-  const line = stderr.split("\n").map((each) => each.trim()).find(Boolean) ?? "";
-  const colon = line.lastIndexOf(": ");
-  const tail = KEY_TAIL.exec(line)?.[0] ?? (colon >= 0 && isGitReason(line, colon + 2) ? line.slice(colon) : "");
-  const body = line.slice(0, line.length - tail.length);
-  // The severity's own text holds neither.
-  const start = CLIENT_TEXT_START.exec(body);
-  if (!start) return line;
-  const head = body.slice(0, start.index);
-  const quote = body[start.index]!;
-  if (!`'"\``.includes(quote)) {
-    const bare = body.slice(start.index);
-    return known.has(bare) ? line : `${head}${/[/\\]/.test(bare) ? "(local path)" : "[withheld]"}${tail}`;
+// The keys git 2.43.0 names when a command Harvey runs refuses their value.
+const CONFIG_KEYS: ReadonlySet<string> = new Set([
+  ...["addembeddedrepo", "addemptypathspec", "addignoredfile", "amworkdir", "ambiguousfetchrefspec", "checkoutambiguousremotebranchname", "commitbeforemerge", "detachedhead", "diverging", "fetchshowforcedupdates", "graftfiledeprecated", "ignoredhook", "implicitidentity", "nestedtag", "objectnamewarning", "pushalreadyexists", "pushfetchfirst", "pushneedsforce", "pushnonffcurrent", "pushnonffmatching", "pushnonfastforward", "pushrefneedsupdate", "pushunqualifiedrefname", "pushupdaterejected", "resetnorefresh", "resolveconflict", "rmhints", "sequencerinuse", "setupstreamfailure", "skippedcherrypicks", "statusaheadbehindwarning", "statushints", "statusuoption", "submodulealternateerrorstrategydie", "submodulesnotupdated", "suggestdetachinghead", "updatesparsepath", "waitingforeditor", "worktreeaddorphan"].map((name) => `advice.${name}`),
+  ...["abbrev", "autocrlf", "bare", "bigfilethreshold", "commitgraph", "compression", "deltabasecachelimit", "filemode", "ignorecase", "ignorestat", "logallrefupdates", "loosecompression", "maxtreedepth", "multipackindex", "packedgitlimit", "packedgitwindowsize", "precomposeunicode", "prefersymlinkrefs", "preloadindex", "protecthfs", "protectntfs", "quotepath", "repositoryformatversion", "safecrlf", "sharedrepository", "sparsecheckout", "sparsecheckoutcone", "symlinks", "trustctime", "usereplacerefs", "warnambiguousrefs"].map((name) => `core.${name}`),
+  ...["algorithm", "autorefreshindex", "context", "indentheuristic", "interhunkcontext", "mnemonicprefix", "noprefix", "relative", "renamelimit", "renames", "statgraphwidth", "statnamewidth", "suppressblankempty", "wserrorhighlight"].map((name) => `diff.${name}`),
+  ...["aheadbehind", "branch", "displaycommentprefix", "relativepaths", "renamelimit", "renames", "short", "showstash", "submodulesummary"].map((name) => `status.${name}`),
+  ...["abbrevcommit", "diffmerges", "follow", "mailmap", "showroot", "showsignature"].map((name) => `log.${name}`),
+  ...["column", "extendedregexp", "fullname", "linenumber"].map((name) => `grep.${name}`),
+  ...["compression", "packsizelimit", "readreverseindex", "usebitmapboundarytraversal", "usesparse"].map((name) => `pack.${name}`),
+  "branch.autosetupmerge", "branch.autosetuprebase", "color.advice", "color.diff", "color.grep", "color.pager", "color.status", "color.ui", "commitgraph.generationversion", "commitgraph.readchangedpaths", "extensions.objectformat", "extensions.worktreeconfig", "feature.experimental", "feature.manyfiles", "fetch.writecommitgraph", "format.encodeemailheaders", "format.filenamemaxlength", "gc.writecommitgraph", "index.skiphash", "index.sparse", "index.threads", "index.version", "push.default", "sparse.expectfilesoutsideofpatterns", "user.useconfigonly",
+]);
+
+const ZLIB_REASONS: ReadonlySet<string> = new Set(["incorrect header check", "incorrect data check", "incorrect length check", "invalid block type", "invalid stored block lengths", "invalid code lengths set", "invalid distance code", "invalid distance too far back", "invalid literal/length code", "unknown compression method", "invalid window size"]);
+const OWN_ARGUMENT = /^(?:HEAD(?:\^\{commit\})?|[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+function fileKind(path: string, known: ReadonlySet<string>): string {
+  if (known.has(path)) return path;
+  if (/(?:^|\/)objects\/pack\/[^/]*\.pack$/.test(path)) return "(pack)";
+  if (/(?:^|\/)objects\/pack\/[^/]*\.idx$/.test(path)) return "(pack index)";
+  return /(?:^|\/)objects\/[0-9a-f]{2}\/[0-9a-f]+$/.test(path) ? "(loose object)" : "(local path)";
+}
+
+/** What each slot prints for the text git put there, or undefined when that text is not what the slot holds. */
+const SLOTS: Readonly<Record<string, (text: string, known: ReadonlySet<string>) => string | undefined>> = {
+  value: () => "[withheld]",
+  path: fileKind,
+  key: (text) => (CONFIG_KEYS.has(text.toLowerCase()) ? text : "[withheld]"),
+  own: (text) => (OWN_ARGUMENT.test(text) ? text : undefined),
+  int: (text) => (/^\d{1,9}$/.test(text) ? text : undefined),
+  unit: (text) => (text === "invalid unit" || text === "out of range" ? text : undefined),
+  reason: (text) => (isGitReason(text, 0) ? text : undefined),
+  zlib: (text) => (ZLIB_REASONS.has(text) ? text : undefined),
+};
+
+// Fixed words and slot names, in turn: ["bad object ", "own", ""].
+const WORDINGS = MESSAGES.map((message) => message.split(/\{(value|path|key|own|int|unit|reason|zlib)\}/));
+
+/** `text` as the wording `parts` prints it, or undefined when it is not that wording. One search per fixed part, from the end. */
+function asWording(parts: readonly string[], text: string, known: ReadonlySet<string>, whole: boolean): string | undefined {
+  const first = parts[0]!;
+  const last = parts.at(-1)!;
+  if (parts.length === 1) return text === first ? first : undefined;
+  if (!text.startsWith(first) || !text.endsWith(last)) return undefined;
+  let end = text.length - last.length;
+  let printed = last;
+  for (let at = parts.length - 2; at >= 1; at -= 2) {
+    const before = parts[at - 1]!;
+    const from = at === 1 ? first.length : text.lastIndexOf(before, end - before.length) + before.length;
+    // lastIndexOf answers -1 when the fixed part is not there.
+    if (from < before.length || (at > 1 && from - before.length < first.length) || from > end) return undefined;
+    const slot = SLOTS[parts[at]!]!(text.slice(from, end), known);
+    if (slot === undefined) return undefined;
+    // A key after a value is git's only when the message ends where git ended it: the value can hold the same words.
+    const forged = !whole && parts[at] === "key" && parts.indexOf("value") >= 0 && parts.indexOf("value") < at;
+    printed = `${before}${forged ? "[withheld]" : slot}${printed}`;
+    end = from - before.length;
   }
-  const close = body.lastIndexOf(quote);
-  const closed = close > start.index;
-  const after = closed ? body.slice(close + 1) : "";
-  if (known.has(body.slice(start.index + 1, closed ? close : body.length)) && (after === "" || after === AFTER_QUOTE)) return line;
-  return `${head}'[withheld]'${after === AFTER_QUOTE ? after : ""}${tail}`;
+  return printed;
+}
+
+const SEVERITY = /^(?:fatal|error|warning): /;
+
+/** The first line of `git <command>`'s stderr, as Harvey may print it. */
+export function withoutClientText(stderr: string, known: ReadonlySet<string>, command: string): string {
+  const [line, ...rest] = stderr.split("\n").map((each) => each.trim()).filter(Boolean);
+  if (line === undefined) return "";
+  const severity = SEVERITY.exec(line)?.[0] ?? "";
+  const text = line.slice(severity.length);
+  const whole = rest.every((each) => SEVERITY.test(each));
+  for (const parts of WORDINGS) {
+    const printed = asWording(parts, text, known, whole);
+    if (printed !== undefined) return `${severity}${printed}`;
+  }
+  return `${severity || "fatal: "}git ${command} gave a message Harvey does not print, because it can quote files the client wrote`;
 }

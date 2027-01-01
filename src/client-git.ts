@@ -509,11 +509,12 @@ function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes:
 // `error.message` then prints. The error a caller sees names the subcommand and carries git's first line through the same
 // redaction every probe uses (src/scan/git-refusal.ts); the raw `stderr` and `stdout` stay readable for the callers that
 // classify a failure by them (gitProbeRefusal) but are not enumerable, so they print nowhere by themselves.
-function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }): Error {
+function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }, destination: readonly string[] = []): Error {
   const first = failure.stderr.trim() || failure.note || "git failed without a diagnostic";
   const exit = failure.status === undefined || failure.status === null ? failure.signal ?? "no status" : failure.status;
-  const printable = withoutClientText(failure.stderr, fixedText(repo));
-  const summary = (label === "push" ? pushSummary(failure.stderr, repo) : undefined) ?? gitRefusalSummary(printable || first, repo);
+  // `apply` runs only in Harvey's own clone, on Harvey's own diff, and names that diff's files, not the client's `.git`.
+  const printable = label === "apply" ? failure.stderr.trim() : withoutClientText(failure.stderr, fixedText(repo), label);
+  const summary = (label === "push" ? pushSummary(failure.stderr, repo, destination) : undefined) ?? gitRefusalSummary(printable || first, repo);
   const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${summary}`), { code: failure.status ?? failure.signal });
   if (typeof failure.status === "number") Object.assign(error, { status: failure.status });
   // `printable` is what a caller may print of git's stderr (gitProbeRefusal); `stderr` is for classifying only.
@@ -522,7 +523,7 @@ function refusal(repo: string, label: string, failure: { status?: number | strin
 
 /** What git's message may name beside its own words: the repository, and the entries of its Git directory Harvey knows by a fixed name. */
 function fixedText(repo: string): ReadonlySet<string> {
-  const names = [".git", ...Object.keys(RETURNS).map((entry) => `.git/${entry}`)];
+  const names = [".git", ".gitattributes", ".gitignore", ".gitmodules", ...[...Object.keys(RETURNS), "config.worktree"].map((entry) => `.git/${entry}`)];
   return new Set(["/dev/null", ...names, ...[repo, real(repo)].flatMap((root) => [root, ...names.map((name) => join(root, name))])]);
 }
 
@@ -535,13 +536,22 @@ function fixedText(repo: string): ReadonlySet<string> {
 // credential or local path prints), joined on one line. Past PUSH_SUMMARY_LIMIT characters the ` ! ` status lines are
 // kept and the rest is cut from the end, which says so.
 const PUSH_SUMMARY_LIMIT = 600;
-// To the last quote that ends the line or that git's `: ` follows, so the apostrophe of a later "Couldn't" is not it.
-const QUOTED_URL = /'[A-Za-z][A-Za-z0-9+.-]*:\/\/.*'(?=: |$)/;
-function pushSummary(stderr: string, repo: string): string | undefined {
+/**
+ * GitLab #4160: the push URL as git writes it, longest first: as it is, without its user part, each with and without a
+ * trailing slash. An scp-like `user@host:path` loses its user the same way.
+ */
+function destinationForms(url: string, path: string): readonly string[] {
+  const bare = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url) ? url.replace(/^([^:]+:\/\/)[^/]*@/, "$1") : url.replace(/^[^@/:]*@/, "");
+  const forms = [url, bare].map((form) => form.replace(/\/+$/, "")).flatMap((form) => [`${form}/`, form]);
+  // A server names the repository by its path alone, quoted.
+  return [...new Set([...forms, `'${path}'`])].filter((form) => form.length > 2).sort((a, b) => b.length - a.length);
+}
+function pushSummary(stderr: string, repo: string, destination: readonly string[]): string | undefined {
   const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
   const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
-  // GitLab #4160: a URL git quotes in a push error is the client's `.git/config` text; the reason after it stays.
-  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(line.replace(QUOTED_URL, "'[withheld]'"), repo)));
+  // GitLab #4160: the push URL is the client's `.git/config` text, replaced wherever git or the server writes it.
+  const hidden = (line: string): string => destination.reduce((text, form) => text.replaceAll(form, form.startsWith("'") ? "'[withheld]'" : "[withheld]"), line);
+  const summary = byLine((line) => (line.trim() === "" || /^To \S/.test(line.trim()) || /^remote:[\s=*-]*$/.test(line.trim()) ? "" : gitRefusalSummary(hidden(line), repo)));
   // The summary of a line redacts it by itself, so each line is given to it as git wrote it.
   return redactTerminalText(stderr, { redact: (text) => text, read: redacted }, { removes: REMOVED_BY_LINE, within: redacted, rewrite: summary, cut: pushExcerpt }) || undefined;
 }
@@ -604,11 +614,11 @@ const run = (argv: string[], env: Record<string, string>, options: ClientGitOpti
 };
 
 /** What execFileSync threw, as the error a caller may print: see `refusal`. A child that never ran is returned as it was. */
-function summarized(error: unknown, repo: string, label: string): unknown {
+function summarized(error: unknown, repo: string, label: string, destination: readonly string[] = []): unknown {
   const failure = error as { status?: number | null; signal?: string | null; code?: string; stderr?: unknown; stdout?: unknown };
   // A child that never ran (ENOENT, a refused spawn) has no git text to hide, and callers match on its code.
   if (failure.stderr === undefined || failure.stderr === null) return error;
-  return refusal(repo, label, { status: failure.status ?? failure.code, signal: failure.signal ?? null, stderr: String(failure.stderr), stdout: String(failure.stdout ?? "") });
+  return refusal(repo, label, { status: failure.status ?? failure.code, signal: failure.signal ?? null, stderr: String(failure.stderr), stdout: String(failure.stdout ?? "") }, destination);
 }
 
 /** The directory holding the `.git` entry git discovers from `path`, or undefined when there is none. */
@@ -1708,7 +1718,7 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
   if (recipe.baseline.startsWith("-")) throw new Error("client-git: a push source starting with '-' is refused");
   if (!isGitBranchName(branch)) throw new Error(`client-git: refusing to push a branch name git would not accept or that names a second ref: ${redactTerminalLine(branch)}`);
   const operator = usableGit();
-  const { url } = originPushTarget(repo, operator);
+  const { url, path } = originPushTarget(repo, operator);
   const baseline = runClientGit(repo, ["rev-parse", "--verify", "--quiet", `${recipe.baseline}^{commit}`]).trim();
   const scratch = mkdtempSync(join(tmpdir(), "harvey-push-"));
   try {
@@ -1734,7 +1744,7 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
         // ssh is git's own child and carries no mark, so the message never says the transfer stopped.
         throw new Error(`client-git: \`git push\` did not finish within ${timeout / 1000} s, so Harvey stopped git. The transfer may still complete (a program git started, such as ssh, can still be sending, and the remote may already hold the data): before pushing again, look on the remote itself for the branch ${branch} at commit ${commit}`);
       }
-      throw summarized(error, clone, "push");
+      throw summarized(error, clone, "push", destinationForms(url, path));
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

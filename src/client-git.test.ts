@@ -1441,6 +1441,43 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(failure.message).toMatch(/^git push failed \(exit 1\): ! \[rejected\] +[0-9a-f]{40} -> harvey\/fix\/F-2413 \((?:fetch first|non-fast-forward)\)/);
   });
 
+  // GitLab #4160: git quotes the push URL in forms with no scheme and before words of its own; none of it may print.
+  it("names why an scp-style push was refused, with none of the URL the client wrote", () => {
+    const client = pushClient((remote) => `harvey.invalid:${remote}`);
+    const push = (fix: ReturnType<typeof fixOf>): unknown => withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix));
+    expect(push(fixOf(client))).toEqual({ pushed: true });
+    let thrown: unknown;
+    try { push(fixOf(client, "1764720000 +0000")); } catch (error) { thrown = error; }
+    const failure = thrown as Error & { stderr: unknown };
+    expect(String(failure.stderr), "git quotes the remote").toContain(`failed to push some refs to 'harvey.invalid:${client.remote}'`);
+    expect(failure.message).toContain("error: failed to push some refs to '[withheld]'");
+    expect(failure.message).not.toContain(client.remote);
+  });
+
+  it("says an https repository was not found, with none of the URL the client wrote", async () => {
+    const root = scratch();
+    const [key, cert, server] = [join(root, "key.pem"), join(root, "cert.pem"), join(root, "missing.cjs")];
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-subj", "/CN=127.0.0.1", "-days", "1"], { stdio: "ignore" });
+    writeFileSync(server, `const fs = require("node:fs");\nrequire("node:https").createServer({ key: fs.readFileSync(process.argv[2]), cert: fs.readFileSync(process.argv[3]) }, (request, response) => { response.writeHead(404); response.end(); }).listen(0, "127.0.0.1", function () { console.log(this.address().port); });\n`);
+    const child = spawn(process.execPath, [server, key, cert], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const port = await new Promise<string>((done, fail) => {
+        child.stdout.once("data", (chunk: Buffer) => done(chunk.toString().trim()));
+        child.once("exit", () => fail(new Error("the test https server exited")));
+      });
+      const client = pushClient(() => `https://127.0.0.1:${port}/Zq4160Marker/app.git`, { ssh: false });
+      const fix = fixOf(client);
+      let thrown: unknown;
+      try { withEnv(client.operator, () => pushFixBranch(createClient({ targetDir: client.repo, dryRun: false }), "harvey/fix/F-2413", fix)); } catch (error) { thrown = error; }
+      const failure = thrown as Error & { stderr: unknown };
+      expect(String(failure.stderr), "git quotes the remote").toContain("Zq4160Marker");
+      expect(failure.message).toMatch(/fatal: repository '\[withheld\]' not found/);
+      expect(failure.message).not.toContain("Zq4160Marker");
+    } finally {
+      child.kill();
+    }
+  });
+
   // 461-R2-1: ssh prints its own reason before git's generic `fatal: Could not read from remote repository.`, and a hook
   // decline prints the hook's `remote:` lines before ` ! [remote rejected] … (pre-receive hook declined)`; a summary that
   // picked one line by its prefix kept the generic one. Both reasons must reach the message, with no token, no temporary
