@@ -1590,14 +1590,29 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(failure.message).not.toMatch(/zq4160/i);
   });
 
-  // OpenSSH cuts a log message, so a long user part loses the words the refused-login row goes by.
-  it("withholds a refused-login line cut inside a long user part, and keeps the server's own line", () => {
-    const client = pushClient(() => `ssh://remote:%20Zq4160Marker${"x".repeat(1100)}@harvey.invalid/acme/app.git`);
-    refusingSsh(client, `echo 'remote: server words' >&2\nprintf '%.1023s\\n' "$1: Permission denied (publickey)."`);
+  // OpenSSH cuts a log message, so a long user part loses the words the refused-login row goes by, and writes a backslash
+  // and a non-ASCII character escaped.
+  it.each([
+    ["a plain", "remote:%20Zq4160Marker"],
+    ["a leading encoded space in a", "%20remote:%20Zq4160Marker"],
+    ["a backslash in a", "remote:%5CZq4160Marker"],
+    ["an accented letter in a", "remote:%C3%A9Zq4160Marker"],
+    ["a ref status shape in a", `!%20%5Brejected%5D%20${"1".repeat(40)}%20->%20x%20(Zq4160Marker)`],
+    ["the unpack-failed words in a", "error:%20remote%20unpack%20failed:%20Zq4160Marker"],
+  ])("prints no line as written when ssh cuts %s long user part that reads as one", (_what, user) => {
+    const client = pushClient(() => `ssh://${user}${"x".repeat(1100)}@harvey.invalid/acme/app.git`);
+    refusingSsh(client, `echo 'remote: server words' >&2\nprintf '%s: Permission denied (publickey).\\n' "$1" | sed 's/\\\\/\\\\\\\\/g; s/é/\\\\303\\\\251/g' | head -c 1023`);
     const failure = pushRefused(client);
-    expect(String(failure.stderr), "the cut line starts as the server's do").toContain("remote: Zq4160Marker");
-    expect(failure.message).toContain("remote: server words | [a line Harvey does not print]");
+    expect(String(failure.stderr), "ssh repeats the user").toContain("Zq4160Marker");
+    expect(failure.message).toContain("[a line Harvey does not print]");
+    expect(failure.message).not.toContain("server words");
     expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  it.each([["git", "git@"], ["one letter", "r@"], ["none", ""]])("prints the server's line when the ssh user is %s", (_what, user) => {
+    const client = pushClient(() => `ssh://${user}harvey.invalid/acme/app.git`);
+    refusingSsh(client, `echo 'remote: server words' >&2`);
+    expect(pushRefused(client).message).toContain("remote: server words");
   });
 
   it.each(["insteadOf", "pushInsteadOf"])("refuses an https URL the operator's %s rule turns into an ssh URL with a slash encoded in the user part", (rule) => {

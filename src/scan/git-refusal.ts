@@ -250,6 +250,8 @@ const MESSAGES: readonly string[] = [
   // git cuts a message at 4096 bytes, so an include path too long loses the closing quote and the reason.
   "unable to access '{value}",
   "'{value}' has a null OID",
+  // HEAD is git's word; any other ref name is the client's.
+  "update_ref failed for ref 'HEAD': cannot update ref 'HEAD': trying to write ref 'HEAD' with nonexistent object {own}",
   "update_ref failed for ref '{value}': cannot update ref '{value}': trying to write ref '{value}' with nonexistent object {own}",
   "{path}: unable to map index file: {reason}",
   "{path}: index file open failed: {reason}",
@@ -267,6 +269,9 @@ const MESSAGES: readonly string[] = [
   "Needed a single revision",
   "unexpected line in .git/packed-refs: {value}",
   "unterminated line in .git/packed-refs: {value}",
+  // A clone writes the entry from inside the git directory; before the path rows, whose slot would take a colon in the line.
+  "unexpected line in ./packed-refs: {value}",
+  "unterminated line in ./packed-refs: {value}",
   "unexpected line in {path}: {value}",
   "unterminated line in {path}: {value}",
   "object file {path} is empty",

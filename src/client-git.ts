@@ -35,6 +35,8 @@
 //        starts in the filesystem root, outside its source.
 // One child keeps the operator's configuration on purpose: the fix tier's live push (pushClientCommit), which needs the
 // operator's credentials. It runs in a clone Harvey makes, so the client's configuration is not in play (GitLab #2413).
+// So does the `remote -v` that push starts in the same clone, only when the push URL holds an encoded slash, to learn the
+// URL the operator's rewrite rules give; its output is compared and never printed.
 // The fix commit takes only the operator's name and email from it, read outside any repository (GitLab #2442).
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
@@ -558,10 +560,12 @@ function pushLogin(url: string): string {
   const login = authority.slice(0, Math.max(authority.lastIndexOf("@"), 0));
   return login.replace(/(?:%[0-9A-Fa-f]{2})+/g, (bytes) => Buffer.from(bytes.replaceAll("%", ""), "hex").toString());
 }
+// The shapes of the lines a failed push prints as the server wrote them.
+const AS_WRITTEN = /^(?:remote:|! \[(?:rejected|remote rejected|remote failure)\]|error: remote unpack failed:)/;
 function pushSummary(stderr: string, repo: string, destination: readonly string[], login: string): string | undefined {
-  // ssh starts its refused-login line with the login and cuts a long line before the words the row goes by, so a login
-  // with a colon or space in it can read as the server's own line. Such a line starts as the login does, or is a cut of it.
-  const startsAsLogin = (line: string): boolean => /[: ]/.test(login) && (line.startsWith(login) || login.startsWith(line.replace(/\uFFFD+$/, "")));
+  // ssh starts its refused-login line with the login, cuts a long one before the words the row goes by and escapes some
+  // characters. So for a login that starts like a line printed as written, no line of those shapes prints.
+  const mimicked = AS_WRITTEN.test(login.trimStart());
   const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
   const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
   // Second layer: what is left of the push URL in a server's or curl's own words is replaced where it is spelled as here.
@@ -569,7 +573,7 @@ function pushSummary(stderr: string, repo: string, destination: readonly string[
   const shown = (line: string): string => {
     if (line === "" || /^(?:To \S|hint:)/.test(line) || /^remote:[\s=*-]*$/.test(line)) return "";
     const printable = pushLineWithoutClientText(line);
-    if (printable === undefined || (printable === line && startsAsLogin(line))) return UNPRINTED;
+    if (printable === undefined || (mimicked && printable === line && AS_WRITTEN.test(line))) return UNPRINTED;
     // The redaction reads the line first: a spelling replaced before it can cut the scheme or key it goes by. Where both
     // would change the line, neither result shows what the other hid.
     const read = gitRefusalSummary(printable, repo);

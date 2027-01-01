@@ -435,10 +435,23 @@ describe("a damaged repository's refusal says what stopped the read (GitLab #416
     expect(text).not.toContain(MARKER);
   });
 
-  it("names packed-refs in the Vitals clone's reason, where git writes it from inside the git directory", () => {
+  it.each([
+    ["a blank line", "\n", "unexpected"],
+    ["a damaged header", `# pack-refs: ${MARKER}\n`, "unexpected"],
+    ["a line with colons", `${MARKER}: b: c\n`, "unexpected"],
+    ["an unterminated line with a colon", `# ${MARKER}: b`, "unterminated"],
+  ])("names packed-refs in the Vitals clone's reason for %s, where git writes it from inside the git directory", (_what, content, which) => {
     const dir = repository();
-    writeFileSync(join(dir, ".git", "packed-refs"), "\n");
-    expect(() => prepareVitalsRun({ targetDir: dir, toolVersion: "0.2.0", cacheRoot: join(scratch(), "cache") })).toThrow("unexpected line in ./packed-refs: [withheld]");
+    writeFileSync(join(dir, ".git", "packed-refs"), content);
+    expect(() => prepareVitalsRun({ targetDir: dir, toolVersion: "0.2.0", cacheRoot: join(scratch(), "cache") })).toThrow(`${which} line in ./packed-refs: [withheld]`);
+  });
+
+  it("names HEAD, git's own word, when a clone stops at a detached HEAD that names no object", () => {
+    const dir = repository();
+    writeFileSync(join(dir, ".git", "HEAD"), `${"1".repeat(40)}\n`);
+    let thrown: unknown;
+    try { cloneClientRepository(dir, join(scratch(), "clone"), { checkout: false }); } catch (error) { thrown = error; }
+    expect(gitRefusalSummary(gitProbeRefusal(thrown)!, dir)).toBe(`fatal: update_ref failed for ref 'HEAD': cannot update ref 'HEAD': trying to write ref 'HEAD' with nonexistent object ${"1".repeat(40)}`);
   });
 
   // Every other file under `.git` that a client writes and git reads as text.
