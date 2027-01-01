@@ -7,7 +7,8 @@ import { productSourceInventoryForTarget } from "../source-inventory.js";
 
 // Only this trusted entry point observes potentially blocking configuration. The parent owns
 // its process group, CPU-progress bound and output bound; target scripts/configuration are never executed.
-// The git calls carry no wall-clock timeout of their own: it would measure host load, not git (#1497, #1535).
+// The git calls carry no bound of their own here: a wall-clock one set near their usual time would measure host load, not git
+// (#1497, #1535). The launcher's deadline on every git child (GitLab #4089) is minutes long and stays above it.
 // GitLab #2348: they go through src/client-git.ts, which runs nothing the target's .git/config names.
 function trackedFiles(root: string): string[] | undefined {
   const git = (args: string[]): string => runClientGit(root, args, { maxBuffer: 16 * 1024 * 1024, repository: "work-tree-inventory" });

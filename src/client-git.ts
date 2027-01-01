@@ -14,6 +14,7 @@
 //      client with cloneClientRepository: a clone copies no configuration, hook or include from its source.
 //      The review gate's recomputed merge (automaticMergeDifference, GitLab #3495) writes only in a bare repository made for it.
 //   2. Every git child here, read or write:
+//      - has a deadline (deadlineMs, GitLab #4089), and one that passes it is refused with a reason, never read as empty;
 //      - is refused unless the installed git is first shown to honour the overrides below (git 2.31 added the
 //        GIT_CONFIG_COUNT channel; older git would ignore it silently and protect nothing);
 //      - reads no system or global configuration and gets an empty HOME Harvey owns, so no operator file is reachable
@@ -38,6 +39,7 @@
 // src/client-git.test.ts proves each with a marker command and fails on a git child started in first-party code
 // anywhere but here, except where a reviewed row says the repository is Harvey's own or one Harvey created.
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
@@ -157,6 +159,38 @@ const WRITES: Readonly<Record<string, readonly string[]>> = {
 // disclosure through it).
 const PASSED_VARIABLES = ["TMPDIR", "TZ", "GIT_CEILING_DIRECTORIES", "GIT_TEST_ASSUME_DIFFERENT_OWNER"] as const;
 const neutralCwd = (): string => parse(process.execPath).root;
+
+/**
+ * GitLab #4089: git opens files of a repository by name (a loose ref, .gitignore, .gitattributes, a nested .git/HEAD, a
+ * file its configuration names) and waits for ever on a FIFO there, and no list of names covers them all. So every git
+ * child started for a checkout is killed after this long, and its caller gets a refusal, never an empty answer. The
+ * operator raises it for a repository whose history takes longer to read.
+ */
+const GIT_DEADLINE_VARIABLE = "HARVEY_GIT_DEADLINE_SECONDS";
+const GIT_DEADLINE_SECONDS = 300;
+/** A command that passed its deadline here, by working directory and argv, with that deadline: asked again, it is refused without a second wait. */
+const EXPIRED = new Map<string, number>();
+
+function deadlineMs(): number {
+  const raw = process.env[GIT_DEADLINE_VARIABLE];
+  if (!raw) return GIT_DEADLINE_SECONDS * 1000;
+  const seconds = Number(raw);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86_400) throw new Error(`client-git: ${GIT_DEADLINE_VARIABLE} is not a whole number of seconds from 1 to 86400`);
+  return seconds * 1000;
+}
+
+/** What a child that passed its deadline is thrown as: a refusal like any other of the launcher's (ownRepositoryRefusalKind), so each caller discloses it. The reason names no path. */
+function deadlineError(child: string, ms: number, requested: string = child): Error {
+  const which = requested === child ? "" : ` while preparing \`git ${requested}\``;
+  const reason = `client-git: \`git ${child}\` did not finish within ${ms / 1000} s${which}, so Harvey stopped it and what \`git ${requested}\` reads is not assessed (a named pipe, socket or device where git reads a file makes it wait for ever)`;
+  return Object.assign(new Error(reason), { code: "ETIMEDOUT", ownRepository: "redirected", gitDeadline: { child, ms } });
+}
+const deadlineOf = (error: unknown): { child: string; ms: number } | undefined => (error as { gitDeadline?: { child: string; ms: number } } | null)?.gitDeadline;
+
+/** Whether `error` is a git child of this launcher passing its deadline, for a caller that otherwise reads a failed command as an empty answer. */
+export function gitDeadlinePassed(error: unknown): boolean {
+  return deadlineOf(error) !== undefined;
+}
 
 function absolutePathEntries(path: string | undefined): string {
   return (path ?? "").split(delimiter).filter((entry) => entry !== "" && isAbsolute(entry)).join(delimiter);
@@ -311,7 +345,7 @@ function cloneEnv(operator: OperatorGit): Record<string, string> {
   env.GIT_CONFIG_COUNT = String(index + 1);
   return env;
 }
-const cloneArgv = (gitDir: string, destination: string, flags: readonly string[]): string[] => ["--no-pager", "clone", "--quiet", "--upload-pack", UPLOAD_PACK, ...flags, "--", gitDir, resolve(destination)];
+const cloneArgv = (gitDir: string, destination: string, flags: readonly string[], uploadPack: string = UPLOAD_PACK): string[] => ["--no-pager", "clone", "--quiet", "--upload-pack", uploadPack, ...flags, "--", gitDir, resolve(destination)];
 
 const shellQuoted = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
 // A tag whose target is another tag that is missing: upload-pack peels it, so it needs the target, and an upload-pack that
@@ -535,6 +569,9 @@ function assertEnterable(root: string, label: string): void {
  */
 const run = (argv: string[], env: Record<string, string>, options: ClientGitOptions & { cwd?: string } = {}): string => {
   if (options.cwd !== undefined) assertEnterable(options.cwd, subcommandOf(argv));
+  const timeout = options.timeout ?? deadlineMs();
+  const key = JSON.stringify([options.cwd, argv]);
+  if (timeout <= (EXPIRED.get(key) ?? 0)) throw deadlineError(subcommandOf(argv), EXPIRED.get(key)!);
   try {
     return execFileSync(GIT, argv, {
       cwd: options.cwd ?? neutralCwd(),
@@ -543,9 +580,14 @@ const run = (argv: string[], env: Record<string, string>, options: ClientGitOpti
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", options.stderr ?? "pipe"],
       ...(options.input === undefined ? {} : { input: options.input }),
       ...(options.maxBuffer === undefined ? {} : { maxBuffer: options.maxBuffer }),
-      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
+      timeout,
+      killSignal: "SIGKILL",
     }) ?? "";
   } catch (error) {
+    if ((error as { code?: unknown }).code === "ETIMEDOUT") {
+      EXPIRED.set(key, timeout);
+      throw deadlineError(subcommandOf(argv), timeout);
+    }
     throw summarized(error, options.cwd ?? argv[argv.indexOf("-C") + 1] ?? "", subcommandOf(argv));
   }
 };
@@ -605,8 +647,9 @@ const SCANNER_CLONE: Shape = ["clone", "file://"];
 // may start while it is one; every other command, and a caller that names none, is refused. A shape is listed only where it returned
 // with the entry a FIFO on the layouts of src/special-files-read.test.ts, which runs every listed shape on them: a history
 // with a merge, a tag, a renamed file and an added submodule, configuration with a conditional include and the branch held
-// only in packed-refs, and a sparse index. Other layouts and settings are covered only by the deadline proposed on
-// GitLab #4089, as are loose refs and the work tree's .gitignore and .gitattributes files, which are not checked here.
+// only in packed-refs, and a sparse index. Other layouts and settings are covered only by the deadline every git child has
+// (deadlineMs), as are loose refs, the work tree's .gitignore and .gitattributes files and a nested .git/HEAD, which are
+// not checked here (GitLab #4089).
 const RETURNS: Readonly<Record<string, readonly Shape[]>> = {
   HEAD: [],
   commondir: [],
@@ -712,13 +755,26 @@ function prepare(repo: string, args: readonly string[], repository?: ClientGitOp
   const root = resolve(repo);
   const argv = reviewedArgv(root, args);
   if (repository === "work-tree-inventory" && !INVENTORY_READS.includes(args.join(" ").replace(/^ls-files( .*)?$/, "ls-files"))) throw new Error(`client-git: \`${args.slice(0, 2).join(" ")}\` is not a work-tree inventory read (the \`repository\` option): only ${INVENTORY_READS.join(", ")} run in a repository that is not the audited folder's own, so that no commit of it is read`);
-  const env = repositoryEnv(root, NAMED_KEYS, args);
-  // The one inventory read that asks only where a repository is kept: the fix tier compares that place with Harvey's own.
-  if (repository !== "work-tree-inventory" || args.join(" ") !== "rev-parse --git-common-dir") {
-    const refused = repository === "work-tree-inventory" ? inventoryRefusal(root, env) : ownRepositoryRefusal(root, env);
-    if (refused) throw Object.assign(new Error(refused.reason), { ownRepository: refused.kind });
-  }
+  const env = namingRequest(args[0]!, () => {
+    const env = repositoryEnv(root, NAMED_KEYS, args);
+    // The one inventory read that asks only where a repository is kept: the fix tier compares that place with Harvey's own.
+    if (repository !== "work-tree-inventory" || args.join(" ") !== "rev-parse --git-common-dir") {
+      const refused = repository === "work-tree-inventory" ? inventoryRefusal(root, env) : ownRepositoryRefusal(root, env);
+      if (refused) throw Object.assign(new Error(refused.reason), { ownRepository: refused.kind });
+    }
+    return env;
+  });
   return { argv, env, root };
+}
+
+/** `before`, with a deadline one of its children passed reported under the command the caller asked for, which is what went unread. */
+function namingRequest<T>(requested: string, before: () => T): T {
+  try {
+    return before();
+  } catch (error) {
+    const passed = deadlineOf(error);
+    throw passed === undefined ? error : deadlineError(passed.child, passed.ms, requested);
+  }
 }
 
 /**
@@ -993,7 +1049,8 @@ function ownRepositoryRefusal(root: string, env: Record<string, string>): { kind
   let counted: string;
   try {
     counted = run(["--no-pager", "count-objects", "-v"], env, { cwd: root, encoding: "latin1", stderr: "ignore" });
-  } catch {
+  } catch (error) {
+    if (gitDeadlinePassed(error)) throw error;
     return unplaced;
   }
   for (const line of counted.split("\n")) {
@@ -1063,7 +1120,15 @@ function isRegisteredWorktree(top: string, env: Record<string, string>): boolean
   const entry = realBytes(bytePath(join(top, ".git")));
   if (gitDir === undefined || commonDir === undefined || entry === undefined || dirname(gitDir) !== join(commonDir, "worktrees")) return false;
   try {
-    const named = readFileSync(toBuffer(join(gitDir, "gitdir"))).toString("latin1").replace(/\r?\n$/, "");
+    // Opened without blocking and read only when a file: git does not read this one here, so no deadline covers a FIFO.
+    const file = openSync(toBuffer(join(gitDir, "gitdir")), constants.O_RDONLY | constants.O_NONBLOCK);
+    let named: string;
+    try {
+      if (!fstatSync(file).isFile()) return false;
+      named = readFileSync(file).toString("latin1").replace(/\r?\n$/, "");
+    } finally {
+      closeSync(file);
+    }
     const index = join(gitDir, "index");
     return realBytes(isAbsolute(named) ? named : join(gitDir, named)) === entry && realBytes(index) === index;
   } catch {
@@ -1203,7 +1268,7 @@ export function storedObjectsGit(repo: string, options: Pick<ClientGitOptions, "
     const argv = reviewedArgv(root, args, GATE_READS);
     // Asked on every call: the environment is read once, and each command waits on its own entries.
     refuseSpecialGitMetadata(root, args);
-    env ??= storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS, args));
+    env ??= namingRequest(args[0]!, () => storedObjectsEnv(repositoryEnv(root, GATE_NAMED_KEYS, args)));
     try {
       return run(argv, env, { ...options, ...read, cwd: root });
     } catch (error) {
@@ -1316,6 +1381,7 @@ export function automaticMergeDifference(repo: string, ours: string, theirs: str
       merged = run(["--no-pager", "-C", scratch, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs], storedObjectsEnv(gitEnv(operator, [], false)));
     } catch (error) {
       // Exit 1 is a merge with conflicts, whose tree and paths are on stdout; any other failure is no answer.
+      if (gitDeadlinePassed(error)) throw error;
       const { status, stdout } = error as { status?: unknown; stdout?: unknown };
       if (status !== 1) return `git ${operator.version?.join(".") ?? "of an unidentified version"} did not answer \`merge-tree --write-tree\` (it needs git 2.38 or later and every object of both commits)`;
       merged = String(stdout);
@@ -1344,8 +1410,16 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
       cwd: root,
       env,
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
     });
+    const timeout = options.timeout ?? deadlineMs();
+    // Not spawn's own `timeout`: "close" waits for the pipes, which a process git started can still hold after git is killed.
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      child.kill("SIGKILL");
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, timeout);
     const limit = options.maxBuffer ?? 1024 * 1024;
     const out: Buffer[] = [];
     const err: Buffer[] = [];
@@ -1360,8 +1434,13 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
     };
     child.stdout?.on("data", collect(out));
     child.stderr?.on("data", collect(err));
-    child.on("error", fail);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      fail(error);
+    });
     child.on("close", (status, signal) => {
+      clearTimeout(timer);
+      if (expired) return fail(deadlineError(subcommandOf(argv), timeout));
       const [stdout, stderr] = [Buffer.concat(out).toString("utf8"), Buffer.concat(err).toString("utf8")];
       if (status === 0 && !overflow) return done(stdout);
       fail(refusal(repo, subcommandOf(argv), { status, signal, stderr, stdout, ...(overflow ? { note: "output passed maxBuffer" } : {}) }));
@@ -1374,6 +1453,37 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
 }
 
 /**
+ * Kills the processes whose arguments hold `mark`, and what they started: an upload-pack run as a program of its own does
+ * not repeat its parent's settings. A table that is not read is said, never thrown: the refusal follows.
+ */
+function endMarked(mark: string): void {
+  let table: string;
+  try {
+    table = execFileSync("/bin/ps", ["-A", "-ww", "-o", "pid=,ppid=,args="], { env: { LC_ALL: "C" }, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 16 * 1024 * 1024 });
+  } catch {
+    process.stderr.write("client-git: the process table was not read, so the clone's upload-pack may still be running\n");
+    return;
+  }
+  const rows = table.split("\n").flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s(.*)$/.exec(line);
+    return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), args: match[3]! }] : [];
+  });
+  const marked = new Set(rows.filter((row) => row.args.includes(mark)).map((row) => row.pid));
+  // A set holds each process once and is walked as it grows, so this is at most one pass over the table for each.
+  for (const pid of marked) for (const row of rows) if (row.ppid === pid) marked.add(row.pid);
+  for (const pid of marked) {
+    if (pid <= 1 || pid === process.pid) continue;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (error) {
+      // ESRCH: it ended since the listing. EPERM (macOS): it has ended and waits to be reaped.
+      const { code } = error as { code?: unknown };
+      if (code !== "ESRCH" && code !== "EPERM") throw error;
+    }
+  }
+}
+
+/**
  * Clone the client checkout `source` into `destination` (a directory Harvey owns, empty or absent), reading only its
  * objects and refs; afterwards `destination` is a repository the writing subcommands may run in. The local `file`
  * transport is the one protocol allowed. The clone is started outside the source, so the source's configuration is not
@@ -1383,13 +1493,22 @@ export function runClientGitAsync(repo: string, args: readonly string[], options
 export function cloneClientRepository(source: string, destination: string, options: { shared?: boolean; checkout?: boolean } = {}): string {
   const operator = usableGit();
   refuseSpecialGitMetadata(source, ["clone"]);
-  const gitDir = cloneSourceGitDir(source);
-  const lazyFetch = lazyFetchRefusalAt(gitDir, operator);
+  const gitDir = namingRequest("clone", () => cloneSourceGitDir(source));
+  const lazyFetch = namingRequest("clone", () => lazyFetchRefusalAt(gitDir, operator));
   if (lazyFetch) throw new Error(lazyFetch);
   const flags = [options.shared ? "--shared" : "--no-hardlinks", ...(options.checkout === false ? ["--no-checkout"] : [])];
+  const timeout = deadlineMs();
+  // GitLab #4089: a clone's upload-pack is a process of its own that waits on the pipe after git is killed (MEASURED on git
+  // 2.43.0), so it is marked with a setting no other process has and ended by that. The clone stays in the caller's process
+  // group (as in src/probe-exec.ts, GitLab #2604), so what stops the run's group still reaches all of it (561-R1-1).
+  const mark = `harvey.clonerun=${randomUUID()}`;
   try {
-    execFileSync(GIT, cloneArgv(gitDir, destination, flags), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync(GIT, cloneArgv(gitDir, destination, flags, UPLOAD_PACK.replace(/^git /, `git -c ${mark} `)), { cwd: neutralCwd(), env: cloneEnv(operator), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
   } catch (error) {
+    if ((error as { code?: unknown }).code === "ETIMEDOUT") {
+      endMarked(mark);
+      throw deadlineError("clone", timeout);
+    }
     throw summarized(error, gitDir, "clone");
   }
   OWN_CLONES.push(real(resolve(destination)));
@@ -1552,9 +1671,12 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
     // GitLab #2504 (433-S1-1): git hides a URL's user and password in its push error but prints its query, which a client
     // can fill with a token, and the error names this temporary clone. The error is summarised as every other launcher
     // error is (refusal), so neither reaches the operator's terminal through an uncaught throw.
+    const timeout = deadlineMs();
     try {
-      execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", PUSH_REMOTE, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", PUSH_REMOTE, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
     } catch (error) {
+      // Not deadlineError: a push waits on the network or a credential prompt, and the remote may have taken the branch.
+      if ((error as { code?: unknown }).code === "ETIMEDOUT") throw new Error(`client-git: \`git push\` did not finish within ${timeout / 1000} s, so Harvey stopped it; check the remote for the branch before pushing again`);
       throw summarized(error, clone, "push");
     }
   } finally {
