@@ -37,11 +37,10 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import ts from "typescript";
 import { readWorkspaceYaml } from "../client-workspace-yaml.js";
 import { toolDeadlineMs } from "../child-deadline.js";
-import { ownedPrefix, sweepDeadOwnerCopies } from "../client-install.js";
 import { lazyFetchRefusal } from "../client-git.js";
 import { ownedRunSync, type SuiteRun } from "../client-run-sync.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
-import { readEntriesSafe, readRegularFileText, statSafe } from "../fs-walk.js";
+import { readEntriesLstatSafe, readEntriesSafe, readRegularFileText, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { auditedFolderPlace, auditedFolderSpellings, mechanicalFinding } from "./common.js";
 import { gitHistoryInput, gitRepoRootStatus, type GitHistoryInput } from "./git-probe.js";
@@ -1146,7 +1145,25 @@ function classifyTruffleHogRun(r: SuiteRun): { results: TruffleHogResult[]; fail
   }
 }
 
-const TRUFFLEHOG_SCRATCH = "harvey-trufflehog-";
+const TRUFFLEHOG_SCRATCH = /^harvey-trufflehog-(\d+)-/;
+
+// A reused pid counts as alive, so its folder is left. client-install.ts has a sweep like this one; importing it here
+// would bring the client sandbox into the scan's import graph.
+function removeOrphanedTruffleHogFolders(): void {
+  try {
+    for (const entry of readEntriesLstatSafe(tmpdir())) {
+      const owner = TRUFFLEHOG_SCRATCH.exec(entry.name)?.[1];
+      if (owner === undefined || !entry.isDirectory || entry.isSymbolicLink) continue;
+      try {
+        process.kill(Number(owner), 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") rmSync(entry.path, { recursive: true, force: true });
+      }
+    }
+  } catch (error) {
+    console.error(`harvey: a temporary folder an earlier TruffleHog run left was not removed (${(error as NodeJS.ErrnoException).code ?? "error"})`);
+  }
+}
 
 // GitLab #2422: the git pass clones the client's repository, and the clone's upload-pack runs inside it, so TruffleHog
 // and every git it starts get a built environment with no HARVEY_* or engagement variable; the operator's proxy settings
@@ -1155,8 +1172,8 @@ const TRUFFLEHOG_SCRATCH = "harvey-trufflehog-";
 // too, and its temporary folder, where that clone goes, is one Harvey made and removes. Harvey killed together with the
 // runner removes nothing, so a run first removes the folders of owners that are gone.
 function runTruffleHogJson(args: string[]): { results: TruffleHogResult[]; failure?: string; started: boolean } {
-  sweepDeadOwnerCopies(tmpdir(), TRUFFLEHOG_SCRATCH, [""]);
-  const scratch = mkdtempSync(join(tmpdir(), ownedPrefix(TRUFFLEHOG_SCRATCH)));
+  removeOrphanedTruffleHogFolders();
+  const scratch = mkdtempSync(join(tmpdir(), `harvey-trufflehog-${process.pid}-`));
   const run = ownedRunSync("trufflehog", args, { cwd: process.cwd(), env: scannerChildEnv({ network: true, git: false, tmpdir: scratch }), suite: {}, timeoutMs: toolDeadlineMs(60 * 60), removeAfter: scratch });
   const classified = classifyTruffleHogRun(run);
   // A completed run keeps its results; only the operator's machine is affected.
