@@ -32,6 +32,7 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -382,8 +383,11 @@ function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: 
   try {
     descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
   } catch (error) {
-    // GitLab #4000: a socket is refused at the open itself (ENXIO on Linux, EOPNOTSUPP on macOS), before fstat can say so.
-    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new RefusedTargetFileError(NOT_REGULAR);
+    // GitLab #4000: a socket is refused at the open itself, before fstat can say so: ENXIO on Linux, EOPNOTSUPP on macOS.
+    // GitLab #4070: Node has no name for macOS's EOPNOTSUPP, so that one is matched by the code it gives an unnamed error.
+    // The number comes from this platform's table, because macOS's 102 is another error on Linux, also unnamed there.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENXIO" || code === `Unknown system error ${-osConstants.errno.EOPNOTSUPP}`) throw new RefusedTargetFileError(NOT_REGULAR);
     throw error;
   }
   try {
