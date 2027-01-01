@@ -1,6 +1,6 @@
 {
- "sha256": "6a75a3d89fa40372c9d6a837aac6c7189841cc382aefec273d65c0382a57b184",
- "registryProjectionSha256": "1bb9262a0305dce27ba39f13e031d67d1e1758fb1f7d55c0de120d69e8a7ddd6",
- "seal": "97c4bd75f0169c9ec6000af64f65f9b0452ef31d8238978db5e6fee8a1f7b25e",
- "movedBy": "GitLab#4030 (branch claude/sweep-4029-special-file-reads, on main 89ec207f), re-pinned 2026-12-31 by `detector-census --write-effectiveness-pin`: MEASURED 2026-12-31 by a row-level diff of `detector-census --effectiveness-json` at main 89ec207f (whose bytes hash to main's pin, 74a827fe) and on this branch. Producers, exemptions, summary and every receipt list did not move. One venue, validate-free-recall, lists one more call, src/special-file-row.ts -> src/scan/path-identity-coverage.ts#checkUnreadablePaths (224 to 225), which it now reaches through the M7-SPECIAL-00 row detect-static writes."
+ "sha256": "a8784b71a9eae2bb0539e390fd87321675bfa17e408948a636aa55a91785bb87",
+ "registryProjectionSha256": "d18a25ff298b6b6191685ff7f00a7511c985c35f869357382a51933d15275310",
+ "seal": "2b9822f47b73dc863ba33a03fbde01244f079b84ee017c3cf26282bdf3bc0c2a",
+ "movedBy": "GitLab#3974 (branch claude/sweep-3974-m1-build-named-folders, on main 5b80ac83), re-pinned 2027-01-01 by `detector-census --write-effectiveness-pin`: MEASURED 2027-01-01 by a row-level diff of `detector-census --effectiveness-json` at main 5b80ac83 (whose bytes hash to main's pin, 6a75a3d8) and on this branch. One producer moved, mechanical:configuration:path-identity-coverage: implementation checkBuildNamedFolders added, one route added, and two coverage-disclosure families added (disclosureFamilies 76 to 78), both under exemption:not-a-producer:disclosure-only. Venues validate-calibration (217 to 218), validate-free-recall (225 to 226) and validate-source-recall (189 to 190) each list one more call, mechanical-configuration-registry.ts to build-folder-scope.ts#checkBuildNamedFolders. No producer, venue or exemption row was added or removed."
 }
