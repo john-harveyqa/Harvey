@@ -7,7 +7,7 @@
 // preload in a folder the client can write would run there. Its environment is the constant below; the run's program,
 // arguments, folder and environment reach it as data on its standard input.
 import { spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { RunGroupEnd } from "./run-group-end.js";
 
@@ -55,6 +55,8 @@ export interface SuiteRun {
   stdout: string;
   stderr: string;
   end: RunGroupEnd;
+  /** The code of the failure to remove `removeAfter`; absent when it is gone. */
+  scratchLeft?: string;
 }
 
 interface RunPlace {
@@ -88,18 +90,33 @@ export function ownedRunSync(file: string, args: readonly string[], options: Run
   const request: OwnedRunRequest = { parent: process.pid, file, args: [...args], cwd: options.cwd, env: { ...options.env }, streamBytes, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.passOutput ? { passOutput: true } : {}), ...(options.removeAfter === undefined ? {} : { removeAfter: options.removeAfter }), ...(suite === undefined ? {} : { suite: { stopSignal: "SIGTERM", socket: suite.socketFd !== undefined } }) };
   // Two streams of `streamBytes` in base64, and room for the rest of the report.
   const runner = spawnSync(process.execPath, ["--import", "tsx", "src/client-run-sync-runner.ts"], { cwd: HARVEY, env: RUNNER_ENV, input: JSON.stringify(request), encoding: "utf8", stdio: ["pipe", "pipe", "inherit", ...(suite?.socketFd === undefined ? [] : [suite.socketFd])], maxBuffer: 3 * streamBytes });
-  if (options.removeAfter !== undefined) rmSync(options.removeAfter, { recursive: true, force: true });
+  const left = options.removeAfter === undefined ? undefined : removalFailure(options.removeAfter);
+  const kept = left === undefined ? {} : { scratchLeft: left };
   let report: OwnedRunReport;
   try {
     report = JSON.parse(runner.stdout) as OwnedRunReport;
   } catch {
     const code = (runner.error as NodeJS.ErrnoException | undefined)?.code ?? "no report from Harvey's runner";
     const end: RunGroupEnd = { state: "not-stopped", reason: "the process Harvey started the run through ended without a report" };
-    return suite === undefined ? { status: null, error: code, output: "", end } : { status: null, signal: null, errorCode: code, stdout: "", stderr: "", end };
+    return suite === undefined ? { status: null, error: code, output: "", end, ...kept } : { status: null, signal: null, errorCode: code, stdout: "", stderr: "", end, ...kept };
   }
   const text = (stream: string): string => Buffer.from(stream, "base64").toString("utf8");
-  if (suite !== undefined) return { status: report.status, signal: report.signal, ...(report.error === undefined ? {} : { errorCode: report.error }), stdout: text(report.stdout), stderr: text(report.stderr), end: report.end };
-  return { status: report.status, ...(report.error === undefined ? {} : { error: report.error }), output: `${text(report.stdout)}${text(report.stderr)}`, end: report.end };
+  if (suite !== undefined) return { status: report.status, signal: report.signal, ...(report.error === undefined ? {} : { errorCode: report.error }), stdout: text(report.stdout), stderr: text(report.stderr), end: report.end, ...kept };
+  return { status: report.status, ...(report.error === undefined ? {} : { error: report.error }), output: `${text(report.stdout)}${text(report.stderr)}`, end: report.end, ...kept };
+}
+
+/**
+ * Removes the folder a run was given, and says why it is still there. Never throws: a process the run left can still be
+ * writing in it, and the run's report is read whatever becomes of the folder. A writer can also make the folder again
+ * after it was removed, which counts as left.
+ */
+function removalFailure(folder: string): string | undefined {
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    return existsSync(folder) ? "made again" : undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? "error";
+  }
 }
 
 /** How `run` failed, for a reason that has no output of the run to quote; undefined when it ended with exit code 0. */

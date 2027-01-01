@@ -16,13 +16,24 @@ import { planMutationWorkspaces } from "./mutation-workspace.js";
 import { probeExec } from "./probe-exec.js";
 import { scanSecrets } from "./scan/secrets.js";
 
+// Stands for a folder the system will not remove, which a test running as root cannot make with permissions.
+const removal = vi.hoisted(() => ({ refuses: undefined as ((path: string) => boolean) | undefined }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const rmSync: typeof actual.rmSync = (path, options) => {
+    if (removal.refuses?.(String(path))) throw Object.assign(new Error("held"), { code: "ENOTEMPTY" });
+    actual.rmSync(path, options);
+  };
+  return { ...actual, rmSync };
+});
+
 const HARVEY = fileURLToPath(new URL("..", import.meta.url));
 // Past every deadline set below. It does end, so that a row whose deadline is gone fails on its assertion and does not hang.
 const waits = (seconds: number): string => `setTimeout(() => {}, ${seconds * 1000});\n`;
 let root = "";
 beforeAll(() => { root = mkdtempSync(join(tmpdir(), "harvey-4031-")); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { removal.refuses = undefined; vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 const tree = (files: Record<string, string>): string => {
   const made = mkdtempSync(join(root, "t-"));
@@ -184,6 +195,66 @@ describe("a tool inside a module that never ends", () => {
     vi.stubEnv("TMPDIR", temporary);
     scanSecrets(target, target);
     expect([existsSync(left), existsSync(running)]).toEqual([false, true]);
+  });
+
+  // GitLab #4258: a removal that failed was thrown out of the scan, which lost every result and the row that says why.
+  it("a finished TruffleHog pass keeps its results when its temporary folder cannot be removed, and the operator is told", () => {
+    const target = tree({ "src/a.ts": "export const a = 1;\n" });
+    const hit = JSON.stringify({ DetectorName: "Github", Verified: false, Raw: ["ghp", "a1B2".repeat(9)].join("_"), SourceMetadata: { Data: { Filesystem: { file: join(target, "src/a.ts"), line: 1 } } } });
+    const bin = tree({ trufflehog: `#!/bin/sh\necho '${hit}'\n`, gitleaks: "#!/bin/sh\nexit 1\n" });
+    for (const name of ["trufflehog", "gitleaks"]) chmodSync(join(bin, name), 0o755);
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    vi.stubEnv("TMPDIR", mkdtempSync(join(root, "tmp-")));
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    removal.refuses = (path) => path.includes("harvey-trufflehog-");
+    const findings = scanSecrets(target, target);
+    expect(findings.map((finding) => finding.id)).toEqual(expect.arrayContaining(["SEC-TH-UNTESTED-source-1", "SEC-GL-00"]));
+    expect(findings.map((finding) => finding.id)).not.toContain("SEC-TH-00");
+    expect(said.mock.calls.join("\n")).toContain("was not removed (ENOTEMPTY); it may hold a copy of the client's history");
+  });
+
+  // A process that left TruffleHog's group is not ended, and goes on writing where the clone was.
+  it("a process that left the group and keeps writing costs neither the scan nor the row that says the folder was left", () => {
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "3");
+    const record = mkdtempSync(join(root, "record-"));
+    const writer = `const fs = require("node:fs"), d = process.env.T + "/clone"; for (let i = 0, end = Date.now() + 15000; Date.now() < end; i++) { try { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + "/f" + (i % 500), "x"); } catch {} }`;
+    const bin = tree({
+      trufflehog: `#!${process.execPath}\nconst c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { detached: true, stdio: "ignore", env: { T: process.env.TMPDIR } });\nrequire("node:fs").appendFileSync(${JSON.stringify(join(record, "pids"))}, c.pid + "\\n");\nsetTimeout(() => {}, 20000);\n`,
+      gitleaks: "#!/bin/sh\nexit 1\n",
+    });
+    for (const name of ["trufflehog", "gitleaks"]) chmodSync(join(bin, name), 0o755);
+    const target = tree({ "src/a.ts": "export const a = 1;\n" });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    vi.stubEnv("TMPDIR", mkdtempSync(join(root, "tmp-")));
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const findings = scanSecrets(target, target);
+      expect(findings.find((finding) => finding.id === "SEC-TH-00")?.evidence).toContain("a temporary folder it used could not be removed from the scanning machine and may hold a copy of the repository's history");
+      expect(findings.map((finding) => finding.id)).toContain("SEC-GL-00");
+      expect(said.mock.calls.join("\n")).toContain("it may hold a copy of the client's history, so delete it");
+    } finally {
+      expect(leftRunning(record), "the writer had left the group, so the run did not end it").toHaveLength(1);
+    }
+  });
+
+  it("one left-over folder that cannot be removed does not keep the others", () => {
+    const temporary = mkdtempSync(join(root, "tmp-"));
+    const ended = spawnSync(process.execPath, ["-e", "0"]).pid;
+    const dead = ["abc123", "def456"].map((suffix) => join(temporary, `harvey-trufflehog-${ended}-${suffix}`));
+    const notOurs = join(temporary, `harvey-trufflehog-${ended}-not-mkdtemp`);
+    for (const folder of [...dead, notOurs]) mkdirSync(folder);
+    const bin = tree({ trufflehog: "#!/bin/sh\nexit 0\n", gitleaks: "#!/bin/sh\nexit 1\n" });
+    for (const name of ["trufflehog", "gitleaks"]) chmodSync(join(bin, name), 0o755);
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    vi.stubEnv("TMPDIR", temporary);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // Whichever the listing gives first.
+    let held: string | undefined;
+    removal.refuses = (path) => dead.includes(path) && (held ??= path) === path;
+    const target = tree({ "src/a.ts": "export const a = 1;\n" });
+    scanSecrets(target, target);
+    expect(dead.filter((folder) => existsSync(folder))).toEqual([held]);
+    expect(existsSync(notOurs)).toBe(true);
   });
 
   it("TruffleHog and gitleaks are stopped and the secret scan says they did not complete", () => {

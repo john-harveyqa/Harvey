@@ -23,9 +23,9 @@ let abandoned = false;
 const scratch: { folder?: string } = {};
 function removeScratch(): void {
   try {
-    if (scratch.folder !== undefined) rmSync(scratch.folder, { recursive: true, force: true });
+    if (scratch.folder !== undefined) rmSync(scratch.folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch {
-    // Harvey removes it again when it reads the report; a second failure leaves it in the temporary folder.
+    // Harvey tries again when it reads the report; what still cannot be removed is left, and Harvey says so.
   }
 }
 async function abandon(): Promise<void> {
