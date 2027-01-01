@@ -246,10 +246,29 @@ describe("a failed push's line prints no host, address or port (GitLab #4160)", 
     [`${url}error setting certificate file: /x/${H}`, `${shown}error setting certificate file: [withheld]`],
     [`${url}Operation timed out after 30 milliseconds with 0 bytes received`, `${shown}Operation timed out after 30 milliseconds with 0 bytes received`],
     ["fatal: the remote end hung up upon initial contact", "fatal: the remote end hung up upon initial contact"],
+    ["u@zq4160.invalid: Permission denied (publickey,gssapi-with-mic).", "[withheld]: Permission denied (publickey,gssapi-with-mic)."],
+    ["u@zq4160.invalid: Permission denied ().", "[withheld]: Permission denied ([withheld])."],
+    ["u@zq4160.invalid: Permission denied (zq4160@vendor.invalid).", "[withheld]: Permission denied ([withheld])."],
+    ["u@zq4160.invalid: Permission denied (publickey,zq4160).", "[withheld]: Permission denied ([withheld])."],
+    ["Permission denied (zq4160.marker).", "Permission denied ([withheld])."],
     [`fatal: protocol error: bad line length character: ${H}`, "fatal: protocol error: bad line length character: [withheld]"],
     [`fatal: remote error: access denied for ${H}`, "fatal: remote error: [withheld]"],
   ])("%s", (line, printed) => {
     expect(pushLineWithoutClientText(line)).toBe(printed);
+  });
+
+  // The refused-login row cuts the front off a server line, header name and all, before the redaction reads it.
+  it.each([
+    "remote: Cookie: sid=1: Permission denied (zq4160marker).",
+    "remote: Set-Cookie: sid=1: Permission denied (zq4160-marker,publickey).",
+    "remote: Cookie: /home/some one/x: Permission denied (zq4160marker).",
+  ])("prints no more of a server line than the redaction of the raw line does: %s", (line) => {
+    const read = gitRefusalSummary(pushLineWithoutClientText(line)!, "/repo");
+    const main = gitRefusalSummary(line, "/repo");
+    expect(main, "the redaction hides it in the raw line").not.toContain("zq4160");
+    // Beside what the redaction of the raw line shows, only Harvey's placeholder and ssh's own words.
+    const added = read.replaceAll("[withheld]", "").replace("Permission denied", "").split(/[^A-Za-z0-9]+/).filter((word) => word !== "" && !main.includes(word));
+    expect(added).toEqual([]);
   });
 });
 
@@ -390,6 +409,36 @@ describe("a damaged repository's refusal says what stopped the read (GitLab #416
     const read = JSON.stringify(readAiAuthorshipHistory(dir));
     expect(read).toContain(".git/packed-refs");
     expect(read).not.toContain(MARKER);
+  });
+
+  const addConfig = (dir: string, lines: string): void => writeFileSync(join(dir, ".git", "config"), `${readFileSync(join(dir, ".git", "config"), "utf8")}${lines}\n`);
+
+  it("names a colour key with no value in SEC-TH-GH-00's reason", () => {
+    const dir = repository();
+    addConfig(dir, '[color "advice"]\n\thint');
+    expect(gitRefusalOf(dir)).toBe("error: missing value for 'color.advice.hint'");
+  });
+
+  it("names a colour key with no value in the AI-authorship reason, a log read", () => {
+    const dir = repository();
+    addConfig(dir, '[color "diff"]\n\tmeta');
+    expect(JSON.stringify(readAiAuthorshipHistory(dir))).toContain("git log failed (exit 128): error: missing value for 'color.diff.meta'");
+  });
+
+  it.each(["transfer.advertisesid", "uploadpack.allowfilter", "uploadpack.allowrefinwant", "lsrefs.unborn"])("names %s, whose value stopped a clone", (key) => {
+    const dir = repository();
+    git(dir, "config", key, MARKER);
+    let thrown: unknown;
+    try { cloneClientRepository(dir, join(scratch(), "clone"), { checkout: false }); } catch (error) { thrown = error; }
+    const text = gitRefusalSummary(gitProbeRefusal(thrown)!, dir);
+    expect(text).toContain(`'${key}'`);
+    expect(text).not.toContain(MARKER);
+  });
+
+  it("names packed-refs in the Vitals clone's reason, where git writes it from inside the git directory", () => {
+    const dir = repository();
+    writeFileSync(join(dir, ".git", "packed-refs"), "\n");
+    expect(() => prepareVitalsRun({ targetDir: dir, toolVersion: "0.2.0", cacheRoot: join(scratch(), "cache") })).toThrow("unexpected line in ./packed-refs: [withheld]");
   });
 
   // Every other file under `.git` that a client writes and git reads as text.

@@ -605,19 +605,121 @@ const PUSH_FIXED: ReadonlySet<string> = new Set([
   "Connection closed by remote host", "read: Connection reset by peer",
 ]);
 
-// The keys git 2.43.0 names when a command Harvey runs refuses their value or finds none.
-const CONFIG_KEYS: ReadonlySet<string> = new Set([
-  ...["addembeddedrepo", "addemptypathspec", "addignoredfile", "amworkdir", "ambiguousfetchrefspec", "checkoutambiguousremotebranchname", "commitbeforemerge", "detachedhead", "diverging", "fetchshowforcedupdates", "graftfiledeprecated", "ignoredhook", "implicitidentity", "nestedtag", "objectnamewarning", "pushalreadyexists", "pushfetchfirst", "pushneedsforce", "pushnonffcurrent", "pushnonffmatching", "pushnonfastforward", "pushrefneedsupdate", "pushunqualifiedrefname", "pushupdaterejected", "resetnorefresh", "resolveconflict", "rmhints", "sequencerinuse", "setupstreamfailure", "skippedcherrypicks", "statusaheadbehindwarning", "statushints", "statusuoption", "submodulealternateerrorstrategydie", "submodulesnotupdated", "suggestdetachinghead", "updatesparsepath", "waitingforeditor", "worktreeaddorphan"].map((name) => `advice.${name}`),
-  ...["abbrev", "autocrlf", "bare", "bigfilethreshold", "commitgraph", "compression", "deltabasecachelimit", "filemode", "ignorecase", "ignorestat", "logallrefupdates", "loosecompression", "maxtreedepth", "multipackindex", "packedgitlimit", "packedgitwindowsize", "precomposeunicode", "prefersymlinkrefs", "preloadindex", "protecthfs", "protectntfs", "quotepath", "repositoryformatversion", "safecrlf", "sharedrepository", "sparsecheckout", "sparsecheckoutcone", "symlinks", "trustctime", "usereplacerefs", "warnambiguousrefs"].map((name) => `core.${name}`),
-  ...["algorithm", "autorefreshindex", "context", "indentheuristic", "interhunkcontext", "mnemonicprefix", "noprefix", "relative", "renamelimit", "renames", "statgraphwidth", "statnamewidth", "suppressblankempty", "wserrorhighlight"].map((name) => `diff.${name}`),
-  ...["aheadbehind", "branch", "displaycommentprefix", "relativepaths", "renamelimit", "renames", "short", "showstash", "submodulesummary"].map((name) => `status.${name}`),
-  ...["abbrevcommit", "diffmerges", "follow", "mailmap", "showroot", "showsignature"].map((name) => `log.${name}`),
-  ...["column", "extendedregexp", "fullname", "linenumber"].map((name) => `grep.${name}`),
-  ...["compression", "packsizelimit", "readreverseindex", "usebitmapboundarytraversal", "usesparse"].map((name) => `pack.${name}`),
-  "attr.tree", "author.email", "author.name", "committer.email", "committer.name", "core.askpass", "core.attributesfile", "core.commentchar", "core.editor", "core.excludesfile", "core.fsync", "core.fsyncmethod", "core.hookspath", "core.whitespace", "core.worktree", "fetch.negotiationalgorithm", "i18n.commitencoding", "i18n.logoutputencoding", "include.path", "mailmap.blob", "mailmap.file", "user.email", "user.name",
-  "column.status", "column.ui", "diff.external", "diff.orderfile", "diff.wordregex", "format.pretty", "format.subjectprefix", "log.date", "status.showuntrackedfiles",
-  "branch.autosetupmerge", "branch.autosetuprebase", "color.advice", "color.diff", "color.grep", "color.pager", "color.status", "color.ui", "commitgraph.generationversion", "commitgraph.readchangedpaths", "extensions.objectformat", "extensions.worktreeconfig", "feature.experimental", "feature.manyfiles", "fetch.writecommitgraph", "format.encodeemailheaders", "format.filenamemaxlength", "gc.writecommitgraph", "index.skiphash", "index.sparse", "index.threads", "index.version", "push.default", "sparse.expectfilesoutsideofpatterns", "user.useconfigonly",
-]);
+// git's own fixed key names: what `git help --config-for-completion` prints on git 2.43.0, less the entries cut at a
+// placeholder ("color." for a client-chosen part), lower-cased. git's words, never the client's; any other key is withheld.
+const CONFIG_KEYS: ReadonlySet<string> = new Set(`
+add.ignoreerrors add.interactive.usebuiltin advice.addembeddedrepo advice.addemptypathspec advice.addignoredfile advice.ambiguousfetchrefspec
+advice.amworkdir advice.checkoutambiguousremotebranchname advice.commitbeforemerge advice.detachedhead advice.diverging advice.fetchshowforcedupdates
+advice.graftfiledeprecated advice.ignoredhook advice.implicitidentity advice.nestedtag advice.objectnamewarning advice.pushalreadyexists
+advice.pushfetchfirst advice.pushneedsforce advice.pushnonfastforward advice.pushnonffcurrent advice.pushnonffmatching advice.pushrefneedsupdate
+advice.pushunqualifiedrefname advice.pushupdaterejected advice.resetnorefresh advice.resolveconflict advice.rmhints advice.sequencerinuse
+advice.setupstreamfailure advice.skippedcherrypicks advice.statusaheadbehindwarning advice.statushints advice.statusuoption
+advice.submodulealternateerrorstrategydie advice.submodulesnotupdated advice.suggestdetachinghead advice.updatesparsepath advice.waitingforeditor
+advice.worktreeaddorphan am.keepcr am.threeway apply.ignorewhitespace apply.whitespace attr.tree author.email author.name blame.blankboundary
+blame.coloring blame.date blame.ignorerevsfile blame.markignoredlines blame.markunblamablelines blame.showemail blame.showroot branch.autosetupmerge
+branch.autosetuprebase branch.sort bundle.heuristic bundle.mode bundle.version checkout.defaultremote checkout.guess checkout.thresholdforparallelism
+checkout.workers clean.requireforce clone.defaultremotename clone.filtersubmodules clone.rejectshallow color.advice color.advice.hint
+color.blame.highlightrecent color.blame.repeatedlines color.branch color.branch.current color.branch.local color.branch.plain color.branch.remote
+color.branch.reset color.branch.upstream color.branch.worktree color.decorate.branch color.decorate.grafted color.decorate.head
+color.decorate.remotebranch color.decorate.stash color.decorate.tag color.diff color.diff.commit color.diff.context color.diff.contextbold
+color.diff.contextdimmed color.diff.frag color.diff.func color.diff.meta color.diff.new color.diff.newbold color.diff.newdimmed color.diff.newmoved
+color.diff.newmovedalternative color.diff.newmovedalternativedimmed color.diff.newmoveddimmed color.diff.old color.diff.oldbold color.diff.olddimmed
+color.diff.oldmoved color.diff.oldmovedalternative color.diff.oldmovedalternativedimmed color.diff.oldmoveddimmed color.diff.plain
+color.diff.whitespace color.grep color.grep.column color.grep.context color.grep.filename color.grep.function color.grep.linenumber color.grep.match
+color.grep.matchcontext color.grep.matchselected color.grep.selected color.grep.separator color.interactive color.interactive.error
+color.interactive.header color.interactive.help color.interactive.plain color.interactive.prompt color.interactive.reset color.pager color.push
+color.push.error color.remote color.remote.error color.remote.hint color.remote.success color.remote.warning color.showbranch color.status
+color.status.added color.status.branch color.status.changed color.status.header color.status.localbranch color.status.nobranch
+color.status.remotebranch color.status.unmerged color.status.untracked color.status.updated color.transport color.transport.rejected color.ui
+column.branch column.clean column.status column.tag column.ui commit.cleanup commit.gpgsign commit.status commit.template commit.verbose
+commitgraph.generationversion commitgraph.maxnewfilters commitgraph.readchangedpaths committer.email committer.name completion.commands core.abbrev
+core.alternaterefscommand core.alternaterefsprefixes core.askpass core.attributesfile core.autocrlf core.bare core.bigfilethreshold
+core.checkroundtripencoding core.checkstat core.commentchar core.commitgraph core.compression core.createobject core.deltabasecachelimit core.editor
+core.eol core.excludesfile core.filemode core.filesreflocktimeout core.fsmonitor core.fsmonitorhookversion core.fsync core.fsyncmethod
+core.fsyncobjectfiles core.gitproxy core.hidedotfiles core.hookspath core.ignorecase core.ignorestat core.logallrefupdates core.loosecompression
+core.maxtreedepth core.multipackindex core.notesref core.packedgitlimit core.packedgitwindowsize core.packedrefstimeout core.pager
+core.precomposeunicode core.prefersymlinkrefs core.preloadindex core.protecthfs core.protectntfs core.quotepath core.repositoryformatversion
+core.restrictinheritedhandles core.safecrlf core.sharedrepository core.sparsecheckout core.sparsecheckoutcone core.splitindex core.sshcommand
+core.symlinks core.trustctime core.unsetenvvars core.untrackedcache core.usereplacerefs core.warnambiguousrefs core.whitespace core.worktree
+credential.helper credential.protectprotocol credential.sanitizeprompt credential.usehttppath credential.username credentialcache.ignoresighup
+credentialstore.locktimeoutms diff.algorithm diff.autorefreshindex diff.colormoved diff.colormovedws diff.context diff.dirstat diff.external
+diff.guitool diff.ignoresubmodules diff.indentheuristic diff.interhunkcontext diff.mnemonicprefix diff.noprefix diff.orderfile diff.relative
+diff.renamelimit diff.renames diff.statgraphwidth diff.statnamewidth diff.submodule diff.suppressblankempty diff.tool diff.wordregex
+diff.wserrorhighlight difftool.guidefault difftool.prompt difftool.trustexitcode extensions.objectformat extensions.worktreeconfig
+fastimport.unpacklimit feature.experimental feature.manyfiles fetch.bundlecreationtoken fetch.bundleuri fetch.fsck.skiplist fetch.fsckobjects
+fetch.negotiationalgorithm fetch.output fetch.parallel fetch.prune fetch.prunetags fetch.recursesubmodules fetch.showforcedupdates fetch.unpacklimit
+fetch.writecommitgraph format.attach format.cc format.coverfromdescription format.coverletter format.encodeemailheaders format.filenamemaxlength
+format.forceinbodyfrom format.from format.headers format.mboxrd format.noprefix format.notes format.numbered format.outputdirectory format.pretty
+format.signature format.signaturefile format.signoff format.subjectprefix format.suffix format.thread format.to format.useautobase fsck.baddate
+fsck.baddateoverflow fsck.bademail fsck.badfilemode fsck.badname fsck.badobjectsha1 fsck.badparentsha1 fsck.badtagname fsck.badtimezone fsck.badtree
+fsck.badtreesha1 fsck.badtype fsck.duplicateentries fsck.emptyname fsck.extraheaderentry fsck.fullpathname fsck.gitattributesblob
+fsck.gitattributeslarge fsck.gitattributeslinelength fsck.gitattributesmissing fsck.gitattributessymlink fsck.gitignoresymlink fsck.gitmodulesblob
+fsck.gitmoduleslarge fsck.gitmodulesmissing fsck.gitmodulesname fsck.gitmodulesparse fsck.gitmodulespath fsck.gitmodulessymlink fsck.gitmodulesupdate
+fsck.gitmodulesurl fsck.hasdot fsck.hasdotdot fsck.hasdotgit fsck.largepathname fsck.mailmapsymlink fsck.missingauthor fsck.missingcommitter
+fsck.missingemail fsck.missingnamebeforeemail fsck.missingobject fsck.missingspacebeforedate fsck.missingspacebeforeemail fsck.missingtag
+fsck.missingtagentry fsck.missingtaggerentry fsck.missingtree fsck.missingtype fsck.missingtypeentry fsck.multipleauthors fsck.nulincommit
+fsck.nulinheader fsck.nullsha1 fsck.skiplist fsck.treenotsorted fsck.unknowntype fsck.unterminatedheader fsck.zeropaddeddate fsck.zeropaddedfilemode
+fsmonitor.allowremote fsmonitor.socketdir gc.aggressivedepth gc.aggressivewindow gc.auto gc.autodetach gc.autopacklimit gc.bigpackthreshold
+gc.cruftpacks gc.logexpiry gc.maxcruftsize gc.packrefs gc.pruneexpire gc.recentobjectshook gc.reflogexpire gc.reflogexpireunreachable gc.repackfilter
+gc.repackfilterto gc.rerereresolved gc.rerereunresolved gc.worktreepruneexpire gc.writecommitgraph gitcvs.allbinary gitcvs.commitmsgannotation
+gitcvs.dbdriver gitcvs.dbname gitcvs.dbpass gitcvs.dbtablenameprefix gitcvs.dbuser gitcvs.enabled gitcvs.logfile gitcvs.usecrlfattr gitweb.avatar
+gitweb.blame gitweb.category gitweb.description gitweb.grep gitweb.highlight gitweb.owner gitweb.patches gitweb.pickaxe gitweb.remote_heads
+gitweb.showsizes gitweb.snapshot gitweb.url gpg.format gpg.mintrustlevel gpg.program gpg.ssh.allowedsignersfile gpg.ssh.defaultkeycommand
+gpg.ssh.revocationfile grep.column grep.extendedregexp grep.fallbacktonoindex grep.fullname grep.linenumber grep.patterntype grep.threads
+gui.blamehistoryctx gui.commitmsgwidth gui.copyblamethreshold gui.diffcontext gui.displayuntracked gui.encoding gui.fastcopyblame
+gui.matchtrackingbranch gui.newbranchtemplate gui.pruneduringfetch gui.spellingdictionary gui.trustmtime help.autocorrect help.browser help.format
+help.htmlpath http.cookiefile http.curloptresolve http.delegation http.emptyauth http.extraheader http.followredirects http.lowspeedlimit
+http.lowspeedtime http.maxrequests http.minsessions http.noepsv http.pinnedpubkey http.postbuffer http.proxy http.proxyauthmethod http.proxysslcainfo
+http.proxysslcert http.proxysslcertpasswordprotected http.proxysslkey http.savecookies http.schannelcheckrevoke http.schannelusesslcainfo
+http.sslbackend http.sslcainfo http.sslcapath http.sslcert http.sslcertpasswordprotected http.sslcipherlist http.sslkey http.ssltry http.sslverify
+http.sslversion http.useragent http.version i18n.commitencoding i18n.logoutputencoding imap.authmethod imap.folder imap.host imap.pass imap.port
+imap.preformattedhtml imap.sslverify imap.tunnel imap.user include.path index.recordendofindexentries index.recordoffsettable index.skiphash
+index.sparse index.threads index.version init.defaultbranch init.templatedir instaweb.browser instaweb.httpd instaweb.local instaweb.modulepath
+instaweb.port interactive.difffilter interactive.singlekey log.abbrevcommit log.date log.decorate log.diffmerges log.excludedecoration log.follow
+log.graphcolors log.initialdecorationset log.mailmap log.showroot log.showsignature lsrefs.unborn mailinfo.scissors mailmap.blob mailmap.file
+maintenance.auto maintenance.commit-graph.auto maintenance.incremental-repack.auto maintenance.loose-objects.auto maintenance.strategy man.viewer
+merge.autostash merge.branchdesc merge.conflictstyle merge.defaulttoupstream merge.directoryrenames merge.ff merge.guitool merge.log merge.renamelimit
+merge.renames merge.renormalize merge.stat merge.suppressdest merge.tool merge.verbosity merge.verifysignatures mergetool.guidefault
+mergetool.hideresolved mergetool.keepbackup mergetool.keeptemporaries mergetool.meld.hasoutput mergetool.meld.useautomerge mergetool.prompt
+mergetool.vimdiff.layout mergetool.writetotemp notes.displayref notes.mergestrategy notes.rewritemode notes.rewriteref pack.allowpackreuse
+pack.compression pack.deltacachelimit pack.deltacachesize pack.depth pack.indexversion pack.island pack.islandcore pack.packsizelimit
+pack.preferbitmaptips pack.readreverseindex pack.threads pack.usebitmapboundarytraversal pack.usebitmaps pack.usesparse pack.window pack.windowmemory
+pack.writebitmaphashcache pack.writebitmaplookuptable pack.writereverseindex protocol.allow protocol.version pull.ff pull.octopus pull.rebase
+pull.twohead push.autosetupremote push.default push.followtags push.gpgsign push.negotiate push.pushoption push.recursesubmodules push.usebitmaps
+push.useforceifincludes rebase.abbreviatecommands rebase.autosquash rebase.autostash rebase.backend rebase.forkpoint rebase.instructionformat
+rebase.maxlabellength rebase.missingcommitscheck rebase.rebasemerges rebase.reschedulefailedexec rebase.stat rebase.updaterefs receive.advertiseatomic
+receive.advertisepushoptions receive.autogc receive.certnonceseed receive.certnonceslop receive.denycurrentbranch receive.denydeletecurrent
+receive.denydeletes receive.denynonfastforwards receive.fsck.baddate receive.fsck.baddateoverflow receive.fsck.bademail receive.fsck.badfilemode
+receive.fsck.badname receive.fsck.badobjectsha1 receive.fsck.badparentsha1 receive.fsck.badtagname receive.fsck.badtimezone receive.fsck.badtree
+receive.fsck.badtreesha1 receive.fsck.badtype receive.fsck.duplicateentries receive.fsck.emptyname receive.fsck.extraheaderentry
+receive.fsck.fullpathname receive.fsck.gitattributesblob receive.fsck.gitattributeslarge receive.fsck.gitattributeslinelength
+receive.fsck.gitattributesmissing receive.fsck.gitattributessymlink receive.fsck.gitignoresymlink receive.fsck.gitmodulesblob
+receive.fsck.gitmoduleslarge receive.fsck.gitmodulesmissing receive.fsck.gitmodulesname receive.fsck.gitmodulesparse receive.fsck.gitmodulespath
+receive.fsck.gitmodulessymlink receive.fsck.gitmodulesupdate receive.fsck.gitmodulesurl receive.fsck.hasdot receive.fsck.hasdotdot
+receive.fsck.hasdotgit receive.fsck.largepathname receive.fsck.mailmapsymlink receive.fsck.missingauthor receive.fsck.missingcommitter
+receive.fsck.missingemail receive.fsck.missingnamebeforeemail receive.fsck.missingobject receive.fsck.missingspacebeforedate
+receive.fsck.missingspacebeforeemail receive.fsck.missingtag receive.fsck.missingtagentry receive.fsck.missingtaggerentry receive.fsck.missingtree
+receive.fsck.missingtype receive.fsck.missingtypeentry receive.fsck.multipleauthors receive.fsck.nulincommit receive.fsck.nulinheader
+receive.fsck.nullsha1 receive.fsck.skiplist receive.fsck.treenotsorted receive.fsck.unknowntype receive.fsck.unterminatedheader
+receive.fsck.zeropaddeddate receive.fsck.zeropaddedfilemode receive.fsckobjects receive.hiderefs receive.keepalive receive.maxinputsize
+receive.procreceiverefs receive.shallowupdate receive.unpacklimit receive.updateserverinfo remote.pushdefault repack.cruftdepth repack.cruftthreads
+repack.cruftwindow repack.cruftwindowmemory repack.packkeptobjects repack.updateserverinfo repack.usedeltabaseoffset repack.usedeltaislands
+repack.writebitmaps rerere.autoupdate rerere.enabled revert.reference safe.barerepository safe.directory sendemail.aliasesfile sendemail.aliasfiletype
+sendemail.annotate sendemail.bcc sendemail.cc sendemail.cccmd sendemail.chainreplyto sendemail.confirm sendemail.envelopesender
+sendemail.forbidsendmailvariables sendemail.from sendemail.headercmd sendemail.identity sendemail.multiedit sendemail.signedoffbycc
+sendemail.smtpbatchsize sendemail.smtpdomain sendemail.smtpencryption sendemail.smtppass sendemail.smtprelogindelay sendemail.smtpserver
+sendemail.smtpserveroption sendemail.smtpserverport sendemail.smtpsslcertpath sendemail.smtpuser sendemail.suppresscc sendemail.suppressfrom
+sendemail.thread sendemail.to sendemail.tocmd sendemail.transferencoding sendemail.validate sendemail.xmailer sequence.editor showbranch.default
+sparse.expectfilesoutsideofpatterns splitindex.maxpercentchange splitindex.sharedindexexpire ssh.variant stash.showincludeuntracked stash.showpatch
+stash.showstat status.aheadbehind status.branch status.displaycommentprefix status.relativepaths status.renamelimit status.renames status.short
+status.showstash status.showuntrackedfiles status.submodulesummary submodule.active submodule.alternateerrorstrategy submodule.alternatelocation
+submodule.fetchjobs submodule.propagatebranches submodule.recurse tag.forcesignannotated tag.gpgsign tag.sort tar.umask trace2.configparams
+trace2.destinationdebug trace2.envvars trace2.eventbrief trace2.eventnesting trace2.eventtarget trace2.maxfiles trace2.normalbrief trace2.normaltarget
+trace2.perfbrief trace2.perftarget transfer.advertisesid transfer.bundleuri transfer.credentialsinurl transfer.fsckobjects transfer.hiderefs
+transfer.unpacklimit uploadarchive.allowunreachable uploadpack.allowanysha1inwant uploadpack.allowfilter uploadpack.allowreachablesha1inwant
+uploadpack.allowrefinwant uploadpack.allowtipsha1inwant uploadpack.hiderefs uploadpack.keepalive uploadpack.packobjectshook uploadpackfilter.allow
+uploadpackfilter.tree.maxdepth user.email user.name user.signingkey user.useconfigonly versionsort.suffix web.browser worktree.guessremote
+`.trim().split(/\s+/));
 
 const ZLIB_REASONS: ReadonlySet<string> = new Set(["incorrect header check", "incorrect data check", "incorrect length check", "invalid block type", "invalid stored block lengths", "invalid code lengths set", "invalid distance code", "invalid distance too far back", "invalid literal/length code", "unknown compression method", "invalid window size"]);
 const OWN_ARGUMENT = /^(?:HEAD(?:\^\{commit\})?|[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -629,6 +731,8 @@ function fileKind(path: string, known: ReadonlySet<string>): string {
   return /(?:^|\/)objects\/[0-9a-f]{2}\/[0-9a-f]+$/.test(path) ? "(loose object)" : "(local path)";
 }
 
+// The method names ssh itself has. The server sends the list, so one holding any other entry is withheld whole.
+const SSH_METHODS: ReadonlySet<string> = new Set(["publickey", "password", "keyboard-interactive", "hostbased", "gssapi-with-mic", "gssapi-keyex", "none"]);
 /** What each slot prints for the text git put there, or undefined when that text is not what the slot holds. */
 const SLOTS: Readonly<Record<string, (text: string, known: ReadonlySet<string>) => string | undefined>> = {
   value: () => "[withheld]",
@@ -641,7 +745,7 @@ const SLOTS: Readonly<Record<string, (text: string, known: ReadonlySet<string>) 
   zlib: (text) => (ZLIB_REASONS.has(text) ? text : undefined),
   any: (text) => text,
   fixed: (text) => (PUSH_FIXED.has(text) ? text : undefined),
-  methods: (text) => (/^[a-z0-9,-]+$/.test(text) ? text : undefined),
+  methods: (text) => (text.split(",").every((method) => SSH_METHODS.has(method)) ? text : "[withheld]"),
 };
 
 // Fixed words and slot names, in turn: ["bad object ", "own", ""].

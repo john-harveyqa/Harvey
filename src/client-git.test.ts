@@ -1529,16 +1529,6 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(message).not.toMatch(/zq4160/i);
   });
 
-  it("withholds the host git takes from an https login's encoded slash under an operator's https-to-ssh rule", () => {
-    const client = pushClient(() => "https://Zq4160Head%2fZq4160Tail@harvey.invalid/acme/app.git");
-    unresolvingSsh(client);
-    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, `[url "ssh://"]\n\tinsteadOf = https://\n`);
-    const failure = pushRefused(client);
-    expect(String(failure.stderr), "ssh is given part of the login").toContain("Zq4160Head");
-    expect(failure.message).toContain("ssh: Could not resolve hostname [withheld]: Name or service not known");
-    expect(failure.message).not.toMatch(/zq4160/i);
-  });
-
   it("pushes an https URL whose login holds an encoded slash, question mark or hash", async () => {
     const root = scratch();
     const [key, cert, server] = [join(root, "key.pem"), join(root, "cert.pem"), join(root, "backend.cjs")];
@@ -1582,6 +1572,41 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(String(failure.stderr), "ssh repeats the user").toContain("Zq4160Marker");
     expect(failure.message).toContain("[withheld]: Permission denied (publickey).");
     expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  /** An ssh that refuses the login: `report` prints its line from "$1", the destination git gave it. */
+  const refusingSsh = (client: PushClient, report: string): void => {
+    const ssh = join(client.remote, "..", "refusing-ssh");
+    writeFileSync(ssh, `#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\n${report} >&2\nexit 255\n`);
+    chmodSync(ssh, 0o755);
+    client.operator.GIT_SSH_COMMAND = ssh;
+  };
+
+  it.each([["an empty method list", ""], ["a vendor method", "zq4160@vendor.invalid"]])("withholds the user part of an ssh user named remote when the server sends %s", (_what, methods) => {
+    const client = pushClient(() => "ssh://remote:%20Zq4160Marker@harvey.invalid/acme/app.git");
+    refusingSsh(client, `printf '%s: Permission denied (%s).\\n' "$1" '${methods}'`);
+    const failure = pushRefused(client);
+    expect(failure.message).toContain("[withheld]: Permission denied ([withheld]).");
+    expect(failure.message).not.toMatch(/zq4160/i);
+  });
+
+  // OpenSSH cuts a log message, so a long user part loses the words the refused-login row goes by.
+  it("withholds a refused-login line cut inside a long user part, and keeps the server's own line", () => {
+    const client = pushClient(() => `ssh://remote:%20Zq4160Marker${"x".repeat(1100)}@harvey.invalid/acme/app.git`);
+    refusingSsh(client, `echo 'remote: server words' >&2\nprintf '%.1023s\\n' "$1: Permission denied (publickey)."`);
+    const failure = pushRefused(client);
+    expect(String(failure.stderr), "the cut line starts as the server's do").toContain("remote: Zq4160Marker");
+    expect(failure.message).toContain("remote: server words | [a line Harvey does not print]");
+    expect(failure.message).not.toContain("Zq4160Marker");
+  });
+
+  it.each(["insteadOf", "pushInsteadOf"])("refuses an https URL the operator's %s rule turns into an ssh URL with a slash encoded in the user part", (rule) => {
+    const client = pushClient(() => "https://Zq4160Head%2fZq4160Tail@harvey.invalid/acme/app.git");
+    appendFileSync(client.operator.GIT_CONFIG_GLOBAL!, `[url "ssh://"]\n\t${rule} = https://\n`);
+    refusingSsh(client, `echo operator-ssh-ran >> '${client.marker}'`);
+    const fix = fixOf(client);
+    expect(() => withEnv(client.operator, () => pushClientCommit(client.repo, fix.commit, fix, "harvey/fix/F-2413"))).toThrow(/after your url\.<base>\.insteadOf rules/);
+    expect(client.ran()).toEqual([]);
   });
 
   // The replaced spelling of a push URL can cut the scheme or key the shared redaction goes by.

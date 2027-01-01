@@ -509,13 +509,13 @@ function gitEnv(operator: OperatorGit, named: readonly string[], clientExcludes:
 // `error.message` then prints. The error a caller sees names the subcommand and carries git's first line through the same
 // redaction every probe uses (src/scan/git-refusal.ts); the raw `stderr` and `stdout` stay readable for the callers that
 // classify a failure by them (gitProbeRefusal) but are not enumerable, so they print nowhere by themselves.
-function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }, destination: readonly string[] = []): Error {
+function refusal(repo: string, label: string, failure: { status?: number | string | null; signal?: string | null; stderr: string; stdout: string; note?: string }, pushed?: PushedTo): Error {
   const first = failure.stderr.trim() || failure.note || "git failed without a diagnostic";
   const exit = failure.status === undefined || failure.status === null ? failure.signal ?? "no status" : failure.status;
   // `apply` runs only in Harvey's own clone, on Harvey's own diff, whose files its message names. It also reads the
   // client's tracked .gitattributes there and can quote it (GitLab #4276).
   const printable = label === "apply" ? failure.stderr.trim() : withoutClientText(failure.stderr, fixedText(repo), label);
-  const summary = (label === "push" ? pushSummary(failure.stderr, repo, destination) : undefined) ?? gitRefusalSummary(printable || first, repo);
+  const summary = (label === "push" && pushed ? pushSummary(failure.stderr, repo, pushed) : undefined) ?? gitRefusalSummary(printable || first, repo);
   const error = Object.assign(new Error(`git ${label} failed (exit ${exit}): ${summary}`), { code: failure.status ?? failure.signal });
   if (typeof failure.status === "number") Object.assign(error, { status: failure.status });
   // `printable` is what a caller may print of git's stderr (gitProbeRefusal); `stderr` is for classifying only.
@@ -524,7 +524,10 @@ function refusal(repo: string, label: string, failure: { status?: number | strin
 
 /** What git's message may name beside its own words: the repository, and the entries of its Git directory Harvey knows by a fixed name. */
 function fixedText(repo: string): ReadonlySet<string> {
-  const names = [".git", ".gitattributes", ".gitignore", ".gitmodules", ...[...Object.keys(RETURNS), "config.worktree"].map((entry) => `.git/${entry}`)];
+  const inGitDir = [...Object.keys(RETURNS), "config.worktree"];
+  const entries = [".git", ".gitattributes", ".gitignore", ".gitmodules", ...inGitDir.map((entry) => `.git/${entry}`)];
+  // A clone's upload-pack runs inside the client's git directory and writes "./packed-refs".
+  const names = [...entries, ...[...entries, ...inGitDir].map((entry) => `./${entry}`)];
   return new Set(["/dev/null", ...names, ...[repo, real(repo)].flatMap((root) => [root, ...names.map((name) => join(root, name))])]);
 }
 
@@ -539,6 +542,7 @@ function fixedText(repo: string): ReadonlySet<string> {
 // cut from the end, which says so.
 const PUSH_SUMMARY_LIMIT = 600;
 const UNPRINTED = "[a line Harvey does not print]";
+type PushedTo = { url: string; path: string };
 /**
  * GitLab #4160: the push URL as git writes it, longest first: as it is, without its user part, each with and without a
  * trailing slash. An scp-like `user@host:path` loses its user the same way.
@@ -549,7 +553,18 @@ function destinationForms(url: string, path: string): readonly string[] {
   // A server names the repository by its path alone, quoted.
   return [...new Set([...forms, `'${path}'`])].filter((form) => form.length > 2).sort((a, b) => b.length - a.length);
 }
-function pushSummary(stderr: string, repo: string, destination: readonly string[]): string | undefined {
+/** The user part of a push URL as git hands it to ssh, percent-decoded; "" when there is none. */
+function pushLogin(url: string): string {
+  const authority = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(url)?.[1] ?? "";
+  const login = authority.slice(0, Math.max(authority.lastIndexOf("@"), 0));
+  return login.replace(/(?:%[0-9A-Fa-f]{2})+/g, (bytes) => Buffer.from(bytes.replaceAll("%", ""), "hex").toString());
+}
+function pushSummary(stderr: string, repo: string, pushed: PushedTo): string | undefined {
+  const destination = destinationForms(pushed.url, pushed.path);
+  const login = pushLogin(pushed.url);
+  // ssh starts its refused-login line with the login and cuts a long line before the words the row goes by, so a login
+  // with a colon or space in it can read as the server's own line. Such a line starts as the login does, or is a cut of it.
+  const startsAsLogin = (line: string): boolean => /[: ]/.test(login) && (line.startsWith(login) || login.startsWith(line.replace(/\uFFFD+$/, "")));
   const byLine = (read: (line: string) => string) => (text: string): string => text.split("\n").map(read).join("\n");
   const redacted = byLine((line) => redactSecretsWithoutQuotedValues(line));
   // Second layer: what is left of the push URL in a server's or curl's own words is replaced where it is spelled as here.
@@ -557,7 +572,7 @@ function pushSummary(stderr: string, repo: string, destination: readonly string[
   const shown = (line: string): string => {
     if (line === "" || /^(?:To \S|hint:)/.test(line) || /^remote:[\s=*-]*$/.test(line)) return "";
     const printable = pushLineWithoutClientText(line);
-    if (printable === undefined) return UNPRINTED;
+    if (printable === undefined || (printable === line && startsAsLogin(line))) return UNPRINTED;
     // The redaction reads the line first: a spelling replaced before it can cut the scheme or key it goes by. Where both
     // would change the line, neither result shows what the other hid.
     const read = gitRefusalSummary(printable, repo);
@@ -628,11 +643,11 @@ const run = (argv: string[], env: Record<string, string>, options: ClientGitOpti
 };
 
 /** What execFileSync threw, as the error a caller may print: see `refusal`. A child that never ran is returned as it was. */
-function summarized(error: unknown, repo: string, label: string, destination: readonly string[] = []): unknown {
+function summarized(error: unknown, repo: string, label: string, pushed?: PushedTo): unknown {
   const failure = error as { status?: number | null; signal?: string | null; code?: string; stderr?: unknown; stdout?: unknown };
   // A child that never ran (ENOENT, a refused spawn) has no git text to hide, and callers match on its code.
   if (failure.stderr === undefined || failure.stderr === null) return error;
-  return refusal(repo, label, { status: failure.status ?? failure.code, signal: failure.signal ?? null, stderr: String(failure.stderr), stdout: String(failure.stdout ?? "") }, destination);
+  return refusal(repo, label, { status: failure.status ?? failure.code, signal: failure.signal ?? null, stderr: String(failure.stderr), stdout: String(failure.stdout ?? "") }, pushed);
 }
 
 /** The directory holding the `.git` entry git discovers from `path`, or undefined when there is none. */
@@ -1681,6 +1696,9 @@ const PUSH_CONFIG = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=a
 const operatorEnv = (names: readonly string[], grants: Record<string, string | undefined> = {}): Record<string, string> =>
   clientChildEnv(process.env, { ...Object.fromEntries(names.map((name) => [name, process.env[name]])), ...grants });
 
+// git decodes an ssh URL before it looks for the host, under each of its three names for ssh.
+const sshEncodedSlash = (url: string): boolean => /^(?:ssh|git\+ssh|ssh\+git):\/\/[^/?#]*%2f/i.test(url);
+
 /**
  * GitLab #4160: whether git or curl would take part of a URL's user name or password for its host. git decodes `%XX` in
  * an ssh URL and then ends the host at the first `/`, so `%2F` moves it there (MEASURED on git 2.43.0: `%3F` and `%23`
@@ -1692,7 +1710,7 @@ function movesHost(url: string): boolean {
   const parts = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)(.*)$/s.exec(url);
   if (!parts) return false;
   const [, authority = "", rest = ""] = parts;
-  if (/^ssh:/i.test(url) && /%2f/i.test(authority)) return true;
+  if (sshEncodedSlash(url)) return true;
   return rest.includes("@") && (!rest.startsWith("/") || !/[@.]/.test(authority));
 }
 
@@ -1776,6 +1794,12 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
     // can fill with a token, and the error names this temporary clone. The error is summarised as every other launcher
     // error is (refusal), so neither reaches the operator's terminal through an uncaught throw.
     const timeout = deadlineMs();
+    // The operator's url.<base>.insteadOf rules can turn an https URL, where an encoded slash in the login is harmless,
+    // into an ssh one, where git decodes it and hands ssh part of the login as the host. git reports the URL it will use.
+    const listed = run([...PUSH_CONFIG, "--no-pager", "-C", clone, "remote", "-v"], env).split("\n");
+    const used = listed.find((line) => line.startsWith(`${remote}\t`) && line.endsWith(" (push)"))?.slice(remote.length + 1, -" (push)".length);
+    if (used === undefined) throw new Error("client-git: git did not report the URL it would push to, so Harvey does not push");
+    if (sshEncodedSlash(used)) throw new Error("client-git: the URL git would push to for the checkout's remote \"origin\", after your url.<base>.insteadOf rules, is an ssh URL with a slash percent-encoded where its user name or password stands, so ssh would take part of that for the host; Harvey pushes to no such URL");
     try {
       execFileSync(GIT, [...PUSH_CONFIG, "--no-pager", "-C", clone, "push", "--quiet", "--no-verify", remote, `${commit}:refs/heads/${branch}`], { cwd: neutralCwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL" });
     } catch (error) {
@@ -1785,7 +1809,7 @@ export function pushClientCommit(repo: string, fixCommit: string, recipe: FixCom
         // ssh is git's own child and carries no mark, so the message never says the transfer stopped.
         throw new Error(`client-git: \`git push\` did not finish within ${timeout / 1000} s, so Harvey stopped git. The transfer may still complete (a program git started, such as ssh, can still be sending, and the remote may already hold the data): before pushing again, look on the remote itself for the branch ${branch} at commit ${commit}`);
       }
-      throw summarized(error, clone, "push", destinationForms(url, path));
+      throw summarized(error, clone, "push", { url, path });
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
