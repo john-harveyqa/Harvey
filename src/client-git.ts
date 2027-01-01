@@ -1689,6 +1689,15 @@ function movesHost(url: string): boolean {
   return rest.includes("@") && (!rest.startsWith("/") || !/[@.]/.test(authority));
 }
 
+function decodedPath(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    // Node's own message is "URI malformed", which does not say what was malformed.
+    throw new Error("client-git: the path of the checkout's remote \"origin\" push URL holds a percent-encoded byte that is not valid UTF-8; Harvey pushes to no such URL");
+  }
+}
+
 /** The one push URL of the client checkout's remote "origin", as host and repository path; the reason names no URL, which can hold a credential. */
 function originPushTarget(repo: string, operator: OperatorGit): { url: string; host: string; path: string } {
   const values = (key: string): string[] => {
@@ -1712,7 +1721,7 @@ function originPushTarget(repo: string, operator: OperatorGit): { url: string; h
     try {
       parsed = new URL(url);
     } catch { /* refused below */ }
-    if (parsed && ["https:", "ssh:"].includes(parsed.protocol) && host.test(parsed.hostname)) return { url, host: parsed.hostname, path: decodeURIComponent(parsed.pathname) };
+    if (parsed && ["https:", "ssh:"].includes(parsed.protocol) && host.test(parsed.hostname)) return { url, host: parsed.hostname, path: decodedPath(parsed.pathname) };
   } else {
     // scp-like `[user@]host:path`: no `::` (a remote helper's address), and a host that starts with a letter or digit, never an option's `-`.
     const scp = /^(?:[A-Za-z0-9._~+-]+@)?([^@:/]+):([^:\s][^\s]*)$/.exec(url);

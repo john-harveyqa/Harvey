@@ -1531,6 +1531,13 @@ describe("the fix tier's live push and gh run nothing the client's checkout name
     expect(message).not.toMatch(/zq4160/i);
   });
 
+  it("says a push URL's path is not valid UTF-8, without the URL", () => {
+    const client = pushClient(() => "https://harvey.invalid/Zq4160Marker%FF.git");
+    const { message } = pushRefused(client);
+    expect(message).toContain("push URL holds a percent-encoded byte that is not valid UTF-8");
+    expect(message).not.toContain("Zq4160Marker");
+  });
+
   it("names why ssh did not resolve the host, without the host", () => {
     const client = pushClient(() => "ssh://zq4160host.invalid/acme/app.git");
     unresolvingSsh(client);

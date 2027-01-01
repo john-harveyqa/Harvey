@@ -234,6 +234,8 @@ const MESSAGES: readonly string[] = [
   "More than {int} nested symlinks on path '{path}'",
   "More than {int} nested symlinks on path '{value}",
   "failed to read orderfile '{path}': {reason}",
+  // git 2.43.0 gives the reason `Success` for an empty `.git/commondir`.
+  "failed to read {path}: Success",
   "failed to read {path}: {reason}",
   "couldn't read {path}: {reason}",
   "could not read '{path}': {reason}",
@@ -658,6 +660,17 @@ function asWording(parts: readonly string[], text: string, known: ReadonlySet<st
   return printed;
 }
 
+/**
+ * asWording on a line that was trimmed: git's message can end in an empty slot (a blank line of `.git/packed-refs`), and
+ * the space before it went with the trim.
+ */
+function asPrinted(parts: readonly string[], text: string, known: ReadonlySet<string>, whole: boolean): string | undefined {
+  const printed = asWording(parts, text, known, whole);
+  if (printed !== undefined || parts.length < 3 || parts.at(-1) !== "") return printed;
+  const before = parts.at(-3)!;
+  return before.endsWith(" ") && text.endsWith(before.trimEnd()) ? asWording(parts, `${text} `, known, whole) : undefined;
+}
+
 const SEVERITY = /^(?:fatal|error|warning): /;
 
 /**
@@ -674,7 +687,7 @@ export function withoutClientText(stderr: string, known: ReadonlySet<string>, co
     const severity = SEVERITY.exec(line)?.[0] ?? "";
     const text = line.slice(severity.length);
     for (const parts of WORDINGS) {
-      const printed = asWording(parts, text, known, at + 1 >= continued);
+      const printed = asPrinted(parts, text, known, at + 1 >= continued);
       if (printed !== undefined) return `${severity}${printed}`;
     }
   }
@@ -688,7 +701,7 @@ const NOTHING_KNOWN: ReadonlySet<string> = new Set();
 export function pushLineWithoutClientText(line: string): string | undefined {
   if (line.startsWith("remote:") || (REF_STATUS.test(line) && line.endsWith(")"))) return line;
   for (const parts of PUSH_WORDINGS) {
-    const printed = asWording(parts, line, NOTHING_KNOWN, true);
+    const printed = asPrinted(parts, line, NOTHING_KNOWN, true);
     if (printed !== undefined) return printed;
   }
   return undefined;
