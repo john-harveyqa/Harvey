@@ -56,7 +56,7 @@ in 50.79s isolated. CI passed every one of those commits.
 `pnpm verify` now runs through the shared `verify-guard` bin from
 `@harvieux/verify-guard` (ci-infrastructure#2), which prints the
 load every run started, peaked and ended at, as a multiple of cores, in the
-log of the hosted `verify` job and of GitLab's `light:verify` alike. Read
+log of each hosted `verify-shard` job and of GitLab's `light:verify` alike. Read
 that line first:
 
 - **below 1.0 per core** — the machine was quiet. A timeout here is a real

@@ -360,7 +360,7 @@ written to disk and the run prints "FULL: ... UNTRUSTED manifest ... not used: <
 upload therefore costs merge requests their selection until main republishes; it no longer
 deselects tests. `pnpm test-deps:fetch` applies the same rule locally through glab's token, after
 first trying GitHub through gh's token. On GitHub (GitLab #2722) the manifest is instead an artifact
-of a push or manual run of main of .github/workflows/ci.yml, uploaded by its step after `pnpm verify`
+of a push or manual run of main of .github/workflows/ci.yml, assembled by its `verify` job from the shards' traces (GitLab #3778) and uploaded by that job's last step
 (a missing file fails the run), and a selecting run uses it only when GitHub's digest of the artifact
 is the SHA-256 of the downloaded bytes, GitHub records the uploading run as such a run of this
 repository (not a fork) at the commit the manifest names, and GitHub's compare places that commit on

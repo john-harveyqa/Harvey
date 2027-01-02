@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "1aaa009ed47270b01394c48984c9482bb5c627e254f4fe54489f9d3cd5067de3",
-    "entryId": "DD-0415",
-    "at": "2026-12-31"
+    "sha": "f33ba32c4c04592f4da7580b21f7c71dff1639525313d95e03332cb64df07cad",
+    "entryId": "DD-0429",
+    "at": "2027-01-02"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "46eb7cf2adbdf1b0214c462e7cc9f0139faa8d79b776dfc5b5b62f62ba2380fd",
@@ -50,9 +50,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "feda53d3cea5ef4c8ee4f70e24ed0332373e89e61c023fe3df3dad912ac13cc4",
-    "entryId": "DD-0419",
-    "at": "2027-01-01"
+    "sha": "df5d13f4ee0b4f65e48a45b75496af591cb45dc3ad4ecbe3c511a2a91ef75168",
+    "entryId": "DD-0432",
+    "at": "2027-01-02"
   },
   "docs/runbooks/full-engagement-run.md": {
     "sha": "b251c00b75dd90ce7616af1fde285fccf8c59d73f24ec46ce001691fe71445dc",
@@ -75,8 +75,8 @@
     "at": "2027-01-02"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "ed1f8272cf5822f206402d67d60f9a1b2c9e50db8e9583d806c54c447e19c6aa",
-    "entryId": "DD-0423",
+    "sha": "203f9878edf09f0bae63c063f7e17704f9bb5d8a103f5a578db35ccf521dbea2",
+    "entryId": "DD-0431",
     "at": "2027-01-02"
   },
   "docs/runbooks/README.md": {
