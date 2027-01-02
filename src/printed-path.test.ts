@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHtml, conservationSection } from "../report-template/render.mjs";
 import { DISPOSITION_LABELS } from "../report-template/dispositions.mjs";
 import { PAGE_LABELS } from "../report-template/sections.mjs";
@@ -41,7 +41,7 @@ import { buildQuickScanReport } from "./quick-scan.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
 import { pdfProblems } from "./sample-report.js";
 import { toSarif } from "./sarif.js";
-import { distinctPrinted, printedList, printedLocations, printedNames, printedPath, redactedPath, survivingRecordedNames, treeSecretNames } from "./scan/evidence-label.js";
+import { distinctPrinted, printedList, printedLocations, printedNames, printedPath, redactedPath, refuseUnmaskedNames, survivingRecordedNames, treeSecretNames } from "./scan/evidence-label.js";
 import { reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
 import { assembleReadinessDelivery } from "./audit-readiness-delivery.js";
@@ -74,6 +74,8 @@ import { detectSsrSanitizerFindings } from "./scan/ssr-sanitizer.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, unresolvedLinkFinding } from "./simplify-scan.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const VALUE = "Zq9hunterTwo7xLm4";
 const TOKEN = ["ghp", "a1B2".repeat(9)].join("_");
@@ -1591,7 +1593,6 @@ describe("a prior audit's name list, which the client holds", () => {
 
   it.each([
     ["a title worded as a reassurance", [{ name: TITLE, shown: "No issue found" }]],
-    ["a title hidden whole", [{ name: TITLE, shown: "[REDACTED]" }]],
     ["a severity reworded", [{ name: "Critical", shown: "Info" }]],
     ["a severity hidden whole", [{ name: "Critical", shown: "[REDACTED]" }]],
     ["a 200,000 character form", [{ name: TITLE, shown: "y".repeat(200_000) }]],
@@ -1603,6 +1604,17 @@ describe("a prior audit's name list, which the client holds", () => {
     expect(document.maskedNames).toBeUndefined();
     expect(document.findings.map((found) => found.id)).toContain("M1-NAMES-01");
     expect(validateFindings(document).errors).toEqual([]);
+  });
+
+  // GitLab#4202: a title reads as prose, so an edited list naming one whole looks the same as a held value of several words.
+  it("refuses delivery for a title hidden whole", () => {
+    expect(() => run([{ name: TITLE, shown: "[REDACTED]" }])).toThrow("Delivery refused: 1 name(s)");
+  });
+
+  it("does not refuse a name under 4 characters, and says it may print readable", () => {
+    const document = run([{ name: "the", shown: "[REDACTED]" }]);
+    expect(seen(document)).toEqual(clean);
+    expect(document.findings.find((found) => found.id === "M1-NAMES-01")?.evidence).toContain("a shorter one may print readable");
   });
 
   it("reaches no current row with a name neither the tree holds nor this run judges secret", () => {
@@ -1644,21 +1656,149 @@ describe("a prior audit's name list, which the client holds", () => {
     expect(buildHtml(document)).toContain("M1-NAMES-01");
   });
 
-  it.each([["a numeric held value", "48151623"], ["a capitalised word", "Falconry"]])("says why an unedited entry for %s was not used", (_label, held) => {
-    const kept = tree({ [`svc/${held}/keep`]: "" });
+  // GitLab#4202: a held value that reads as prose (a capitalised word, digits, under 4 characters), which this run does not
+  // hold, is not blanked on the list's word: every use of the word would go with it. A report holding it is not delivered.
+  const firstAudit = (held: string, at: string, found: Finding[]): FindingsDocument => {
     setDeclaredCredentials([held]);
-    let before: FindingsDocument;
     try {
-      before = delivered(kept, [sentenceRow(held, { id: "OLD-3" })]);
+      return delivered(at, found);
     } finally {
       setDeclaredCredentials([]);
     }
-    expect(before.maskedNames).toEqual([{ name: held, shown: "[REDACTED]" }]);
-    const evidence = assembled(kept, [], {}, { baseline: { prior: before, withheld: new Set() } }).document.findings.find((row) => row.id === "M1-NAMES-01")!.evidence;
-    expect(evidence).toContain("Reason: 1 entries of the prior audit document's name list were not used, because the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret, so such a name may print readable in this report.");
-    expect(evidence).toContain("Falsifier: run again in a process holding the engagement credentials");
-    expect(evidence).not.toContain("masked form");
-    expect(evidence).not.toContain(held);
+  };
+  const again = (before: FindingsDocument, at: string, found: Finding[] = []) => assembled(at, found, {}, { baseline: { prior: before, withheld: new Set() } }).document;
+  const REFUSED = "Delivery refused: 1 name(s) that the prior audit document masked would print readable.";
+
+  describe.each([["a numeric held value", "48151623"], ["a capitalised word", "Falconry"]])("a prior entry for %s, which this run does not hold", (_label, held) => {
+    // Made per test: each tree is removed when its test ends.
+    const kept = () => tree({ [`svc/${held}/keep`]: "" });
+    let before: FindingsDocument;
+    beforeEach(() => {
+      before = firstAudit(held, kept(), [sentenceRow(held, { id: "OLD-3" })]);
+    });
+    const named = (evidence: string, location = "(repo-wide)"): Finding => sentenceRow("src", { id: "NEW-1", title: "t", location, evidence, impact: "i", fix: "f" });
+    const empty = () => ({ ...before, findings: [] });
+
+    it.each([
+      ["a path position", named("e", `svc/${held}/a.ts:3`)],
+      ["a quoted name", named(`Rename "${held}" first.`)],
+      ["a percent-encoded path", named(`Open svc%2F${held} now.`)],
+      ["a bare sentence", named(`The folder ${held} is served.`)],
+    ])("refuses delivery of a current row that gives it at %s", (_where, found) => {
+      expect(before.maskedNames).toEqual([{ name: held, shown: "[REDACTED]" }]);
+      expect(() => again(empty(), kept(), [found])).toThrow(REFUSED);
+    });
+
+    it("refuses delivery of the carried prior row, the folder still there or gone, and names nothing", () => {
+      for (const at of [kept(), tree({ x: "" })]) {
+        let message = "";
+        try {
+          again(before, at);
+        } catch (error) {
+          message = (error as Error).message;
+        }
+        expect(message).toContain(REFUSED);
+        expect(message).toContain("Run again in a process holding the engagement credentials");
+        expect(message).not.toContain(held);
+      }
+    });
+
+    it.each([
+      ["a backslash-letter escape", `a\\n${held} b`],
+      ["a backslash-u escape", `svc\\u002f${held} b`],
+      ["a twice-encoded slash", `svc%252F${held} b`],
+      ["a three-times-encoded slash", `svc%25252F${held} b`],
+      ["more encodings than are walked back over", `svc%${"25".repeat(12)}2F${held} b`],
+    ])("refuses delivery of a row that gives it after %s", (_where, text) => {
+      expect(() => again(empty(), kept(), [named(text)])).toThrow(REFUSED);
+    });
+
+    it.each(["sql", "_v2.sql"])("delivers it where only a longer masked name ending %s holds it", (end) => {
+      const file = `${held}${end === "sql" ? ".sql" : end}`;
+      const at = tree({ [`db/${file}`]: "" });
+      const prior = { ...firstAudit(held, tree({ [`svc/${held}/keep`]: "", [`db/${file}`]: "" }), [named(`See svc/${held} and db/${file} now.`)]), findings: [] };
+      expect(prior.maskedNames?.map((entry) => entry.name)).toEqual([held, file].sort());
+      const document = again(prior, at, [named(`See db/${file} now.`)]);
+      expect(document.maskedNames?.map((entry) => entry.name)).toEqual([file]);
+      expect(buildHtml(document)).not.toContain(held);
+      expect(() => again(prior, at, [named(`See db/${file} in ${held} now.`)])).toThrow(REFUSED);
+    });
+
+    it("lets a longer name held for prior evidence excuse a prior row and no current one", () => {
+      const file = `${held}.sql`;
+      const first = firstAudit(held, tree({ [`svc/${held}/keep`]: "", [`db/${file}`]: "" }), [named(`See svc/${held} and db/${file} now.`)]);
+      const prior = { ...first, findings: [named(`See db/${file} now.`)] };
+      const gone = tree({ x: "" });
+      const document = again(prior, gone);
+      expect(document.maskedNames).toEqual([{ name: file, shown: expect.any(String), priorRowsOnly: true }]);
+      expect(buildHtml(document)).not.toContain(held);
+      expect(() => again({ ...prior, findings: [] }, gone, [named(`See db/${file} now.`)])).toThrow("Delivery refused");
+    });
+
+    // Review finding 573-R2-1: the report prints the readiness comparison, which keeps the prior audit's workspaces, with the
+    // names held for prior evidence only.
+    it("lets a longer name held for prior evidence excuse the readiness comparison and no current row", () => {
+      const longer = `${held}_v2`;
+      const recorded = { maskedNames: [{ name: longer, shown: "[REDACTED]_v2", priorRowsOnly: true as const }] };
+      expect(() => refuseUnmaskedNames({ ...recorded, readinessDiff: { removed: [`apps/${longer}`] } }, [held])).not.toThrow();
+      expect(() => refuseUnmaskedNames({ ...recorded, readinessDiff: { removed: [`apps/${longer}`, `apps/${held}`] } }, [held])).toThrow(REFUSED);
+      const current = { ...recorded, findings: [{ evidence: `apps/${longer}` }] };
+      expect(() => refuseUnmaskedNames(current, [held])).toThrow(REFUSED);
+    });
+
+    it("prints nothing about the unused entry before it refuses", () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(() => again(empty(), kept(), [named(`The folder ${held} is served.`)])).toThrow(REFUSED);
+        expect(error.mock.calls.flat().join("\n")).not.toContain("were not used");
+        again(empty(), tree({ x: "" }));
+        expect(error.mock.calls.flat().join("\n")).toContain("were not used");
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    it("gets no residual inventory added where the document did not use the entry", () => {
+      const document = again(empty(), tree({ x: "" }));
+      const out = tree({ "in.json": JSON.stringify(document) });
+      const [command, ...args] = tsxArgs("residual-scope.ts", ["--target", tree({ [`db/${held}.sql`]: "" }), "--revision", META.commit, "--findings", join(out, "in.json"), "--out", join(out, "out.json")]);
+      const result = spawnSync(command!, args, { cwd: REPO, encoding: "utf8" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Residual inventory not added:");
+      expect(result.stderr).not.toContain(held);
+      expect(existsSync(join(out, "out.json"))).toBe(false);
+    });
+
+    it("delivers ordinary prose as written, the word lower-cased or inside a longer word, and says the entry was not used", () => {
+      const text = `The ${held.toLowerCase()}x and x${held} and ${held}9z tools are "${held}x suite".`;
+      const document = again(empty(), tree({ x: "" }), [named(text)]);
+      expect(document.maskedNames).toBeUndefined();
+      expect(document.findings.find((found) => found.id === "NEW-1")?.evidence).toBe(text);
+      expect(buildHtml(document)).toContain(`and x${held} and ${held}9z tools`);
+      const evidence = document.findings.find((found) => found.id === "M1-NAMES-01")!.evidence;
+      expect(evidence).toContain("Reason: 1 entries of the prior audit document's name list were not used, because the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret; the check made when this report was assembled found none of those of 4 or more characters standing on its own outside a masked name, but such a name may still print readable inside a longer word or in text added to the document after assembly, and a shorter one may print readable anywhere.");
+      expect(evidence).toContain("Falsifier: run again in a process holding the engagement credentials");
+      expect(evidence).not.toContain("masked form");
+      expect(evidence).not.toContain(held);
+    });
+
+    it("delivers it masked in a process that holds the value", () => {
+      setDeclaredCredentials([held]);
+      try {
+        expect(buildHtml(again(before, kept()))).not.toContain(`Folder ${held}`);
+      } finally {
+        setDeclaredCredentials([]);
+      }
+    });
+
+    it("stays listed and masked when the residual inventory rewrites the document without the value", () => {
+      const out = tree({ "in.json": JSON.stringify(before) });
+      const [command, ...args] = tsxArgs("residual-scope.ts", ["--target", kept(), "--revision", META.commit, "--findings", join(out, "in.json"), "--out", join(out, "out.json")]);
+      execFileSync(command!, args, { cwd: REPO, stdio: "pipe" });
+      const document = JSON.parse(readFileSync(join(out, "out.json"), "utf8")) as FindingsDocument;
+      expect(document.maskedNames).toEqual(before.maskedNames);
+      expect(buildHtml(document)).not.toContain(`Folder ${held}`);
+    });
   });
 
   it("is refused by the validator when a form is not the name with parts hidden", () => {

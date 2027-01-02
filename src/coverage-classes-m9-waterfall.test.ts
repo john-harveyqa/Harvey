@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { validateFindings, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #3096: a pair the waterfall check set aside by policy is a limit of the method, not a step that did not run. Every row
 // is produced by the real detector and assembled through the same document builder the engagement uses, in a single-row,

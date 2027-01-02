@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
@@ -24,6 +24,8 @@ import { loadEffectiveAuthorization } from "./scan/supabase-authorization.js";
 import { notRegularFileFinding, outsideTargetLinkFinding } from "./simplify-scan.js";
 import { vitalsAvailabilityFinding } from "./vitals-history.js";
 import { aiAuthorshipFinding, reconcileAiProvenance, type AiAuthorshipHistory } from "./ai-authorship-history.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #3046, #3047 (PR 156 round 1, 156-R1-1): a declared notice is applied to the row of its own module and instance, and the
 // runner adds the producing runner's instance to its id (`<id>@<instance>`, src/audit-runner.ts). The producing runner is not always

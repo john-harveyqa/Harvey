@@ -3,8 +3,10 @@
 // inside a loop" fires on every bounded loop in every codebase, and requiring the guard value to be
 // bound from a DB read is what clears it.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectStaleQuotaReadFindings } from "./stale-quota-read.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const scan = (text: string, path = "src/lib/cron/batches.ts") => detectStaleQuotaReadFindings([{ path, text }]);
 

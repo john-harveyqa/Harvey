@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { validateFindings, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #3097 and #3104: the retry and fan-out row declares its class from what it counted, and its title and impact say the same thing.
 // Every row is produced by the real detector and assembled through the document builder the engagement uses, in a single-row, per-app and

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { SOURCE_FILE, SOURCE_LANGUAGES, sourceLanguage, type SourceLanguage } from "./detectors/load-sources.js";
 import { isUnsupportedJourneyConfig, JOURNEY_ADAPTER_REGISTRY, matchJourneyConfigs } from "./journey-adapter-registry.js";
@@ -17,6 +17,8 @@ import { architectureFindings } from "./scan/mechanical-architecture.js";
 import { sourcePopulationReceipt } from "./scan/polyglot-quality.js";
 import { SFC_LANGUAGES } from "./scan/sfc-coverage.js";
 import { SUPPORTED_STACKS, type StackCategory, type StackStatus } from "./supported-stacks.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #2895: the public site states which stacks Harvey tests from src/supported-stacks.ts. Each block below
 // reads the scanner code a category describes and fails when a code set gains or loses a member, or a row's status

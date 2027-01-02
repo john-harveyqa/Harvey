@@ -886,6 +886,127 @@ fs.writeFileSync(cfg.jsonReporter.fileName, ${MINIMAL_REPORT_JSON});
   });
 });
 
+// GitLab #4259: a folder link that stays inside the target made Stryker stop with EISDIR, and a copy made without the link,
+// or with a copy in its place, scored a suite that had silently lost test files. Through the real command, vitest and Stryker.
+describe("mutation-scan on a tree holding a folder link (GitLab #4259, child process)", () => {
+  type Output = { workspaces?: { id: string; state: string; reason: string }[]; summary?: { overall: { mutationScore: number } }; moduleRecord?: { status: string; note: string }; finding?: unknown; findings?: { id: string }[] };
+  const spec = (subject: string) => `import { it, expect } from 'vitest';\nimport { grade } from '${subject}';\nit('grades', () => { expect([grade(1), grade(3)]).toEqual(['low', 'high']); });\n`;
+  const GRADE = "export const grade = (n) => (n > 2 ? 'high' : 'low');\n";
+  const SINGLE = JSON.stringify({ name: "one", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } });
+
+  function tree(files: Record<string, string>, links: Record<string, string>): string {
+    const repo = fixtureRepo(files);
+    mkdirSync(join(repo, "node_modules", "@stryker-mutator"), { recursive: true });
+    mkdirSync(join(repo, "node_modules", ".bin"));
+    for (const name of ["vitest", "typescript", "@stryker-mutator/core", "@stryker-mutator/vitest-runner"]) symlinkSync(realpathSync(join(REPO_ROOT, "node_modules", name)), join(repo, "node_modules", name), "dir");
+    symlinkSync("../@stryker-mutator/core/bin/stryker.js", join(repo, "node_modules", ".bin", "stryker"));
+    for (const [path, leadsTo] of Object.entries(links)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      symlinkSync(leadsTo, join(repo, path));
+    }
+    return repo;
+  }
+
+  async function notAssessed(repo: string, links: string): Promise<void> {
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain(`Mutation scoring did not run: the mutation tool (Stryker) cannot stage a folder link, and the files it would copy hold ${links}.`);
+    expect([parsed.summary, parsed.finding, parsed.findings]).toEqual([undefined, undefined, undefined]);
+    const row = await m8RowAndReport(repo, repo, parsed as Record<string, unknown>);
+    expect(row.status).toBe("partial");
+    for (const text of [row.reason, row.html]) expect(text).toContain(`cannot stage a folder link, and the files it would copy hold ${links}.`);
+  }
+
+  it("names the link on a workspace tree, in the workspace's row", async () => {
+    const repo = tree({
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["apps/*"], devDependencies: { vitest: "^3.0.0" } }),
+      "apps/web/package.json": JSON.stringify({ name: "web", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "apps/web/vitest.config.mjs": "export default { test: {} };\n",
+      "apps/web/src/a.js": GRADE,
+      "apps/web/src/a.test.js": spec("./a.js"),
+      "shared/n.md": "notes\n",
+    }, { "docs/s": "../shared" });
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    const web = parsed.workspaces!.find((row) => row.id === "workspace:apps/web")!;
+    expect(web.state, web.reason).toBe("folder-link");
+    expect(web.reason).toContain("the files it would copy hold 1: docs/s.");
+    expect(parsed.summary).toBeUndefined();
+    const row = await m8RowAndReport(repo, repo, parsed as Record<string, unknown>);
+    expect(row.reason).toContain("the files it would copy hold 1: docs/s.");
+  }, 240_000);
+
+  // 597-R1-1 (A and B) and 597-R1-2: each read as a completed score near 7, with findings against code the suite tests.
+  it.each<{ shape: string; links: Record<string, string>; named: string; files: Record<string, string> }>([
+    { shape: "a test imports through a link to the mutated source", links: { vendor: "src/core" }, named: "1: vendor", files: { "src/core/grade.js": GRADE, "test/a.test.js": spec("../vendor/grade.js") } },
+    { shape: "the linked folder's file imports beside it", links: { "src/vendor": "../shared/lib" }, named: "1: src/vendor", files: { "shared/util.js": "export const limit = 2;\n", "shared/lib/grade.js": "import { limit } from '../util.js';\nexport const grade = (n) => (n > limit ? 'high' : 'low');\n", "test/a.test.js": spec("../src/vendor/grade.js") } },
+    { shape: "a test imports the linked source by its real path", links: { "src/shared": "../shared" }, named: "1: src/shared", files: { "shared/grade.js": GRADE, "test/a.test.js": spec("../shared/grade.js") } },
+  ])("gives no score and no finding where $shape", async ({ links, named, files }) => {
+    await notAssessed(tree({ "package.json": SINGLE, ...files }, links), named);
+  }, 240_000);
+
+  // 597-R2-1: with `inPlace` Stryker makes no sandbox copy, so the link does no harm and stays in Harvey's copy. The
+  // suite's only way to the mutated source is through the link.
+  it.each([true, false])("reads the client's inPlace setting before refusing a link: %s", async (inPlace) => {
+    const config = { testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], mutate: ["src/core/grade.js"], inPlace };
+    const repo = tree({ "package.json": SINGLE, "src/core/grade.js": GRADE, "test/a.test.js": spec("../vendor/grade.js").replace("grade(1)", "grade(2)"), "stryker.config.json": JSON.stringify(config) }, { vendor: "src/core" });
+    if (!inPlace) return notAssessed(repo, "1: vendor");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary?.overall.mutationScore).toBe(100);
+  }, 240_000);
+
+  // A process that may open everything (root) is stopped by setpriv with the override capabilities dropped.
+  const REFUSED = ((): string[] | undefined => {
+    const closed = mkdtempSync(join(tmpdir(), "harvey-m8-closed-"));
+    chmodSync(closed, 0o000);
+    try {
+      return [[], ["setpriv", "--bounding-set=-dac_override,-dac_read_search", "--inh-caps=-dac_override,-dac_read_search"]].find((launcher) => {
+        const [command, ...args] = [...launcher, process.execPath, "-e", "require('node:fs').readdirSync(process.argv[1])", closed];
+        return /EACCES/.test(spawnSync(command!, args, { encoding: "utf8" }).stderr ?? "");
+      });
+    } finally {
+      chmodSync(closed, 0o700);
+      rmSync(closed, { recursive: true });
+    }
+  })();
+
+  // 597-S1-1, 597-S1-2: with `ignorePatterns` reaching into the link's path the link was copied folder by folder before
+  // Stryker started, and that listing ended the run on EACCES (or ENOSPC) with no record.
+  it.skipIf(REFUSED === undefined).each<{ shape: string; config: Record<string, string> }>([
+    { shape: "with no Stryker configuration", config: {} },
+    { shape: "with ignorePatterns reaching into the link's path", config: { "stryker.config.json": JSON.stringify({ testRunner: "vitest", mutate: ["src/a.js"], ignorePatterns: ["docs/*/skip.md"] }) } },
+  ])("ends with a record that names the unreadable folder, $shape (skipped where setpriv cannot stop the process)", async ({ config }) => {
+    const repo = tree({ "package.json": SINGLE, "src/a.js": GRADE, "test/a.test.js": spec("../src/a.js"), "shared/skip.md": "x\n", "shared/priv/x.md": "x\n", ...config }, { "docs/s": "../shared" });
+    const closed = join(repo, "shared", "priv");
+    chmodSync(closed, 0o000);
+    try {
+      const out = join(tmpdir(), `harvey-m8-4259-${process.pid}-${Object.keys(config).length}.json`);
+      dirs.push(out);
+      const [command, ...args] = [...REFUSED!, process.execPath, "--import", "tsx", CLI, repo, "--out", out];
+      const run = spawnSync(command!, args, { cwd: REPO_ROOT, encoding: "utf8" });
+      expect(run.status, run.stderr).toBe(0);
+      const parsed = JSON.parse(readFileSync(out, "utf8")) as Output & { findings?: { id: string; evidence: string }[] };
+      expect(parsed.moduleRecord?.note).toContain("cannot stage a folder link, and the files it would copy hold 1: docs/s.");
+      expect(parsed.findings?.map((finding) => finding.id)).toEqual(["M8-UNREAD-00"]);
+      for (const path of ["docs/s/priv/", "shared/priv/"]) expect(parsed.findings![0]!.evidence).toContain(path);
+    } finally {
+      chmodSync(closed, 0o700);
+    }
+  }, 240_000);
+
+  it("scores a tree with no folder link", async () => {
+    const { status, out } = await runCli(tree({ "package.json": SINGLE, "src/a.js": GRADE, "test/a.test.js": spec("../src/a.js") }, {}), []);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as Output).summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+});
+
 // GitLab #3313, #3315, #3317, #3323: the node_modules links of the target in the copies the stub check and Stryker run in.
 describe("node_modules links in M8's copies (GitLab #3313, child process)", () => {
   const SEATBELT = clientSandbox().kind === "seatbelt";

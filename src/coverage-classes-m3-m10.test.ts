@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 // @ts-expect-error pii-classify is a plain .mjs tool with no declaration file
 import { valueSamplingToFindings } from "../tools/pii-classify.mjs";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
@@ -24,6 +24,8 @@ import {
 import { loadEffectiveAuthorization } from "./scan/supabase-authorization.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, unresolvedLinkFinding } from "./simplify-scan.js";
 import { vitalsAvailabilityFinding } from "./vitals-history.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #3046 and #3047: the M3 to M10 notice producers declare the class of each disclosure row from what the run
 // measured (src/coverage-notices.ts turns the declaration into the module's row). Each producer is called with the counts

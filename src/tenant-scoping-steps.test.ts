@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { tenantIsolationCover } from "../report-template/tenant-isolation.mjs";
 import { isTenantScopingNotice, TENANT_SCOPING_STEPS } from "../report-template/tenant-scoping.mjs";
@@ -20,6 +20,8 @@ import { ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { discoverLocalSemgrepFamilies } from "./scan/semgrep-family-cache.js";
 import { crossFileGuardListUnreadFinding, semgrepPinnedRuleExclusionFindings } from "./scan/semgrep.js";
 import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const root = resolve(import.meta.dirname, "..");
 const env: EngagementEnv = { connected: true, dynamic: true, llm: true };
@@ -151,6 +153,8 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/gha-outsider-chain.ts | CI-GHA-OUTSIDER-00 | OUTSIDER_CHAIN_CLASS.unresolvedTaxonomy": { sample: "CI-GHA-OUTSIDER-00", not: "a delivery pipeline row: its category puts it on M11" },
   "src/scan/import-graph-scope.ts | M1-IMPORTGRAPH-00 | Coverage — cross-file import graph partially resolved": { listed: ["M1-IMPORTGRAPH-00"] },
   "src/scan/job-tenant-scope.ts | M1-JOBPATH-00 | Coverage — background-job directories outside the job-tenant-scope path convention": { listed: ["M1-JOBPATH-00"] },
+  // One producer, two ids: only the source row is listed; build-folder-skips.test.ts holds that the configuration row leaves the claim.
+  "src/scan/build-folder-scope.ts | row === \"source\" ? BUILD_FOLDER_SOURCE_ROW_ID : BUILD_FOLDER_CONFIG_ROW_ID | Coverage — <*> in a folder with a build-output name not read by some M1 checks": { listed: ["M1-BUILDDIR-00"] },
   "src/scan/language-coverage.ts | M1-LANG-00 | Coverage — non-JS/TS source not analysed for tenant isolation": { listed: ["M1-LANG-00"] },
   "src/scan/manifest-osv.ts | DEP-OSVQ-00 | Known-vulnerable dependency — declared range not assessed": { sample: "DEP-OSVQ-00", not: DEPENDENCY },
   "src/scan/mechanical-dependency-registry.ts | SUP-SCOPE-01#<*> | Coverage — supply-chain check scope": { sample: "SUP-SCOPE-01#dependency-ioc", not: DEPENDENCY },

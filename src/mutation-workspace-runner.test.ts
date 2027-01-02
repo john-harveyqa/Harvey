@@ -54,6 +54,36 @@ describe("the workspace runner's mirror of installed packages (#3401)", () => {
   });
 });
 
+// GitLab #4258: the nested command's install is held to the tool deadline, which the client-child allowlist drops.
+describe("the operator's tool deadline in the nested mutation command (#4258)", () => {
+  it("is handed to it", () => {
+    const target = folder();
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["packages/*"] }),
+      "packages/a/package.json": JSON.stringify({ name: "a", scripts: { test: "jest" }, devDependencies: { jest: "^30.0.0" } }),
+      "packages/a/src/pay.js": "module.exports = 1;\n",
+      "packages/a/src/pay.test.js": "it('pays', () => { expect(require('./pay')).toBe(1); });\n",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text);
+    }
+    const tools = folder();
+    const record = join(tools, "deadline");
+    const standIn = join(tools, "nested.mjs");
+    writeFileSync(standIn, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(record)}, String(process.env.HARVEY_TOOL_DEADLINE_SECONDS));\n`);
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "417");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      runMutationWorkspaces(planMutationWorkspaces(target), { storage: folder(), cliPath: standIn });
+    } finally {
+      logged.mockRestore();
+      vi.unstubAllEnvs();
+    }
+    expect(readFileSync(record, "utf8")).toBe("417");
+  });
+});
+
 describe("an untested workspace member whose package.json holds only a runner preset (#3612)", () => {
   it("stops at no tests with its own no-suite finding, and starts no nested command", () => {
     const target = folder();
@@ -92,7 +122,7 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     }
     return target;
   };
-  type Row = { id: string; state: string; reason: string; receipts: unknown[] };
+  type Row = { id: string; state: string; reason: string; receipts: unknown[]; artifact?: { moduleRecord?: Record<string, unknown> } };
   const scan = (target: string, cliPath = join(target, "unused.mjs"), selection?: string[]) => {
     const artifact = runMutationWorkspaces(planMutationWorkspaces(target, { selection }), { storage: folder(), cliPath });
     const findings = artifact.findings as { id: string; location: string; evidence: string }[];
@@ -144,7 +174,33 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     "npm-run-args": started("npm run unit -- --config cfg/unit.js", "jest", { unit: "jest" }),
     "after-and": started("tsc --noEmit && jest --config cfg/unit.js", "jest"),
     "quoted-list": started('sh -c "cd . && mocha checks/*.js"', "jest"),
+    // GitLab #4010: a wrapper, a script runner and a shell file of the package.
+    "c8": started("c8 jest --config cfg/unit.js", "jest"),
+    "run-s": started("run-s unit", "jest", { unit: "jest --config cfg/unit.js" }),
+    "shell-file": { manifest: { scripts: { test: "sh scripts/test.sh" }, devDependencies: { jest: "*" } }, files: { "checks/payTest.js": TEST, "scripts/test.sh": "exec jest --config cfg/unit.js\n" } },
   };
+
+  // GitLab #3985: the real nested command, which raises M8-00 for a lone placeholder it is sent to.
+  it.each(["jest", "mocha"] as const)("reads not assessed, with no M8-00 or M8-04, for a %s member whose lone test checks through a helper", (runner) => {
+    const member = (files: Record<string, string>) => ({ manifest: { scripts: { test: runner }, devDependencies: { [runner]: "*" } }, files });
+    const target = monorepo({
+      helped: member({ "test/pay.test.js": "const check = require('./check');\nit('adds', () => { check(add(1, 2), 3); });\n", "test/check.js": "const { strictEqual } = require('assert');\nmodule.exports = (a, b) => strictEqual(a, b);\n" }),
+      smoke: member({ "test/pay.test.js": "const { add } = require('../src/pay.js');\nit('adds', () => { add(1, 2); });\n" }),
+      // 538-R1-1: a lone smoke test over an app of many modules, one of which imports assert.
+      big: member({ "test/pay.test.js": "const app = require('../src/app.js');\nit('starts', () => { app.start(); });\n", "src/app.js": `${Array.from({ length: 20 }, (_, i) => `require('./m${i}');`).join("\n")}\nexports.start = () => 1;\n`, ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "require('assert');\n"])) }),
+    }, { devDependencies: {} });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage: folder(), cliPath: join(ROOT, "src/cli/mutation-scan.ts") });
+    logged.mockRestore();
+    const rows = artifact.workspaces as Row[];
+    const findings = artifact.findings as { id: string; location: string; evidence: string }[];
+    const absent = (name: string) => findings.filter((f) => /^M8-0[04]/.test(f.id) && `${f.location} ${f.evidence}`.includes(name === "smoke" ? "test/pay.test.js" : "packages/helped"));
+    const helped = rows.find((row) => row.id === "workspace:packages/helped")!;
+    expect([helped.state, helped.receipts, absent("helped")]).toEqual(["tests-not-assessed", [], []]);
+    expect(helped.reason).toMatch(/^Not assessed, not absent: the only test file .*uses a local file that may hold its checks/);
+    expect(findings.filter((f) => /^M8-0[04]/.test(f.id)).map((f) => f.evidence)).toEqual([expect.stringContaining("placeholder"), expect.stringContaining("placeholder")]);
+    expect(rows.find((row) => row.id === "workspace:packages/big")!.state).not.toBe("tests-not-assessed");
+  });
 
   it("reads not assessed, with no nested command, for each spelling of a pattern or a runner start (#3995, #3996)", () => {
     for (const order of [Object.entries(SPELLED), Object.entries(SPELLED).reverse()]) {
@@ -231,6 +287,64 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     expect([result.row(name).state, result.noSuite(name)]).toEqual(["complete", false]);
     expect(result.score!.valid).toBeGreaterThan(0);
     expect(result.score!.mutationScore).toBeGreaterThan(0);
+  });
+
+  // GitLab #4259: a copy without the link ran the suite with the test file that imports through it silently missing.
+  it("gives no score, and names the link, for a member of a tree holding a folder link", () => {
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const target = install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE } } }));
+    mkdirSync(join(target, "shared"));
+    writeFileSync(join(target, "shared/notes.md"), "notes\n");
+    mkdirSync(join(target, "docs"));
+    symlinkSync("../shared", join(target, "docs/s"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]);
+    logged.mockRestore();
+    expect(result.row("a").state, result.row("a").reason).toBe("folder-link");
+    expect(result.row("a").reason).toContain("cannot stage a folder link, and the files it would copy hold 1: docs/s.");
+    // Discovery, the baseline and the nested command, whose typed record is what makes the row.
+    expect([result.score, result.row("a").receipts.length]).toEqual([undefined, 3]);
+  });
+
+  // 597-S3-1: every name crossing from the nested run made the report too large to write.
+  it("carries a flag and at most five names, each encoded once, from the nested run into the row", () => {
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const target = install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE } } }));
+    for (const dir of ["shared", "docs"]) mkdirSync(join(target, dir));
+    writeFileSync(join(target, "shared/notes.md"), "notes\n");
+    for (const name of ["a b", "l1", "l2", "l3", "l4", "l5", "l6"]) symlinkSync("../shared", join(target, "docs", name));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const row = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]).row("a");
+    logged.mockRestore();
+    expect(row.state, row.reason).toBe("folder-link");
+    expect(row.reason).toContain("hold 7: docs/a%20b, docs/l1, docs/l2, docs/l3, docs/l4, and 2 more.");
+    const record = row.artifact!.moduleRecord!;
+    expect([record.folderLink, record.folderLinks]).toEqual([true, undefined]);
+    expect(JSON.stringify(record)).not.toContain("docs/l5");
+  });
+
+  // A stand-in nested command: only what the parent does with its record is under test.
+  it.each([true, "yes", ["a"]])("reads the nested record's folder link flag only as a boolean: %j", (folderLink) => {
+    const target = install(monorepo({ a: { manifest: jest(), files: { "jest.config.js": "module.exports = {};\n", "src/pay.test.js": CASE } } }));
+    const stub = join(folder(), "nested.mjs");
+    writeFileSync(stub, `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[process.argv.indexOf('--out') + 1], ${JSON.stringify(JSON.stringify({ moduleRecord: { status: "partial", note: "NESTED NOTE", folderLink } }))});\n`);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const row = scan(target, stub).row("a");
+    logged.mockRestore();
+    if (folderLink === true) expect([row.state, row.reason]).toEqual(["folder-link", "Link names start at the folder this workspace runs in, not the repository root. NESTED NOTE"]);
+    else expect(row.state, row.reason).toBe("missing-report");
+  });
+
+  // 597-S2-1: minimatch throws on a pattern over 64 KiB, so a parent that compiles it stops before its nested command.
+  // Compiling a client's patterns there is what let them exhaust the memory of the process that writes every row.
+  it("matches none of the client's Stryker patterns in the parent process", () => {
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const stryker = JSON.stringify({ testRunner: "vitest", mutate: ["src/pay.js"], ignorePatterns: ["a".repeat(70_000)] });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE, "stryker.config.json": stryker } } })), join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]);
+    logged.mockRestore();
+    expect(result.row("a").receipts.length, result.row("a").reason).toBe(3);
+    expect(result.row("a").reason).not.toMatch(/^pattern is too long/);
   });
 
   it("asks native discovery first, then reads not assessed for a member with a gap and no suite for a plain one", () => {

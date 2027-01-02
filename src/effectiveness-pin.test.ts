@@ -340,7 +340,7 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
       expect({
         findingFamilies: all.filter(({ producer, entry }) => producer.populationClass === "true-finding-producer" && entry.kind === "finding").length,
         disclosureFamilies: all.filter(({ entry }) => entry.kind === "coverage-disclosure").length,
-      }).toEqual({ findingFamilies: 440, disclosureFamilies: 77 });
+      }).toEqual({ findingFamilies: 440, disclosureFamilies: 80 });
     });
   });
 });

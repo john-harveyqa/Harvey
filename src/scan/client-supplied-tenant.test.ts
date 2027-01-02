@@ -3,8 +3,10 @@
 // `session.user.tenantId` from `body.tenantId` would flag every tenant-scoped query in every
 // multi-tenant codebase, so each negative below is a shipping condition, not a nicety.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectClientSuppliedTenantFindings } from "./client-supplied-tenant.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const scan = (text: string, path = "src/api/route.ts") => detectClientSuppliedTenantFindings([{ path, text }]);
 

@@ -481,6 +481,21 @@ describe("stageInstallCopy (GitLab #2449)", () => {
     expect(readNamesSafe(refused)).toEqual([]);
   });
 
+  // GitLab #4259: Stryker walks the member's folder inside the copy, so only its links are reported, named from it.
+  it("reports the folder links of the member alone, named from the member's folder", () => {
+    const repo = fresh("harvey-client-install-repo-");
+    write(join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+    write(join(repo, "package.json"), JSON.stringify({ private: true, workspaces: ["apps/*"] }));
+    write(join(repo, "package-lock.json"), "{}\n");
+    write(join(repo, "apps", "web", "package.json"), "{}\n");
+    write(join(repo, "shared", "n.md"), "n\n");
+    symlinkSync("../../shared", join(repo, "apps", "web", "docs"));
+    symlinkSync("shared", join(repo, "tools"));
+    const seen: string[] = [];
+    copyInstallRoot(join(repo, "apps", "web"), fresh("harvey-client-install-copy-"), alone(repo), () => true, (path) => seen.push(path) > 0);
+    expect(seen).toEqual(["docs"]);
+  });
+
   // 438-S6-1: when --checkout-root lets the copy take a root above the target, the copy says so (its reach) and the line a
   // run record carries names the root by its `..` segments from the target, and whether it is the named folder itself.
   // A copy that stayed at the target, or that was the target named as the root, carries no line. Two checkouts share the

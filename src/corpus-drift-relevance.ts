@@ -833,7 +833,7 @@ export function discoverCorpusNonImportInputs(options: {
   const workflow = CORPUS_DRIFT_WORKFLOW;
   const workflowSource = requiredDiscoveryText(root, snapshot, workflow);
   register(workflow, workflow);
-  if (!/^\s*node-version-file:\s*\.nvmrc\s*$/m.test(workflowSource)) {
+  if (!/^[^\S\n\r\u2028\u2029]*node-version-file:\s*\.nvmrc\s*$/m.test(workflowSource)) {
     throw new Error(`canonical non-import discovery disagreement: ${workflow} no longer registers .nvmrc`);
   }
   if (!/pnpm install --frozen-lockfile/.test(workflowSource) || !/pnpm exec tsx src\/cli\/corpus-drift-relevance\.ts/.test(workflowSource)) {
@@ -843,14 +843,14 @@ export function discoverCorpusNonImportInputs(options: {
 
   const localActionReferences = (text: string): string[] => matchedValues(
     text,
-    /^\s*(?:-\s*)?uses:\s*["']?(\.\/\.github\/actions\/[A-Za-z0-9._/-]+)["']?\s*(?:#.*)?$/gm,
+    /^[^\S\n\r\u2028\u2029]*(?:-\s*)?uses:\s*["']?(\.\/\.github\/actions\/[A-Za-z0-9._/-]+)["']?\s*(?:#.*)?$/gm,
   );
   const actionFileReferences = (text: string, manifest: boolean): string[] => {
     const references = [
       ...matchedValues(text, /\$GITHUB_ACTION_PATH\/([A-Za-z0-9._/-]+)/g),
       ...matchedValues(text, /\$\{\{\s*github\.action_path\s*\}\}\/([A-Za-z0-9._/-]+)/g),
     ];
-    if (manifest) references.push(...matchedValues(text, /^\s*(?:main|pre|post):\s*["']?([^\s"'#]+)["']?\s*(?:#.*)?$/gm));
+    if (manifest) references.push(...matchedValues(text, /^[^\S\n\r\u2028\u2029]*(?:main|pre|post):\s*["']?([^\s"'#]+)["']?\s*(?:#.*)?$/gm));
     return [...new Set(references)];
   };
   const actionQueue = localActionReferences(workflowSource).map((reference) => ({ reference, consumer: workflow }));

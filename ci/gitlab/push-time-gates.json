@@ -28,7 +28,8 @@
     { "path": "src/terminal-controls.test.ts", "guards": "a new removal of terminal controls beside a redaction under src/ or tools/ outside the shared reader and the reviewed list (GitLab #3614)" },
     { "path": "src/stored-findings-seams.test.ts", "guards": "a new, removed or moved call of validateFindings or a stored-document seam function under src/, report-template/ or tools/, against reviewed lists (GitLab #2807)" },
     { "path": "src/source-inventory-search-limit.test.ts", "guards": "a new, removed or changed call of productSourceInventory outside the tests, against a reviewed list (GitLab #3908)" },
-    { "path": "src/dependabot-automerge-workflow.test.ts", "guards": "the Harvey sources epic-builder-web compiles must stay under the paths its workflow reads" }
+    { "path": "src/dependabot-automerge-workflow.test.ts", "guards": "the Harvey sources epic-builder-web compiles must stay under the paths its workflow reads" },
+    { "path": "src/scan/build-folder-skips.test.ts", "guards": "a new place under src/ where an M1 check skips a folder by a build-output name, against a reviewed list (GitLab #3974)" }
   ],
   "optionalTestFiles": [],
   "effectivenessDigest": {

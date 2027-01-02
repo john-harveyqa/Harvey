@@ -129,6 +129,14 @@ describe("a run of the client's suite (GitLab #4049)", () => {
     expect(flooded.stdout.length).toBeLessThanOrEqual(64 * MIB);
   });
 
+  it("keeps no more of a stream than its caller asks for", () => {
+    const limited = (bytes: number) => ownedRunSync(process.execPath, ["-e", `process.stdout.write("x".repeat(${bytes}))`], { cwd: runCopy(), env: {}, suite: { streamBytes: MIB } });
+    expect(limited(MIB)).toMatchObject({ status: 0, stdout: "x".repeat(MIB) });
+    const over = limited(4 * MIB);
+    expect(over.errorCode).toBe("ENOBUFS");
+    expect(over.stdout.length).toBeLessThanOrEqual(MIB);
+  });
+
   it("kills a run that goes on after it was asked to stop", () => {
     expect(suite(runCopy(), `process.on("SIGTERM", () => {}); ${FLOOD}`)).toMatchObject({ status: null, signal: "SIGKILL", errorCode: "ENOBUFS" });
   });
@@ -231,6 +239,43 @@ installInRunCopy(clientSandbox(), ${JSON.stringify(copy)}, ${JSON.stringify(copy
       await ended;
       for (const by = Date.now() + 8_000; run.some((one) => running(one!)) && Date.now() < by;) await sleep(50);
       expect(run.map((one) => running(one!)), "the run and the child it started").toEqual([false, false]);
+    } finally {
+      if (!exited) harvey.kill("SIGKILL");
+    }
+  });
+});
+
+// GitLab #4258: the folder a run was given for its temporary files goes with its processes, also when Harvey is stopped.
+describe("the temporary folder of a run, when Harvey is stopped during it", () => {
+  it.each([
+    ["SIGINT", "the whole group"],
+    ["SIGKILL", "Harvey alone"],
+  ] as const)("%s to %s removes it", async (signal, to) => {
+    const copy = runCopy();
+    const scratch = runCopy();
+    const ready = join(copy, "ready");
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), "harvey-client-run-driver-")));
+    dirs.push(folder);
+    const driver = join(folder, "driver.mts");
+    const program = `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(join(scratch, "partial-clone"))}, "x"); fs.writeFileSync(${JSON.stringify(ready)}, "x"); setTimeout(() => {}, 25_000);`;
+    writeFileSync(driver, `import { ownedRunSync } from ${JSON.stringify(join(ROOT, "src", "client-run-sync.ts"))};
+ownedRunSync(process.execPath, ["-e", ${JSON.stringify(program)}], { cwd: ${JSON.stringify(copy)}, env: {}, removeAfter: ${JSON.stringify(scratch)} });
+`);
+    const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    const harvey = spawn(process.execPath, ["--import", tsx, driver], { cwd: ROOT, stdio: "ignore", detached: true });
+    let exited = false;
+    const ended = new Promise<void>((done) => harvey.once("exit", () => { exited = true; done(); }));
+    try {
+      for (const by = Date.now() + 15_000; !existsSync(ready) && !exited && Date.now() < by;) await sleep(20);
+      expect(existsSync(ready), "the run started").toBe(true);
+      const pid = harvey.pid;
+      if (exited || pid === undefined || !Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) throw new Error("the test refuses to signal: no driver of its own");
+      const pgid = Number(spawnSync("/bin/ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } }).stdout.trim());
+      if (to === "the whole group" && pgid !== pid) throw new Error("the test refuses to signal: the driver does not lead a group of its own");
+      process.kill(to === "the whole group" ? -pid : pid, signal);
+      await ended;
+      for (const by = Date.now() + 8_000; existsSync(scratch) && Date.now() < by;) await sleep(50);
+      expect(existsSync(scratch)).toBe(false);
     } finally {
       if (!exited) harvey.kill("SIGKILL");
     }

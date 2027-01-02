@@ -45,6 +45,8 @@ const FAMILIES = [
   { id: "identity-invitation", label: "invitation-state identity", required: false, prefix: "identity: invitation", unit: "invitation surfaces" },
   { id: "identity-share", label: "public share link identity", required: false, prefix: "identity: public share", unit: "share surfaces" },
   { id: "identity-guest", label: "guest / cross-org collaborator identity", required: false, prefix: "identity: guest", unit: "tables" },
+  // GitLab #4047: one row for all the tables the seed skipped; `total` is how many.
+  { id: "seed-skipped-tables", label: "tables the two-tenant seed skipped", required: false, prefix: "tables harvey's two-tenant seed skipped", unit: "tables" },
   { id: "other", label: "an additional surface the run listed", required: false, prefix: "", unit: "parts" },
 ] as const;
 
@@ -245,7 +247,7 @@ export function m2StatePhrase(family: M2Family, state: M2State, units?: { assess
     case "none-reached": return `probed on this run, but none of its ${units!.total} ${noun} reached a verdict`;
     case "unfinished": return "probed on this run, not assessed in full";
     case "failed": return "not probed on this run (its probe failed to run)";
-    case "not-probed": return "not probed on this run";
+    case "not-probed": return family === "seed-skipped-tables" && units ? `${units.total} not probed on this run` : "not probed on this run";
     case "assessed": return "assessed";
   }
 }
@@ -266,6 +268,10 @@ interface M2ScopeVerdict {
 // into the report. The one row every family's reason is in is the scope row the same pass carries (M2-SCOPE-RECONSTRUCTION, "What
 // was and was not exercised"): each of its rows names the probe row that holds the detail.
 const WHERE = "the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding";
+// GitLab #4047 — THE OPERATOR'S SWITCH: true, a run whose seed skipped a table reads `partial`; false, it can still read `ran`,
+// and the skipped tables stay named in the pass summary and the scope finding.
+const SEED_SKIPS_MAKE_M2_PARTIAL = true;
+
 /** The one rule: complete only when every project stood up in full and every family was probed and reported an assessed outcome. */
 // GitLab #4085: a folder name and a route are the client's, so `shown` prints each one, decoded from the form the receipt stores.
 // The caller passes the report's shared path printer, which this module does not import.
@@ -282,6 +288,7 @@ export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined, shown: (pa
       gaps.push(`${where}the stack was stood up at ${project.coverage === "none" ? "no" : "database-only"} coverage, so the application's own routes were not exercised`);
     }
     for (const family of FAMILIES) {
+      if (family.id === "seed-skipped-tables" && !SEED_SKIPS_MAKE_M2_PARTIAL) continue;
       const rows = project.rows.filter((r) => r.family === family.id);
       if (rows.length === 0) {
         if (family.required) gaps.push(`${where}${family.label}: the run recorded nothing for it`);

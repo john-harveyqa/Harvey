@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectEmitterUnhandledErrorFindings } from "./emitter-error.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #1202 — OWASP Node.js Security CS, Error & Exception Handling: an EventEmitter emitting
 // 'error' with no listener crashes the process. Same-file heuristic only (disclosed in the

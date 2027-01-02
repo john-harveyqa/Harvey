@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SourceInput } from "./common.js";
 import { detectM5TypeEscapeFindings } from "./m5-type-escape.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const CALIBRATION = fileURLToPath(new URL("../../targets/calibration/src/", import.meta.url));
 

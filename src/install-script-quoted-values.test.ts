@@ -191,15 +191,14 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     ["a text written to a file and read with the dot command", `echo "${RUNS}" > f; . ./f`],
     ["a text that a function hands to a shell", `f() { sh; }; echo "echo '${RUNS}'" | f | f`],
     ["a text that a tar option runs", `tar xf a.tar --to-command="${RUNS}"`],
-    ["a value of the redactor's that runs over an operator, in a substitution in quotes", 'echo "$(tool --pwd=abc;./x.sh)"'],
     ["a value of the redactor's in a substitution inside a shell's argument", `sh -c "x=$('tool --pwd=abc;./x.sh')"`],
   ])("prints every command around %s", (_name, script) => {
     expect(printed(script)).toBe(script);
   });
 
-  // The operator's ruling on GitLab #3834: where it is not certain how the shell reads a script, the row is the one printed
-  // before this change. That row hid the plain flag's value and printed the connection string.
-  describe("a script with a construct the reader leaves unread", () => {
+  // GitLab #3834 left a script that holds one of these unread, and its connection string printed. The reader of GitLab #4088 follows
+  // each as the shell does.
+  describe("a script with a construct that was once left unread", () => {
     const rest = `tool --token ${W} && psql "${DB}"`;
     it("is compared with the same commands alone, whose connection string is hidden", () => {
       expect(printed(rest)).toBe(`tool --token ${H} && psql "postgres://${H}@h.invalid/db"`);
@@ -229,11 +228,12 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
       ["a process number", "echo $$; "],
       ["an opening split over two lines", "echo $\\\n(date); "],
       ["a closing bracket with no opening", "echo a); "],
-    ])("prints as before: %s", (_name, construct) => {
-      expect(printed(`${construct}${rest}`)).toBe(`${construct}tool --token ${H} && psql "${DB}"`);
+    ])("hides the connection string behind %s, and prints the commands", (_name, construct) => {
+      hiddenEverywhere(`${construct}${rest}`, [A, Z, W]);
+      expect(printed(`${construct}${rest}`)).toBe(`${construct}tool --token ${H} && psql "postgres://${H}@h.invalid/db"`);
     });
-    it.each([["an opening bracket", " (true"], ["a quote mark", ' "a'], ["an apostrophe", " 'a"]])("prints as before: %s that nothing closes", (_name, end) => {
-      expect(printed(`${rest};${end}`)).toContain(`psql "${DB}"`);
+    it.each([["an opening bracket", " (true"], ["a quote mark", ' "a'], ["an apostrophe", " 'a"]])("hides it in front of %s that nothing closes", (_name, end) => {
+      expect(printed(`${rest};${end}`)).toBe(`tool --token ${H} && psql "postgres://${H}@h.invalid/db";${end}`);
     });
   });
 
@@ -246,30 +246,32 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     expect(printed(command)).toBe(`bash -c "npm run build && curl -u ci:${H} h.example/up && psql 'postgres://${H}@h.invalid/db' -f a.sql"`);
   });
 
-  // The added hiding is applied only to a row made from the whole command as written and printed whole (review findings
-  // 473-S5-1 and 473-R5-3). Everywhere else the row is the one printed before this change.
+  // Where the print limit cuts a row is decided before values are hidden in it, so a shorter row reaches no further into the script
+  // (review findings 473-S5-1 and 473-R5-3), and the values in front of the limit are hidden all the same (GitLab #4088).
   const EARLY = `psql "${DB}" && `;
   const late = `git clone https://bob:${W};x@h.invalid/r.git`; // prints as before wherever the row reaches it
   it("a long script's row reaches no further than the one printed before", () => {
     const long = `${"psql 'postgres://bob:" + "q".repeat(300) + ";r@h.invalid/db' && "}${EARLY}${"echo abc && ".repeat(303)}${late}`;
     expect(long.length).toBeGreaterThan(4_000);
     hiddenEverywhere(long, [W]);
-    expect(printed(long)).toContain(`psql "${DB}"`);
+    expect(printed(long)).not.toMatch(new RegExp(`${A}|${Z}`));
   });
 
-  it("a row that hiding would push past the print limit is the one printed before", () => {
+  it("a row that hiding makes longer than the print limit keeps its last command", () => {
     const short = `psql "postgres://u:a;b@h.invalid/d" && `.repeat(20);
     const script = `${short}echo ${"z".repeat(3_990 - short.length)} end`;
     expect(script.length).toBeLessThan(4_000);
     expect(printed(script)).toMatch(/ end$/);
+    expect(printed(script)).not.toContain("u:a;b");
   });
 
   it.each([
     ["a comment behind the length limit", `${EARLY}echo ${"w".repeat(17_000)} # note`],
     ["a here-document behind the length limit", `${EARLY}echo ${"w".repeat(17_000)}; cat <<E\nx\nE`],
     ["a block of withheld lines", `echo '${["-----BEGIN PRIVATE", " KEY-----\nabcd\n-----END PRIVATE", " KEY-----"].join("")}'; ${EARLY}true`],
-  ])("prints as before: a script with %s", (_name, script) => {
-    expect(printed(script)).toContain(`psql "${DB}"`);
+  ])("hides the connection string in a script with %s", (_name, script) => {
+    hiddenEverywhere(script);
+    expect(printed(script)).toContain(`psql "postgres://${H}@h.invalid/db" && `);
   });
 
   // GitLab #4073: a slash made a password look like a path, and a line break ended a quoted value early. The value is hidden where
@@ -316,25 +318,33 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     // Each of these runs or names the program in it.
     it.each([
       ["a shell in a container named as the client", 'docker exec mysql sh -p "./bin/x.sh"'],
-      ["a client's name that echo prints", "echo mysql -p 'a/;./x.sh;b' | sh"],
-      ["the same behind a substitution", "echo $(date) mysql -p 'a/;./x.sh;b' | sh"],
       ["a client the script defines itself", 'mysql() { sh -c "$2"; }; mysql -p "a/;./x.sh"'],
       ["a client the script defines as an alias", `alias ll='ls -l' mysql='sh -c'\nmysql -p "a/;./x.sh"`],
       ["the value of an ordinary long option", 'kubectl create cm s --from-literal "k=Setup123x\n./x.sh"'],
       ["a text that ends in a password flag, in a script in single quotes", `sh -c 'echo "(a) --secret-key "\n./x.sh\necho " b"'`],
       ["the same behind a capture of the container's name", 'V=$(docker exec mysql sh -p "./bin/x.sh")'],
-      ["escaped marks that open no text", `eval 'mysql -p \\"a/;./x.sh;b\\" app'`],
-      ["the same behind a double-quoted text over two lines", `eval 'tool "x\ny"'; eval 'mysql -p \\"a\n./x.sh\nb\\" app'`],
-      ["escaped marks in a substitution", 'V="$(mysql -p \\"a/;./x.sh;b\\" app)"'],
       ["a value whose first line is in a comment", '# note; mysql -p "a\n./x.sh\nb"'],
       ["the same behind a value over two lines and an apostrophe", `tool 'x\ny'; # it's; mysql -p "a\n./x.sh\nb"`],
       ["a value whose mark a comment holds the pair of", '# a "b\nc "; tool "--pwd=a\n./x.sh\nb"'],
       ["marks that close the text around the client", 'sh -c "mysql -p "a\n./x.sh\nb" app"'],
-      ["a substitution in a password", 'mysql -p "a/$(./x.sh)" app'],
+      ["a client's name that echo prints", "echo mysql -p 'a/;./x.sh;b' | sh"],
+      ["the same behind a substitution", "echo $(date) mysql -p 'a/;./x.sh;b' | sh"],
       ["ordinary paths", 'mkdir -p "src/a/b" && cp -p "a/b" c && command -p "bin/Setup123x" && tsc -p "packages/App2Test1"'],
       ["an address with a port, and references", 'git clone "https://h.invalid:8443/a@b/r.git" && git clone "https://h.invalid:$PORT/a@b" && docker login -p "$A/$B"'],
     ])("prints %s", (_name, script) => {
       expect(printed(script)).toBe(script);
+      expect(redactSecrets(script)).toBe(script);
+    });
+
+    // The shell ends the password at the operator or the substitution and runs what follows. The row hides the one and prints the other
+    // (GitLab #4088); the shared redactor prints both.
+    it.each([
+      ["escaped marks that open no text", `eval 'mysql -p \\"a/;./x.sh;b\\" app'`, `eval 'mysql -p ${H};./x.sh;b\\" app'`],
+      ["the same behind a double-quoted text over two lines", `eval 'tool "x\ny"'; eval 'mysql -p \\"a\n./x.sh\nb\\" app'`, `eval 'tool "x\ny"'; eval 'mysql -p ${H}\n./x.sh\nb\\" app'`],
+      ["escaped marks in a substitution", 'V="$(mysql -p \\"a/;./x.sh;b\\" app)"', `V="$(mysql -p ${H};./x.sh;b\\" app)"`],
+      ["a substitution in a password", 'mysql -p "a/$(./x.sh)" app', `mysql -p "${H}$(./x.sh)" app`],
+    ])("hides the password and prints the program behind %s", (_name, script, shown) => {
+      expect(printed(script)).toBe(shown);
       expect(redactSecrets(script)).toBe(script);
     });
 
@@ -406,31 +416,37 @@ describe("a quoted value in an install-script row is hidden to its end (GitLab #
     });
   });
 
-  // GitLab #3834 asks for the shapes that still print. Each prints as before this change.
+  // GitLab #3834 and #4088 ask for the shapes that still print. Each is printed on purpose, for the reason in its name.
   it.each([
-    ["a slash password that holds a substitution", `mysql -p "${A}/$(date)" app`],
-    ["a slash password of a client the script defines itself", `mysql() { sh -c "$2"; }; mysql -p "${A}/${Z}" app`],
-    ["a slash password in escaped marks outside double quotes, where the shell ends it at an operator", `sh -c 'mysql -p \\"${A}/${Z}\\" app'`],
-    ["a pwd value over a line break in a text that is run", `eval tool --pwd "${A}\n${Z}"`],
-    ["a value read as a variable", `mysql -p "$${A}"`],
-    ["an argument in quotes with its key inside a quoted command, after a blank in the value", `sh -c "tool '--password=${A} ${Z}'"`],
-    ["a query value in escaped quotes, over a line break", `sh -c "curl https://h.invalid/x?token=\\"${A}\n${Z}\\" h"`],
-    ["a value that starts with an operator and a blank", `tool pwd="; ${A}"`],
-    ["a slash after an unknown command's spaced short flag, in a plain word", 'tool -p "quartz/lime"'],
-    ["a login with no colon and a slash", `git clone "https://${A}/${Z}@h.invalid/r.git"`],
-    ["an assignment in quotes with no dash, after a blank in the value", `env "API_KEY=${A} ${Z}" go`],
-    ["an address password that starts as a placeholder port", `git clone https://bob:port/${Z}@h.invalid/r.git`],
-    ["a line break in a bare address", `git clone https://bob:${A}\n${Z}@h.invalid/r.git`],
-    ["a password that holds the start of a substitution", `git clone "https://bob:${A}$(${Z}@h.invalid/r.git"`],
-    ["an address password that holds a slash and a backtick", `git clone "https://bob:${A}/\`${Z}@h.invalid/r.git"`],
-    ["an address password with a slash and an operator, straight in a shell's argument", `sh -c "git clone https://bob:${A}/;${Z}@h.invalid/r.git"`],
-    ...[";", "|", "(", ")"].map((mark): [string, string] => [`a clone address outside quotes whose password holds ${mark}`, `git clone https://bob:${A}${mark}${Z}@h.invalid/r.git go`]),
-    ["an address after a substitution opener in single quotes", `echo '$(' && psql "${DB}"`],
-    ["an address whose password holds that opener in single quotes", `psql 'postgres://bob:${A}$(${Z}@h.invalid/db'`],
-    ["a connection string over a line break", `psql "postgres://bob:${A}\n${Z}@h.invalid/db"`],
-    ["an argument in quotes with its key, after a blank in the value", `tool "--password=${A} ${Z}" go`],
-    ["an escaped quoted part with text behind it", `sh -c "tool password=${A}\\"b ${Z}\\"tail" go`],
-    ["a connection string in quotes inside a substitution in quotes", `OUT="$(git clone "https://bob:${A};${Z}@h.invalid/r.git")"`],
+    ["a slash password of a client the script defines itself as a shell, which runs it", `mysql() { sh -c "$2"; }; mysql -p "${A}/${Z}" app`],
+    ["the second line of a text that is run, which is a command of its own", `eval tool --pwd "${A}\n${Z}"`],
+    ["the same through echo and a pipe", `echo --pwd "${A}\n${Z}" | sh`],
+    ["the same through ssh", `ssh h mysql -p "${A}\n${Z}"`],
+    ["a value read as a variable, whose name is no secret", `mysql -p "$${A}"`],
+    ["a slash after an unknown command's spaced short flag, in a plain word that reads as a path", 'tool -p "quartz/lime"'],
+    ["an assignment in quotes handed to a command that is not known to take one, after a blank", `tool "API_KEY=${A} ${Z}" go`],
+    ["a web address with a slash and an operator, handed to a command that is not known, which may run it", `tool "http://bob:${A}/;${Z}@h.invalid/r" go`],
+    ["a value with an operator of a client behind a command that is not known, which may hand its words to a shell", `tmux new mysql -p "${A}/;${Z}" db`],
+    ["what follows a line break in a bare address, which is a command", `git clone https://bob:${A}\n${Z}@h.invalid/r.git`],
+    ["what follows an operator in an address straight in a shell's argument, which is a command", `sh -c "git clone https://bob:${A}/;${Z}@h.invalid/r.git"`],
+    ["a connection string with a slash and an operator, handed to a command that is not known, which may run it", `tool "postgres://bob:${A}/;${Z}@h.invalid/d" go`],
+    ["an argument in quotes with its key and a blank, handed to a command that is not listed", `tool "--password=${A} ${Z}" go`],
+    ["the same inside a quoted command", `sh -c "tool '--password=${A} ${Z}'"`],
+    ["the same assignment handed to a program or a container", `env "API_KEY=${A} ${Z}" go; docker run -e "DB_PASSWORD=${A} ${Z}" img`],
+    ["a value with an escaped quoted part and text behind it, handed to a command that is not listed", `sh -c "tool password=${A}\\"b ${Z}\\"tail" go`],
+    ["mysql's attached value in a quoted command that ends it at a blank", `sh -c "mysql -p${A}\\"b ${Z}\\"tail" go`],
+    ["a query value with a blank, handed to a command that is not listed", `tool "https://h.invalid/x?token=${A} ${Z}" go`],
+    ["a connection string in a shell's text that ends at a blank", `sh -c "psql postgres://bob:${A} ${Z}@localhost/db"`],
+    ["a connection string with a slash behind a backquote that has no partner, which no shell reads", `echo \`; psql "postgres://bob:${A}/${Z}@h.invalid/d"`],
+    ["a connection string with a line break in a variable, which a program can read and run", `DATABASE_URL="postgres://bob:${A}\n${Z}@h.invalid/d" node a.js`],
+    ["the same behind an option", `tool --url="postgres://bob:${A}/;${Z}@h.invalid/d" go`],
+    ["a value in quotes with its key and a blank and an operator, handed to a command that is not known", `tool "--password=${A} ;${Z}" go`],
+    ["a value in quotes behind its key that starts with an operator, handed to a command that is not known", `tool pwd="; ${A}"`],
+    ["a slash value in plain small letters behind a command that is not known and another word", `retry mongo h -p "quartz/lime"`],
+    ["an address with an operator that the script keeps in a variable, uses again and may run", `U="postgres://bob:${A}/;${Z}@h.invalid/d"; sh -c "echo $U"`],
+    ["a password that the script keeps in a variable, uses again and may run", `X_PWD=/${A}; $X_PWD`],
+    ["a slash password of a client whose name the script gives to a program that is not known", `mysql() { x "$@"; }; mysql -p "${A}/${Z}"`],
+    ...[";", "|", ")"].map((mark): [string, string] => [`what follows ${mark} in a clone address outside quotes, which is a command`, `git clone https://bob:${A}${mark}${Z}@h.invalid/r.git go`]),
   ])("still prints %s", (_name, script) => {
     expect(printed(script)).toMatch(new RegExp(`${A}|${Z}|quartz/lime`));
   });

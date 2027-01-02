@@ -115,7 +115,7 @@ describe("buildPacket dependency manifest (#396)", () => {
 
   it("includes the manifest's own section, ahead of the source files", () => {
     const packet = buildPacket(BRIEF, cwd, sourcePaths, [], [`${cwd}/package.json`]);
-    expect(packet.manifests).toEqual([{ path: "package.json", text: expect.any(String) }]);
+    expect(packet.manifests).toEqual([{ path: "package.json", source: expect.any(String) }]);
     const out = renderPacket(packet);
     expect(out).toContain("## Dependency manifest");
     expect(out).toContain('"devDependencies"'); // the target's actual manifest content made it in

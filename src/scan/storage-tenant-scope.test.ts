@@ -2,8 +2,10 @@
 // prefix. The negative is the shipping condition: a path prefixed with a session-derived tenant id
 // must stay silent, and it must not be confused with AUTH-upload-no-limit's unrelated defect.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectStorageTenantScopeFindings } from "./storage-tenant-scope.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const scan = (text: string, path = "src/lib/attachments.ts") => detectStorageTenantScopeFindings([{ path, text }]);
 

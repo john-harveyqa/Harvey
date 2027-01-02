@@ -58,6 +58,8 @@ import { findingIdAttribute } from "../../report-template/navigation.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { isTenantScopingNotice } from "../../report-template/tenant-scoping.mjs";
 
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 const CACHE_REGISTRY_PACKS = ["p/typescript", "p/react", "p/nextjs", "p/owasp-top-ten", "p/secrets", "p/security-audit"];
 
 function stableReceipt(value: unknown): string {

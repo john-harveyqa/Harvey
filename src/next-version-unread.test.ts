@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import type { AuditModule } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
@@ -7,6 +7,8 @@ import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
 import { buildHealthScorecard } from "./health-scorecard.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab#3294: a manifest that declares `next` with no version the barrel-import check can read used to leave the check
 // silent, so M7 read as assessed.

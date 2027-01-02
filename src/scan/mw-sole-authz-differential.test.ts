@@ -4,9 +4,11 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as branch from "./mw-sole-authz.js";
 import { leftOutOfQueryScan } from "./shipping-path.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // MR !355 round 5 (355-S1-1, 355-S1-2, 355-S1-3). Four review rounds each fixed the shapes a reviewer
 // named and the next round found another variant of the same class. This file is the class, generated.

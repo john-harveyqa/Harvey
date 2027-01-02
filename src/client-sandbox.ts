@@ -385,20 +385,30 @@ function linksOnTheWay(path: string, budget = { left: 32 }): string[] {
  * profile exited 71 (sandbox-exec's execvp found nothing); through the real prefix, and through /opt/homebrew/bin
  * (whose program folders the profile opens), it exited 0. A PATH folder that leads anywhere else opens nothing.
  *
- * GitLab #2570: so are the links on the way to a PATH folder that does not exist, which a lookup through them only
+ * GitLab #2570: so is the first link on the way to a PATH folder that does not exist, which a lookup through it only
  * confirms. Node stops its PATH search at the first name it may not look up, not only at the first it finds, so a
  * closed link ahead of npm's folder ended `npm --version` with EPERM. MEASURED 2026-12-05 (macOS 27): with the login
  * shell's PATH of the host the macOS runner is on (path_helper's order), whose /pkg/env/global/bin (from /etc/paths.d)
  * is a link to a folder holding no `bin`, the sandbox reported `deny file-read-metadata /pkg/env/global` and npm got
  * EPERM; with that link opened as a link, npm was found in a later PATH folder and nothing behind the link was read.
+ *
+ * GitLab #2576: only the first, because whoever owns that link chooses what comes after it: through a link in the
+ * client's tree, the client's code read the target of any link of the operator's it pointed at. The first is named by
+ * the operator's own PATH, so this holds wherever the client's tree is, which the caller does not say when it hands
+ * over a run copy. A link directly in the root folder (/var, /tmp) is the system's and does not count as the first. The
+ * cost: a PATH folder that does not exist, reached through two links, ends a Node child's search with EPERM again.
  */
 function toolchainPathLinks(pathVariable: string | undefined, toolchain: readonly string[]): string[] {
   const links = new Set<string>();
   for (const entry of (pathVariable ?? "").split(":")) {
     if (!isAbsolute(entry)) continue;
+    const exists = existsSync(entry);
     const real = realOrSelf(entry);
-    if (existsSync(entry) && (real === entry || !toolchain.some((tree) => contains(tree, real)))) continue;
-    for (const link of linksOnTheWay(entry)) links.add(link);
+    if (exists && (real === entry || !toolchain.some((tree) => contains(tree, real)))) continue;
+    for (const link of linksOnTheWay(entry)) {
+      links.add(link);
+      if (!exists && dirname(link) !== "/") break;
+    }
   }
   return [...links];
 }

@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings } from "./app-router.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #3685: a write inside a function a Server Action hands to a call by its name (`items.map(save)`,
 // `Array.from(items, save)`) drew no missing-authorization row, because the write check read only the action's own

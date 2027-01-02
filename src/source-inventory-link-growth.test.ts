@@ -561,6 +561,8 @@ describe("more too-long names than can be listed (GitLab #4104)", () => {
     expect([unreadable.length, others.length]).toEqual([1_001, 0]);
     expect(Number(/^\(at least (\d+) more names too long to open, not listed/.exec(rollup!.path)?.[1])).toBeGreaterThan(100_000);
     expect(rollup!.reason).toContain("1000 of those names are listed");
+    // GitLab#4165: the one row whose path is not a path says so, which is how the report knows not to encode or count it.
+    expect(unreadable.filter((gap) => gap.unlisted)).toEqual([rollup]);
     expect(rollup!.reason).toContain("stopped looking for them after 200000 entries");
     expect(calls.tried).toBeGreaterThan(1_000);
     expect(calls.tried).toBeLessThanOrEqual(200_000);

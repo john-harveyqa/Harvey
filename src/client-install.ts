@@ -15,12 +15,16 @@
 // does not govern it. The install and the target's later steps run in the matching subfolder of the copy. GitLab #2535: a
 // refusal names a folder only inside what the operator named; a folder above it is named by `..` segments from the
 // target (src/scan/ignore-above-target.ts holds the same rule for M4).
-import { existsSync, lstatSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
+import { toolDeadlineMs } from "./child-deadline.js";
 import { clientChildEnv } from "./client-child-env.js";
 import { leftoverNote } from "./client-run-group.js";
 import { ownedRunSync } from "./client-run-sync.js";
+import { ownedPrefix, sweepDeadOwnerCopies } from "./dead-owner-sweep.js";
+
+export { ownedPrefix, sweepDeadOwnerCopies };
 import { type ClientSandbox, realOrSelf, sandboxedClientRun } from "./client-sandbox.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { findOnPath, makeRunFolder, runFolderIntact } from "./mutation-sandbox.js";
@@ -310,8 +314,8 @@ export function checkoutRootCopyNote(reach: InstallCopyReach): string | undefine
  * lockfile the copy did not get (an install there would resolve an unlocked tree). A root outside what the operator named
  * (M8's root-scoped run, GitLab #2532) has its paths left out of that cause, since they spell folders above the target.
  */
-export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string; reach: InstallCopyReach } {
-  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install");
+export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true, onAppFolderLink?: (relativePath: string) => boolean): { root: string; appDir: string; reach: InstallCopyReach } {
+  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install", onAppFolderLink);
 }
 
 /**
@@ -397,7 +401,7 @@ export function isWorkspacePackage(root: string, dir: string): boolean {
   }
 }
 
-function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string): { root: string; appDir: string; reach: InstallCopyReach } {
+function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string, onAppFolderLink?: (relativePath: string) => boolean): { root: string; appDir: string; reach: InstallCopyReach } {
   const names = operatorNames(bound);
   const quotable = names.named(root);
   const target = realOrSelf(bound.target);
@@ -414,8 +418,11 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
     if (path === app || path.startsWith(`${app}/`)) return appInclude(path === app ? "" : path.slice(app.length + 1));
     return true;
   };
+  // GitLab #4259: only a link inside `dir`, which Stryker walks, is its caller's, named from `dir`.
+  const prefix = app === "" ? "" : `${app}/`;
+  const appLink = onAppFolderLink && ((path: string): boolean => path.startsWith(prefix) && onAppFolderLink(path.slice(prefix.length)));
   try {
-    copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path));
+    copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path), undefined, undefined, undefined, undefined, appLink);
   } catch (error) {
     if (error instanceof SourceCopyError) throw new InstallCopyError(`the checkout's files could not be copied for the sandboxed ${step}: ${quotable ? error.message : "a link in the workspace root above the target leads out of it, or out of what Harvey copies"}`);
     const code = (error as NodeJS.ErrnoException).code;
@@ -487,67 +494,6 @@ export function releaseCopy(path: string): void {
   liveCopies.delete(path);
 }
 
-/** `prefix` with this process's id, the owner record a later run's sweep reads: `<prefix><pid>-`. */
-export function ownedPrefix(prefix: string): string {
-  return `${prefix}${process.pid}-`;
-}
-
-/** Whether the process `pid` exists. One that exists but is not Harvey (a reused id) counts as alive: its copy is left. */
-function ownerAlive(pid: number): boolean {
-  if (pid === process.pid) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ESRCH";
-  }
-}
-
-/** A real folder at `path`: not a link, owned by this user, at its own real path. */
-function ownFolder(path: string): boolean {
-  try {
-    const entry = lstatSync(path);
-    return entry.isDirectory() && !entry.isSymbolicLink() && entry.uid === process.getuid?.() && realpathSync.native(path) === path;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 438-R3-2: removes the copies runs ended by a signal left in `parent`: a folder named `<prefix><pid>-<6 characters>`
- * (ownedPrefix and mkdtemp) whose owner process no longer exists, and inside it each of `inside` (relative; "" is the folder
- * itself). Only real folders this user owns, at their own real paths, are entered or removed, never a link, so nothing is
- * deleted through a path a client's code could have replaced; anything else is left. A removal that fails is one line on
- * stderr.
- */
-export function sweepDeadOwnerCopies(parent: string, prefix: string, inside: readonly string[]): void {
-  const named = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\d+)-[A-Za-z0-9]{6}$`);
-  let entries: ReturnType<typeof readEntriesLstatSafe> = [];
-  try {
-    entries = readEntriesLstatSafe(realOrSelf(parent));
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    const owner = named.exec(entry.name)?.[1];
-    if (owner === undefined || entry.isSymbolicLink || !entry.isDirectory || ownerAlive(Number(owner))) continue;
-    for (const relativePath of inside) {
-      let path = entry.path;
-      let safe = ownFolder(path);
-      for (const part of relativePath.split("/").filter(Boolean)) {
-        path = join(path, part);
-        safe = safe && ownFolder(path);
-      }
-      if (!safe) continue;
-      try {
-        rmSync(path, { recursive: true, force: true });
-      } catch (error) {
-        console.error(`⚠ a copy an earlier run left was not removed (${(error as NodeJS.ErrnoException).code ?? "error"}): ${path}`);
-      }
-    }
-  }
-}
-
 /**
  * `bin args` run in `cwd` inside `copy`, a copy Harvey made for this step at its real path, under the client-code sandbox
  * with the registry network; the child may write the whole copy. A sandbox that did not start, a copy that is no longer
@@ -567,7 +513,7 @@ export function installInRunCopy(sandbox: ClientSandbox, copy: string, cwd: stri
   const launch = sandboxedClientRun(sandbox, { checkout: copy, checkoutIsRunCopy: true, network: "registry", ...(namedFolder === undefined ? {} : { namedFolder }) }, program, args);
   let run: ReturnType<typeof ownedRunSync>;
   try {
-    run = ownedRunSync(launch.file, launch.args, { cwd, env: clientChildEnv(process.env, { ...grants, ...launch.env }) });
+    run = ownedRunSync(launch.file, launch.args, { cwd, timeoutMs: toolDeadlineMs(30 * 60), env: clientChildEnv(process.env, { ...grants, ...launch.env }) });
   } finally {
     launch.cleanup();
   }

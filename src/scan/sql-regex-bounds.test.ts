@@ -6,7 +6,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readTargetIdentity } from "../lighthouse-provenance.js";
 import { stripComments } from "./migration-column-drift.js";
 import { blankBlockComments, squeezeBlanks } from "./sql-linear.js";
@@ -18,6 +18,8 @@ import {
   checkMigrationRlsBypass,
   checkMigrationStorageBuckets,
 } from "./supabase-static.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const N = 400_000;
 // A run of repeated heads costs the old patterns heads x text, so the same seconds-against-minutes margin takes more text.

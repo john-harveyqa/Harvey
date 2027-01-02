@@ -13,7 +13,7 @@ import { seatbeltProfile } from "./client-sandbox.js";
 import { readBytesInside, readNamesSafe, readRecursiveSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { constants as bufferLimits } from "node:buffer";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, installCopyModules, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerPortNotHeld, suiteReadAccess } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, folderLinkReason, installCopyModules, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerPortNotHeld, suiteReadAccess } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -822,5 +822,14 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
       chmodSync(join(source, "private"), 0o700);
     }
     expect(lstatSync(join(copy, "open", "node_modules", "dep")).isSymbolicLink()).toBe(true);
+  });
+});
+
+// GitLab #4259.
+describe("the folder link reason", () => {
+  it("states the total and names at most five, each through the print step", () => {
+    const reason = folderLinkReason(["a", "b", "c", "d", "e", "f", "g"]);
+    expect(reason).toContain("hold 7: a, b, c, d, e, and 2 more.");
+    expect(reason).toMatch(/Provenance: MEASURED.*Falsifier: rerun M8/);
   });
 });

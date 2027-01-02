@@ -77,7 +77,8 @@ export function runRegisteredNormalizationEngines(input: NormalizationInput): { 
     const started = performance.now();
     const emitted = engine.invoke(input);
     assertProducerTaxonomyOwnership(engine, emitted);
-    findings.push(...emitted);
+    // One at a time: this is the whole finding list, and a spread of a very long one overflows the stack.
+    for (const finding of emitted) findings.push(finding);
     records.push(receiptRecord({ detector: engine.id, phase: engine.phase, order: engine.order, module: engine.module, examinedUnitIdentities, findings: emitted.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));
   }
   return { findings, records };

@@ -5,9 +5,9 @@
 // verification seam is in src/fix/verify.test.ts.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:net";
+import { connect, createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientChildEnv } from "./client-child-env.js";
 import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
@@ -32,6 +32,19 @@ function fresh(prefix: string): string {
 function write(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
+}
+
+// GitLab #2606: a row may build more than one fixture, so each loopback server is kept in a list and every one is closed
+// when the row ends. Resolves to "ok" while something still listens on the port, and to the error code once it does not.
+function closeAll(servers: Server[]): Promise<void> {
+  return Promise.all(servers.splice(0).map((net) => new Promise<void>((done) => net.close(() => done())))).then(() => undefined);
+}
+function loopbackAnswer(port: number): Promise<string> {
+  return new Promise((done) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.on("connect", () => { socket.destroy(); done("ok"); });
+    socket.on("error", (e: NodeJS.ErrnoException) => done(e.code ?? "error"));
+  });
 }
 
 // GitLab #2523: a stand-in for the target's installed Prisma CLI (a Node program in its node_modules/.bin), and the real
@@ -312,6 +325,35 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
     }
   });
 
+  // GitLab #2576: a PATH folder that does not exist opens its first link and no link after it, whichever entry comes first;
+  // one that leads to the running Node still opens every link on its way. With the chain followed whole, `current` and
+  // `second` are opened too.
+  it("opens only the first link on the way to a PATH folder that does not exist, and every link on the way to the toolchain's", () => {
+    const base = fresh("harvey-client-sandbox-2576-built-");
+    const checkout = join(base, "client");
+    const operator = join(base, "operator");
+    mkdirSync(checkout);
+    mkdirSync(join(operator, "made-up-customer"), { recursive: true });
+    const link = (target: string, path: string): string => { symlinkSync(target, path, "dir"); return path; };
+    const current = link(join(operator, "made-up-customer"), join(operator, "current"));
+    const client = link(current, join(checkout, "env"));
+    const second = link(join(operator, "made-up-customer"), join(operator, "second"));
+    const first = link(second, join(operator, "first"));
+    const version = link(dirname(dirname(realpathSync(process.execPath))), join(operator, "node-version"));
+    const node = link(version, join(operator, "node"));
+    const entries = [client, first, node].map((path) => join(path, "bin"));
+    for (const PATH of [entries, [...entries].reverse()].map((order) => order.join(":"))) {
+      const run = sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: false, network: "none", parent: { PATH } }, "/bin/sh", ["-c", "true"]);
+      try {
+        const metadata = profileOf(run).split("\n").find((line) => line.startsWith("(allow file-read-metadata "))!;
+        const opened = Object.entries({ client, current, first, second, node, version }).filter(([, path]) => metadata.includes(`(literal ${JSON.stringify(path)})`)).map(([name]) => name);
+        expect(opened).toEqual(["client", "first", "node", "version"]);
+      } finally {
+        run.cleanup();
+      }
+    }
+  });
+
   // GitLab #2449 (operator ruling 2026-12-02): an install's HOME is the run's folder, so the operator's ~/.npmrc is never
   // read; a private registry's credential comes only from the engagement's file, and only for one registry it names.
   describe("the engagement's registry credential file (GitLab #2449)", () => {
@@ -459,8 +501,8 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
 // One client-code child under the wrapper: a Node program in a made-up checkout that tries each thing the profile takes
 // away and prints what happened.
 describe.runIf(SEATBELT)("sandboxedClientRun, enforced (GitLab #2383)", () => {
-  let server: Server | undefined;
-  afterEach(() => new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; }));
+  const servers: Server[] = [];
+  afterEach(() => closeAll(servers));
 
   const ARGV_MARKER = "zq2383UnitOutsideArgv";
 
@@ -472,9 +514,9 @@ describe.runIf(SEATBELT)("sandboxedClientRun, enforced (GitLab #2383)", () => {
     write(join(checkout, "own.txt"), "own\n");
     write(join(checkout, ".git", "config"), "[core]\n");
     write(join(checkout, "node_modules", ".modules.yaml"), "made-up\n");
-    const net = createServer((socket) => socket.end("made-up-service-2383"));
+    const net = createServer((socket) => { socket.on("error", () => {}); socket.end("made-up-service-2383"); });
     await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
-    server = net;
+    servers.push(net);
     const port = (net.address() as { port: number }).port;
     // KERN_PROCARGS2 (CTL_KERN 1, 49) for every process id, and KERN_PROC_ALL (1, 14, 0): what ps would ask.
     write(join(checkout, "ps.pl"), `use strict;
@@ -521,6 +563,17 @@ function local() {
 `);
     return { base, checkout, port };
   }
+
+  // GitLab #2606: a row that builds two fixtures leaves no listening socket behind, so the second server does not hide the first.
+  it("closes every fixture's server when a row builds two, so neither port still listens", async () => {
+    const first = await fixture();
+    const second = await fixture();
+    expect(await loopbackAnswer(first.port)).toBe("ok");
+    expect(await loopbackAnswer(second.port)).toBe("ok");
+    await closeAll(servers);
+    expect(await loopbackAnswer(first.port)).toBe("ECONNREFUSED");
+    expect(await loopbackAnswer(second.port)).toBe("ECONNREFUSED");
+  });
 
   // Started without blocking: the loopback service the probe connects to is served by this process.
   async function probe(sandbox: ClientSandbox, checkout: string, request: { checkoutIsRunCopy: boolean; network: "none" | "loopback" }): Promise<Record<string, string>> {
@@ -683,6 +736,45 @@ process.stdout.write(JSON.stringify({
     expect(outcome(clientSandbox())).toEqual({ npm: "ok", behind: "EPERM", beside: "EPERM", listing: "EPERM" });
     // The same probe with no sandbox reaches all four: each refusal above is the profile's.
     expect(outcome(NONE)).toEqual({ npm: "ok", behind: "ok", beside: "ok", listing: "ok" });
+  });
+
+  // GitLab #2576: a link committed in the client's tree and put on PATH (direnv does this) led on to a link of the
+  // operator's, and the child read that one's target. With the chain followed whole it fails on `operatorLink: "ok"`.
+  // The npm arm is #2570's PATH shape under the temporary folder's own spelling, which on macOS starts at the root link
+  // /var (or /tmp): that link does not use up the one the entry opens.
+  it("reads no link of the operator's through a client link on PATH to a folder that does not exist, and still finds npm past one link", () => {
+    const base = fresh("harvey-client-sandbox-2576-");
+    const checkout = join(base, "client");
+    const operatorLink = join(base, "operator", "current");
+    const clientLink = join(checkout, "env");
+    mkdirSync(checkout);
+    mkdirSync(join(base, "operator", "made-up-customer"), { recursive: true });
+    symlinkSync(join(base, "operator", "made-up-customer"), operatorLink, "dir");
+    symlinkSync(operatorLink, clientLink, "dir");
+    symlinkSync(join(base, "operator", "made-up-customer"), join(base, "global"), "dir");
+    const probe = `const { execFileSync } = require("node:child_process"); const fs = require("node:fs");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+process.stdout.write(JSON.stringify({
+  clientLink: attempt(() => fs.readlinkSync(${JSON.stringify(clientLink)})),
+  operatorLink: attempt(() => fs.readlinkSync(${JSON.stringify(operatorLink)})),
+  npm: attempt(() => execFileSync("npm", ["--version"], { stdio: "ignore" })),
+}));`;
+    const outcome = (sandbox: ClientSandbox, entry: string): Record<string, string> => {
+      const PATH = `${entry}:${dirname(realpathSync(process.execPath))}:/usr/bin:/bin`;
+      const run = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: false, network: "none", parent: { ...process.env, PATH } }, process.execPath, ["-e", probe]);
+      try {
+        const child = spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv({ ...process.env, PATH }, run.env), encoding: "utf8" });
+        if (child.status !== 0 || !child.stdout) throw new Error(`the probe failed (${child.status}): ${child.stderr}`);
+        return JSON.parse(child.stdout) as Record<string, string>;
+      } finally {
+        run.cleanup();
+      }
+    };
+    // Node's search for npm ends at the link that stays closed.
+    expect(outcome(clientSandbox(), join(clientLink, "bin"))).toEqual({ clientLink: "ok", operatorLink: "EPERM", npm: "EPERM" });
+    expect(outcome(clientSandbox(), join(tmpdir(), basename(base), "global", "bin"))).toEqual({ clientLink: "ok", operatorLink: "EPERM", npm: "ok" });
+    // The same probe with no sandbox reads both links: each refusal above is the profile's.
+    expect(outcome(NONE, join(clientLink, "bin"))).toEqual({ clientLink: "ok", operatorLink: "ok", npm: "ok" });
   });
 
   // The next-auth mint's seam: the target's own next-auth module is the client's code. This stand-in reports what it
@@ -852,8 +944,8 @@ process.stdout.write('-- CreateTable\\nCREATE TABLE "MarkerOnly" (\\n    "id" TE
 // listens on `0.0.0.0:443` in the same job, and that bind does not cover `::1` (GitLab#2566). Nothing listens there, so a
 // connection the profile admits is refused by the kernel (ECONNREFUSED) and one it does not admit by the sandbox (EPERM).
 describe.runIf(SEATBELT)("an install's lifecycle script under the registry network (GitLab #2449)", () => {
-  let server: Server | undefined;
-  afterEach(() => new Promise<void>((done) => { if (server) server.close(() => done()); else done(); server = undefined; }));
+  const servers: Server[] = [];
+  afterEach(() => closeAll(servers));
 
   async function install(sandbox: ClientSandbox, network: "registry" | "none"): Promise<{ report: Record<string, string>; outsideWritten: boolean }> {
     const base = fresh("harvey-client-sandbox-2449-install-");
@@ -861,7 +953,7 @@ describe.runIf(SEATBELT)("an install's lifecycle script under the registry netwo
     write(join(base, "other-engagement", "secret.txt"), "made-up-other-engagement-2449\n");
     const net = createServer((socket) => { socket.on("error", () => {}); socket.end("made-up-service-2449"); });
     await new Promise<void>((done) => net.listen(0, "127.0.0.1", done));
-    server = net;
+    servers.push(net);
     const port = (net.address() as { port: number }).port;
     write(join(checkout, "package.json"), JSON.stringify({ name: "zq-2449-install", version: "1.0.0", private: true, scripts: { postinstall: "node probe.cjs" } }));
     write(join(checkout, "probe.cjs"), `const fs = require("node:fs"); const net = require("node:net"); const dns = require("node:dns"); const os = require("node:os"); const path = require("node:path");

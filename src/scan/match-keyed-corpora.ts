@@ -79,7 +79,7 @@ export function allSelfMatchingKeys(corpora: MatchKeyedCorpus[] = matchKeyedCorp
 //   semantic-corpus.ts      — SemanticEntry, registered as SEMANTIC_CORPUS and, re-used, FREE_RECALL_CORPUS
 const DECLARING_SOURCES = ["scan/calibration/matching.ts", "scan/calibration/types.ts", "scan/semantic-corpus.ts"];
 
-const MATCH_FIELD = /^\s+match(?:All)?\??: (readonly )?string\[\](?:\[\])?/m;
+const MATCH_FIELD = /^(?:[^\S\n\r\u2028\u2029]+|(?<=^[^\S\n\r\u2028\u2029]*[\n\r\u2028\u2029]))match(?:All)?\??: (readonly )?string\[\](?:\[\])?/m;
 
 /**
  * Source files declaring the shape that the registry does not account for. Non-empty = a corpus is
@@ -89,10 +89,10 @@ const MATCH_FIELD = /^\s+match(?:All)?\??: (readonly )?string\[\](?:\[\])?/m;
  * Test files are excluded: they PLANT the shape on purpose (every negative control below declares a
  * vacuous row), so scoring them would make the discovery check fire on its own proof.
  */
-export function undeclaredMatchKeyedShapes(): string[] {
-  return readRecursiveSafe(srcRoot)
+export function undeclaredMatchKeyedShapes(root = srcRoot): string[] {
+  return readRecursiveSafe(root)
     .filter((p) => p.endsWith(".ts") && !p.endsWith(".test.ts"))
-    .filter((p) => MATCH_FIELD.test(readFileSync(join(srcRoot, p), "utf8")))
+    .filter((p) => MATCH_FIELD.test(readFileSync(join(root, p), "utf8")))
     .filter((p) => !DECLARING_SOURCES.includes(p))
     .sort();
 }

@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectSecretRotationFindings } from "./secret-rotation.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const TAX = "Static secret verified with no rotation-pair acceptance window";
 const file = (text: string, path = "app/api/webhook/route.ts") => [{ path, text }];

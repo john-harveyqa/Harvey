@@ -102,6 +102,22 @@ describe("filtered source copies", () => {
     expect(readFileSync(join(external, "live.ts"), "utf8")).toBe("external");
   });
 
+  // GitLab #4259.
+  it("reports each folder link the selection holds, and stages neither the link nor a copy of one it is told to keep out", () => {
+    const root = temp(), dest = temp();
+    mkdirSync(join(root, "shared"));
+    writeFileSync(join(root, "shared/a.md"), "a");
+    writeFileSync(join(root, "ignored.ts"), "x");
+    symlinkSync("shared", join(root, "kept"));
+    symlinkSync("shared", join(root, "out"));
+    symlinkSync("shared/a.md", join(root, "file.md"));
+    symlinkSync("missing", join(root, "dangling"));
+    const seen: [string, string][] = [];
+    copyFilteredSourceTree(root, dest, () => true, undefined, undefined, undefined, undefined, undefined, undefined, (path, target) => { seen.push([path, target]); return path === "out"; });
+    expect(seen.sort()).toEqual([["kept", "shared"], ["out", "shared"]]);
+    expect([existsSync(join(dest, "out")), lstatSync(join(dest, "kept")).isSymbolicLink(), lstatSync(join(dest, "file.md")).isSymbolicLink()]).toEqual([false, true, true]);
+  });
+
   it("omits dangling and file-cycle aliases and rejects directory cycles before linking", () => {
     const root = temp(), dest = temp();
     writeFileSync(join(root, "live.ts"), "live");

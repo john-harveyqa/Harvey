@@ -50,6 +50,7 @@ export interface PipelineWorkflowPopulation {
 
 interface ProducerUnits {
   detector: string;
+  status?: string;
   examinedUnitIdentities: readonly { identity: string }[];
 }
 
@@ -118,7 +119,8 @@ export function pipelineSemgrepGap(scan: Omit<PipelineScan, "phases">): string |
 /** Absent when the scan carries no receipt for the workflow producer: the caller then reports not assessed, not zero. */
 export function pipelineWorkflowPopulation(scan: PipelineScan): PipelineWorkflowPopulation | undefined {
   const record = scan.phases.flatMap((phase) => phase.producers ?? []).find((producer) => producer.detector === WORKFLOW_PRODUCER);
-  if (!record) return undefined;
+  // GitLab #4138: a stopped pass examined nothing, which is not a target with no workflow file.
+  if (!record || record.status === "not-assessed") return undefined;
   const paths = [...new Set(record.examinedUnitIdentities.map((unit) => unit.identity).filter((path) => WORKFLOW_FILE.test(path)))].sort();
   return { schema: 1, workflowFiles: { files: paths.length, pathsSha256: createHash("sha256").update(JSON.stringify(paths)).digest("hex") }, semgrepGap: pipelineSemgrepGap(scan) };
 }

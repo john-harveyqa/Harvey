@@ -6,6 +6,8 @@ import type { Finding } from "../findings.js";
 import { reportVersions } from "../sbom.js";
 import { detectMiddlewareSoleAuthzFindings } from "./mw-sole-authz.js";
 
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 // GitLab #2701: M1-MWSOLE-01 says why a confirmed middleware gate is not proven, and that reason names the next
 // version a lockfile installs and the range a package.json declares. Either slot can hold an install source with a
 // credential in it. The scan below runs the real registry; only Semgrep and the secret pass are replaced, and the

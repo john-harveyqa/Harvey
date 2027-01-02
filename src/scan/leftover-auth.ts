@@ -2866,8 +2866,37 @@ const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/
 // #1197: `new Map<string, number>()` — a generic type argument between the class name and the
 // call parens — did not match here, so a module-scope counter declared with an explicit value
 // type (the idiomatic TS form the fixture and most real code use) silently missed this detector
-// entirely. `(?:<[^>]*>)?` admits it without weakening the Map/Set/WeakMap requirement.
-const PROCESS_LOCAL_STORE = /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+|globalThis\.[\w$]+)\s*=\s*(?:new\s+(?:Map|Set|WeakMap)\s*(?:<[^>]*>)?\s*\(|\{\s*\}|\[\s*\])/m;
+// entirely. Admitting it does not weaken the Map/Set/WeakMap requirement.
+// GitLab #4256: under the m flag a leading `\s*` rescans a blank run from every line in it; an indent stops at the line end.
+// GitLab #4272: the generic argument ends at the first `>`, which may be lines away. As part of this pattern it was
+// searched for again from every declaration that never closes it, so `declaresProcessLocalStore` reads it instead.
+// The head stops at the class name: a head that ran on over the line ends after it would hide a declaration on a later line.
+const PROCESS_LOCAL_STORE_HEAD = /^[^\S\n\r\u2028\u2029]*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+|globalThis\.[\w$]+)\s*=\s*(?:new\s+(?:Map|Set|WeakMap)|\{\s*\}|\[\s*\])/gm;
+const LEADING_SPACE = /\s*/y;
+const CALL_PAREN = /\s*\(/y;
+
+// `close` only moves forward, so the text is searched for `>` once, and the white space after each `>` is read once.
+function declaresProcessLocalStore(content: string): boolean {
+  let close = -1;
+  let closeOpensCall = false;
+  for (const head of content.matchAll(PROCESS_LOCAL_STORE_HEAD)) {
+    const last = head[0].at(-1);
+    if (last === "}" || last === "]") return true;
+    LEADING_SPACE.lastIndex = head.index + head[0].length;
+    LEADING_SPACE.test(content);
+    const end = LEADING_SPACE.lastIndex;
+    if (content[end] === "(") return true;
+    if (content[end] !== "<") continue;
+    if (close <= end) {
+      close = content.indexOf(">", end + 1);
+      if (close < 0) close = content.length;
+      CALL_PAREN.lastIndex = close + 1;
+      closeOpensCall = CALL_PAREN.test(content);
+    }
+    if (closeOpensCall) return true;
+  }
+  return false;
+}
 const SHARED_STORE_HINT = /(redis|upstash|@vercel\/kv|\bkv\.|memcach|dynamo|durable ?object|cloudflare|\.rpc\(|supabase|prisma|\bsql`|\bpool\.query|\bdb\.query)/i;
 
 // A file the parser reports an error in (mostly Flow) has no tree to trust, and the bare scanner reads
@@ -2925,7 +2954,7 @@ function stripComments({ path, content }: SourceFile): string {
 }
 
 function usesProcessLocalRateLimiter(file: SourceFile): boolean {
-  if (!PROCESS_LOCAL_STORE.test(file.content) || SHARED_STORE_HINT.test(file.content)) return false;
+  if (!declaresProcessLocalStore(file.content) || SHARED_STORE_HINT.test(file.content)) return false;
   const code = stripComments(file);
   return RATE_LIMIT_IDENTIFIER.test(code) && ADMISSION_GATE.test(code);
 }
@@ -2959,14 +2988,32 @@ const CLIENT_GATE = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replac
 // signal a server helper may legitimately contain, the others do not occur in server code.
 const SERVER_ONLY_PATH = /^(?:(?:src|app)\/|(?:apps|packages)\/[^/]+\/(?:src\/)?)?(?:middleware|proxy)\.[cm]?[jt]s$|(?:^|\/)app\/(?!routes\/)(?:.+\/)?route\.[cm]?[jt]s$|(?:^|\/)pages\/api\/.+\.[cm]?[jt]s$/;
 const BROWSER_ONLY_SIGNAL = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect|localStorage|sessionStorage)\b|window\.location|<Navigate\b/;
-const USE_CLIENT = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]/;
-const USE_SERVER = /^\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*['"]use server['"]/;
-const SERVER_ONLY_IMPORT = /^\s*import\s+['"]server-only['"]/m;
+
+// Whether the file's first statement, past leading comments, is this directive. GitLab #4272: the pattern that skipped
+// the comments let a block comment run past its own `*/`, and tried every split of a run of them. Each comment is read once.
+const DIRECTIVES = { client: /['"]use client['"]/y, server: /['"]use server['"]/y };
+
+function hasDirective(content: string, kind: keyof typeof DIRECTIVES): boolean {
+  let at = 0;
+  for (;;) {
+    LEADING_SPACE.lastIndex = at;
+    LEADING_SPACE.test(content);
+    at = LEADING_SPACE.lastIndex;
+    const block = content.startsWith("/*", at);
+    if (!block && !content.startsWith("//", at)) break;
+    const close = block ? content.indexOf("*/", at + 2) : content.indexOf("\n", at + 2);
+    if (close < 0) return false;
+    at = close + (block ? 2 : 1);
+  }
+  DIRECTIVES[kind].lastIndex = at;
+  return DIRECTIVES[kind].test(content);
+}
+const SERVER_ONLY_IMPORT = /^[^\S\n\r\u2028\u2029]*import\s+['"]server-only['"]/m;
 
 function runsOnlyOnServer(file: SourceFile): boolean {
   const { path, content } = file;
-  if (USE_CLIENT.test(content) || BROWSER_ONLY_SIGNAL.test(stripComments(file))) return false;
-  return SERVER_ONLY_PATH.test(path) || USE_SERVER.test(content) || SERVER_ONLY_IMPORT.test(content);
+  if (hasDirective(content, "client") || BROWSER_ONLY_SIGNAL.test(stripComments(file))) return false;
+  return SERVER_ONLY_PATH.test(path) || hasDirective(content, "server") || SERVER_ONLY_IMPORT.test(content);
 }
 
 // The server-only question parses the file, so it is asked only of a file that would otherwise report.

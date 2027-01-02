@@ -78,8 +78,8 @@ type Sandboxing = "seatbelt" | { issue: number; why: string };
 const INSTALL_WITHOUT_SANDBOX: Sandboxing = { issue: 2368, why: "runs only where the host has no sandbox (Linux) or the operator turned it off with HARVEY_CLIENT_SANDBOX=unavailable; on macOS the install runs sandboxed in a throwaway copy (src/client-install.ts, GitLab #2449)" };
 const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandboxing }> = {
   "src/fix/verify.ts#runCommand.<callback:Promise:0>": { runs: "the client's verify commands (its CI steps, test and build scripts) through /bin/sh", grants: "HARVEY_CLIENT_VERIFY_COMMAND, the program itself", sandbox: "seatbelt" },
-  "src/cli/mutation-scan.ts#attemptRootScopedRun.<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker at its workspace root (its .npmrc, lifecycle scripts)", grants: "nothing", sandbox: INSTALL_WITHOUT_SANDBOX },
-  "src/cli/mutation-scan.ts#<callback:withRestoredManifest:2>": { runs: "the client's package manager installing Stryker into the target", grants: "nothing", sandbox: INSTALL_WITHOUT_SANDBOX },
+  // GitLab #4258: both in-place installs, at the target and at a workspace root, are this one ownedRunSync call.
+  "src/cli/mutation-scan.ts#installInPlace": { runs: "the client's package manager installing Stryker into the target or at its workspace root (its .npmrc, lifecycle scripts)", grants: "nothing", sandbox: INSTALL_WITHOUT_SANDBOX },
   // GitLab #2449: the marker tests are in src/client-install.test.ts (the stand-ups' install) and src/cli/mutation-scan.test.ts
   // (M8's two installs); the copy is Harvey's (stageInstallCopy, or M8's staged Stryker copy).
   // GitLab #4049: the call is ownedRunSync's (RELAY below), which starts it as the leader of its own process group.
@@ -196,6 +196,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget": GIT,
   "src/corpus-scanner-runner.ts#waitForScannerChild.<callback:Promise:0>": HARVEY_CLI,
   "src/client-git.ts#cloneClientRepository": CLIENT_GIT,
+  "src/client-git.ts#endMarked": "a fixed /bin/ps read of the process table with a literal environment; no client data in argv (GitLab #4089)",
   "src/client-run-sync.ts#ownedRunSync": "Harvey's own committed runner script, given a three-constant environment; the client run reaches it as data on its standard input (GitLab #4049, RELAY above)",
   "src/client-git.ts#operatorGit": "git config reading back the launcher's own override outside any repository, with the launcher's environment",
   "src/client-git.ts#pushClientCommit": "the fix tier's live git push, in a clone Harvey makes from the client's repository (no client configuration, hook or include), over https or ssh only, with clientChildEnv plus the operator's ssh agent, ssh and credential settings (GitLab #2413)",
@@ -254,6 +255,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/scan/mechanical-phase-cache.ts#resolveGitTree": GIT,
   "src/scan/rule-corpus-pairing.ts#pairUnits": HARVEY_REPO,
   "src/scan/secrets.ts#runGitleaks": SCANNER,
+  // GitLab #4258: an ownedRunSync call (RELAY above); src/scan/scanner-root.test.ts holds its built environment.
   "src/scan/secrets.ts#runTruffleHogJson": SCANNER,
   "src/scan/semgrep-pin.ts#semgrepEngineMismatch": "a scanner --version probe",
   "src/scan/semgrep-pin.ts#venvVersion": "a scanner --version probe",
@@ -424,6 +426,7 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
     const relayed = relayedCalls();
     expect(relayed.length, "the relay census went blind").toBeGreaterThan(0);
     for (const { key, path, call } of relayed) {
+      if (NOT_CLIENT_CODE[key] === SCANNER) continue;
       const problem = key in CLIENT_CODE ? notBuilt(path, envOption(call)) : "not a row of CLIENT_CODE";
       if (problem) problems.push(`${key}: ${problem}`);
     }
@@ -453,8 +456,14 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
       }
     }
     for (const { key, path, call } of relayedCalls()) {
+      if (NOT_CLIENT_CODE[key] === SCANNER) continue;
+      const marked = CLIENT_CODE[key]?.sandbox;
+      if (marked !== undefined && marked !== "seatbelt") {
+        if (!skill.includes(`GitLab #${marked.issue}`)) problems.push(`${key}: the run-audit skill does not name GitLab #${marked.issue}`);
+        continue;
+      }
       sandboxed++;
-      const problem = CLIENT_CODE[key]?.sandbox === "seatbelt" ? notWrapped(path, call) : "not marked sandboxed";
+      const problem = marked === "seatbelt" ? notWrapped(path, call) : "not marked sandboxed";
       if (problem) problems.push(`${key}: ${problem}`);
     }
     expect(problems).toEqual([]);

@@ -28,13 +28,13 @@ import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { heldRedactor, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
+import { heldRedactor, redactTerminalLine, redactTerminalText, stripTerminalControls } from "./terminal-controls.js";
 import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeChildOutput } from "./terminal-text.js";
 import { environmentCredentialValues, hideQuotedValuesThrough, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { redactArtifact } from "./pentest/report.js";
 import { settleOutcomes } from "./pentest/surface-outcomes.js";
-import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
+import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow, seedSkipBlock, seedSkipSentence } from "./pentest/scope-ledger.js";
 import { buildM2ScopeProject, type SurfaceOutcome } from "./m2-scope-receipt.js";
 import { readDriftPassEvidence, type DriftPassEvidence } from "./scan/supabase-drift.js";
 import { buildTwoTenantSeed, type SeedSkip, type TwoTenantSeed } from "./pentest/two-tenant-seed.js";
@@ -235,6 +235,8 @@ const SCHEMA_FILE_CANDIDATES = [
 
 function declaresTable(file: string, tree?: string): boolean {
   try {
+    // A FIFO or device is not opened: reading one waits for a writer that never comes (GitLab #4201).
+    if (!statSafe(file)?.isFile()) return false;
     return /create\s+table/i.test(tree === undefined ? readFileSync(file, "utf8") : readFileInside(tree, file));
   } catch {
     return false;
@@ -644,6 +646,27 @@ export interface StandUpResult {
   // #907 — scoped tables with a soft-delete column the data-residue probe received; when present the
   // scope ledger's DATA_RESIDUE_ROW flips from "not probed" to "probed" for the soft-delete class.
   softDeleteTables?: string[];
+  // GitLab #4049 — what the stand-up's steps left running. A failed Supabase part says it in `output` (carryLeftovers), which
+  // its findings carry whole; a Prisma part has it here either way, because its `output` is cut.
+  leftovers?: string[];
+  // GitLab #4049 — Harvey's fixed text on the sandbox, as it stands in the `output` of a failed part (noteGivesWay).
+  sandboxNote?: string;
+}
+
+/** `text` followed by what the stand-up's steps left running, the limit they all end with said once. */
+export const withLeftovers = (text: string, left: readonly string[]): string =>
+  left.length === 0 ? text : `${text.trimEnd().replace(/\.$/, "")}. ${left.join(". ").replaceAll(". A process that moved to a process group of its own is not found or ended. ", ". ")}`;
+
+const SHORT_SANDBOX_NOTE = "This step ran inside Harvey's client-code sandbox, and a failure the sandbox caused is not told apart from one of its own.";
+
+/**
+ * `text` for a place that cuts it: `sandboxNote`, which is over a thousand characters of fixed text in it, is shortened or
+ * left out when `fits` refuses the whole, so that the cut does not take the cause or what a step left running.
+ */
+export function noteGivesWay(text: string, sandboxNote: string | undefined, fits: (candidate: string) => boolean): string {
+  if (sandboxNote === undefined || fits(text)) return text;
+  const shortened = text.replace(sandboxNote, () => SHORT_SANDBOX_NOTE);
+  return fits(shortened) ? shortened : text.replace(` ${sandboxNote}`, "");
 }
 
 export interface StandUpRunner {
@@ -652,7 +675,7 @@ export interface StandUpRunner {
   // GitLab #1908 — `refused`: the app served, and Harvey refused it unprobed (see app-bind.ts).
   // 438-S6-1 — `installNote`: --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote), or
   // the install left processes running (GitLab #4049).
-  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string };
+  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string; leftovers?: string[] };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
   // GitLab #2946 — `sourcesNotRead`: example environment files or source folders the stand-up found and refused (a link
   // out of the audited tree); the M2 row carries the sentence as a limitation.
@@ -707,6 +730,7 @@ export interface DynamicValidationResult {
 // The outcome of probing ONE Supabase project (one stood-up DB). The artifact-writing decision lives
 // in the caller so the same probe body serves the single-project path and the per-DB monorepo loop.
 interface ProbeResult {
+  seedSkips?: SeedSkip[]; // GitLab #4047: as disclosed (disclosedSeedSkips)
   standUp: boolean;
   coverage: Coverage;
   reason: string;
@@ -773,9 +797,8 @@ function probeOneProject(opts: {
   // #649 — every table the per-table SAVEPOINT seed skipped is disclosed as a limitation (fail-loud):
   // its cross-tenant isolation was NOT probed, so it can't read as a clean pass. The rest DID seed and
   // were probed — a partial isolation proof over the seeded surface, never zero.
-  for (const s of db.seedSkips ?? []) {
-    limitations.push(`seed: table "${s.table}" was SKIPPED — its INSERT violated ${s.constraint || "a constraint"} (${s.reason}); a generic two-tenant seed can't satisfy this table's bespoke invariant, so its cross-tenant isolation was NOT probed`);
-  }
+  const seedSkips = disclosedSeedSkips(db.seedSkips, standUpCredentials(runner), root);
+  for (const s of seedSkips) limitations.push(seedSkipSentence(s));
   if (db.seedSkips?.length) {
     const scopedSkipped = db.seedSkips.filter((s) => plan.seed.scopedTables.some((t) => t.toLowerCase() === s.table.toLowerCase())).length;
     notes.push(`seed: ${plan.seed.scopedTables.length - scopedSkipped}/${plan.seed.scopedTables.length} scoped table(s) seeded and probed; ${db.seedSkips.length} table(s) skipped-and-disclosed (per-table SAVEPOINT, #649)`);
@@ -786,11 +809,13 @@ function probeOneProject(opts: {
   let prunedDeps: PrunedDep[] = [];
   let appNotRun = coverage === "full" ? undefined : described.join("; ") || `the stand-up verdict was ${coverage}`;
   let appRefused = false;
+  const leftovers = [...(db.leftovers ?? [])];
   if (coverage === "full") {
     const app = runner.runApp(appDir);
     prunedDeps = app.prunedDeps ?? [];
     appRefused = app.refused === true;
     if (app.installNote) notes.push(app.installNote);
+    leftovers.push(...(app.leftovers ?? []));
     // GitLab #1784 — on a failed run the unreadable-manifest note joins the NOT ASSESSED reason that
     // M2-APP-ROUTE-COVERAGE carries into M2.pass.json. MEASURED 2026-11-08 (npm 11): every shape
     // readAppManifest refuses fails there, at `npm install` (EJSONPARSE) or `npm run build` (null:
@@ -806,7 +831,7 @@ function probeOneProject(opts: {
 
   const pt = runner.pentest(appDir, coverage);
   if (!pt.ok) {
-    return { standUp: false, coverage, reason: `pen-test failed against the local stack: ${scrub(pt.output)}`, limitations, notes, findings: [], producedEvidence: false };
+    return { standUp: false, coverage, reason: withLeftovers(`pen-test failed against the local stack: ${scrub(pt.output)}`, leftovers), limitations, notes, findings: [], producedEvidence: false, seedSkips };
   }
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
   const sourcesNotRead = pt.sourcesNotRead ? scrub(pt.sourcesNotRead) : undefined;
@@ -840,9 +865,10 @@ function probeOneProject(opts: {
     revision: db.revision ?? null,
     ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
     coverage,
+    seedSkips,
     rows: [...identityRows, ...(pt.scopeRows ?? []), ...refusedSourcesRows(layout), ...environmentSourcesRow(sourcesNotRead)], // #1833: a door's own outcome overrides the seed-time "probed"
     ...(pt.surfaceOutcomes || db.surfaceOutcomes ? { surfaceOutcomes } : {}), // a runner that reports no outcomes leaves the ledger as given; the receipt then records none, which is not assessed
-    standUpNotes: db.reconstructionNotes,
+    standUpNotes: [...(db.reconstructionNotes ?? []), ...leftovers],
     softDeleteProbed: db.softDeleteTables,
     driftPass,
     appBehaviorProbed: pt.appBehaviorProbed, // #1686 — flips the race/business-logic/upload rows when probed
@@ -865,7 +891,8 @@ function probeOneProject(opts: {
     }
   }
 
-  return { standUp: true, coverage, reason: `dynamic validation ran (${coverage})`, limitations, notes, findings, producedEvidence: true, producerExecutionReceipts: pt.producerExecutionReceipts ?? [], scopeRows: scope.rows, surfaceOutcomes, ...(sourcesNotRead ? { sourcesNotRead } : {}) };
+  return { standUp: true, coverage, reason: `dynamic validation ran (${coverage})`, limitations, notes, findings, producedEvidence: true, producerExecutionReceipts: pt.producerExecutionReceipts ?? [], scopeRows: scope.rows, seedSkips,
+    surfaceOutcomes: seedSkips.length ? [...surfaceOutcomes, { family: "seed-skipped-tables", outcome: "not-assessed", assessed: 0, total: seedSkips.length }] : surfaceOutcomes, ...(sourcesNotRead ? { sourcesNotRead } : {}) };
 }
 
 // Orchestrate one target: assess → stand up DB (apply client migrations + seed two tenants) →
@@ -914,24 +941,44 @@ export function runDynamicValidation(opts: {
 // written, the pass summary the row names when one is (passLabel, src/audit-pass-artifact.ts).
 const withRefusedNote = (text: string, note: string | undefined): string => (note && !text.includes(note) ? `${text}; ${note}` : text);
 
+// GitLab #4047 — a skip's names and database message are the client's text, and from here they reach the report with no later
+// redaction: the message takes the full shared redaction before it is cut (a trigger can put any text in it), the cut states its
+// count, and message and names are each kept on one line.
+const SEED_SKIP_REASON_SHOWN = 300;
+export function disclosedSeedSkips(skips: readonly SeedSkip[] | undefined, credentialValues: readonly string[], targetDir: string): SeedSkip[] {
+  const mask = heldNameMask(credentialValues);
+  const held = [...credentialValues, ...environmentCredentialValues(process.env)];
+  const name = (written: string): string => redactTerminalLine(mask(written), held);
+  return (skips ?? []).map((s) => {
+    const said = relativizeChildOutput(redactTerminalLine(s.reason, held), targetDir);
+    const cut = said.length - SEED_SKIP_REASON_SHOWN;
+    return { ...s, table: name(s.table), constraint: name(s.constraint), reason: cut > 0 ? `${said.slice(0, SEED_SKIP_REASON_SHOWN)}… [${cut} more characters not shown]` : said };
+  });
+}
+
+// GitLab #4047: what a pass summary says when its scope findings name skipped tables.
+export const seedSkipSummary = (count: number): string | undefined =>
+  count > 0 ? `${count} table(s) skipped by the two-tenant seed and NOT probed, named in M2-SCOPE-RECONSTRUCTION` : undefined;
+
 // GitLab #1583 — the run wrote no M2 pass, so it says why in a record run-audit's M2 row reads,
 // instead of only on the console. Never a pass: M2 stays Not assessed (audit-pass-artifact.ts).
 // GitLab #2082 — `credentialValues`: the stand-up's own (standUpCredentials), held when the reason was built; the reason
 // is redacted by them, the process's and the shared patterns, whatever path built it. GitLab #2155: the target root and
 // temp scratch paths are written stably.
-export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: string; now: () => string; path: "Supabase" | "Prisma"; reason: string; credentialValues?: readonly string[] }): string {
+export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: string; now: () => string; path: "Supabase" | "Prisma"; reason: string; sandboxNote?: string; credentialValues?: readonly string[]; skippedTables?: string }): string {
   const held = [...(opts.credentialValues ?? []), ...environmentCredentialValues(process.env)];
-  const reason = redactTerminalText(opts.reason, heldRedactor(held, redactSecretsWithoutQuotedValues), {
+  const written = (text: string): string => redactTerminalText(text, heldRedactor(held, redactSecretsWithoutQuotedValues), {
     ends: true,
     rewrite: (whole) => childOutputText(relativizeChildOutput(whole, opts.targetDir), opts.targetDir),
     cut: (whole) => joinedExcerpt(whole, 1500),
     finish: (shown, text, redacted) => hideQuotedValuesThrough(text, redacted, (whole) => (whole === redacted ? shown() : childOutputExcerpt(relativizeChildOutput(whole, opts.targetDir), 1500, opts.targetDir))),
   });
+  const reason = written(noteGivesWay(opts.reason, opts.sandboxNote, (text) => !/^\[\d+ earlier characters elided\] …/.test(written(text))));
   return writeNotAssessedRecord(opts.artifactsDir, {
     module: "M2",
     target: opts.targetDir,
     generatedAt: opts.now(),
-    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${reason}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${reason}.${opts.skippedTables ? ` ${opts.skippedTables}.` : ""} Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
     provenance: "MEASURED",
     falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out <artifacts-dir>\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
   });
@@ -963,7 +1010,7 @@ function emitDynamicPass(
 ): DynamicValidationResult {
   const limitations = refusedNote ? [...r.limitations, refusedNote] : r.limitations;
   if (!r.producedEvidence) {
-    const notAssessedPath = recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: withRefusedNote(r.reason, refusedNote), credentialValues });
+    const notAssessedPath = recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: withRefusedNote(r.reason, refusedNote), credentialValues, skippedTables: seedSkipBlock(r.seedSkips ?? []) });
     return { target: targetDir, standUp: r.standUp, coverage: r.coverage, reason: r.reason, limitations, notes: r.notes, artifactPath: null, notAssessedPath, findings: r.findings, producerExecutionReceipts: r.producerExecutionReceipts ?? [] };
   }
   let artifactPath: string | null = null;
@@ -971,7 +1018,7 @@ function emitDynamicPass(
     r.findings = redactFindingsByValue(r.findings, credentialValues);
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
-      summary: withRefusedNote(withRefusedNote(r.artifactSummary ?? `dynamic validation (${r.coverage} coverage); ${r.findings.length} finding(s)`, refusedNote), r.sourcesNotRead),
+      summary: withRefusedNote(withRefusedNote(withRefusedNote(r.artifactSummary ?? `dynamic validation (${r.coverage} coverage); ${r.findings.length} finding(s)`, refusedNote), r.sourcesNotRead), seedSkipSummary(r.seedSkips?.length ?? 0)),
       findings: r.findings,
       producerExecutionReceipts: r.producerExecutionReceipts,
       m2Scope: { version: 1, projects: [buildM2ScopeProject(basename(targetDir), r.coverage, r.scopeRows ?? [], r.surfaceOutcomes ?? [])] },
@@ -1123,6 +1170,11 @@ export function runMultiProjectDynamicValidation(opts: {
     for (const n of r.notes) notes.push(`${prefix}${n}`);
   }
 
+  // GitLab #4047: each project's skipped tables under its own label.
+  function skippedBlocks(perProject: readonly (readonly SeedSkip[] | undefined)[]): string[] {
+    return perProject.flatMap((skips, i) => (skips?.length ? [`DB "${printedLabel(projects[i]!.label)}": ${seedSkipBlock(skips)}`] : []));
+  }
+
   const refusedNote = sourcesNote(layout);
   if (refusedNote) limitations.push(refusedNote);
   const producedEvidence = results.some((r) => r.producedEvidence);
@@ -1135,11 +1187,13 @@ export function runMultiProjectDynamicValidation(opts: {
     const perDb = projects.map((p, i) => `${printedLabel(p.label)}=${results[i]!.coverage}`).join(", ");
     // GitLab #2946: each project's own sentence, under its label when there is more than one.
     const environmentNote = results.flatMap((r, i) => (r.sourcesNotRead ? [`${projects.length > 1 ? `DB "${printedLabel(projects[i]!.label)}": ` : ""}${r.sourcesNotRead}`] : [])).join("; ") || undefined;
+    // GitLab #4047: a project with no evidence contributes no scope finding, so its skipped tables are named here.
+    const skippedNote = [seedSkipSummary(results.reduce((n, r) => n + (r.producedEvidence ? (r.seedSkips?.length ?? 0) : 0), 0)), ...skippedBlocks(results.map((r) => (r.producedEvidence ? undefined : r.seedSkips)))].filter(Boolean).join("; ") || undefined;
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
-      summary: withRefusedNote(withRefusedNote(projects.length > 1
+      summary: withRefusedNote(withRefusedNote(withRefusedNote(projects.length > 1
         ? `dynamic validation across ${projects.length} Supabase project(s) [${perDb}]; ${findings.length} finding(s)`
-        : `dynamic validation (${coverage} coverage); ${findings.length} finding(s)`, refusedNote), environmentNote),
+        : `dynamic validation (${coverage} coverage); ${findings.length} finding(s)`, refusedNote), environmentNote), skippedNote),
       findings,
       producerExecutionReceipts,
       m2Scope: { version: 1, projects: projects.map((p, i) => buildM2ScopeProject(p.label, results[i]!.coverage, results[i]!.scopeRows ?? [], results[i]!.surfaceOutcomes ?? [])) },
@@ -1157,6 +1211,6 @@ export function runMultiProjectDynamicValidation(opts: {
   const reason = projects.length > 1
     ? `dynamic validation across ${projects.length} Supabase project(s): ${projects.map((p, i) => `${printedLabel(p.label)} (${results[i]!.coverage})`).join(", ")}`
     : results[0]!.reason;
-  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: withRefusedNote(projects.map((p, i) => `${printedLabel(p.label)}: ${results[i]!.reason}`).join("; "), refusedNote), credentialValues });
+  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: withRefusedNote(projects.map((p, i) => `${printedLabel(p.label)}: ${results[i]!.reason}`).join("; "), refusedNote), credentialValues, skippedTables: skippedBlocks(results.map((r) => r.seedSkips)).join("; ") });
   return { target: targetDir, standUp, coverage, reason, limitations, notes, artifactPath, ...(notAssessedPath ? { notAssessedPath } : {}), findings, producerExecutionReceipts };
 }

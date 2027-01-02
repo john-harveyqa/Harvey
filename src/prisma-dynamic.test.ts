@@ -248,6 +248,19 @@ describe("runPrismaDynamicValidation", () => {
     expect(run(fakeRunner()).notes.some((line) => line.includes("--checkout-root"))).toBe(false);
   });
 
+  // GitLab #4049: the report is built from the written pass, or from the reason when no pass is written.
+  it("carries what the Prisma CLI, the build and the mints left running into the pass, or the reason when nothing was probed", () => {
+    const [cli, app] = ["Harvey ended 1 process the npx step left running", "Harvey ended 2 processes the npm step left running"];
+    const standUpDb = (): StandUpResult => ({ ...okDb(), leftovers: [cli] });
+    const probed = run(fakeRunner({ standUpDb, runApp: () => ({ ok: true, output: "app booted", leftovers: [app] }) }));
+    const scope = (JSON.parse(readFileSync(probed.artifactPath!, "utf8")) as { findings: Finding[] }).findings.map((f) => f.evidence).join("\n");
+    for (const left of [cli, app]) expect(scope).toContain(left);
+    const unprobed = run(fakeRunner({ standUpDb, runApp: () => ({ ok: false, output: "next build failed" }) }));
+    expect(unprobed.artifactPath).toBeNull();
+    expect(unprobed.reason).toMatch(new RegExp(`next build failed.*\\. ${cli}$`));
+    expect(run(fakeRunner({ standUpDb, pentest: () => ({ ok: false, findings: [], output: "it broke" }) })).reason).toBe(`app-route pen-test failed against the local stack: it broke. ${cli}`);
+  });
+
   // GitLab #2946: what the stand-up's environment readers refused reaches the M2 row as a limitation, and does not take
   // the place of the reason a run that booted no app gives for probing nothing.
   it.each([true, false])("carries the probe step's sources-not-read sentence into the run's limitations (app ok: %s, GitLab #2946)", (ok) => {
@@ -301,19 +314,20 @@ describe("runPrismaDynamicValidation", () => {
 
   // GitLab #3953: the reason was the LAST limitation, so a skipped table stood where the missing start script belongs.
   const skip = (table: string) => ({ table, constraint: `${table}_check`, reason: "check_violation" });
-  const skipSentence = (table: string) => `seed: table "${table}" was SKIPPED — its INSERT violated ${table}_check (check_violation); a generic two-tenant seed can't satisfy this table's bespoke invariant`;
+  const skipSentence = (table: string) => `seed: table "${table}" was SKIPPED — its seed rows were refused on ${table}_check (check_violation); Harvey's generic two-tenant seed could not produce valid rows for this table, so its cross-tenant isolation was NOT probed`;
   const CAUSE = "Prisma DB stood up but no app-route surface was probed — no dev/build/start script";
 
   it.each([[["invoices"]], [["invoices", "members"]], [["members", "invoices"]], [Array.from({ length: 30 }, (_, i) => `table_${i}`)]])("with no runnable app the reason names the missing start script, whatever tables were skipped (%#, GitLab #3953)", (tables) => {
     const r = run(fakeRunner({ standUpDb: () => okDb({ seedSkips: tables.map(skip) }) }), migLayout({ scripts: {} }));
     expect(r.reason).toContain(CAUSE);
     expect(r.reason.endsWith("(the schema still reproduces on the local Postgres)")).toBe(true);
-    for (const table of tables) expect(r.reason).toContain(skipSentence(table));
+    for (const table of tables) expect(r.limitations).toContain(skipSentence(table));
     const record = JSON.parse(readFileSync(r.notAssessedPath!, "utf8")) as { reason: string };
-    // The record cuts a long reason from the front: the cause stays, and the cut is stated.
+    // The skipped tables follow the cause, outside the cut a long reason takes; past 20 the record states how many it leaves out.
     expect(record.reason).toContain("no dev/build/start script — the app can't be booted");
-    if (tables.length < 3) for (const table of tables) expect(record.reason).toContain(skipSentence(table));
-    else expect(record.reason).toMatch(/\[\d+ earlier characters elided\]/);
+    for (const table of tables.slice(0, 20)) expect(record.reason).toContain(skipSentence(table).replace(/^seed: /, ""));
+    expect(record.reason).not.toContain("seed: seed:");
+    if (tables.length > 20) expect(record.reason).toContain(`${tables.length - 20} more skipped table(s) are not named here`);
   });
 
   it("keeps the reason for no runnable app and no skipped table as it was (GitLab #3953)", () => {

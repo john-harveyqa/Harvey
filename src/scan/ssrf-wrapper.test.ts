@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectSsrfWrapperFindings } from "./ssrf-wrapper.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #1325 (#570 remainder) — near-miss shapes beyond the corpus pair (which calibration.test.ts
 // scores against the committed targets/calibration/{lib/dl-fetch.ts,app/api/dl-ssrf*} fixtures).

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { notApplicableSection } from "../report-template/sections.mjs";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
@@ -9,6 +9,8 @@ import { detectHookDepFindings } from "./detectors/hook-deps.js";
 import { validateFindings, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
 import { buildHealthScorecard } from "./health-scorecard.js";
 import type { TargetFramework } from "./scan/framework-detect.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab#3065 and GitLab#3069 (operator ruling 2026-12-20). The M9 rows "not assessed — <check> (<framework>)" for a framework that
 // Harvey has the check for only on Next.js declare a core step that did not run, and M7H-00 (files the hook-dependency lint could

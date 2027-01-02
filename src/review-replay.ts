@@ -83,9 +83,9 @@ function intentErrors(c: ReplayCase): string[] {
   const asDigits = (n: number): RegExp => new RegExp(`(?<![0-9A-Za-z])${n}(?![0-9A-Za-z])`);
   if (typeof c.id === "string" && c.intent.includes(c.id)) problems.push("the intent contains the case id, which describes the defect");
   if (c.reviewer !== "acceptance" && Number.isInteger(c.issue) && asDigits(c.issue).test(c.intent)) problems.push(`the intent names the case's own issue ${c.issue}, the lookup key to the recorded defect; remove the line that does`);
-  if (/^\s*(?:[-*]\s+)?follow-up\s*:/im.test(c.intent)) problems.push("the intent keeps a `follow-up:` line, which names the issues the merge request files");
-  if (/^\s{0,3}(?:#{1,6}\s+(?:(?:fix|review)\s+)?round\s*\d|(?:[-*]\s+|\d+\.\s+)?\**\s*(?:fix|review)\s+round\s*\d)/im.test(c.intent)) problems.push("the intent keeps a review-round or fix-round section or item, which narrates earlier findings in a replay that says round 1");
-  if (/^\s*Intended close/im.test(c.intent)) problems.push("the intent keeps an `Intended close` line");
+  if (/^[^\S\n\r\u2028\u2029]*(?:[-*]\s+)?follow-up\s*:/im.test(c.intent)) problems.push("the intent keeps a `follow-up:` line, which names the issues the merge request files");
+  if (/^(?:\s{0,3}(?:#{1,6}\s+(?:(?:fix|review)\s+)?round\s*\d|(?:(?:[-*]\s+|\d+\.\s+)(?:\*+\s*)?|\*+\s*)(?:fix|review)\s+round\s*\d)|[^\S\n\r\u2028\u2029]*(?:fix|review)\s+round\s*\d)/im.test(c.intent)) problems.push("the intent keeps a review-round or fix-round section or item, which narrates earlier findings in a replay that says round 1");
+  if (/^[^\S\n\r\u2028\u2029]*Intended close/im.test(c.intent)) problems.push("the intent keeps an `Intended close` line");
   if (/\/Users\/|\/private\/(?:tmp|var)\//.test(c.intent)) problems.push("the intent keeps a local home or scratch path");
   if (/Generated with \[Claude Code\]|claude\.ai\/code\/session|Co-Authored-By/i.test(c.intent)) problems.push("the intent keeps an attribution line");
   return problems;

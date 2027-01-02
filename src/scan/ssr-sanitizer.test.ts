@@ -2,8 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { parseFresh, withSourceParseCache } from "../detectors/common.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { detectSsrSanitizerFindings } from "./ssr-sanitizer.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // Counts every `ts.forEachChild` call (one per tree node a walk expands) and every `ts.isImportDeclaration`
 // test (one per statement a statement scan looks at) so the cost tests below can compare work done
@@ -322,8 +325,11 @@ describe("ssr-sanitizer cost and depth (GitLab #2003)", () => {
   const deepFile = `import DOMPurify from "dompurify";\nexport async function f(h) {\n${"{".repeat(DEEP)}\nreturn <div>{DOMPurify.sanitize(h)}</div>;\n${"}".repeat(DEEP)}\n}\n`;
   const okFile = `import DOMPurify from "dompurify";\nexport async function g(h) { return <div>{DOMPurify.sanitize(h)}</div>; }\n`;
 
+  // The two "(no parse cache)" rows ask for the ordinary tree by name: every other row gets the read-only one.
+  const ordinary = <T>(row: () => T): T => withSourceParseCache({ parse: parseFresh }, row);
+
   it("(no parse cache) discloses a file nested past the parser's limit and still delivers another file's finding", () => {
-    const rows = detectSsrSanitizerFindings([{ path: "src/deep.tsx", text: deepFile }, { path: "src/ok.tsx", text: okFile }]);
+    const rows = ordinary(() => detectSsrSanitizerFindings([{ path: "src/deep.tsx", text: deepFile }, { path: "src/ok.tsx", text: okFile }]));
     const finding = rows.filter((f) => f.id.startsWith("XSS-ssr-browser-sanitizer-"));
     expect(finding.map((f) => f.location.split(":")[0])).toEqual(["src/ok.tsx"]);
     const disclosure = rows.filter((f) => f.id === "M1-SSR-SANITIZER-00");
@@ -344,10 +350,10 @@ describe("ssr-sanitizer cost and depth (GitLab #2003)", () => {
 
   it("(no parse cache) walks a tree thousands deep without a bracket in it, reporting instead of throwing", () => {
     const concat = `import DOMPurify from "dompurify";\nexport async function C() {\n  const s = ${"1 + ".repeat(50000)}1;\n  return <div>{DOMPurify.sanitize(s)}</div>;\n}\n`;
-    const rows = run(concat, "src/concat.tsx");
+    const rows = ordinary(() => run(concat, "src/concat.tsx"));
     expect(rows.map((f) => f.id.startsWith("XSS-ssr-browser-sanitizer-"))).toEqual([true]);
     const chain = `import DOMPurify from "dompurify";\nexport async function C() {\n  const s = a${".b()".repeat(50000)};\n  return <div>{DOMPurify.sanitize(s)}</div>;\n}\n`;
-    expect(run(chain, "src/chain.tsx").map((f) => f.id.startsWith("XSS-ssr-browser-sanitizer-"))).toEqual([true]);
+    expect(ordinary(() => run(chain, "src/chain.tsx")).map((f) => f.id.startsWith("XSS-ssr-browser-sanitizer-"))).toEqual([true]);
   });
 });
 

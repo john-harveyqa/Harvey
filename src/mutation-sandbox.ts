@@ -417,6 +417,14 @@ export function strykerProjectInclude(root: string, config: Record<string, unkno
 }
 
 /**
+ * GitLab #4259: why M8 gives no score on a tree holding folder links. Stryker 9.6.1 copies one as a file and stops with
+ * EISDIR, and a copy made without them ran a suite with test files silently missing.
+ */
+export function folderLinkReason(links: readonly string[]): string {
+  return `the mutation tool (Stryker) cannot stage a folder link, and the files it would copy hold ${links.length}: ${encodedNames(links)}. No mutation score was measured and no M8 finding comes from a mutation run. Provenance: MEASURED, the file selection of the copy made for Stryker. Falsifier: rerun M8 on a tree with no folder link, which is scored; measured: Stryker 9.6.1 stops on a folder link in its sandbox copy, and a single-package run whose Stryker configuration has inPlace true makes no such copy and is scored`;
+}
+
+/**
  * GitLab #2521 (item 4): the version of the Stryker core whose file rules strykerProjectInclude applies: Harvey's own (a dev
  * dependency of Harvey), not the client's installed Stryker, which the M8 record names beside it.
  */

@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { SourceInput } from "../detectors/common.js";
 import { detectEnvSchemaFindings } from "./env-schema.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const UNDECLARED = "Env var read but not declared in env schema";
 const UNUSED = "Env var declared in env schema but never read";

@@ -45,6 +45,16 @@ const twoApps = () => fixture({
 });
 
 describe("mutation workspace execution plan", () => {
+  // GitLab #4259: a source counts to the workspace that holds its real path, whatever link a member reaches it by.
+  it("counts a shared folder outside every member to the root workspace, however many members link it", () => {
+    const root = twoApps();
+    mkdirSync(join(root, "shared"));
+    writeFileSync(join(root, "shared/util.ts"), "export const util = 1");
+    for (const app of ["main", "rag"]) symlinkSync("../../../shared", join(root, `apps/${app}/src/shared`));
+    const holders = planMutationWorkspaces(root).workspaces.filter(row => row.productionSources.some(path => path.endsWith("util.ts")));
+    expect(holders.map(row => [row.id, row.productionSources.filter(path => path.endsWith("util.ts"))])).toEqual([["workspace:root", ["shared/util.ts"]]]);
+  });
+
   it("enumerates every declared package, alternate config, production and test population", () => {
     const plan = planMutationWorkspaces(twoApps());
     expect(plan.schemaVersion).toBe(1);

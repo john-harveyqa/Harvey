@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 import {
   classifyCorpusDriftRelevance,
   buildCorpusInputOwnership,
@@ -261,6 +262,22 @@ describe("corpus-drift immutable runtime closure", () => {
     expect(receipt.decision).toBe("full-scan");
     expect(receipt.reasons.map((reason) => reason.code)).toContain("workflow-command-missing");
     expect(() => discoverCorpusNonImportInputs({ repoRoot: root, pinnedTargets: ["fixture"] })).toThrow(missingRoot);
+  });
+
+  // GitLab #4288: the workflow and action readers each match from a line start, over the whole file.
+  it("reads a workflow and an action manifest holding long runs of blank lines in linear time", async () => {
+    const fixture = await createRepository();
+    const blank = "\n".repeat(40_000);
+    for (const path of [".github/workflows/corpus-drift.yml", ".github/actions/fixture/action.yml"]) {
+      put(fixture.root, path, `${blank}${readFileSync(join(fixture.root, path), "utf8")}`);
+    }
+    await commit(fixture.root, "blank runs");
+    let paths: string[] = [];
+    const cpu = cpuMsPerPass(() => {
+      paths = discoverCorpusNonImportInputs({ repoRoot: fixture.root, pinnedTargets: ["alpha"] }).map((input) => input.path);
+    });
+    expect(cpu).toBeLessThan(500);
+    expect(paths).toEqual(expect.arrayContaining([".nvmrc", ".github/actions/fixture/action.yml", ".github/actions/fixture/run.sh"]));
   });
 
   it("discovers every live non-import path class and newly referenced members automatically", async () => {

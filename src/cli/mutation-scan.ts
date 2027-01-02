@@ -107,7 +107,7 @@
 // Stryker runs against the copy instead of the target itself whenever there's something to rewrite.
 
 import "./sync-stdio.js";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -118,7 +118,7 @@ import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, folderLinkReason, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { specialFileRow } from "../special-file-row.js";
@@ -127,6 +127,7 @@ import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { isSpecialFile, isUnreadablePathError, manifestUnder, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import type { SourceInput } from "../detectors/common.js";
+import { toolDeadlineMs } from "../child-deadline.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
@@ -134,8 +135,8 @@ import { linksReachedByTests, runStubCheck, stdoutWindowText, stubCheckInterrupt
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
 import { DescendantTree } from "../process-tree.js";
-import { type Leftover, leftoversNote, ownRunGroup } from "../client-run-group.js";
-import { ownedRunSync, type SuiteRun } from "../client-run-sync.js";
+import { type Leftover, leftoverNote, leftoversNote, ownRunGroup } from "../client-run-group.js";
+import { ownedRunSync, runFailure, type SuiteRun } from "../client-run-sync.js";
 import type { RunGroupEnd } from "../run-group-end.js";
 import { heldCredentials, redactConfiguredSecrets, redactSecrets, safeNativeDiagnostic } from "../secret-redact.js";
 import { commandReceiptSucceeded, createCommandExecutionReceipt, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
@@ -164,9 +165,12 @@ import {
   invalidManifestModuleRecord,
   envSourceLabel,
   folderAbove,
+  boundedSourceGaps,
   projectPath,
   projectPaths,
   projectText,
+  helperCheckGapReason,
+  helperReader,
   isCensusTestFile,
   isSuiteTestFile,
   testSelection,
@@ -222,6 +226,8 @@ import {
 } from "../mutation-scan.js";
 import { parseJsonObject } from "../workspaces.js";
 
+class FolderLinkError extends SourceCopyError {}
+
 const args = process.argv.slice(2);
 
 function arg(flag: string): string | undefined {
@@ -258,7 +264,7 @@ function recordUnreadable(root: string, absolute: string, directory: boolean): b
 // GitLab #4000: a FIFO, socket or device (or a link to one) is set aside by the lister, so no walk opens it, and is
 // named for M8-SPECIAL-00. `keepSpecial` is the pristine census, which only stats it.
 const specialPaths = new Set<string>();
-// Manifests in folders over the target, which M8-SPECIAL-00 states apart from the paths in it.
+// Manifests outside the target (a folder over it, or a linked package), which M8-SPECIAL-00 states apart from the paths in it.
 const specialAbove = new Set<string>();
 function listFolder(root: string, dir: string, keepSpecial = false): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
@@ -641,7 +647,8 @@ function walkRelPaths(root: string, includeContextExcluded = false, inventory = 
   const paths: string[] = [];
   const aliasGaps = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias");
   if (aliasGaps.length) {
-    const reason = aliasGaps.map((gap) => projectText(gap.reason)).join("; ");
+    const { named, unnamed } = boundedSourceGaps(aliasGaps);
+    const reason = [...named.map((gap) => projectText(gap.reason)), ...unnamed].join("; ");
     const sourceScope = {
       status: "not-assessed", reason,
       provenance: "Canonical source-alias boundaries in the selected target inventory",
@@ -752,6 +759,13 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   const copy = join(workFolder, "source");
   mkdirSync(copy);
   const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readRegularFileText(cfgPath)) : undefined;
+  // GitLab #4259: a copy that would hold a folder link is never given to Stryker; the callers record the reason. With
+  // `inPlace` Stryker mutates in this copy and makes no sandbox of it, so the link stays and the run scores (597-R2-1).
+  const folderLinks: string[] = [];
+  const noteFolderLink = (path: string): boolean => config?.inPlace !== true && folderLinks.push(path) > 0;
+  const refuseFolderLinks = (): void => {
+    if (folderLinks.length) throw new FolderLinkError(folderLinkReason(folderLinks.sort()));
+  };
   if (copyInstall) {
     // GitLab #2449 (438-R1-1): the copy the Stryker packages are installed into is of the install's project root (the
     // workspace root and its lockfile, sibling packages), with `dir`'s own files filtered as Stryker reads them; Stryker
@@ -764,7 +778,8 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
     // `dir` it holds.
     sweepDeadOwnerCopies(dirname(dirname(workFolder)), CAPTURE_PREFIX, ["target/source", "target/stryker-tmp", "root-scoped/source", "root-scoped/stryker-tmp"]);
     registerCopy(copy, workFolder);
-    const staged = copyInstallRoot(dir, copy, bound, strykerProjectInclude(dir, config));
+    const staged = copyInstallRoot(dir, copy, bound, strykerProjectInclude(dir, config), noteFolderLink);
+    refuseFolderLinks();
     tsconfigChainRewrites(dir);
     copyInstall.copy = copy;
     copyInstall.root = staged.root;
@@ -778,7 +793,8 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // the run with SourceCopyError's reason, as before. Skipping it would run the suite on a copy missing a file it reads in
   // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
   copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => { recordUnreadable(dir, join(dir, path), path.endsWith("/")); },
-    undefined, (path, reason) => recordWide(dir, path, reason));
+    undefined, (path, reason) => recordWide(dir, path, reason), undefined, undefined, noteFolderLink);
+  refuseFolderLinks();
   // The same disclosure every disposable copy makes (refuseUnstagedLinks): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
   refuseUnstagedLinks(mirrorInstalledPackages(dir, copy));
@@ -794,6 +810,18 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   if (tsconfigsNotRewritten.size) console.error(`⚠ #773: ${tsconfigsNotRewritten.size} tsconfig(s) reach outside ${dir} and were left as they are, because they lie in a node_modules folder or in a folder the copy leaves out: ${encodedNames([...tsconfigsNotRewritten].sort())}`);
   if (rewritten) console.error(`#773: ${rewritten} tsconfig(s) under ${dir} reach outside it via extends/references — rewrote them to absolute paths in Stryker's disposable copy at ${copy}, so the target's test-runner transform pipeline still resolves them there`);
   return copy;
+}
+
+/**
+ * The install of a host with no client-code sandbox, in the checkout. GitLab #4258: it leads a process group of its own,
+ * so a lifecycle script it leaves running, or is waiting on at the deadline, ends with it. Throws when it did not succeed.
+ */
+function installInPlace(bin: string, args: readonly string[], cwd: string): void {
+  const run = ownedRunSync(bin, args, { cwd, env: clientChildEnv(process.env), suite: {}, passOutput: true, timeoutMs: toolDeadlineMs(30 * 60) });
+  const left = leftoverNote("the install", [run.end]);
+  if (left) console.error(left);
+  const failure = runFailure(run);
+  if (failure !== undefined) throw new Error(`the install ${failure}${left ? `; ${left}` : ""}`);
 }
 
 /**
@@ -1236,7 +1264,7 @@ function attemptRootScopedRun(rootSuite: { root: string; levels: number; reason:
     const { bin, args } = installExtraCommand(rootPm, missingPkgs);
     console.error(`#655/#1284: installing ${missingPkgs.join(" + ")} into the workspace root at ${rootName} (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest(rootSuite.root, rootPm, () => execFileSync(bin, args, { cwd: rootSuite.root, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest(rootSuite.root, rootPm, () => installInPlace(bin, args, rootSuite.root));
     } catch (err) {
       return { degradeReason: `could not install ${missingPkgs.join(" + ")} at the workspace root (${bin} ${args.join(" ")} failed: ${clientFailureExcerpt((err as Error).message, 200, [targetDir, rootSuite.root])})` };
     }
@@ -1416,6 +1444,9 @@ if (!reportPath) {
     });
     process.exit(0);
   }
+  // GitLab #3985: read ahead of the suite-at-the-root row below, which also says this folder has no test of its own.
+  const listed = missing && !reportPath && !args.includes("--single-workspace") ? new Set(walkRelPaths(targetDir)) : undefined;
+  const helperGap = listed && helperCheckGapReason(detectOnlyTestFiles, helperReader(targetDir, listed));
   if (missing) {
     // #623: before declaring suite-absent, check whether the target is an app whose tests live at
     // a monorepo root — a false "no test suite" on a well-tested app reads as zero coverage.
@@ -1433,18 +1464,21 @@ if (!reportPath) {
         reportPath = attempt.reportPath;
         configPath = attempt.refConfigPath;
         coverageCwd = rootSuite.root; // #819: the runnable suite lives at the root, not this app
-      } else {
+      } else if (!helperGap || attempt || refused) {
+        // An attempt may have run the client's suite, so this exit records it whichever row it carries (GitLab #3985).
         const why = attempt ? ` — attempted a root-scoped run but could not complete it (${attempt.degradeReason})` : refused ? ` — ${refused}` : "";
-        console.error(`✗ ${targetDir}: no per-app test suite, but a workspace-ROOT suite exists at ${folderAbove(rootSuite.levels)} from the scanned folder (${rootSuite.reason}) — measurement gap, not 'no test suite' (#623)${why}.`);
-        console.error(`M8 coverage: partial (root-workspace suite not reachable per-app, #623) — emitting the measurement-gap finding instead of M8-00.`);
+        console.error(helperGap
+          ? `✗ ${targetDir}: ${helperGap} — measurement gap, not 'no test suite' (#3985)${why}.`
+          : `✗ ${targetDir}: no per-app test suite, but a workspace-ROOT suite exists at ${folderAbove(rootSuite.levels)} from the scanned folder (${rootSuite.reason}) — measurement gap, not 'no test suite' (#623)${why}.\nM8 coverage: partial (root-workspace suite not reachable per-app, #623) — emitting the measurement-gap finding instead of M8-00.`);
         // #655: an attempted-and-failed root-scoped run gets its reason folded into the
         // machine-readable note too, not just stderr — this repo's doctrine is "say so in the
         // OUTPUT", and a client report only ever sees the artifact, never this process's stderr.
-        const baseRecord = rootWorkspaceTestModuleRecord(rootSuite);
+        // A lone helper-checked test keeps its own row: the M8-04 one says this folder has no test of its own.
+        const baseRecord = helperGap ? { status: "partial" as const, note: testSelectionGapModuleRecord(helperGap).note } : rootWorkspaceTestModuleRecord(rootSuite);
         const moduleRecord = attempt
           ? { ...baseRecord, note: `${baseRecord.note} Attempted a root-scoped run (#655) but could not complete it: ${attempt.degradeReason}.`, ...("sandboxed" in attempt && attempt.sandboxed ? { sandboxed: true } : {}) }
           : refused ? { ...baseRecord, note: `${baseRecord.note} Root-scoped run (#655): ${refused}.` } : baseRecord;
-        const output = withClientSandboxState({ finding: rootWorkspaceTestFinding(rootSuite), ...withInstallLeftover({ moduleRecord }), ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
+        const output = withClientSandboxState({ ...(helperGap ? {} : { finding: rootWorkspaceTestFinding(rootSuite) }), ...withInstallLeftover({ moduleRecord }), ...installCopyRecord(), ...(strykerExecution ? { executionReceipt: finalizeStrykerReceipt() } : {}) }, suiteSandbox());
         const json = JSON.stringify(withUnreadable(output), null, 2);
         if (outPath) {
           writeResultFile(outPath, json + "\n");
@@ -1479,8 +1513,9 @@ if (!reportPath) {
       }
     }
   }
+  // A root-scoped run that did measure the folder set reportPath.
   const selectionGap = missing && !reportPath && !args.includes("--single-workspace")
-    ? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
+    ? helperGap ?? testSelectionGapReason(testSelection(targetPackageManifest, walkRelPaths(targetDir).map((path) => ({ path, text: mayHoldTestSettings(path) ? readRel(targetDir, path)?.text : undefined }))), detectOnlyTestFiles, readSuiteCandidates(targetDir))
     : undefined;
   if (selectionGap) {
     console.error(`✗ ${targetDir}: ${selectionGap} — measurement gap, not 'no test suite' (#3612).`);
@@ -2467,9 +2502,11 @@ function sandboxExit(note: string): never {
   emitAndExit({ moduleRecord: sandboxNotAssessedModuleRecord(note) }, `✗ M8 mutation tier was not assessed: ${note}`);
 }
 
-function degradeExit(reason: string): never {
+// `folderLink` is what a workspace run reads from its nested command: the parent matches no client pattern itself.
+// A flag, not the names: a tree can hold more link names than a record, or the parent's report, can carry.
+function degradeExit(reason: string, folderLink = false): never {
   emitAndExit(
-    { moduleRecord: mutationNotRunModuleRecord(reason) },
+    { moduleRecord: { ...mutationNotRunModuleRecord(reason), ...(folderLink ? { folderLink } : {}) } },
     `✗ M8 mutation tier did not run: ${reason}\nM8 coverage: partial (degraded ladder rung, #513) — emitting the machine-readable verdict instead.`,
   );
 }
@@ -2547,7 +2584,7 @@ if (!reportPath && !effectiveConfigPath) {
     const { bin, args } = installExtraCommand(targetPm, missingPkgs);
     console.error(`#513/#1284: installing ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")})...`);
     try {
-      withRestoredManifest([managerRoot, targetDir], targetPm, () => execFileSync(bin, args, { cwd: targetDir, env: clientChildEnv(process.env), stdio: ["ignore", "inherit", "inherit"] }));
+      withRestoredManifest([managerRoot, targetDir], targetPm, () => installInPlace(bin, args, targetDir));
     } catch (err) {
       degradeExit(`could not install ${missingPkgs.join(" + ")} into the target (${bin} ${args.join(" ")} failed: ${(err as Error).message.slice(0, 200)})${managerNote ? `. ${managerNote}` : ""}`);
     }
@@ -2594,7 +2631,7 @@ if (reportPath) {
     runCwd = stageStrykerSource(targetDir, redirect.scratchRoot, strykerConfigPath, { target: targetDir, checkoutRoot });
   } catch (error) {
     if (error instanceof InstallCopyError) sandboxExit(`Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`);
-    if (error instanceof SourceCopyError) degradeExit(error.message);
+    if (error instanceof SourceCopyError) degradeExit(error.message, error instanceof FolderLinkError);
     throw error;
   }
   mutationInvocationRoot = runCwd;
@@ -2791,6 +2828,7 @@ const excludedReasons = Object.fromEntries(configuredSourcePopulation.flatMap((p
   const reasons = scopeInventory.exclusionsFor(path).map((exclusion) => exclusion.reason);
   return reasons.length > 0 ? [[path, reasons.join("; ")]] : [];
 }));
+const scopeGaps = boundedSourceGaps(scopeInventory.unresolvedConfigurations);
 const stagedPaths = mutationInvocationRoot === undefined
   ? undefined
   : new Set(configuredSourcePopulation.filter((path) => existsSync(join(mutationInvocationRoot, ...path.split("/")))));
@@ -2802,7 +2840,7 @@ const scope = {
     {
       excludedReasons,
       stagedPaths,
-      inventoryGaps: scopeInventory.unresolvedConfigurations.map((gap) => `${projectPath(gap.path)}: ${projectText(gap.reason)}`),
+      inventoryGaps: [...scopeGaps.named.map((gap) => `${projectPath(gap.path)}: ${projectText(gap.reason)}`), ...scopeGaps.unnamed],
     },
   ),
   ...(strykerInstrumentedFileCount === undefined ? {} : { instrumentedFileCount: strykerInstrumentedFileCount }),

@@ -5,7 +5,7 @@
 // plants the literal in the quoted span, asserts the finding still fires, and asserts its title,
 // evidence and impact carry neither the literal nor any part of it.
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { parseFresh } from "../detectors/common.js";
 import { detectCacheTenantScopeFindings } from "./cache-tenant-scope.js";
@@ -16,6 +16,8 @@ import { detectMiddlewareSoleAuthzFindings } from "./mw-sole-authz.js";
 import { detectRawBodyNoLimitFindings } from "./raw-body-limit.js";
 import { detectSsrfWrapperFindings } from "./ssrf-wrapper.js";
 import { detectStaleQuotaReadFindings } from "./stale-quota-read.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const PLANTED = "sk_live_PLANTED0000";
 

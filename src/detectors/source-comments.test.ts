@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { commentLines } from "../entries-header-drift.js";
 import { parseFresh } from "./common.js";
@@ -12,6 +12,8 @@ import { detectM1ExceptionFlowFindings, detectM5ExceptionFlowFindings } from "./
 import { detectM5TypeEscapeFindings } from "./m5-type-escape.js";
 import { detectSlopFindings } from "./slop.js";
 import { sourceComments } from "./source-comments.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const read = (text: string, path = "a.ts"): string[] => sourceComments(parseFresh(path, text)).map((c) => c.text);
 

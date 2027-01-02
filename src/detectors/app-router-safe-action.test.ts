@@ -3,8 +3,10 @@
 // rows hold the population, how the client's middleware is credited, and what is set aside and disclosed.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { appRouterReturnLeakFiles, detectAppRouterFindings } from "./app-router.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const FIXTURES = join(import.meta.dirname, "__fixtures__", "server-action-safe-action");
 const AUTH = "M1 — Server Action missing authorization check";

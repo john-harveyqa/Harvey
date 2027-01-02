@@ -15,6 +15,8 @@ import { resolveScanScope } from "./scan/scan-scope.js";
 import { parseGitleaksFindings } from "./scan/secrets.js";
 import { collectWorkspaceManifests, discoverWorkspaceInventory } from "./workspaces.js";
 
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 const dirs: string[] = [];
 afterEach(() => {
   vi.restoreAllMocks();

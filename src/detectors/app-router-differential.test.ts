@@ -4,9 +4,11 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as head from "./app-router.js";
 import type { TargetFramework } from "../scan/framework-detect.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #2281 (the work of MR !369, carried into its successor MR). The invariant this MR holds the
 // Server Action authorization checks (the data-write check and the cache-purge check in

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import ts from "typescript";
 import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import { parse, parseFresh, readonlySourceFile, type AstMembraneMetrics } from "../detectors/common.js";
@@ -10,8 +10,11 @@ import {
   M5_HARDCODED_SOURCE_COVERAGE_ID,
 } from "../detectors/m5-hardcoded-deployment.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
+import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const roots: string[] = [];
 
@@ -172,7 +175,8 @@ describe("#1851 immutable one-scan context", () => {
     expect(metrics.aggregateRunnerMs).toBeGreaterThanOrEqual(metrics.criticalPathMs);
     expect(metrics.astMembraneObjects).toBeGreaterThan(metrics.astsBuilt);
     expect(metrics.astMembraneMethodWrappers).toBeGreaterThan(0);
-    expect(metrics.astMembraneCallbacks).toBeGreaterThan(0);
+    // An array method runs on the protected array itself, so its callback needs no wrapper (GitLab #4268).
+    expect(metrics.astMembraneCallbacks).toBe(0);
     expect(metrics.astMembraneIteratorResults).toBeGreaterThanOrEqual(0);
     context.dispose();
   });
@@ -402,6 +406,129 @@ describe("#1851 immutable one-scan context", () => {
     expect(counters.callbacksWrapped).toBe(2);
     expect(counters.iteratorResultsWrapped).toBeGreaterThanOrEqual(2);
     expect(counters.rejectedMutations).toBe(5);
+  });
+
+  // GitLab #4268: a detector compares its own objects by identity (`p === EVERY_KEY`, a Set of constants). One that
+  // came back from a method of the shared tree as a proxy is equal to none of them.
+  it("returns a detector's own objects from every method of the tree as they are, and the tree's nodes protected", () => {
+    const source = readonlySourceFile(parseFresh("fixture.ts", "export const a = 1;\nexport const b = 2;\n"));
+    const other = readonlySourceFile(parseFresh("other.ts", "export const c = 3;\n"));
+    const MARK = { mark: true };
+    const { statements } = source;
+    const own: Record<string, unknown> = {
+      map: statements.map(() => MARK)[0],
+      "map, one level down": statements.map(() => ({ part: MARK }))[1]!.part,
+      flatMap: statements.flatMap(() => [MARK])[1],
+      "map then flat": statements.map(() => [MARK]).flat()[1],
+      "reduce's first value": [statements.reduce((prior) => prior, MARK)][0],
+      "reduceRight's first value, one level down": statements.reduceRight((rest) => ({ part: rest.part }), { part: MARK }).part,
+      concat: (statements as readonly unknown[]).concat([MARK])[2],
+      "a callback of a node's own method": source.forEachChild(() => MARK),
+    };
+    for (const [name, value] of Object.entries(own)) expect.soft(value === MARK, name).toBe(true);
+    expect(new Set([MARK]).has(statements.map(() => MARK)[0]!)).toBe(true);
+    // A function a callback returns is the detector's too.
+    const made = (): number => 1;
+    expect(source.forEachChild(() => made)).toBe(made);
+
+    const first = statements[0]!;
+    const nodes: Record<string, unknown> = {
+      map: statements.map((s) => s)[0],
+      filter: statements.filter(() => true)[0],
+      find: statements.find(() => true),
+      slice: statements.slice(0, 1)[0],
+      at: statements.at(0),
+      concat: statements.concat(other.statements)[0],
+      entries: [...statements.entries()][0]![1],
+      "a node's own method": source.forEachChild((n) => n),
+      "a node inside a detector's object": statements.map((node) => ({ node }))[0]!.node,
+    };
+    for (const [name, value] of Object.entries(nodes)) expect.soft(value === first, name).toBe(true);
+    expect(statements.concat(other.statements)[2]).toBe(other.statements[0]);
+    expect([statements.includes(first), statements.indexOf(first), statements.lastIndexOf(first)]).toEqual([true, 0, 0]);
+    expect(() => statements.forEach((_s, _i, owner) => { (owner as ts.Statement[])[0] = first; })).toThrow("shared TypeScript AST is immutable");
+    expect(() => Array.prototype.push.call(statements, first)).toThrow("shared TypeScript AST is immutable");
+  });
+
+  // TypeScript writes a node's modifier flags on first use, and builds `getModifiers` of a decorated class with a push
+  // on a slice. Either write met the membrane and ended the whole scan (found with GitLab #4268).
+  it("answers the TypeScript queries detectors make of any node, as on an ordinary tree", () => {
+    const text = [
+      "@Injectable() export class A { @Input() static readonly a = 1; private async m(@Inject() readonly p: string) {} }",
+      "export const wrapped = withStaff(async () => 1), { b, ...rest } = wrapped;",
+      "/** @deprecated */ export default async function f() {}",
+      "declare enum E { One }",
+    ].join("\n");
+    const js = "/** @private @readonly */\nexport const a = 1;\nclass B { /** @protected */ m() {} }\n";
+    const queries: Record<string, (node: ts.Node) => unknown> = {
+      getCombinedModifierFlags: (node) => ts.getCombinedModifierFlags(node as ts.Declaration),
+      getCombinedNodeFlags: (node) => ts.getCombinedNodeFlags(node),
+      getModifiers: (node) => ts.canHaveModifiers(node) && ts.getModifiers(node)?.map((m) => m.kind),
+      getDecorators: (node) => ts.canHaveDecorators(node) && ts.getDecorators(node)?.map((m) => m.kind),
+      getJSDocCommentsAndTags: (node) => ts.getJSDocCommentsAndTags(node).map((m) => m.kind),
+    };
+    for (const [name, query] of Object.entries(queries)) {
+      for (const create of [() => parseFresh("fixture.ts", text), () => ts.createSourceFile("fixture.js", js, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)]) {
+        const answers = (root: ts.Node): unknown[] => {
+          const out: unknown[] = [];
+          const visit = (node: ts.Node): void => { out.push(query(node)); ts.forEachChild(node, visit); };
+          visit(root);
+          return out;
+        };
+        expect.soft(answers(readonlySourceFile(create())), name).toEqual(answers(create()));
+      }
+    }
+  });
+
+  it("finishes a scan of a route exported through a wrapper of another file", () => {
+    const root = fixture();
+    mkdirSync(join(root, "lib"));
+    mkdirSync(join(root, "app", "api", "admin"), { recursive: true });
+    writeFileSync(join(root, "lib", "guard.ts"), "export const withStaff = (handler) => async (req) => {\n  const { data } = await client().auth.getUser();\n  return data.user ? handler(req) : new Response(null, { status: 401 });\n};\n");
+    writeFileSync(join(root, "app", "api", "admin", "route.ts"), `import { createServerClient } from "@supabase/ssr";\nimport { withStaff } from "../../../lib/guard";\nexport const GET = withStaff(async () => {\n  const supabase = createServerClient("u", "k", { cookies: {} });\n  return Response.json(await supabase.from("t").select());\n});\n`);
+    const context = new MechanicalScanContext(root);
+    const { records } = runRegisteredMechanicalDetectors(context);
+    expect(records.map((record) => record.detector)).toContain("leftover-auth");
+    context.dispose();
+  });
+
+  // GitLab #4253: the membrane re-wrapped its own proxies once per statement, so each loop line doubled the work and
+  // quick-scan did not finish on 30. The count is of the membrane's own reads; past the budget it throws, so a
+  // regression fails here instead of running for hours. Two files share the one run.
+  it("reads functions of 30 and 60 loop lines in work proportional to their length", () => {
+    const loops = (lines: number): string => {
+      const body = Array.from({ length: lines }, (_, i) => `  for (const row of rows) { if (row.code === 'c${i}') sum += row.amount * 3 - 7; }`);
+      return ["export function total(rows: { code: string; amount: number }[]) {", "  let sum = 0;", ...body, "  return sum;", "}", ""].join("\n");
+    };
+    const BUDGET_PER_LINE = 3_000; // about 1,400 measured, per line and file
+    const reads = (lines: number): number => {
+      const context = new MechanicalScanContext(fixture());
+      const { get, getOwnPropertyDescriptor } = Reflect;
+      let count = 0;
+      const read = (): void => {
+        if (++count > 2 * lines * BUDGET_PER_LINE) throw new Error(`membrane reads passed ${BUDGET_PER_LINE} a line at ${lines} lines`);
+      };
+      const spies = [
+        vi.spyOn(Reflect, "get").mockImplementation((target, property, receiver) => {
+          read();
+          return get(target, property, receiver ?? target) as unknown;
+        }),
+        vi.spyOn(Reflect, "getOwnPropertyDescriptor").mockImplementation((target, property) => {
+          read();
+          return getOwnPropertyDescriptor(target, property);
+        }),
+      ];
+      try {
+        context.withAstCache(() => detectPrismaTenantScopeFindings(["src/a.ts", "src/b.ts"].map((path) => ({ path, text: loops(lines) }))));
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+        context.dispose();
+      }
+      return count;
+    };
+    const thirty = reads(30);
+    expect(thirty).toBeGreaterThan(30);
+    expect(reads(60)).toBeLessThan(2.5 * thirty);
   });
 
   it("owns tool results once and refuses use after explicit disposal", () => {

@@ -2,10 +2,12 @@
 // canonical example. A signature that cannot match its own example would report an
 // honest-looking zero on the corpus — a junk count wearing the costume of a measurement.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { EXTERNAL_CORPUS } from "./external-corpus.js";
 import { AI_FREQUENCY_CORPUS, buildFrequencyTargets, MEASURED_SHAPES, SHIPPED_SHAPES, UNMEASURED_SHAPES } from "./handrolled-frequency.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 describe("measured shapes count their canonical example", () => {
   // Expected counts are derived from the planted snippets below, not from each shape's regex. Two

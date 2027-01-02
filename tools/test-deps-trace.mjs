@@ -220,6 +220,10 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
   }
 
   const isNode = (command) => command === process.execPath || path.basename(command) === "node";
+  // GitLab #4151: tsx hands Node options written before the script on to its Node, so a tsx child is reached the way a
+  // Node child is, without editing the env its caller built. tools/harvey-tsx is not: it refuses a first argument that
+  // is no script path.
+  const takesArgvFlag = (command, env) => isNode(command) || (path.basename(command) === "tsx" && env !== undefined && env !== process.env);
   function cwdOf(options) {
     const cwd = options && typeof options === "object" ? toPathString(options.cwd) : null;
     return cwd ? path.resolve(process.cwd(), cwd) : process.cwd();
@@ -310,9 +314,9 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
    * The call with this tracer attached and the child recorded. A Node child gets the tracer as its
    * first argument (`--import=<this module>?out=..&root=..&test=..`) and its environment untouched:
    * the environment-hygiene tests assert the exact variable names a child receives, and Node reads
-   * its own options from argv before the program sees `process.argv`. `fork` has no argv slot for
-   * Node options, so it gets `execArgv`. Every other child gets NODE_OPTIONS only in an environment
-   * it inherits (childEnv).
+   * its own options from argv before the program sees `process.argv`. A tsx child with an `env` its
+   * caller built gets the same (takesArgvFlag). `fork` has no argv slot for Node options, so it gets
+   * `execArgv`. Every other child gets NODE_OPTIONS only in an environment it inherits (childEnv).
    */
   const traced = (shape, callArgs) => {
     const { file, args, optionsIndex, fork, shell } = shape(callArgs);
@@ -330,7 +334,7 @@ export function installTestDepsTrace({ root, out, test, child = false }) {
     }
     const options = { ...next[at] };
     if (fork && testFile) options.execArgv = [...(options.execArgv ?? process.execArgv), tracerImport(testFile)];
-    else if (isNode(command) && testFile && !fork && !shell) {
+    else if (takesArgvFlag(command, options.env) && testFile && !fork && !shell) {
       const injected = [tracerImport(testFile), ...args];
       if (Array.isArray(next[1])) next[1] = injected; else next.splice(1, 0, injected);
       if (!Array.isArray(callArgs[1])) at += 1;

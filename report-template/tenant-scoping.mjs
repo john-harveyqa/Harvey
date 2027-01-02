@@ -15,8 +15,9 @@
 import { coveragePresentation } from "../src/coverage-presentation.mjs";
 
 const step = (name, reason, notices = [], reportedBy = []) => {
-  // A structural detector that overflows on a deeply nested file writes a row under its own id (src/scan/walk-depth.ts).
-  const overflow = name.startsWith("structural-ast:") ? [`MECH-DEEP-NESTING-${name.slice("structural-ast:".length)}-00`] : [];
+  // A structural or configuration detector that overflows the call stack writes a row under its own id (src/scan/walk-depth.ts).
+  const detector = /^(?:structural-ast|configuration):(.+)$/.exec(name)?.[1];
+  const overflow = detector ? [`MECH-DEEP-NESTING-${detector}-00`] : [];
   return Object.freeze({ step: name, reason, notices: Object.freeze([...notices, ...overflow]), reportedBy: Object.freeze([...reportedBy]) });
 };
 
@@ -56,7 +57,7 @@ export const TENANT_SCOPING_STEPS = Object.freeze([
   step("configuration:unread-sql-surfaces", "names SQL the row-level security checks did not read", ["M1-SQL-SCOPE-00"]),
   step("configuration:language-coverage", "names source not analysed for tenant isolation", ["M1-LANG-00"]),
   step("configuration:sfc-coverage", "names component source the tenant-scoping detectors did not read", ["M1-SFC-00"]),
-  step("configuration:path-identity-coverage", "names files and folders the tenant-scoping detectors did not read", ["M1-PATH-00", "M1-ALIAS-00", "M1-UNREAD-00", "M1-UNREAD-STATIC-00", "M1-WIDE-00", "M1-WIDE-STATIC-00"]),
+  step("configuration:path-identity-coverage", "names files and folders the tenant-scoping detectors did not read", ["M1-PATH-00", "M1-ALIAS-00", "M1-UNREAD-00", "M1-UNREAD-STATIC-00", "M1-WIDE-00", "M1-WIDE-STATIC-00", "M1-BUILDDIR-00"]),
   step("disclosure:source-extension", "names source files the static passes did not read", ["M1-EXT-00"]),
   step("disclosure:import-graph", "names import edges the cross-file ownership checks did not follow", ["M1-IMPORTGRAPH-00"]),
   step("detector:deeper-definer", "checks deployed SECURITY DEFINER functions", ["M1-LIVE-00"]),

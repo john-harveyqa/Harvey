@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectBolaCrossFileFindings } from "./bola-cross-file.js";
 import type { SourceInput } from "../detectors/common.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #1267 — the route → repository → query chain across a module boundary. The intent under test is
 // that the detector reads BOTH ENDS: the near end decides whether the value is client-supplied, the

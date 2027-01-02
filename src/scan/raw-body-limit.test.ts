@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectRawBodyNoLimitFindings } from "./raw-body-limit.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #1200's second shape — a raw `req.on("data", …)` accumulator with no byte ceiling. Single-handler
 // heuristic (disclosed in the finding's evidence); each test below pins one edge of that scope.

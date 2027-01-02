@@ -13,6 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { main } from "./cli/run-journeys.js";
+// GitLab #4151: both reporters load this inside the stand-in, whose environment run-journeys builds, so the
+// test-deps trace does not see it there. Imported here so that a change to it selects this file.
+import "./journey-reporters/record-spec.cjs";
 import { discoverJourneyInventory } from "./journey-discovery.js";
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyRunArtifactV1 } from "./journey-run-schema.js";
 import { serializeJourneyInventoryV2 } from "./journey-schema.js";

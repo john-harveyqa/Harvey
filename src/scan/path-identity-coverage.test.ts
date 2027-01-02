@@ -3,11 +3,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadSources } from "../detectors/load-sources.js";
 import { detectM5TypeEscapeFindings } from "../detectors/m5-type-escape.js";
-import { checkUnadmittedTargetPaths } from "./path-identity-coverage.js";
+import { checkUnadmittedTargetPaths, checkUnreadablePaths } from "./path-identity-coverage.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 describe("checkUnadmittedTargetPaths (#1373)", () => {
   it("emits nothing when every present file was admitted", () => {
@@ -49,5 +51,32 @@ describe("checkUnadmittedTargetPaths (#1373)", () => {
     expect(row!.evidence).toContain("src/f09%09.ts");
     expect(row!.evidence).not.toContain("src/f10%09.ts");
     expect(row!.evidence).toContain("; and 3 more.");
+  });
+});
+
+// GitLab#4165: the entry that counts names too long to list is Harvey's words, and read percent-encoded and as a path.
+describe("checkUnreadablePaths with counted names", () => {
+  const words = "(127000 more names too long to open, not listed)";
+  const counted = [{ path: words, reason: "links give folders names too long to open" }];
+
+  it("prints the counted entry as words with its reason, and does not count it as a path", () => {
+    const [row] = checkUnreadablePaths([words, "src/a b.ts", "src/locked/"], undefined, undefined, counted);
+    expect(row!.title).toBe("2 files or directories the audit could not read, and more names counted that are not listed not assessed");
+    expect(row!.evidence).toContain(`Also not read: ${words}: links give folders names too long to open.`);
+    expect(row!.evidence).toContain("src/a%20b.ts");
+    expect(row!.evidence).not.toContain("127000%20");
+  });
+
+  it("encodes a real file whose name reads like the count", () => {
+    const [row] = checkUnreadablePaths([words]);
+    expect(row!.title).toBe("1 file the audit could not read not assessed");
+    expect(row!.evidence).toContain("(127000%20more%20names");
+  });
+
+  // 557-R1-2: the inventory can stop looking before it lists one name, and the counted entry then stands alone.
+  it("names no path where the counted entry is the only one", () => {
+    const [row] = checkUnreadablePaths([words], undefined, undefined, counted);
+    expect(row!.title).toBe("Names too long to open, none of them listed, not assessed");
+    expect(row!.evidence).toBe(`Harvey scans a scratch copy of the target. Names in this target are longer than the system allows, and none of them is listed here. Also not read: ${words}: links give folders names too long to open.`);
   });
 });
