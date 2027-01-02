@@ -19,6 +19,7 @@ import { appInstallFailure, createStandUpCommands, installAppDependencies } from
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
 /** What the operator named when it named `target` alone, with no --checkout-root. */
 const alone = (target: string): InstallBound => ({ target, checkoutRoot: undefined });
+const OWN = { url: "postgresql://postgres:postgres@127.0.0.1:55999/postgres" };
 const NONE: ClientSandbox = { kind: "none", reason: "made up for this test" };
 
 const dirs: string[] = [];
@@ -136,7 +137,7 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       const manifest = JSON.stringify({ name: "zq-2449-app", version: "1.0.0", private: true, dependencies: { "zq-unpublished-fixture": "1.0.0" } });
       write(join(dir, "package.json"), manifest);
       const pruned = `${JSON.stringify({ name: "zq-2449-app", version: "1.0.0", private: true, dependencies: {} }, null, 2)}\n`;
-      const install = installAppDependencies(sh, dir, { pruned, original: manifest }, ["--no-package-lock"], alone(dir));
+      const install = installAppDependencies(sh, dir, { pruned, original: manifest }, ["--no-package-lock"], alone(dir), OWN);
       dirs.push(install.appDir);
       expect(install).toMatchObject({ ok: true, sandboxed: true, copy: install.appDir });
       expect(install.appDir).not.toBe(dir);
@@ -146,7 +147,7 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       // With no sandbox the install runs in the checkout itself, as before, and puts the manifest back.
       vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
       vi.spyOn(console, "error").mockImplementation(() => {});
-      const open = installAppDependencies(sh, dir, { pruned, original: manifest }, ["--no-package-lock"], alone(dir));
+      const open = installAppDependencies(sh, dir, { pruned, original: manifest }, ["--no-package-lock"], alone(dir), OWN);
       expect(open).toMatchObject({ ok: true, sandboxed: false, appDir: dir });
       expect(open.copy).toBeUndefined();
       expect(readFileSync(join(dir, "package.json"), "utf8")).toBe(manifest);
@@ -162,14 +163,14 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       server = undefined;
       write(join(dir, "package.json"), JSON.stringify({ name: "zq-2449-app", version: "1.0.0", private: true, dependencies: { "zq-2449-dep": "1.0.0" } }));
       write(join(dir, ".npmrc"), `registry=http://127.0.0.1:${port}/\nfetch-retries=0\ncache=${join(base, "outside-cache")}\n`);
-      const sandboxed = installAppDependencies(sh, dir, undefined, [], alone(dir));
+      const sandboxed = installAppDependencies(sh, dir, undefined, [], alone(dir), OWN);
       dirs.push(sandboxed.appDir);
       expect(sandboxed).toMatchObject({ ok: false, sandboxed: true });
       expect(sandboxed.output).not.toContain("ECONNREFUSED");
       expect(existsSync(join(base, "outside-cache"))).toBe(false);
       vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
       vi.spyOn(console, "error").mockImplementation(() => {});
-      const open = installAppDependencies(sh, dir, undefined, [], alone(dir));
+      const open = installAppDependencies(sh, dir, undefined, [], alone(dir), OWN);
       expect(open).toMatchObject({ ok: false, sandboxed: false });
       expect(open.output).toContain("ECONNREFUSED");
       expect(existsSync(join(base, "outside-cache"))).toBe(true);
@@ -188,7 +189,7 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       // The lockfile, written by npm itself in the checkout before Harvey runs (offline: every dependency is a workspace).
       expect(spawnSync("npm", ["install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: root, encoding: "utf8" }).status).toBe(0);
       // dynamic-validate hands the stand-up the folder the operator named (here the monorepo) and the app's folder in it.
-      const install = installAppDependencies(sh, join(root, "apps", "web"), undefined, [], alone(root));
+      const install = installAppDependencies(sh, join(root, "apps", "web"), undefined, [], alone(root), OWN);
       dirs.push(install.copy!);
       expect(install).toMatchObject({ ok: true, sandboxed: true, appDir: join(install.copy!, "apps", "web") });
       expect(readFileSync(join(install.copy!, "package-lock.json"), "utf8")).toBe(readFileSync(join(root, "package-lock.json"), "utf8"));
@@ -197,7 +198,7 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       expect(install.installNote).toBeUndefined();
       // 438-S6-1: the member named as the target, with --checkout-root naming the monorepo: the same copy, and the stand-up
       // gets the line that says the copy took the root above the target.
-      const member = installAppDependencies(sh, join(root, "apps", "web"), undefined, [], { target: join(root, "apps", "web"), checkoutRoot: root });
+      const member = installAppDependencies(sh, join(root, "apps", "web"), undefined, [], { target: join(root, "apps", "web"), checkoutRoot: root }, OWN);
       dirs.push(member.copy!);
       expect(member).toMatchObject({ ok: true, sandboxed: true, installNote: "the install copy's limit was the folder named with --checkout-root; copied: the workspace root ../.. from the target, which is the folder named with --checkout-root" });
     });
@@ -214,7 +215,7 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       const scratch = fresh("harvey-client-install-tmp-");
       vi.stubEnv("TMPDIR", scratch);
       try {
-        const install = installAppDependencies(sh, dir, undefined, [], alone(dir));
+        const install = installAppDependencies(sh, dir, undefined, [], alone(dir), OWN);
         expect(install).toMatchObject({ ok: false, sandboxed: true, notRun: true });
         expect(install.copy).toBeUndefined();
         expect(install.output).toContain(cause);
@@ -235,7 +236,7 @@ describe.runIf(SEATBELT)("an install into a throwaway copy, under the sandbox (G
       vi.stubEnv("HARVEY_CLIENT_INSTALL_NPMRC", credentialFile("127.0.0.1"));
       const printed: string[] = [];
       vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => { printed.push(String(chunk)); return true; });
-      const install = installAppDependencies(sh, dir, undefined, [], alone(dir));
+      const install = installAppDependencies(sh, dir, undefined, [], alone(dir), OWN);
       vi.mocked(process.stderr.write).mockRestore();
       dirs.push(install.copy!);
       expect(install).toMatchObject({ ok: false, sandboxed: true });
@@ -292,7 +293,7 @@ s.listen(443, "0.0.0.0", () => process.stdout.write("LISTENING\\n"));`], { stdio
         const { dir } = checkout();
         proxied(dir);
         vi.stubEnv("HARVEY_CLIENT_INSTALL_NPMRC", credentialFile("registry.zq-2449.example"));
-        const install = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, [], alone(dir));
+        const install = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, [], alone(dir), OWN);
         expect(install).toMatchObject({ ok: false, sandboxed: true, notRun: true });
         expect(install.output).toContain("the copy's .npmrc sets https-proxy");
         expect(install.output).toContain("HARVEY_CLIENT_INSTALL_NPMRC");
@@ -776,7 +777,7 @@ process.stdout.write(JSON.stringify({ a, b }));
     const events = ["exit", "SIGINT", "SIGTERM", "SIGHUP"] as const;
     const before = events.map((event) => process.listenerCount(event));
     const calls: { cmd: string; cwd?: string }[] = [];
-    const install = installAppDependencies((cmd, _args, cwd) => { calls.push({ cmd, cwd }); return { ok: true, output: "" }; }, dir, undefined, [], alone(dir));
+    const install = installAppDependencies((cmd, _args, cwd) => { calls.push({ cmd, cwd }); return { ok: true, output: "" }; }, dir, undefined, [], alone(dir), OWN);
     expect(install).toMatchObject({ ok: true, sandboxed: false, appDir: dir });
     expect(install.copy).toBeUndefined();
     expect(calls).toEqual([{ cmd: "npm", cwd: dir }]);
@@ -853,7 +854,7 @@ describe.runIf(SEATBELT)("a git dependency's lifecycle scripts do not run in the
     app(dir, join(base, "dep"));
     const sh = createStandUpCommands("live-standup").sh;
     const args: string[][] = [];
-    const install = installAppDependencies((cmd, list, cwd, env) => { args.push(list); return sh(cmd, list, cwd, env); }, dir, undefined, ["--no-package-lock"], alone(dir));
+    const install = installAppDependencies((cmd, list, cwd, env) => { args.push(list); return sh(cmd, list, cwd, env); }, dir, undefined, ["--no-package-lock"], alone(dir), OWN);
     expect(install).toMatchObject({ ok: true, sandboxed: false });
     expect(ran(marks, join(dir, "node_modules", "zq-2531-dep"))).toEqual({ marks: [], inPackage: [] });
     // The same install without --ignore-scripts runs every script: the marks are seen when a script runs.
@@ -870,7 +871,7 @@ describe.runIf(SEATBELT)("a git dependency's lifecycle scripts do not run in the
     const probe = fresh("harvey-client-install-2531-args-");
     write(join(probe, "package.json"), "{}\n");
     const args: string[][] = [];
-    installAppDependencies((_cmd, list) => { args.push(list); return { ok: true, output: "" }; }, probe, undefined, ["--no-package-lock"], alone(probe));
+    installAppDependencies((_cmd, list) => { args.push(list); return { ok: true, output: "" }; }, probe, undefined, ["--no-package-lock"], alone(probe), OWN);
     vi.unstubAllEnvs();
     expect(args[0]).toContain("--ignore-scripts");
     const dir = fresh("harvey-client-install-2531-client-");

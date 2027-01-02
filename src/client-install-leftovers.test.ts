@@ -1,6 +1,6 @@
 // GitLab #4049 — what an install's caller is told about the processes it left. The run is a stand-in here, so that an end
 // Harvey could not reach can be asked for; src/client-run-sync.test.ts has the real processes.
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ const run = vi.hoisted(() => ({ ownedRunSync: vi.fn() }));
 vi.mock("./client-run-sync.js", () => run);
 vi.mock("./client-sandbox.js", async (original) => ({ ...(await original<typeof import("./client-sandbox.js")>()), clientSandbox: () => ({ kind: "seatbelt", nodeFiles: [] }) }));
 
-const { appInstallFailure, createStandUpCommands, installAppDependencies } = await import("./pentest/live-standup.js");
+const { appInstallFailure, createStandUpCommands, installAppDependencies, newAddressProblem } = await import("./pentest/live-standup.js");
 
 let dir: string;
 beforeEach(() => {
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 function install(status: number, end: RunGroupEnd): ReturnType<typeof installAppDependencies> {
   run.ownedRunSync.mockReturnValue({ status, output: "npm said this", end });
-  const result = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, [], { target: dir, checkoutRoot: undefined });
+  const result = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, [], { target: dir, checkoutRoot: undefined }, { url: "postgresql://postgres:postgres@127.0.0.1:55999/postgres" });
   if (result.copy !== undefined) rmSync(result.copy, { recursive: true, force: true });
   return result;
 }
@@ -49,4 +49,24 @@ it("does not go on in the copy when a process the install left may still run in 
 
 it("keeps the install's own failure as the reason when it also left a process", () => {
   expect(install(1, STUCK)).toMatchObject({ ok: false, output: "npm said this", installNote: expect.stringContaining("may still be running") });
+});
+
+// GitLab #4219 (646-S1-2): under the sandbox the server reaches the stand-up's ports only, so a file the build wrote is
+// settled like the others and named in the record, and the app still starts.
+it("replaces an address the build wrote into the sandboxed copy, and adds it to what the record names", () => {
+  run.ownedRunSync.mockReturnValue({ status: 0, output: "", end: { state: "none" } });
+  const installed = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, [], { target: dir, checkoutRoot: undefined }, { url: "postgresql://postgres:postgres@127.0.0.1:55999/postgres" });
+  try {
+    writeFileSync(join(installed.copy!, ".env"), "DATABASE_URL=postgresql://u:p@client-database.invalid/app\n");
+    const replaced: NonNullable<typeof installed.replaced> = [];
+    expect(newAddressProblem(installed, replaced, dir)).toBeUndefined();
+    expect(replaced).toEqual([{ name: "DATABASE_URL", file: ".env", kind: "database", root: dir }]);
+    expect(readFileSync(join(installed.copy!, ".env"), "utf8")).toBe("DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55999/postgres\n");
+  } finally {
+    rmSync(installed.copy!, { recursive: true, force: true });
+  }
+});
+
+it("offers no way round a refused install, and says nothing of what the sandbox let it do", () => {
+  expect(appInstallFailure({ output: "nothing was copied", sandboxed: true, notRun: true }, (text) => text)).toBe("npm install was not run: nothing was copied");
 });

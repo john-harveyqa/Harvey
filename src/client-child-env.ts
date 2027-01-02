@@ -49,6 +49,11 @@ function passthroughNames(parent: Readonly<Record<string, string | undefined>>):
   return names;
 }
 
+/** What the operator passes through to client-code children, by name, for a caller that must replace one of them. */
+export function passedThrough(parent: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  return Object.fromEntries(passthroughNames(parent).flatMap((name) => (parent[name] ? [[name, parent[name]]] : [])));
+}
+
 /**
  * The whole environment of a child that runs client code: the INHERITED names and any the operator listed in
  * HARVEY_CLIENT_ENV_PASSTHROUGH, read from `parent`, then `grants` verbatim. A grant is a value Harvey means the client's
