@@ -1,4 +1,4 @@
-import { buildHtml } from "../report-template/render.mjs";
+import { buildHtml, reconcileBuiltBundleFindingsHtml } from "../report-template/render.mjs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { cpSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
@@ -596,6 +596,11 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     expect(location(sealed.findings[0]!.id)).toBe(sealed.findings[0]!.location);
     // The same spelling in a row nothing sealed takes the decided form.
     expect(location(beside.id)).toMatch(/^dist\/\[REDACTED\](~\d+)?\/a\.ts:3$/);
+    // The written page's own checks against the sealed record pass on the rewritten report.
+    const { document } = assembled;
+    const html = buildHtml(document);
+    expect(reconcileBuiltBundleHtml(sealed.member, sealed.readiness, html, document.maskedNames).errors).toEqual([]);
+    expect(reconcileBuiltBundleFindingsHtml(sealed.member, sealed.readiness, document.findings, html, { treeRoots: [root], baseline: document.baseline, maskedNames: document.maskedNames }).errors).toEqual([]);
   });
 
   // GitLab #3416: the renderer withholds a prior audit's label that names a machine path, so the written page is checked
