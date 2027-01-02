@@ -55,6 +55,7 @@ import { heldRedactor, redactTerminalText, type TerminalRedactor } from "./termi
 import { childOutputExcerpt, childOutputText, joinedExcerpt, relativizeRunPaths } from "./terminal-text.js";
 import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
 import { environmentCredentialValues, heldCredentials, hideQuotedValuesJoined, hideQuotedValuesThrough, redactConfiguredSecretsKeepingNames, redactJsonStrings, redactSecrets, redactSecretsKeepingNames, withMainRedaction } from "./secret-redact.js";
+import { removeOrReport } from "./bounded-removal.js";
 
 // The declared credentials live with the redactor (GitLab #2367), so safeNativeDiagnostic holds the same set as the
 // excerpts here; run-audit and its tests set them through this module, as before, and run-audit names them to its
@@ -2553,7 +2554,8 @@ const journeyTier = async (ctx: RunContext, testIntent: Finding[] | undefined): 
     else if (problems.length > 0 || (artifact as JourneyCoverageV1).state !== "graded") coverage = journeyCoverageNotAssessed("journey-grade-unreadable", `The journey grader exited 0 and left no valid grade to read: ${problems.slice(0, 3).join("; ") || "the record it wrote is not a grade"}`, "MEASURED", command);
     else coverage = artifact as JourneyGradeV1;
   } finally {
-    if (!ctx.captureDir) rmSync(dir, { recursive: true, force: true });
+    // The journey run under it starts the target's own processes, which can outlive it and go on writing.
+    if (!ctx.captureDir) removeOrReport(dir, "M8's journey run folder");
   }
   if (coverage.state === "graded" && testIntent) {
     const readSource = (path: string): string | undefined => { try { return readFileSync(join(ctx.targetDir, path), "utf8"); } catch { return undefined; } };

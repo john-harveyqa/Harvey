@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as boundedRemoval from "./bounded-removal.js";
 import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
 import { seatbeltProfile } from "./client-sandbox.js";
 import { readBytesInside, readNamesSafe, readRecursiveSafe, RefusedTargetFileError } from "./fs-walk.js";
@@ -388,10 +389,12 @@ describe("a run folder that is no longer the folder Harvey recorded (431-S2-1)",
 
 // GitLab #2524: every cleanup of a folder Harvey hands a sandboxed child checks first that it is still that folder. The
 // ratchet reads every first-party module that records run folders: a variable that holds one (made by makeRunFolder or
-// recordRunFolder, or passed to recordRunFolder) is removed only by removeRunFolder, or by an rmSync inside an `if` that
-// calls runFolderIntact on it.
+// recordRunFolder, or passed to recordRunFolder) is removed only by removeRunFolder, or, inside an `if` that calls
+// runFolderIntact on it, by rmSync or a function src/bounded-removal.ts exports for removing (GitLab #4362).
 describe("cleanups of run folders check the folder first (GitLab #2524)", () => {
   const SRC = fileURLToPath(new URL(".", import.meta.url));
+  // Every function that module exports removes the folder it is given, but for the one that only reads the deadline.
+  const REMOVERS = ["rmSync", ...Object.keys(boundedRemoval).filter((name) => name !== "removalDeadlineMs")];
 
   function uncheckedRemovals(path: string, text: string): string[] {
     const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
@@ -409,13 +412,13 @@ describe("cleanups of run folders check the folder first (GitLab #2524)", () => 
       return found;
     };
     const folders: { name: string; scope: ts.Node }[] = [];
-    const removals: { name: string; node: ts.CallExpression }[] = [];
+    const removals: { name: string; by: string; node: ts.CallExpression }[] = [];
     const visit = (node: ts.Node): void => {
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && recordsFolder(node.initializer)) folders.push({ name: node.name.text, scope: scopeOf(node) });
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
         const [first] = node.arguments;
         if (node.expression.text === "recordRunFolder" && first && ts.isIdentifier(first)) folders.push({ name: first.text, scope: scopeOf(node) });
-        if (node.expression.text === "rmSync" && first && ts.isIdentifier(first)) removals.push({ name: first.text, node });
+        if (REMOVERS.includes(node.expression.text) && first && ts.isIdentifier(first)) removals.push({ name: first.text, by: node.expression.text, node });
       }
       ts.forEachChild(node, visit);
     };
@@ -429,7 +432,7 @@ describe("cleanups of run folders check the folder first (GitLab #2524)", () => 
     return removals
       .filter((removal) => folders.some((folder) => folder.name === removal.name && (folder.scope === source || removal.node.pos >= folder.scope.pos && removal.node.end <= folder.scope.end)))
       .filter((removal) => !checked(removal))
-      .map((removal) => `${path}:${source.getLineAndCharacterOfPosition(removal.node.getStart(source)).line + 1} rmSync(${removal.name})`);
+      .map((removal) => `${path}:${source.getLineAndCharacterOfPosition(removal.node.getStart(source)).line + 1} ${removal.by}(${removal.name})`);
   }
 
   it("finds no first-party removal of a run folder that skips the check", () => {
@@ -448,6 +451,9 @@ describe("cleanups of run folders check the folder first (GitLab #2524)", () => 
     expect(uncheckedRemovals("recorded.ts", recorded)).toEqual(["recorded.ts:4 rmSync(child)"]);
     const passed = "function h(root) {\n  recordRunFolder(root);\n  rmSync(root, {});\n}\nfunction other(root) { rmSync(root, {}); }\n";
     expect(uncheckedRemovals("passed.ts", passed)).toEqual(["passed.ts:3 rmSync(root)"]);
+    expect(REMOVERS).toEqual(expect.arrayContaining(["removalFailure", "removeWithin", "removeOrReport"]));
+    const bounded = "function i() {\n  const child = recordRunFolder(p);\n  try {} finally { if (runFolderIntact(child)) removeOrReport(child, what); }\n  removeOrReport(child, what);\n}\n";
+    expect(uncheckedRemovals("bounded.ts", bounded)).toEqual(["bounded.ts:4 removeOrReport(child)"]);
   });
 });
 

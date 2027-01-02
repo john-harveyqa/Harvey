@@ -16,9 +16,10 @@
 // operator's HARVEY_CLIENT_SANDBOX=unavailable runs the client's code unsandboxed there. What a profile does not stop is
 // written beside seatbeltProfile.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { removeWithin } from "./bounded-removal.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { holdRegistryCredentialFile, INSTALL_CREDENTIAL_FILE, REGISTRY_CREDENTIAL_MIN_LENGTH, registryCredentialValues } from "./secret-redact.js";
 
@@ -770,25 +771,45 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
   if (extraWrites.some((tree) => contains(tree, home))) throw new ClientSandboxRefusal("a folder Harvey opens for writing is the home folder or holds it, so no sandbox profile can be built for it");
   const parent = request.parent ?? process.env;
   const runDir = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-client-run-")));
+  const runHome = join(runDir, "home");
+  let holdsCredential = false;
   // 410-R1-5: a process the child left behind can still be writing here. The folder is the operator's temporary space
   // and holds nothing Harvey reads back, so a removal that keeps failing is logged, never thrown into the caller.
-  const cleanup = (): void => {
+  // GitLab #4362: the removal gives up at a deadline, so the credential Harvey wrote goes first, by itself, and then the
+  // home folder, where a package manager can have copied it.
+  const removeRun = (): string | undefined => {
+    const credential = join(runHome, ".npmrc");
     try {
-      rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      // Only through a home that is still the folder Harvey made, so another folder's .npmrc is never the one removed.
+      if (linkFreePath(runHome) && lstatSync(runHome).isDirectory()) unlinkSync(credential);
     } catch (error) {
-      console.error(`⚠ a client-code run's folder was not removed yet (${(error as NodeJS.ErrnoException).code ?? "error"}): a process it started is still writing there`);
-      // One later try, which does not keep Harvey's process alive: such a writer usually ends with its suite.
-      setTimeout(() => {
-        try {
-          rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-        } catch {
-          // Left in the operator's temporary folder; the line above named it.
-        }
-      }, 10_000).unref();
+      const code = (error as NodeJS.ErrnoException).code ?? "error";
+      if (code !== "ENOENT") console.error(`⚠ the registry credential file of a client-code run was not removed (${code}): ${credential}`);
+    }
+    try {
+      removeWithin(runHome);
+    } catch {
+      // The run folder's removal below tries it again and reports what is left.
+    }
+    try {
+      removeWithin(runDir);
+      return undefined;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code ?? "error";
     }
   };
+  const left = (): string => `${runDir}${holdsCredential ? "; it may still hold a copy of the registry credential" : ""}`;
+  const cleanup = (): void => {
+    const why = removeRun();
+    if (why === undefined) return;
+    console.error(`⚠ a client-code run's folder was not removed yet (${why}): a process it started is still writing there: ${left()}`);
+    // One later try, which does not keep Harvey's process alive: such a writer usually ends with its suite.
+    setTimeout(() => {
+      const still = removeRun();
+      if (still !== undefined) console.error(`⚠ a client-code run's folder was not removed (${still}); delete it once nothing is writing there: ${left()}`);
+    }, 10_000).unref();
+  };
   try {
-    const runHome = join(runDir, "home");
     const tmp = join(runDir, "tmp");
     mkdirSync(runHome);
     mkdirSync(tmp);
@@ -816,6 +837,7 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       if (unsafe !== undefined) {
         throw new ClientSandboxRefusal(`the engagement's registry credential file (${INSTALL_NPMRC}) was not used, so the install was not run: ${unsafe}`);
       }
+      holdsCredential = true;
       writeFileSync(join(runHome, ".npmrc"), credential.text, { mode: 0o600 });
       transport = CREDENTIAL_TRANSPORT_ENV;
     }

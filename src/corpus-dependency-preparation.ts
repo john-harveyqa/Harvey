@@ -14,6 +14,7 @@ import { clientSandbox } from "./client-sandbox.js";
 import { describePreparationStages, matchesSelectedPackageManager, observePackageManager, selectPackageManager, type DependencyPreparationStage, type InstallInvocation, type SelectedPackageManager } from "./corpus-package-manager.js";
 import { DEFAULT_TERMINATION_GRACE_MS, boundChildTermination, describeTermination } from "./bounded-child-termination.js";
 import type { CorpusInstallationPolicy } from "./scan/external-corpus.js";
+import { removeOrReport, removeWithin } from "./bounded-removal.js";
 
 const DEPENDENCY_PREPARATION_SCHEMA = 3;
 
@@ -1023,7 +1024,7 @@ function sanitizePnpmStore(storeDir: string): number {
     for (const name of ["projects", "links"] as const) {
       const path = join(entry.path, name);
       if (!existsSync(path)) continue;
-      rmSync(path, { recursive: true, force: true });
+      removeWithin(path);
       removed += 1;
     }
   }
@@ -1034,7 +1035,7 @@ function removeInstalledTrees(root: string): void {
   const walk = (dir: string): void => {
     for (const entry of readEntriesLstatSafe(dir)) {
       if (entry.name === ".git") continue;
-      if (entry.name === "node_modules") rmSync(entry.path, { recursive: true, force: true });
+      if (entry.name === "node_modules") removeWithin(entry.path);
       else if (entry.isDirectory) walk(entry.path);
     }
   };
@@ -1146,7 +1147,7 @@ function restoreOperatorInputs(snapshot: OperatorInputSnapshot): string[] {
     assertOperatorBoundary(snapshot);
     const current = lstatSync(path, { throwIfNoEntry: false });
     if (current?.isDirectory()) return;
-    if (current) rmSync(path, { recursive: true, force: true });
+    if (current) removeWithin(path);
     mkdirSync(path);
   };
   const parents = (path: string): void => {
@@ -1170,7 +1171,7 @@ function restoreOperatorInputs(snapshot: OperatorInputSnapshot): string[] {
         const path = relative(snapshot.root, entry.path).replaceAll("\\", "/");
         const input = held(dir, entry.path);
         if (entry.isSymbolicLink || ((input || isPrefixInput(path)) && !snapshot.files.has(path) && !entry.isDirectory)) rmSync(entry.path, { force: true });
-        else if (input && !snapshot.files.has(path)) rmSync(entry.path, { recursive: true, force: true });
+        else if (input && !snapshot.files.has(path)) removeWithin(entry.path);
         else if (entry.isDirectory) walk(entry.path);
       }
     };
@@ -1186,7 +1187,7 @@ function restoreOperatorInputs(snapshot: OperatorInputSnapshot): string[] {
         if (file.content.equals(original.content) && file.mode === original.mode) return;
       } catch { /* Replace the owned leaf; never write through an unreadable link or shared inode. */ }
     }
-    if (current) rmSync(destination, { recursive: true, force: true });
+    if (current) removeWithin(destination);
     writeFileSync(destination, original.content, { flag: "wx", mode: original.mode });
   });
   attempt(() => assertOperatorInputsUnchanged(snapshot, false));
@@ -1267,7 +1268,7 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
     result = await prepareDependencies(options, resolve(scratch ?? options.cacheDir!), environment, snapshot);
   } catch (error) {
     if (!options.installationPolicy) {
-      if (scratch) rmSync(scratch, { recursive: true, force: true });
+      if (scratch) removeOrReport(scratch, "the private dependency store");
       throw error;
     }
     result = operatorPreparationFailure(options, snapshot, scratch ?? "unavailable", `operator dependency preparation failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -1289,7 +1290,7 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
   }
   if (options.installationPolicy && !result.complete) {
     if (scratch) {
-      try { rmSync(scratch, { recursive: true, force: true }); } catch (error) {
+      try { removeWithin(scratch); } catch (error) {
         result.reason = combineReasons(result.reason, `private dependency-store cleanup failed: ${error instanceof Error ? error.message : String(error)}`)!;
       }
     }
@@ -1306,7 +1307,7 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
 export function releaseCorpusDependencies(preparation: DependencyPreparationResult, keepStore = false): void {
   const session = installationSessions.get(preparation);
   if (!session) return;
-  if (session.scratch && !keepStore) rmSync(session.scratch, { recursive: true, force: true });
+  if (session.scratch && !keepStore) removeOrReport(session.scratch, "the private dependency store");
   installationSessions.delete(preparation);
 }
 

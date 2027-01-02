@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { clientChildEnv } from "./client-child-env.js";
 import { clientSandbox, noteUnsandboxed, sandboxedClientRun } from "./client-sandbox.js";
 import { DEFAULT_TERMINATION_GRACE_MS, boundChildTermination, describeTermination } from "./bounded-child-termination.js";
 import type { PackageManager } from "./package-manager.js";
+import { removeOrReport } from "./bounded-removal.js";
 
 export interface InstallInvocation {
   bin: string;
@@ -262,7 +263,7 @@ export async function observePackageManager(
     result.reason = [result.reason, failureReason(error)].filter(Boolean).join("; ");
   } finally {
     cleanupRun();
-    rmSync(scratch, { recursive: true, force: true });
+    removeOrReport(scratch, "the corpus package manager's observation folder");
   }
   return result;
 }

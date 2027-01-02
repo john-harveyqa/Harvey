@@ -24,6 +24,7 @@ import {
   type VerificationEvidence,
 } from "./verify.js";
 import { discoverVerifyCommands } from "./verify.js";
+import { removeOrReport } from "../bounded-removal.js";
 
 // A command to run, with where it came from (§2.1: "records which came from where"). `workspace` is
 // the repo-relative dir it runs in ("" = root); a monorepo runs each affected workspace plus the root.
@@ -422,7 +423,7 @@ export async function withBaselineWorktree<T>(targetDir: string, commit: string,
     linkNodeModules(targetDir, root);
     return await fn(root);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeOrReport(root, "fix verification's baseline checkout");
   }
 }
 

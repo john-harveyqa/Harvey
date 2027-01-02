@@ -124,6 +124,7 @@ import {
   type CurrentMechanicalTargetDefinition,
   type PreparedMechanicalTarget,
 } from "../corpus-mechanical-readiness.js";
+import { removeOrReport } from "../bounded-removal.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const args = process.argv.slice(2);
@@ -1097,7 +1098,7 @@ for (const target of targets) {
       .map(([k, v]) => `${k} ${v.toFixed(1)}s`);
     console.error(`  ${target.slug}: ${Math.round(total)}s — ${parts.join(", ")}`);
     if (keep) console.error(`  (kept target workspace: ${targetRoot})`);
-    else rmSync(targetRoot, { recursive: true, force: true });
+    else removeOrReport(targetRoot, `${target.slug}'s workspace`);
   }
   if (pinSetupFailure) break;
 }

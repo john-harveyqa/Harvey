@@ -11,7 +11,7 @@
 // touched, and src/trackers/fix-diff.ts verifySuggestedFix owns apply/effect/revert. The rails run
 // BEFORE a worktree exists, so a denylisted or oversized diff never reaches git at all.
 
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, isAbsolute, join } from "node:path";
@@ -21,6 +21,7 @@ import { verifySuggestedFix } from "../trackers/fix-diff.js";
 import { blastRadiusOf, checkBlastRadius, parseDiffFacts, type DiffCap } from "./rails.js";
 import { fixCommitMessage } from "./result.js";
 import type { DetectorRun, VerificationEvidence } from "./verify.js";
+import { removeOrReport } from "../bounded-removal.js";
 
 // "diff-verified" is the only success, and it still means an INERT diff on disk — never an applied
 // fix. Everything else names why not, so a caller cannot mistake silence for success.
@@ -182,7 +183,7 @@ export async function executeFixDiff(findingId: string, diff: string, opts: Exec
     };
   } finally {
     // The clone is Harvey's own directory: removing it touches nothing of the client's repository.
-    rmSync(worktree, { recursive: true, force: true });
+    removeOrReport(worktree, "fix verification's checkout");
   }
 }
 
