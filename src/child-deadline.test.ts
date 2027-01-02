@@ -17,15 +17,18 @@ import { probeExec } from "./probe-exec.js";
 import { scanSecrets } from "./scan/secrets.js";
 
 // Stands for a folder the system refuses to remove. Permissions do not make one for a test that runs as root.
-const removal = vi.hoisted(() => ({ refuses: undefined as ((path: string) => boolean) | undefined, removed: undefined as ((path: string) => void) | undefined }));
+const removal = vi.hoisted(() => ({ refuses: undefined as ((path: string) => boolean) | undefined, looking: undefined as ((path: string) => void) | undefined }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  const rmSync: typeof actual.rmSync = (path, options) => {
-    if (removal.refuses?.(String(path))) throw Object.assign(new Error("held"), { code: "ENOTEMPTY" });
-    actual.rmSync(path, options);
-    removal.removed?.(String(path));
+  const existsSync: typeof actual.existsSync = (path) => {
+    removal.looking?.(String(path));
+    return actual.existsSync(path);
   };
-  return { ...actual, rmSync };
+  return { ...actual, existsSync };
+});
+vi.mock("./bounded-removal.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./bounded-removal.js")>();
+  return { ...actual, removalFailure: (folder: string, timeoutMs: number) => (removal.refuses?.(folder) ? "ENOTEMPTY" : actual.removalFailure(folder, timeoutMs)) };
 });
 
 const HARVEY = fileURLToPath(new URL("..", import.meta.url));
@@ -34,7 +37,7 @@ const waits = (seconds: number): string => `setTimeout(() => {}, ${seconds * 100
 let root = "";
 beforeAll(() => { root = mkdtempSync(join(tmpdir(), "harvey-4031-")); });
 afterAll(() => { rmSync(root, { recursive: true, force: true }); });
-afterEach(() => { removal.refuses = removal.removed = undefined; vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => { removal.refuses = removal.looking = undefined; vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 const tree = (files: Record<string, string>): string => {
   const made = mkdtempSync(join(root, "t-"));
@@ -215,10 +218,10 @@ describe("a tool inside a module that never ends", () => {
   });
 
   // A process that left TruffleHog's group is not ended, and goes on writing where the clone was.
-  it("a process that left the group and keeps writing costs neither the scan nor the row that says the folder was left", () => {
+  it("a process that left the group and keeps writing costs neither the scan nor the row that says the folder was left", async () => {
     vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "3");
     const record = mkdtempSync(join(root, "record-"));
-    const writer = `const fs = require("node:fs"), d = process.env.T + "/clone"; for (let i = 0, end = Date.now() + 15000; Date.now() < end; i++) { try { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + "/f" + (i % 500), "x"); } catch {} }`;
+    const writer = `const fs = require("node:fs"), d = process.env.T + "/clone"; for (let i = 0, end = Date.now() + 30000; Date.now() < end; i++) { try { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + "/f" + (i % 500), "x"); } catch {} }`;
     const bin = tree({
       trufflehog: `#!${process.execPath}\nconst c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}], { detached: true, stdio: "ignore", env: { T: process.env.TMPDIR } });\nrequire("node:fs").appendFileSync(${JSON.stringify(join(record, "pids"))}, c.pid + "\\n");\nsetTimeout(() => {}, 20000);\n`,
       gitleaks: "#!/bin/sh\nexit 1\n",
@@ -229,9 +232,10 @@ describe("a tool inside a module that never ends", () => {
     vi.stubEnv("TMPDIR", mkdtempSync(join(root, "tmp-")));
     const said = vi.spyOn(console, "error").mockImplementation(() => {});
     // A removal can win against the writer, which then makes the folder again: wait for that before Harvey looks.
-    removal.removed = (path) => {
+    const { existsSync: there } = await vi.importActual<typeof import("node:fs")>("node:fs");
+    removal.looking = (path) => {
       if (!path.includes("harvey-trufflehog-")) return;
-      for (const end = Date.now() + 10_000; !existsSync(path) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      for (const end = Date.now() + 10_000; !there(path) && Date.now() < end; ) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     };
     try {
       const findings = scanSecrets(target, target);
@@ -239,6 +243,7 @@ describe("a tool inside a module that never ends", () => {
       expect(findings.map((finding) => finding.id)).toContain("SEC-GL-00");
       expect(said.mock.calls.join("\n")).toContain("it may hold a copy of the client's history, so delete it");
     } finally {
+      // GitLab #4339: still running here also says that the scan did not wait for it to stop writing.
       expect(leftRunning(record), "the writer had left the group, so the run did not end it").toHaveLength(1);
     }
   });
