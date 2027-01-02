@@ -3,10 +3,12 @@
 // client's code may still write in is therefore removed by a child process, which has a deadline.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { toolDeadlineMs } from "./child-deadline.js";
 
 const REMOVAL_SECONDS = 5 * 60;
-const REMOVE = `try { require("node:fs").rmSync(process.argv[1], { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch (error) { process.stdout.write(String(error.code ?? "error")); process.exitCode = 1; }`;
+// The committed child is named as written and found from Harvey's own root, as src/client-run-sync.ts names its runner.
+const HARVEY = fileURLToPath(new URL("../", import.meta.url));
 
 export const removalDeadlineMs = (): number => toolDeadlineMs(REMOVAL_SECONDS);
 
@@ -16,7 +18,7 @@ export const removalDeadlineMs = (): number => toolDeadlineMs(REMOVAL_SECONDS);
  */
 export function removalFailure(folder: string, timeoutMs: number): string | undefined {
   if (!existsSync(folder)) return undefined;
-  const removing = spawnSync(process.execPath, ["-e", REMOVE, folder], { cwd: "/", env: {}, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs, killSignal: "SIGKILL" });
+  const removing = spawnSync(process.execPath, ["src/bounded-removal-child.mjs", folder], { cwd: HARVEY, env: {}, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: timeoutMs, killSignal: "SIGKILL" });
   if (removing.error !== undefined) return (removing.error as NodeJS.ErrnoException).code ?? "error";
   if (removing.status !== 0) return removing.stdout || "error";
   return existsSync(folder) ? "made again" : undefined;
