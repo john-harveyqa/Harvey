@@ -11,8 +11,14 @@ import { withholdReportMachinePaths, withholdRunMachinePaths } from "./machine-p
 // expressions and searches covered (`scannedBy`). Neither sees the backtracking inside one expression; the CPU-time ceiling
 // of src/machine-paths-corpus.test.ts holds that.
 
-const pass = (text: string): void => {
-  for (const withhold of [withholdReportMachinePaths, withholdRunMachinePaths]) withhold({ evidence: text }, { treeRoots: ["/app"], folders: [homedir(), "/Users/op"] });
+// Two folder lists, each held to the bound on its own. With `/Users/op` named, the exact-folder step replaces the shapes'
+// paths before the report pass looks for paths by their shape; without it, that reading by shape runs.
+const FOLDER_LISTS = [
+  ["only this machine's home", [homedir()]],
+  ["the shapes' account folder too", [homedir(), "/Users/op"]],
+] as const;
+const passWith = (folders: readonly string[]) => (text: string): void => {
+  for (const withhold of [withholdReportMachinePaths, withholdRunMachinePaths]) withhold({ evidence: text }, { treeRoots: ["/app"], folders });
 };
 
 // A text four times as long may do at most 1.5 times the work per input character, and each doubling at most 1.3 times: a
@@ -43,17 +49,20 @@ const growthOf = (make: (n: number) => string, run: (text: string) => void): { f
 };
 
 describe("the machine-path passes read in work linear in the text, counted, not timed (GitLab #4313)", () => {
-  it.each(MACHINE_PATH_GROWTH_SHAPES)("%s", (_name, make) => {
-    const { flat, note } = growthOf(make, pass);
-    expect(flat, note).toBe(true);
-  });
-
-  // A memo or position kept across paths would show where the shapes meet in one text and not in a row that holds one.
-  it("does when the shapes share one text, in either order", () => {
-    for (const order of [MACHINE_PATH_GROWTH_SHAPES, [...MACHINE_PATH_GROWTH_SHAPES].reverse()]) {
-      const { flat, note } = growthOf((n) => order.map(([, make]) => make(Math.floor(n / order.length))).join("\n"), pass);
+  describe.each(FOLDER_LISTS)("with %s", (_list, folders) => {
+    const pass = passWith(folders);
+    it.each(MACHINE_PATH_GROWTH_SHAPES)("%s", (_name, make) => {
+      const { flat, note } = growthOf(make, pass);
       expect(flat, note).toBe(true);
-    }
+    });
+
+    // A memo or position kept across paths would show where the shapes meet in one text and not in a row that holds one.
+    it("does when the shapes share one text, in either order", () => {
+      for (const order of [MACHINE_PATH_GROWTH_SHAPES, [...MACHINE_PATH_GROWTH_SHAPES].reverse()]) {
+        const { flat, note } = growthOf((n) => order.map(([, make]) => make(Math.floor(n / order.length))).join("\n"), pass);
+        expect(flat, note).toBe(true);
+      }
+    });
   });
 
   it("counts a loop and a search that read the text again from each start as growing (the instrument's own failing direction)", () => {

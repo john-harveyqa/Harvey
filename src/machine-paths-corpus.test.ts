@@ -191,9 +191,10 @@ describe("the audited repository cannot stop or stall the export", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  // GitLab #4313. That the reading is linear is shown by counting (src/machine-paths-work-growth.test.ts); a count sees one
-  // regular expression as one step, so this coarse ceiling on this thread's CPU time holds what backtracks inside one
-  // (docs/runbooks/flaky-test-policy.md, "One coarse ceiling, not a timed ratio"). A busy neighbour does not add to it.
+  // GitLab #4313. The growth of the loops and searches over these shapes is counted (src/machine-paths-work-growth.test.ts);
+  // a count sees one regular expression as one step, so this coarse ceiling on this thread's CPU time holds what backtracks
+  // inside one (docs/runbooks/flaky-test-policy.md, "One coarse ceiling, not a timed ratio"). A busy neighbour does not add
+  // to it.
   it.each(MACHINE_PATH_GROWTH_SHAPES)("reads 200 kB without backtracking over it: %s", (name, make) => {
     const text = make(SIZE);
     for (const pass of [withholdReportMachinePaths, withholdRunMachinePaths]) {
