@@ -64,7 +64,8 @@ export const AFFECTS_NOTHING: readonly PathPolicy[] = [
 /**
  * GitLab #3782: slow light-suite files that run on main after every merge and are left out of a pull request
  * run unless the pull request changes the file, an input the manifest records it reading or an ALWAYS_FULL
- * path (`mainOnlyLeftOut` and `selectTests` in src/test-deps.ts). Operator-approved list (John, 2026-12-26): a file is added or moved
+ * path (`mainOnlyLeftOut` and `selectTests` in src/test-deps.ts). Operator-approved list (John, 2026-12-26: the
+ * GitLab #3782 files, and the exhaustive parts of the review-scope tests that GitLab #3781 asks for): a file is added or moved
  * only with a new approval. None may be on ci/gitlab/push-time-gates.json's list.
  */
 interface MainOnlyTest {
@@ -73,6 +74,10 @@ interface MainOnlyTest {
 }
 
 const APPROVED = "GitLab #3782, John, 2026-12-26";
+// GitLab #3781: src/review-scope.test.ts stays on every pull request that changes what it reads; its exhaustive rows
+// run a CLI or walk the tier rules over many trees. Each of these files reads src/review-scope.ts, so a change to the
+// rules or their tables runs them all.
+const EXHAUSTIVE = "GitLab #3781, John, 2026-12-26";
 
 export const MAIN_ONLY_TESTS: readonly MainOnlyTest[] = [
   { path: "src/cli/environment-dependency-census.test.ts", reason: `slow: drives the census CLI end to end (${APPROVED})` },
@@ -84,6 +89,12 @@ export const MAIN_ONLY_TESTS: readonly MainOnlyTest[] = [
   { path: "src/scan/rule-corpus-pairing.test.ts", reason: `slow: every counted rule is paired with corpus evidence (${APPROVED})` },
   { path: "src/fix/rerun-engines.test.ts", reason: `slow: rerun engine taxonomy ownership (${APPROVED})` },
   { path: "src/source-inventory.test.ts", reason: `slow: builds real TypeScript programs (${APPROVED})` },
+  { path: "src/review-scope-manifests.test.ts", reason: `slow: the tier rules over pnpm settings, test-routing files and package manifests (${EXHAUSTIVE})` },
+  { path: "src/review-scope-supply-chain.test.ts", reason: `slow: the tier rules over lockfiles and the verify script chain (${EXHAUSTIVE})` },
+  { path: "src/review-scope-gate.test.ts", reason: `slow: the review gate and history through the CLI, over fixture repositories (${EXHAUSTIVE})` },
+  { path: "src/review-scope-rule-code.test.ts", reason: `slow: the CLI refusing rule code that is not the commit it reports on (${EXHAUSTIVE})` },
+  { path: "src/review-scope-rule-code-newer-main.test.ts", reason: `slow: the CLI rating an MR by two rule sets (${EXHAUSTIVE})` },
+  { path: "src/review-scope-rule-code-data.test.ts", reason: `slow: the CLI reading rule data and a planted checkout (${EXHAUSTIVE})` },
 ];
 
 /**
