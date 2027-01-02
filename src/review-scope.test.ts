@@ -1859,6 +1859,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     "doctrine/queue.json": "the doctrine queue: its rows record proposals, and the baseline row that gates them is rated by its own rule",
     "doctrine/baseline.json": "each row is an operator approval that `pnpm validate:doctrine`, a required step, resolves back to doctrine/queue.json (rated Medium by its own rule)",
     "src/audit-readiness-corpus-manifest.json": "the audit-readiness corpus manifest: calibration inputs, read by no redaction, spawn or launch guard",
+    "src/macos-test-gates.json": "what the macOS job's reader is told about test skip conditions (GitLab #4252): it relaxes no redaction, spawn or launch guard; src/macos-ci-selection.test.ts judges its effect",
     "src/review-replay-cases.json": "the cases that score the reviewer profiles: no guard reads a row to let anything through",
     "knip.json": "dead-code tool settings: no redaction, spawn or launch guard",
     "knip.production.json": "dead-code tool settings: no redaction, spawn or launch guard",
