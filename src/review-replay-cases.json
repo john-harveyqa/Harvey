@@ -307,6 +307,11 @@
       "issue": 4104,
       "reason": "TRIED 2027-01-01: a case is owed for GitLab #4104 (Introduced-by: PR #504, Should-have-caught: defect-review). A case needs that pull request's description as it stood when its head was authored; the acceptance workflow's runs show it was edited after the merged head was pushed, REST serves only the current text and the GraphQL request answered HTTP 403. A session that can read the description versions authors the case, tracked in GitLab #4222.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 4104 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
+      "issue": 4271,
+      "reason": "MEASURED 2027-01-01: GitLab #4271 is withheld from this file. Its replay case is owed once the fix is on main, tracked in GitLab #3867.",
+      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 4271 -R harvieux-enterprises-group/Harvey 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^state:[[:space:]]*closed' && exit 0; exit 1"
     }
   ],
   "notReplayable": [

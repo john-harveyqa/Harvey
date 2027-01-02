@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clientChildEnv } from "./client-child-env.js";
 import { finishes, plantLinkPair, withOverlongPath } from "./__tests__/client-links.js";
@@ -322,6 +322,35 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
       expect(profile.split("\n").find((line) => line.startsWith("(deny file-write-unlink file-write-create"))).toContain(`(literal ${JSON.stringify(store)})`);
     } finally {
       run.cleanup();
+    }
+  });
+
+  // GitLab #2576: a PATH folder that does not exist opens its first link and no link after it, whichever entry comes first;
+  // one that leads to the running Node still opens every link on its way. With the chain followed whole, `current` and
+  // `second` are opened too.
+  it("opens only the first link on the way to a PATH folder that does not exist, and every link on the way to the toolchain's", () => {
+    const base = fresh("harvey-client-sandbox-2576-built-");
+    const checkout = join(base, "client");
+    const operator = join(base, "operator");
+    mkdirSync(checkout);
+    mkdirSync(join(operator, "made-up-customer"), { recursive: true });
+    const link = (target: string, path: string): string => { symlinkSync(target, path, "dir"); return path; };
+    const current = link(join(operator, "made-up-customer"), join(operator, "current"));
+    const client = link(current, join(checkout, "env"));
+    const second = link(join(operator, "made-up-customer"), join(operator, "second"));
+    const first = link(second, join(operator, "first"));
+    const version = link(dirname(dirname(realpathSync(process.execPath))), join(operator, "node-version"));
+    const node = link(version, join(operator, "node"));
+    const entries = [client, first, node].map((path) => join(path, "bin"));
+    for (const PATH of [entries, [...entries].reverse()].map((order) => order.join(":"))) {
+      const run = sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: false, network: "none", parent: { PATH } }, "/bin/sh", ["-c", "true"]);
+      try {
+        const metadata = profileOf(run).split("\n").find((line) => line.startsWith("(allow file-read-metadata "))!;
+        const opened = Object.entries({ client, current, first, second, node, version }).filter(([, path]) => metadata.includes(`(literal ${JSON.stringify(path)})`)).map(([name]) => name);
+        expect(opened).toEqual(["client", "first", "node", "version"]);
+      } finally {
+        run.cleanup();
+      }
     }
   });
 
@@ -707,6 +736,45 @@ process.stdout.write(JSON.stringify({
     expect(outcome(clientSandbox())).toEqual({ npm: "ok", behind: "EPERM", beside: "EPERM", listing: "EPERM" });
     // The same probe with no sandbox reaches all four: each refusal above is the profile's.
     expect(outcome(NONE)).toEqual({ npm: "ok", behind: "ok", beside: "ok", listing: "ok" });
+  });
+
+  // GitLab #2576: a link committed in the client's tree and put on PATH (direnv does this) led on to a link of the
+  // operator's, and the child read that one's target. With the chain followed whole it fails on `operatorLink: "ok"`.
+  // The npm arm is #2570's PATH shape under the temporary folder's own spelling, which on macOS starts at the root link
+  // /var (or /tmp): that link does not use up the one the entry opens.
+  it("reads no link of the operator's through a client link on PATH to a folder that does not exist, and still finds npm past one link", () => {
+    const base = fresh("harvey-client-sandbox-2576-");
+    const checkout = join(base, "client");
+    const operatorLink = join(base, "operator", "current");
+    const clientLink = join(checkout, "env");
+    mkdirSync(checkout);
+    mkdirSync(join(base, "operator", "made-up-customer"), { recursive: true });
+    symlinkSync(join(base, "operator", "made-up-customer"), operatorLink, "dir");
+    symlinkSync(operatorLink, clientLink, "dir");
+    symlinkSync(join(base, "operator", "made-up-customer"), join(base, "global"), "dir");
+    const probe = `const { execFileSync } = require("node:child_process"); const fs = require("node:fs");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+process.stdout.write(JSON.stringify({
+  clientLink: attempt(() => fs.readlinkSync(${JSON.stringify(clientLink)})),
+  operatorLink: attempt(() => fs.readlinkSync(${JSON.stringify(operatorLink)})),
+  npm: attempt(() => execFileSync("npm", ["--version"], { stdio: "ignore" })),
+}));`;
+    const outcome = (sandbox: ClientSandbox, entry: string): Record<string, string> => {
+      const PATH = `${entry}:${dirname(realpathSync(process.execPath))}:/usr/bin:/bin`;
+      const run = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy: false, network: "none", parent: { ...process.env, PATH } }, process.execPath, ["-e", probe]);
+      try {
+        const child = spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv({ ...process.env, PATH }, run.env), encoding: "utf8" });
+        if (child.status !== 0 || !child.stdout) throw new Error(`the probe failed (${child.status}): ${child.stderr}`);
+        return JSON.parse(child.stdout) as Record<string, string>;
+      } finally {
+        run.cleanup();
+      }
+    };
+    // Node's search for npm ends at the link that stays closed.
+    expect(outcome(clientSandbox(), join(clientLink, "bin"))).toEqual({ clientLink: "ok", operatorLink: "EPERM", npm: "EPERM" });
+    expect(outcome(clientSandbox(), join(tmpdir(), basename(base), "global", "bin"))).toEqual({ clientLink: "ok", operatorLink: "EPERM", npm: "ok" });
+    // The same probe with no sandbox reads both links: each refusal above is the profile's.
+    expect(outcome(NONE, join(clientLink, "bin"))).toEqual({ clientLink: "ok", operatorLink: "ok", npm: "ok" });
   });
 
   // The next-auth mint's seam: the target's own next-auth module is the client's code. This stand-in reports what it
