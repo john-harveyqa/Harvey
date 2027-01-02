@@ -333,8 +333,10 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   the contributor's repository, or a ref read as the contributor's or as computed (`gh pr checkout` and an
   `actions/checkout` of a contributor ref are fetches of their own). A checkout of anything else leaves it open, and so
   does `git merge-base`, a `git reset` without `--hard`, `--merge` or `--keep`, and a checkout of paths named after
-  `--` other than `.`. The command is read word by word: a path named without `--` is not told from a ref, and a
-  computed word anywhere in it, a new branch's name included, counts as a computed ref, so those stay firm.
+  `--` other than `.`. The command is read word by word, leaving out redirections and what follows `--`. A path named
+  without `--` is not told from a ref, and a `${{ }}` expression the files do not settle counts as a computed ref
+  even as a new branch's name, so those stay firm. A shell `$` value counts as one too, except in a command with
+  `-b`, `-B`, `-c` or `-C` as a word of its own, where it is not read.
 - **An access check the files may not show:** the chain is review tier when a step of a job it needs, or a command
   of its own job ahead of the first command sure to run the fetched files (in the same script or an earlier step;
   what comes after that command is not read for a check), names a permission or membership lookup or the
@@ -344,7 +346,7 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   test), a script or `actions/github-script` step given who started the run that does more than print, or an
   `actions/github-script` step that can fail the job. A package script or make target run there is not read for a
   check. A build does not end that reading where the fetched files are not yet in place: after a `git fetch`, or
-  after one of the plain base forms above, until a command names `FETCH_HEAD`, a branch the fetch wrote, or a ref
+  after one of the plain base forms above, until a working-tree command, as above, names `FETCH_HEAD`, a branch the fetch wrote, or a ref
   read as the contributor's or as computed (or `gh pr checkout`). For a checkout into its own folder, a command
   ends it only in a step whose `run`, `uses` or working directory holds the folder's name; this is a match on the
   step's text, so a command at the root in such a step ends it too.
