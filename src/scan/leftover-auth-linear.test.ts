@@ -2,6 +2,7 @@
 // rows hold what the reads must still answer, mostly with several comments or declarations in one file.
 import { describe, expect, it, vi } from "vitest";
 import { cpuMsPerPass } from "../cli/thread-cpu-test-support.js";
+import { prologueDirective, parse } from "../detectors/common.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
 
 vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
@@ -31,6 +32,45 @@ describe("a directive is read past leading comments only (GitLab #4272)", () => 
   it("keeps 'use client' over a server-only path, and reads none from after code", () => {
     expect(taxonomies("app/x/route.ts", `/* a */\n// b\n'use client';\n${GATE}`)).toEqual(REPORTED);
     expect(taxonomies("app/x/route.ts", `/* a */\nconst x = 1;\n/* b */\n'use client';\n${GATE}`)).toEqual([]);
+  });
+});
+
+describe("a directive holds anywhere in the directive prologue (GitLab #4325)", () => {
+  it.each([
+    ["bare", "'use strict';\n'use server';\n"],
+    ["without semicolons", "'use strict'\n'use server'\n"],
+    ["with comments between", "/* a */\n'use strict';\n// b\n/* c */\n'use server';\n"],
+    ["after an unknown directive too", "'use asm';\n'use strict';\n'use server';\n"],
+  ])("treats a file as server code with 'use server' after another directive, %s", (_name, head) => {
+    expect(taxonomies("src/panel.tsx", head + GATE)).toEqual([]);
+  });
+
+  it.each([
+    ["bare", "'use strict';\n'use client';\n"],
+    ["with comments between", "/* a */\n'use strict'; /* b */\n// c\n'use client';\n"],
+  ])("keeps a 'use client' after 'use strict' over a server-only path, %s", (_name, head) => {
+    expect(taxonomies("app/x/route.ts", head + GATE)).toEqual(REPORTED);
+  });
+
+  it.each([
+    ["a statement that is no directive", "'use strict';\nconst x = 1;\n'use server';\n"],
+    ["a parenthesized string", "('use strict');\n'use server';\n"],
+    ["a string that is part of a longer expression", "'use strict'.length;\n'use server';\n"],
+  ])("ends the prologue at %s", (_name, head) => {
+    expect(taxonomies("src/panel.tsx", head + GATE)).toEqual(REPORTED);
+  });
+
+  it("reads no statement past the first one that is not a directive", () => {
+    const { statements } = parse("a.ts", `'use strict';\nconst x = 1;\n${"'use server';\n".repeat(1_000)}`);
+    let reads = 0;
+    const counted = new Proxy([...statements], {
+      get: (target, property) => {
+        if (typeof property === "string" && /^\d+$/.test(property)) reads += 1;
+        return Reflect.get(target, property) as unknown;
+      },
+    });
+    expect(prologueDirective(counted, "use server")).toBeUndefined();
+    expect(reads).toBe(2);
   });
 });
 
