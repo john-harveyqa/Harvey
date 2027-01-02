@@ -247,6 +247,15 @@ describe("a traced run that reruns a flaky file alone (GitLab#4354)", () => {
     expect(existsSync(f.staged)).toBe(false);
   });
 
+  it("is red for a rejection raised once vitest has closed, with no file that failed (GitLab#4412)", () => {
+    const f = fixture({ a: "" }, { globalSetup: 'export default () => () => { process.once("beforeExit", () => { setTimeout(() => { Promise.reject(new Error("rejected after close")); }, 10); }); };\n' });
+    const run = f.cli(["run"], f.main);
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(run.stderr).toContain("without naming a failed file");
+    expect(run.stderr).toContain("unhandled error: rejected after close");
+    expect(existsSync(f.staged)).toBe(false);
+  });
+
   it("does not retry a killed run that had already reported an unhandled error", () => {
     const f = fixture({ b: REJECT.replace("void", 'if (!existsSync("flaked-once")) void') + '\n  writeFileSync("flaked-once", "");' }, { globalSetup: 'import { existsSync, writeFileSync } from "node:fs";\nexport default () => () => {\n  if (existsSync("setup-once")) return;\n  writeFileSync("setup-once", "");\n  process.kill(process.pid, "SIGKILL");\n};\n' });
     const run = f.cli(["run"], f.main);

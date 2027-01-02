@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
 import { isMainThread } from "node:worker_threads";
@@ -240,5 +241,50 @@ describe("what a run's results file says beyond its failed files", () => {
   it("keeps the first line of each unhandled error, with its file when vitest names one", () => {
     const results = runResults([], [{ message: "boom\nsecond line", VITEST_TEST_PATH: resolve(process.cwd(), "a.test.ts") }, { message: "x".repeat(500) }]);
     expect(results.unhandled).toEqual(["a.test.ts: boom", "x".repeat(300)]);
+  });
+});
+
+// GitLab#4412: vitest stops listening for rejections when it closes, and this reporter's own listeners keep Node from
+// failing the process in its place.
+describe("a rejection around the end of a run with a global teardown (GitLab#4412)", () => {
+  // beforeExit fires once nothing else is pending, so the rejection is after the close on a host of any speed.
+  const LATE = 'process.once("beforeExit", () => { setTimeout(() => { Promise.reject(new Error("rejected late")); }, 10); });';
+  const DURING = 'Promise.reject(new Error("rejected during close")); return new Promise((done) => setTimeout(done, 300));';
+  const AFTER_CLOSE = "Unhandled rejection after vitest closed, failing the run (GitLab#4412): rejected late";
+  const made: string[] = [];
+  afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+  async function runWithTeardown(teardown: string, results: boolean): Promise<{ status: number | null; out: string; unhandled: string[] | undefined }> {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-late-rejection-"));
+    made.push(dir);
+    writeFileSync(join(dir, "vitest.config.mjs"), 'export default { test: { globals: true, include: ["a.test.js"], globalSetup: "./setup.js" } };\n');
+    writeFileSync(join(dir, "setup.js"), `export default () => () => { ${teardown} };\n`);
+    writeFileSync(join(dir, "a.test.js"), 'it("passes", () => {});\n');
+    const file = join(dir, "results.json");
+    const run = await runVitestChild(
+      ["run", "--root", dir, "--config", join(dir, "vitest.config.mjs"), "--reporter=default", `--reporter=${join(REPO_ROOT, "vitest.infrastructure-errors.ts")}`],
+      { ...process.env, HARVEY_FILE_RESULTS: results ? file : undefined },
+    );
+    return { ...run, unhandled: results ? (JSON.parse(readFileSync(file, "utf8")) as { unhandled: string[] }).unhandled : undefined };
+  }
+
+  it.each([false, true])("fails a run whose every test passed, results file requested: %s", async (results) => {
+    const { status, out, unhandled } = await runWithTeardown(LATE, results);
+    expect(out).toContain("1 passed");
+    expect(status, out).toBe(1);
+    expect(out).toContain(AFTER_CLOSE);
+    expect(unhandled).toEqual(results ? ["rejected late"] : undefined);
+  });
+
+  it("leaves a run with a quiet teardown green", async () => {
+    const { status, out } = await runWithTeardown("", false);
+    expect(status, out).toBe(0);
+  });
+
+  it("does not repeat a rejection vitest is still there to report", async () => {
+    const { status, out } = await runWithTeardown(DURING, false);
+    expect(status, out).toBe(1);
+    expect(out).toContain("rejected during close");
+    expect(out).not.toContain("after vitest closed");
   });
 });
