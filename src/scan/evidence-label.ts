@@ -483,6 +483,24 @@ export function printedNames(rows: readonly NamedRow[], listed: readonly MaskedN
   const recorded = replacements(listed.filter((entry) => !entry?.priorRowsOnly));
   const listedOnly = replacer(recorded);
   const prior = overTexts(replacer(replacements(listed)));
+  const shown = nameTable(rows, recorded, (name) => runPrinted(name, (path) => redactedPath(listedOnly(path))));
+  const surviving = (html: string, labels: readonly string[]): number => survivingRecordedNames(html, listed, labels);
+  if (shown.size === 0) return Object.assign(<T>(value: T): T => value, { listed: listedOnly, prior, surviving });
+  // One pass over each text, longest name first, so a masked name is never read again.
+  const names = new RegExp(alternatives(shown.keys()), "g");
+  return Object.assign(overTexts((text) => text.replace(names, (name) => shown.get(name)!)), { listed: listedOnly, prior, surviving });
+}
+
+// GitLab #4088: where the step above, with no recorded names, would mask `text`, a sentence of a row of its own: each name's place and
+// what prints there. Nothing is numbered, so asking does not change how a report prints.
+export function maskedPlaces(text: string): { from: number; to: number; printed: string }[] {
+  const shown = nameTable([{ text }], new Map(), redactedPath);
+  if (shown.size === 0) return [];
+  return [...text.matchAll(new RegExp(alternatives(shown.keys()), "g"))].map((name) => ({ from: name.index, to: name.index + name[0].length, printed: shown.get(name[0])! }));
+}
+
+// Each name to mask among `rows`, with what prints for it. `recorded` are names already decided; `print` judges every other one.
+function nameTable(rows: readonly (NamedRow & { text?: string })[], recorded: ReadonlyMap<string, string>, print: (name: string) => string): Map<string, string> {
   const shown = new Map<string, string>(recorded);
   const seen = new Set<string>(recorded.keys());
   const set = (name: string, printed: string): void => {
@@ -505,7 +523,7 @@ export function printedNames(rows: readonly NamedRow[], listed: readonly MaskedN
   const add = (name: string): string => {
     if (!seen.has(name)) {
       seen.add(name);
-      const printed = runPrinted(name, (path) => redactedPath(listedOnly(path)));
+      const printed = print(name);
       if (printed !== name) set(name, printed);
     }
     return shown.get(name) ?? name;
@@ -533,11 +551,7 @@ export function printedNames(rows: readonly NamedRow[], listed: readonly MaskedN
     }
   }
   shown.delete("");
-  const surviving = (html: string, labels: readonly string[]): number => survivingRecordedNames(html, listed, labels);
-  if (shown.size === 0) return Object.assign(<T>(value: T): T => value, { listed: listedOnly, prior, surviving });
-  // One pass over each text, longest name first, so a masked name is never read again.
-  const names = new RegExp(alternatives(shown.keys()), "g");
-  return Object.assign(overTexts((text) => text.replace(names, (name) => shown.get(name)!)), { listed: listedOnly, prior, surviving });
+  return shown;
 }
 
 // The rows as a person reads them: each location printed, and each id, title and sentence that names one of their paths.

@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { normalizeDependencyUrlInput, quotedDeclaration, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { printedTreeName } from "../client-path-text.js";
+import { maskedPlaces } from "./evidence-label.js";
+import { installScriptValues } from "./install-script-values.js";
 import { heldCredentials, hideDottedPasswdAfter, readingScript, redactSecrets, shellArguments } from "../secret-redact.js";
 import { mechanicalFinding, proportionateGap } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
@@ -1154,7 +1156,9 @@ function keptCommands(text: string, quoted: readonly QuotedText[], nested: reado
 // Where `printed`, which is `source` with stretches replaced by markers, shows the characters that `spans` cover in `source`.
 // A marker may stand for no character. Each piece is placed from the left and from the right, and a character counts when either
 // placement puts it in a span. When the pieces do not fit, a span is cut wherever `printed` holds its text.
-function shownSpans(source: string, printed: string, spans: readonly [number, number][]): [number, number][] {
+//
+// `certain`: only what both placements agree on counts, and nothing when the pieces do not fit.
+function shownSpans(source: string, printed: string, spans: readonly [number, number][], certain = false): [number, number][] {
   const pieces = printedPieces(printed).map((piece) => piece.text);
   const outAt: number[] = [];
   for (let i = 0, from = 0; i < pieces.length; i++) {
@@ -1179,14 +1183,15 @@ function shownSpans(source: string, printed: string, spans: readonly [number, nu
   }
   const out: [number, number][] = [];
   if (!fits) {
-    for (const [a, b] of spans) {
+    if (!certain) for (const [a, b] of spans) {
       const held = source.slice(a, b);
       for (let at = printed.indexOf(held); held !== "" && at >= 0; at = printed.indexOf(held, at + held.length)) out.push([at, at + held.length]);
     }
     return out;
   }
-  for (const placed of [left, right]) {
+  for (const placed of certain ? [left] : [left, right]) {
     for (let i = 0; i <= last; i++) {
+      if (certain && left[i] !== right[i]) continue;
       const lo = placed[i]!;
       const hi = lo + pieces[i]!.length;
       let k = 0;
@@ -1251,11 +1256,11 @@ function readWithCertainty(text: string): boolean {
   return open.length === 0;
 }
 
-// The row with the spans above hidden as well. `row` is what the readings print once the dotted-key reader has read it: that
+// Where the row is cut to hide the spans above as well. `row` is what the readings print once the dotted-key reader has read it: that
 // reader stops at a marker, so it runs before anything is added. Nothing is added back and no word is masked whole: the row is
 // cut where it shows a character a span covers, found through what each segment printed. The spans of givenSpans are exact
 // positions in the script, so they apply where the rest is not read with certainty too (GitLab #4073).
-function withValuesHidden({ text, segments, printed }: ScriptReading, row: string): string {
+function quotedCuts({ text, segments, printed }: ScriptReading, row: string): [number, number][] {
   let more: [number, number][] = [];
   if (readWithCertainty(text)) {
     const quoted = quotedTexts(segments);
@@ -1263,7 +1268,7 @@ function withValuesHidden({ text, segments, printed }: ScriptReading, row: strin
     more = mergeSpans(quotedFloor(text, segments, quoted).filter((span) => !substituted(span))).flatMap(outside);
   }
   more = mergeSpans([...more, ...givenSpans(text, segments)]);
-  if (more.length === 0) return row;
+  if (more.length === 0) return [];
   const inPlain: [number, number][] = [];
   let at = 0;
   let k = 0;
@@ -1278,9 +1283,9 @@ function withValuesHidden({ text, segments, printed }: ScriptReading, row: strin
     at += printed[i]!.length;
   }
   // A stretch of blanks is not worth a marker, and keeping it shows the words' shape.
-  const cuts = mergeSpans(shownSpans(printed.join(""), row, mergeSpans(inPlain)).filter(([a, b]) => row.slice(a, b).trim() !== ""));
-  return cuts.length === 0 ? row : cutSpans(row, 0, cuts, 0).replaceAll(/(?:\[REDACTED\]){2,}/g, SCRIPT_MASK);
+  return mergeSpans(shownSpans(printed.join(""), row, mergeSpans(inPlain)).filter(([a, b]) => row.slice(a, b).trim() !== ""));
 }
+const withCuts = (row: string, cuts: readonly [number, number][]): string => (cuts.length === 0 ? row : cutSpans(row, 0, cuts, 0).replaceAll(/(?:\[REDACTED\]){2,}/g, SCRIPT_MASK));
 
 // `word` with the spans that fall in it hidden, each to the end of its value. In a word that holds an address, the address is
 // masked by its own rule (maskUrl) and only what it is hidden by without the words around it, or what runs on behind it, is
@@ -1505,7 +1510,7 @@ function isBlock(text: string, a: number, b: number): boolean {
 // precedes and follows it stays for the rules below. A span inside one line is left to the statement windows. Where
 // the whole script hides more than its statements do and a span is not placed, the whole lines that could hold it
 // are withheld behind a visible count, so no line is dropped silently.
-function maskBlocks(text: string): string {
+function maskBlocks(text: string): { text: string; edits: [number, number, string][] } {
   const { located, tail, hidden } = placedSpans(text);
   const edits: [number, number, string][] = located
     .filter(([a, b]) => isBlock(text, a, b))
@@ -1527,15 +1532,15 @@ function maskBlocks(text: string): string {
       edits.push([a, b, `[${lines} lines withheld]`]);
     }
   }
-  if (edits.length === 0) return text;
+  const made = edits.filter(([a], i) => i === 0 || a >= edits[i - 1]![1]);
+  if (made.length === 0) return { text, edits: made };
   let out = "";
   let at = 0;
-  for (const [a, b, replacement] of edits) {
-    if (a < at) continue;
+  for (const [a, b, replacement] of made) {
     out += text.slice(at, a) + replacement;
     at = b;
   }
-  return out + text.slice(at);
+  return { text: out + text.slice(at), edits: made };
 }
 
 // GitLab #2779: the bodies of the heredocs in a text, each marked whether it holds a file's text rather than commands (a
@@ -1602,15 +1607,15 @@ interface ScriptWord { printed: string; next: ScriptMode }
 
 // GitLab #3796: a script is read twice. The first reading hides what the shared redactor and the rules below hide; the second
 // (`tails`) also hides the rest of a value the redactor marked a part of, and prints nothing the first one hides.
-interface ScriptReading { text: string; segments: ScriptSegment[]; printed: string[] } // `printed`: by segment
+interface ScriptReading { source: string; edits: [number, number, string][]; text: string; segments: ScriptSegment[]; printed: string[] } // `text`: `source` with `edits` made; `printed`: by segment
 function readScript(source: string, depth: number, tails: boolean): ScriptReading {
-  const text = maskBlocks(source);
+  const { text, edits } = maskBlocks(source);
   const segments = shellSegments(text);
   const spans = floorSpans(text, segments);
   const commandLines = depth === 0 && !source.includes("<<");
   const first = readWords(text, segments, spans, commandLines, depth);
   const words = tails ? readWords(text, segments, joinedSpans(text, segments, spans), commandLines, depth, first) : first;
-  return { text, segments, printed: segments.map((segment, i) => words[i]?.printed ?? segment.text) };
+  return { source, edits, text, segments, printed: segments.map((segment, i) => words[i]?.printed ?? segment.text) };
 }
 const maskScript = (source: string, depth: number, tails: boolean): string => readScript(source, depth, tails).printed.join("");
 
@@ -1694,24 +1699,156 @@ function cutAtWord(command: string): string {
   return kept;
 }
 
-function installScriptForReport(command: string): string {
-  return readingScript(command, () => scriptRow(command));
-}
-function scriptRow(command: string): string {
+// GitLab #4088: a script's row in two parts. `row` is what the readings above print, the one that decides what may be shown: the values
+// that the script's own commands take as data (installScriptValues) are places in it, `values`, and only ever hide more of it.
+interface ScriptRow { row: string; values: [number, number][]; tail: string }
+function scriptRow(command: string): ScriptRow {
   const cut = command.length > SCRIPT_READ_MAX;
   let reading: ScriptReading | undefined;
-  const row = hideDottedPasswdAfter(() => (reading = readScript(cut ? cutAtWord(command) : command, 0, true)).printed.join(""));
+  const plain = hideDottedPasswdAfter(() => (reading = readScript(cut ? cutAtWord(command) : command, 0, true)).printed.join(""));
   // The added hiding is applied only to a row made from the whole command as written and printed whole. Otherwise a shorter
   // row would reach further into the script than the print limit let it, and the reader would be given a text that differs
   // from the script.
-  const hidden = reading!.text === command && row.length <= SCRIPT_PRINT_MAX ? withValuesHidden(reading!, row) : row;
-  let masked = hidden.length <= SCRIPT_PRINT_MAX ? hidden : row;
-  if (!cut && masked.length <= SCRIPT_PRINT_MAX) return masked;
-  if (masked.length > SCRIPT_PRINT_MAX) {
-    const space = Math.max(masked.lastIndexOf(" ", SCRIPT_PRINT_MAX), masked.lastIndexOf("\n", SCRIPT_PRINT_MAX));
-    masked = masked.slice(0, space > 0 ? space : SCRIPT_PRINT_MAX);
+  const cuts = reading!.text === command && plain.length <= SCRIPT_PRINT_MAX ? quotedCuts(reading!, plain) : [];
+  const hidden = withCuts(plain, cuts);
+  let row = hidden.length <= SCRIPT_PRINT_MAX ? hidden : plain;
+  const values = placedValues(reading!, plain, row === plain ? [] : cuts, row);
+  if (!cut && row.length <= SCRIPT_PRINT_MAX) return { row, values, tail: "" };
+  if (row.length > SCRIPT_PRINT_MAX) {
+    const space = Math.max(row.lastIndexOf(" ", SCRIPT_PRINT_MAX), row.lastIndexOf("\n", SCRIPT_PRINT_MAX));
+    row = row.slice(0, space > 0 ? space : SCRIPT_PRINT_MAX);
   }
-  return `${masked} … [script truncated: first ${masked.length} of ${command.length} characters shown]`;
+  return { row, values: values.filter(([a]) => a < row.length).map(([a, b]): [number, number] => [a, Math.min(b, row.length)]), tail: ` … [script truncated: first ${row.length} of ${command.length} characters shown]` };
+}
+
+// withCuts, with the place in `text` of each character of what it makes: -1 for one of a marker put there.
+function cutText(text: string, cuts: readonly [number, number][]): { text: string; from: number[] } {
+  const parts: string[] = [];
+  const from: number[] = [];
+  let marked = false; // whether a marker ends what is made so far
+  for (let c = 0, k = 0; c < text.length;) {
+    const cut = cuts[k];
+    if (cut !== undefined && c >= cut[0]) {
+      if (!marked) for (const mark of SCRIPT_MASK) {
+        parts.push(mark);
+        from.push(-1);
+      }
+      marked = true;
+      c = cut[1];
+      k++;
+    } else if (cuts.length > 0 && text.startsWith(SCRIPT_MASK, c)) {
+      if (!marked) for (let m = 0; m < SCRIPT_MASK.length; m++) {
+        parts.push(SCRIPT_MASK[m]!);
+        from.push(c + m);
+      }
+      marked = true;
+      c += SCRIPT_MASK.length;
+    } else {
+      parts.push(text[c]!);
+      from.push(c++);
+      marked = false;
+    }
+  }
+  return { text: parts.join(""), from };
+}
+
+// The values' places in the row, found through each step that made it: the blocks withheld from the script, what each word prints, the
+// dotted-key reader, and the cuts. A value whose place a step leaves open is not hidden here.
+function placedValues({ source, edits, segments, printed }: ScriptReading, plain: string, cuts: readonly [number, number][], row: string): [number, number][] {
+  const inText: [number, number][] = [];
+  const shared = certainSpans(source).concat(shellArguments(source));
+  let i = 0;
+  let moved = 0; // by how much the edits before a place moved it
+  for (const [a, b] of installScriptValues(source, shared)) {
+    for (; i < edits.length && edits[i]![1] <= a; i++) moved += edits[i]![2].length - (edits[i]![1] - edits[i]![0]);
+    if (i === edits.length || b <= edits[i]![0]) inText.push([a + moved, b + moved]);
+  }
+  if (inText.length === 0) return [];
+  const inPrinted: [number, number][] = [];
+  let at = 0;
+  let k = 0;
+  for (const [n, { kind, text: word, start }] of segments.entries()) {
+    const end = start + word.length;
+    while (k < inText.length && inText[k]![1] <= start) k++;
+    const within: [number, number][] = [];
+    for (let j = k; j < inText.length && inText[j]![0] < end; j++) within.push([Math.max(inText[j]![0], start) - start, Math.min(inText[j]![1], end) - start]);
+    if (within.length > 0 && !(kind === "word" && word.length > SCRIPT_WORD_MAX)) for (const [a, b] of shownSpans(word, printed[n]!, within, true)) inPrinted.push([at + a, at + b]);
+    at += printed[n]!.length;
+  }
+  const whole = printed.join("");
+  const inPlain = whole === plain ? inPrinted : shownSpans(whole, plain, mergeSpans(inPrinted), true);
+  const made = cutText(plain, cuts);
+  if (made.text !== row) return [];
+  const places = new Int32Array(plain.length).fill(-1);
+  for (const [k, c] of made.from.entries()) if (c >= 0) places[c] = k;
+  const inRow: [number, number][] = [];
+  for (const [a, b] of inPlain) for (let c = a; c < b; c++) if (places[c]! >= 0) inRow.push([places[c]!, places[c]! + 1]);
+  // Quote marks and written line breaks between hidden parts are not worth a marker, and keeping them shows the words' shape.
+  return mergeSpans(inRow).filter(([a, b]) => /[^\s"'\\]/.test(row.slice(a, b)));
+}
+
+// The evidence of the scripts, with the values hidden. The report masks names in a sentence once more when it prints it (printedNames), and
+// a marker of ours can join two runs of a script into one that it leaves alone. So what it hides of the rows without the values is compared
+// with what it hides of the rows with them: anything it would now show is hidden here too, or, where that could be a command, the script's
+// values are given up and its row is the one without them. No round leaves the report showing what it hides without the values.
+const REPORT_ROUNDS = 4;
+function installScriptForReport(scripts: readonly { lead: string; command: string }[]): string {
+  const rows = scripts.map(({ lead, command }) => ({ lead, ...readingScript(command, () => scriptRow(command)) }));
+  const base = rows.map(({ lead, row, tail }) => `${lead}${row}${tail}`).join("; ");
+  if (rows.every(({ values }) => values.length === 0)) return base;
+  // 545-S5-1: a value ends where the shell ends its word, and a credential this run holds can go on behind it. Hidden in part, it no longer
+  // matches the recorded name that would mask the rest, so it is hidden whole. A row holds SCRIPT_PRINT_MAX characters at most.
+  const credentials = heldCredentials().filter((held) => held !== "");
+  for (const script of rows) for (const held of credentials) for (let at = script.row.indexOf(held); at >= 0; at = script.row.indexOf(held, at + 1)) {
+    if (script.values.some(([a, b]) => a < at + held.length && at < b)) script.values = mergeSpans([...script.values, [at, at + held.length]]);
+  }
+  const masked = new Uint8Array(base.length); // what the report hides of `base`
+  for (const [a, b] of maskedPlaces(base).flatMap((place) => hiddenPart(base, place, false))) masked.fill(1, a, b);
+  for (let round = 0; round < REPORT_ROUNDS; round++) {
+    // The rows with the values hidden, and where each of their characters stands in `base`.
+    let text = "";
+    const from: number[] = [];
+    const starts: number[] = [];
+    let start = 0;
+    for (const [i, { lead, row, values, tail }] of rows.entries()) {
+      const before = `${i > 0 ? "; " : ""}${lead}`;
+      const made = cutText(row, values);
+      const at = start + before.length;
+      starts.push(at);
+      text += before + made.text + tail;
+      for (let c = start; c < at; c++) from.push(c);
+      for (const c of made.from) from.push(c < 0 ? -1 : at + c);
+      start = at + row.length + tail.length;
+      for (let c = at + row.length; c < start; c++) from.push(c);
+    }
+    const shown = new Uint8Array(base.length);
+    for (const c of from) if (c >= 0) shown[c] = 1;
+    for (const [a, b] of maskedPlaces(text).flatMap((place) => hiddenPart(text, place, true))) for (let c = a; c < b; c++) if (from[c]! >= 0) shown[from[c]!] = 0;
+    let more = false;
+    for (const [i, script] of rows.entries()) {
+      const at = starts[i]!;
+      const again: [number, number][] = [];
+      for (let c = 0; c < script.row.length; c++) if (masked[at + c] === 1 && shown[at + c] === 1 && !/\s/.test(script.row[c]!)) again.push([c, c + 1]);
+      if (again.length === 0) continue;
+      more = true;
+      const added = mergeSpans(again);
+      const isCommand = added.some(([a, b]) => /[|;()<>`]|&(?![\w.%~[\]-]+=)/.test(script.row.slice(a, b)));
+      script.values = isCommand || round > 0 ? [] : mergeSpans([...script.values, ...added].map(([a, b]): [number, number] => [a, b]));
+    }
+    if (!more) return text;
+  }
+  return base;
+}
+
+// The part of a masked name that the report does not print. `exact`: nothing unless it is one stretch with a marker in its place.
+function hiddenPart(text: string, { from, to, printed }: { from: number; to: number; printed: string }, exact: boolean): [number, number][] {
+  const name = text.slice(from, to);
+  let a = 0;
+  while (a < name.length && a < printed.length && name[a] === printed[a]) a++;
+  let b = 0;
+  while (b < name.length - a && b < printed.length - a && name.at(-1 - b) === printed.at(-1 - b)) b++;
+  if (exact && printed.slice(a, printed.length - b) !== SCRIPT_MASK) return [];
+  return [[from + a, to - b]];
 }
 
 // #1231: a lifecycle script only ever exists in a manifest, so there is no tree to widen to — but a
@@ -1730,7 +1867,7 @@ export function checkInstallScripts(manifests: readonly { label: string; scripts
       category: "Supply chain",
       taxonomy: "Install lifecycle script",
       location: declaring.length === 1 ? `${declaring[0]} (scripts)` : `${declaring.length} workspace manifests (scripts)`,
-      evidence: present.map((p) => (p.manifest === "package.json" ? `${p.hook}: ${installScriptForReport(p.cmd)}` : `${p.manifest} → ${p.hook}: ${installScriptForReport(p.cmd)}`)).join("; "),
+      evidence: installScriptForReport(present.map((p) => ({ lead: p.manifest === "package.json" ? `${p.hook}: ` : `${p.manifest} → ${p.hook}: `, command: p.cmd }))),
       impact: "Install-time scripts run on every `npm install` before any code review — the standard execution foothold for supply-chain worms (Shai-Hulud). Confirm each is expected.",
       fix: "Confirm the script is intentional; install with --ignore-scripts in CI where the build doesn't need it.",
       precisionTier: "review",

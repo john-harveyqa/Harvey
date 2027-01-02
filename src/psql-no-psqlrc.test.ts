@@ -47,6 +47,8 @@ const REVIEWED_PSQL_PROSE: Record<string, string> = {
   "src/scan/supabase.ts#d044120bc82da581": "a fragment of the SB-SPLINTER finding's evidence text (`psql's command-tag and ...`)",
   "src/scan/supabase.ts#30071e95605fded0": "client-facing cause text: starting `psql` failed with ENOENT or EACCES",
   "src/scan/supabase.ts#6ae984010fdcd96a": "client-facing remediation text: the operator installs a PostgreSQL client (`psql`)",
+  // Reviewed 2026-12-31 (GitLab #4088).
+  "src/scan/install-script-values.ts#8e82fb8e96d7fd2c": "list of command names the install-script reader compares a client's script with; the reader starts no process",
   "src/suite-scope.ts#141373054373f4ef": "venue note for the pg-controls test: needs a `supabase start` database and psql",
 };
 const proseKey = (path: string, text: string): string => `${path}#${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
