@@ -10,7 +10,7 @@ import "./sync-stdio.js";
 // `expire` without --act changes nothing. In a cloud session start it with GITLAB_TOKEN=proxy-injected;
 // GitHub is read over `gh api` REST only.
 // Exit: 0 done; 1 refused, a read failed (that issue, or on a failed list every issue, is left as it is) or a
-// write failed; 2 bad flags.
+// write failed, or (list, expire) a claim could not be read from its note; 2 bad flags.
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 import { CLAIMS_PATHS, claimIssue, expireClaims, formatClaim, readClaims, releaseClaim, type Hosts } from "../claims.js";
 import { GITHUB_REPO, githubApi } from "../github-read.js";
@@ -44,8 +44,8 @@ try {
     const claims = readClaims(hosts);
     for (const c of claims) console.log(formatClaim(c, Date.now()));
     const count = (state: string): number => claims.filter((c) => c.state === state).length;
-    console.log(`claims: ${claims.length} issues carry claimed: ${count("held")} held, ${count("expired")} expired, ${count("no claimant")} with no claimant, ${count("unread")} could not be read`);
-    if (count("unread")) process.exitCode = 1;
+    console.log(`claims: ${claims.length} issues carry claimed: ${count("held")} held, ${count("expired")} expired, ${count("no claimant")} with no claimant, ${count("unparsed")} with a claim that could not be parsed, ${count("unread")} could not be read`);
+    if (count("unread") || count("unparsed")) process.exitCode = 1;
   } else if (cmd === "claim") {
     const session = arg("--session") ?? process.env.CLAUDE_CODE_SESSION_ID ?? bad("--session is required: CLAUDE_CODE_SESSION_ID is not set here");
     console.log(`claimed: ${claimIssue(hosts, { issue: issueNumber(), person: need("--person"), session, branch: need("--branch") })}`);

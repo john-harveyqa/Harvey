@@ -10,7 +10,8 @@
 // writes the two hosts through readers the caller supplies. An issue whose own reads fail is `unread`, never
 // expired or unclaimed, and a failed list ends the run.
 //
-// Note and pull-request text is data. Only the CLAIMED grammar is read from a note, and a note's age is
+// Note and pull-request text is data. Only the CLAIMED grammar is read from a note, on any of its lines; a
+// note that says claimed some other way stops a release and a new claim. A note's age is
 // GitLab's `created_at`, never the date written in it.
 import { blockingSleep, isRateLimited, retryOnRateLimit } from "./rate-limit-retry.js";
 import type { GlabApi } from "./review-threads.js";
@@ -29,23 +30,46 @@ export const MAX_PAGES = 20;
 const ISSUES = "projects/harvieux-enterprises-group%2FHarvey/issues";
 export const CLAIMS_PATHS = /^projects\/harvieux-enterprises-group%2FHarvey\/issues(\/\d+(\/notes)?)?(\?[\w=&.:%-]*)?$/;
 
-interface ClaimNote { createdAt: number; person?: string; session?: string; branch?: string }
+interface ClaimNote {
+  createdAt: number;
+  person?: string;
+  session?: string;
+  branch?: string;
+  /** The note says something is claimed, in words the grammar does not read. Nothing releases it but a person. */
+  unparsed?: boolean;
+}
+
+/** The most of one line that is matched: a claim line is short, and note text is anyone's. */
+const MAX_LINE = 500;
 
 // A branch holds a `/`, so prose after the colon ("by X: one executor takes ...") is not read as one.
 // A note written before the session was named has no `(session <id>)`, and counts toward no session's limit.
 const GRAMMAR = /^CLAIMED \d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z)? by ([^:\p{Cc}]+?)(?: \(session ([A-Za-z0-9._-]{1,128})\))?: ([A-Za-z0-9._-]+\/[A-Za-z0-9._/-]*[A-Za-z0-9_-])/u;
 
+// A claim written another way: `CLAIMED` followed by a date, `by` or a bracket anywhere in a line, or the same
+// words in any case opening one.
+const SHAPED = /\bCLAIMED\s+(?:\(|by\b|\d{4}-)/;
+const OPENS = /^claimed\s+(?:\(|by\b|\d{4}-)/i;
+/** Markdown list, heading and emphasis marks in front of a line. A quote mark is kept: a quoted claim is not a new one. */
+const MARKS = /^[\s*_#-]+/;
+
 /**
- * A note whose first line opens with `CLAIMED` dates a claim even when the rest does not follow the grammar,
- * so a hand-written claim made an hour ago is not released; its person and branch are then unknown.
+ * What one note says about a claim. `claim` is a line in the grammar, wherever in the note it stands, or words
+ * shaped like a claim that the grammar does not read (`unparsed`). `mention` is a note that only holds the word,
+ * which counts when no note of the issue holds a claim. A RELEASED note records the end of a claim and is neither.
  */
-export function parseClaimNote(body: string, createdAt: string): ClaimNote | undefined {
-  const first = body.split("\n", 1)[0]!.slice(0, 500);
-  if (!/^CLAIMED\b/.test(first)) return undefined;
+export function parseClaimNote(body: string, createdAt: string): { claim?: ClaimNote; mention?: ClaimNote } {
+  if (/^RELEASED \d{4}-/.test(body)) return {};
+  const lines = body.split("\n").map((l) => l.slice(0, MAX_LINE).replace(MARKS, ""));
+  if (!lines.some((l) => /\bclaimed\b/i.test(l))) return {};
   const at = Date.parse(createdAt);
-  if (Number.isNaN(at)) throw new Error(`a CLAIMED note has no readable created_at: ${JSON.stringify(createdAt)}`);
-  const m = GRAMMAR.exec(first);
-  return m ? { createdAt: at, person: m[1]!.trim(), ...(m[2] === undefined ? {} : { session: m[2] }), branch: m[3]! } : { createdAt: at };
+  if (Number.isNaN(at)) throw new Error(`a claim note has no readable created_at: ${JSON.stringify(createdAt)}`);
+  for (const line of lines) {
+    const m = GRAMMAR.exec(line);
+    if (m) return { claim: { createdAt: at, person: m[1]!.trim(), ...(m[2] === undefined ? {} : { session: m[2] }), branch: m[3]! } };
+  }
+  const unparsed = { createdAt: at, unparsed: true };
+  return lines.some((l) => SHAPED.test(l) || OPENS.test(l)) ? { claim: unparsed } : { mention: unparsed };
 }
 
 export interface ClaimFacts {
@@ -57,8 +81,8 @@ export interface ClaimFacts {
 }
 
 export interface JudgedClaim extends ClaimFacts {
-  /** `unread` when a read for this issue failed, so nothing is known about its claim. */
-  state: "held" | "expired" | "no claimant" | "unread";
+  /** `unread` when a read for this issue failed, `unparsed` when no claim could be read from the note that states one. */
+  state: "held" | "expired" | "no claimant" | "unread" | "unparsed";
   reason?: string;
   /** The pull request shown for a held claim: one that is live, or any matched one while the claim is young. */
   pr?: number;
@@ -67,12 +91,13 @@ export interface JudgedClaim extends ClaimFacts {
 /** `lastActivity` is the newest push or HANDOFF time of a pull request; it is asked only for a claim past the window. */
 export function judge(claim: ClaimFacts, now: number, lastActivity: (pr: number) => number): JudgedClaim {
   if (claim.closed) return { ...claim, state: "expired", reason: "the issue is closed" };
-  if (!claim.note) return { ...claim, state: "no claimant", reason: "the label has no CLAIMED note" };
+  if (!claim.note) return { ...claim, state: "no claimant", reason: "the label has no claim note" };
+  if (claim.note.unparsed) return { ...claim, state: "unparsed", reason: "has a note that says claimed in words no claim can be read from; read it, then use `claims.ts release`" };
   if (now - claim.note.createdAt <= WINDOW_MS) return { ...claim, state: "held", pr: claim.prs[0] };
   const live = claim.prs.find((pr) => now - lastActivity(pr) <= WINDOW_MS);
   if (live !== undefined) return { ...claim, state: "held", pr: live };
   const reason = claim.prs.length
-    ? `pull request ${claim.prs.map((n) => `#${n}`).join(", ")} has had no push and no HANDOFF comment for ${CLAIM_WINDOW_HOURS} hours`
+    ? `${claim.prs.map((n) => `GitHub PR ${n}`).join(", ")} has had no push and no HANDOFF comment for ${CLAIM_WINDOW_HOURS} hours`
     : `claimed more than ${CLAIM_WINDOW_HOURS} hours ago with no open pull request`;
   return { ...claim, state: "expired", reason };
 }
@@ -84,6 +109,7 @@ export function judge(claim: ClaimFacts, now: number, lastActivity: (pr: number)
 export function claimRefusal(claims: readonly JudgedClaim[], want: { issue: number; session: string; branch: string }): string | undefined {
   const target = claims.find((c) => c.issue === want.issue);
   if (target?.state === "held") return `GitLab#${want.issue} carries an unexpired claim by ${target.note?.person ?? "an unread person"} on branch ${target.note?.branch ?? "unread"}`;
+  if (target?.state === "unparsed") return `GitLab#${want.issue} ${target.reason}`;
   const unread = claims.filter((c) => c.state === "unread");
   if (unread.length) return `${unread.map((c) => `GitLab#${c.issue}`).join(", ")} could not be read, so whether the claim is allowed is not known: ${unread[0]!.reason}`;
   const others = new Set<string>();
@@ -109,7 +135,7 @@ export interface Hosts {
 }
 
 interface Issue { iid: number; state: string; labels: string[]; user_notes_count?: number }
-interface Pull { number: number; title: string; body: string | null; created_at: string; head: { ref: string; repo: { full_name: string } | null } }
+interface Pull { number: number; title: string; body: string | null; created_at: string; author_association: string; head: { ref: string; repo: { full_name: string } | null } }
 
 function pages<T>(read: (page: number) => unknown, what: string, done?: (rows: T[]) => boolean): T[] {
   const out: T[] = [];
@@ -123,27 +149,35 @@ function pages<T>(read: (page: number) => unknown, what: string, done?: (rows: T
   throw new Error(`${what}: still more after ${MAX_PAGES} pages of ${PAGE}, so it was not read whole`);
 }
 
+/** The newest note that holds a claim, or when none does, the newest that says the word. */
 function newestNote(gitlab: GlabApi, iid: number): ClaimNote | undefined {
   let found: ClaimNote | undefined;
+  let mentioned: ClaimNote | undefined;
   pages<{ body: string; system: boolean; created_at: string }>(
     (page) => gitlab.get(`${ISSUES}/${iid}/notes?sort=desc&order_by=created_at&per_page=${PAGE}&page=${page}`),
     `notes of GitLab#${iid}`,
     (rows) => {
-      for (const n of rows) if (!found && !n.system) found = parseClaimNote(n.body, n.created_at);
+      for (const n of rows) {
+        if (found || n.system) continue;
+        const read = parseClaimNote(n.body, n.created_at);
+        found = read.claim;
+        mentioned ??= read.mention;
+      }
       return found !== undefined;
     },
   );
-  return found;
+  return found ?? mentioned;
 }
 
 /**
- * The open pull requests from a branch of this repository. One from a fork is left out: anyone can open it,
- * and its title or body would hold any claim it names.
+ * The open pull requests the repository's own account opened from a branch of this repository. A title or body
+ * naming an issue holds its claim, so text anyone else writes is left out: a fork's, and Dependabot's, which
+ * quotes upstream release notes from a branch here.
  */
 function openPulls(hosts: Hosts): { pr: Pull; names: Set<number> }[] {
   const full = `${hosts.repo.owner}/${hosts.repo.name}`;
   return pages<Pull>((page) => hosts.github(`repos/${full}/pulls?state=open&per_page=${PAGE}&page=${page}`), "open pull requests")
-    .filter((pr) => pr.head.repo?.full_name === full)
+    .filter((pr) => pr.author_association === "OWNER" && pr.head.repo?.full_name === full)
     .map((pr) => ({ pr, names: new Set([...`${pr.title}\n${pr.body ?? ""}`.matchAll(/GitLab#(\d+)/g)].map((m) => Number(m[1]))) }));
 }
 
@@ -229,7 +263,7 @@ export function claimIssue(hosts: Hosts, want: { issue: number; person: string; 
   const person = checkPerson(want.person);
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(want.session)) throw new Error(`--session must be a session id of letters, digits, dots, dashes or underscores: ${JSON.stringify(want.session)}`);
   const line = `CLAIMED ${stamp(hosts.now())} by ${person} (session ${want.session}): ${want.branch}`;
-  if (parseClaimNote(line, new Date(hosts.now()).toISOString())?.branch !== want.branch) throw new Error(`--branch must be a branch name such as claude/<name> or feature/<name>: ${JSON.stringify(want.branch)}`);
+  if (parseClaimNote(line, new Date(hosts.now()).toISOString()).claim?.branch !== want.branch) throw new Error(`--branch must be a branch name such as claude/<name> or feature/<name>: ${JSON.stringify(want.branch)}`);
   const target = hosts.gitlab.get(`${ISSUES}/${want.issue}`) as Issue;
   if (target.state === "closed") throw new Error(`refused: GitLab#${want.issue} is closed`);
   const one = judger(hosts);
@@ -266,13 +300,15 @@ function writeRelease(hosts: Hosts, claim: { issue: number; note?: ClaimNote }, 
 interface ExpireResult { expired: JudgedClaim[]; released: number[]; kept: JudgedClaim[]; failed: string[] }
 
 const notReleased = (c: JudgedClaim): string => `GitLab#${c.issue} was not released: it ${c.reason}`;
+/** The states no run releases: what the claim is could not be told. */
+const unknown = (c: JudgedClaim): boolean => c.state === "unread" || c.state === "unparsed";
 
 /** Lists what has expired; with `act`, releases each, after reading it again so a claim made meanwhile stays. */
 export function expireClaims(hosts: Hosts, by: string, act: boolean): ExpireResult {
   const person = checkPerson(by);
   const claims = readClaims(hosts);
   const expired = claims.filter((c) => c.state === "expired" || c.state === "no claimant");
-  const result: ExpireResult = { expired, released: [], kept: [], failed: claims.filter((c) => c.state === "unread").map(notReleased) };
+  const result: ExpireResult = { expired, released: [], kept: [], failed: claims.filter(unknown).map(notReleased) };
   if (!act || expired.length === 0) return result;
   const again = judger(hosts);
   for (const c of expired) {
@@ -285,7 +321,7 @@ export function expireClaims(hosts: Hosts, by: string, act: boolean): ExpireResu
       result.failed.push(`GitLab#${c.issue} was not released: it could not be read again: ${message(e)}`);
       continue;
     }
-    if (fresh.state === "unread") { result.failed.push(notReleased(fresh)); continue; }
+    if (unknown(fresh)) { result.failed.push(notReleased(fresh)); continue; }
     if (fresh.state === "held") { result.kept.push(fresh); continue; }
     const problem = writeRelease(hosts, fresh, person, fresh.reason!);
     if (problem) result.failed.push(problem);
