@@ -75,15 +75,17 @@ const REFUSAL_ENV = {
 const SECRET_AT = "acceptance.yml: jobs.acceptance.steps.3.env.GITLAB_TOKEN";
 const SECRET = "${{ secrets.HARVEY_GITLAB_READ_TOKEN }}";
 /**
- * Every place the job's own token may be read, as a path into its workflow. The two GITHUB_TOKEN rows call the GitHub
- * API for the acceptance gate and for verify's manifest fetch; the two HARVEY_GITHUB_ADVISORY_TOKEN rows lift
+ * Every place the job's own token may be read, as a path into its workflow. The three GITHUB_TOKEN rows call the GitHub
+ * API for the acceptance gate and for the two manifest fetches of the split verify, its plan and its verdict (GitLab
+ * #3778; the shards that run the tests hold none); the two HARVEY_GITHUB_ADVISORY_TOKEN rows lift
  * api.github.com's unauthenticated limit for the advisory checks (operator ruling 2026-12-12, GitLab #2863). The two
  * GH_TOKEN rows are the `gh` steps of GitLab#2876: the one that turns on auto-merge for a Dependabot update (its job
  * holds contents and pull-requests write) and the one that starts main's ci run (its job holds actions write).
  */
 const TOKEN_AT: readonly string[] = [
   "acceptance.yml: jobs.acceptance.steps.3.env.GITHUB_TOKEN",
-  "ci.yml: jobs.verify.steps.2.env.GITHUB_TOKEN",
+  "ci.yml: jobs.verify-plan.steps.2.env.GITHUB_TOKEN",
+  "ci.yml: jobs.verify.steps.3.env.GITHUB_TOKEN",
   "dependabot-automerge.yml: jobs.automerge.steps.0.env.GH_TOKEN",
   "freshness.yml: jobs.freshness.steps.2.env.HARVEY_GITHUB_ADVISORY_TOKEN",
   "main-ci-watch.yml: jobs.main-ci-watch.steps.0.env.GH_TOKEN",
@@ -460,7 +462,7 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
     ["the token on the install step", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "      - uses: ./.github/actions/prepare\n", "      - uses: ./.github/actions/prepare\n        env:\n          GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n")), ACTION_TEXT], /found it at acceptance\.yml: jobs\.acceptance\.steps\.2\.env\.GITLAB_TOKEN, acceptance\.yml: jobs\.acceptance\.steps\.3\.env\.GITLAB_TOKEN/],
     ["the token handed to the self-test", () => [withFile("acceptance-selftest.yml", mutate(SELFTEST, "      - name: Acceptance self-test\n", "      - name: Acceptance self-test\n        env:\n          GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n")), ACTION_TEXT], /found it at[^]*acceptance-selftest\.yml: jobs\.selftest\.steps\.2\.env\.GITLAB_TOKEN/],
     ["a second secret", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, GATE_ENV, `${GATE_ENV}          EXTRA: \${{ secrets.OTHER }}\n`)), ACTION_TEXT], /a secret may be named at exactly one place[^]*steps\.3\.env\.EXTRA/],
-    ["a secret in ci.yml", () => [withFile("ci.yml", mutate(WORKFLOWS.get("ci.yml")!, "          GITHUB_TOKEN: ${{ github.token }}\n", "          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n")), ACTION_TEXT], /found it at[^]*ci\.yml: jobs\.verify/],
+    ["a secret in ci.yml", () => [withFile("ci.yml", mutate(WORKFLOWS.get("ci.yml")!, "          GITHUB_TOKEN: ${{ github.token }}\n          VERIFY_NEEDS:", "          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          VERIFY_NEEDS:")), ACTION_TEXT], /found it at[^]*ci\.yml: jobs\.verify/],
     ["a secret in the prepare action", () => [WORKFLOWS, `${ACTION_TEXT}\nnote: \${{ secrets.X }}\n`], /found it at[^]*action\.yml: note/],
     ["the workflow permissions widened", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "permissions:\n  contents: read\n\ndefaults:", "permissions:\n  contents: write\n\ndefaults:")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `permissions\.contents`/],
     ["the job permissions widened", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "      pull-requests: read\n", "      pull-requests: write\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.permissions\.pull-requests`/],
@@ -479,7 +481,7 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
     ["the environment renamed", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, "    environment: acceptance-gate\n", "    environment: ci\n")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.environment`/],
     ["the image back on a tag", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, `image: ${IMAGE}`, "image: node:24.19.0-bookworm")), ACTION_TEXT], /acceptance\.yml differs from its reviewed shape at `jobs\.acceptance\.container\.image`/],
     ["event text interpolated into a script", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, '--github-pr "$PR_NUMBER"', '--github-pr ${{ github.event.pull_request.number }}')), ACTION_TEXT], /acceptance\.yml: `jobs\.acceptance\.steps\.3\.run` interpolates a \$\{\{ \}\} expression/],
-    ["a pull request title in a ci.yml script", () => [withFile("ci.yml", mutate(WORKFLOWS.get("ci.yml")!, "run: $AS_NODE pnpm verify </dev/null", 'run: echo "${{ github.event.pull_request.title }}"; $AS_NODE pnpm verify </dev/null')), ACTION_TEXT], /ci\.yml: `jobs\.verify\.steps\.\d+\.run` interpolates/],
+    ["a pull request title in a ci.yml script", () => [withFile("ci.yml", mutate(WORKFLOWS.get("ci.yml")!, "run: $AS_NODE pnpm test-deps merge </dev/null", 'run: echo "${{ github.event.pull_request.title }}"; $AS_NODE pnpm test-deps merge </dev/null')), ACTION_TEXT], /ci\.yml: `jobs\.verify\.steps\.\d+\.run` interpolates/],
     ["the self-test given the secret's trigger", () => [withFile("acceptance-selftest.yml", mutate(SELFTEST, "  pull_request:\n", "  pull_request_target:\n")), ACTION_TEXT], /acceptance-selftest\.yml differs from its reviewed shape at `on\.pull_request_target \(an unreviewed key\)`/],
     // GitLab #2863: the advisory checks' token is read on their one step each, and nowhere else.
     ["the advisory token on a third workflow's step", () => [withFile("semgrep-fixture-drift.yml", mutate(WORKFLOWS.get("semgrep-fixture-drift.yml")!, "      - name: Semgrep corpus rebuild compared in full\n", `      - name: Semgrep corpus rebuild compared in full\n${ADVISORY_ENV}`)), ACTION_TEXT], /semgrep-fixture-drift\.yml: jobs\.semgrep-fixture-drift\.steps\.2\.env\.HARVEY_GITHUB_ADVISORY_TOKEN reads the job's own token; it may be read only at/],

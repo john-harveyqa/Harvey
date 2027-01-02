@@ -7,7 +7,7 @@
 
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
-import { redactedSqlText } from "./scan/evidence-label.js";
+import { redactedSqlBlanked } from "./scan/evidence-label.js";
 
 export interface LivePolicy {
   schema: string;
@@ -16,6 +16,9 @@ export interface LivePolicy {
   cmd: string; // SELECT / INSERT / UPDATE / DELETE / ALL
   qual: string | null; // USING expression
   withCheck: string | null; // WITH CHECK expression
+  // Migration feed only: the same clauses as written, where the two above have their `--` runs blanked position for position.
+  qualSource?: string | null;
+  withCheckSource?: string | null;
 }
 
 export interface TenancyModel {
@@ -211,8 +214,10 @@ export function reviewPolicy(policy: LivePolicy, model: TenancyModel): PolicyRev
 
 export function policyReviewFindings(policies: LivePolicy[], model: TenancyModel): Finding[] {
   return policies
-    .map((p) => reviewPolicy(p, model))
-    .filter((r): r is PolicyReview => r !== null)
+    .flatMap((p) => {
+      const review = reviewPolicy(p, model);
+      return review ? [{ ...review, qualSource: p.qualSource, withCheckSource: p.withCheckSource }] : [];
+    })
     .map((r, i) =>
       reviewFinding({
         id: `M1-RLS-${String(i + 1).padStart(2, "0")}`,
@@ -221,7 +226,7 @@ export function policyReviewFindings(policies: LivePolicy[], model: TenancyModel
         category: "Multi-tenant security",
         taxonomy: "M1 — Multi-tenant security",
         location: r.policy,
-        evidence: `${r.reason} Live clauses — ${r.cmd} USING: ${redactedSqlText(r.qual ?? "(none)")}; WITH CHECK: ${redactedSqlText(r.withCheck ?? "(none)")}.`,
+        evidence: `${r.reason} Live clauses — ${r.cmd} USING: ${redactedSqlBlanked(r.qualSource ?? r.qual ?? "(none)", r.qual ?? "(none)")}; WITH CHECK: ${redactedSqlBlanked(r.withCheckSource ?? r.withCheck ?? "(none)", r.withCheck ?? "(none)")}.`,
         question: `Does this policy restrict every row it exposes/accepts to the caller's own tenant under the declared tenancy model (tenant key "${model.tenantKey}")?`,
         impact: "A policy that keys on the wrong column or under-constrains writes lets one tenant read or write another tenant's rows even though RLS is enabled.",
         fix: `Compare the tenant key "${model.tenantKey}" against the caller's verified tenant (e.g. a JWT claim) in both USING and WITH CHECK, and make WITH CHECK at least as strict as USING.`,

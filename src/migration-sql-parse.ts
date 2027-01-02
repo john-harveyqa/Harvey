@@ -807,8 +807,12 @@ interface ParsedPolicy {
   table: string;
   name: string;
   cmd: string;
+  /** Each clause with `--` runs blanked, position for position: the text a check judges. */
   qual: string | null;
   withCheck: string | null;
+  /** The same stretches of the file as written, for the step that redacts what is printed (GitLab #3865). */
+  qualSource: string | null;
+  withCheckSource: string | null;
   // The `TO <role>[, …]` grantees, lower-cased and unquoted. Postgres applies a policy to PUBLIC
   // when the clause is omitted, so an absent TO parses as ["public"] — the permissive default, not
   // an empty set. #1182 reads this to tell a storage.objects policy open to anon from one that only
@@ -941,17 +945,22 @@ function policyRoles(stmt: string): string[] {
   return m[1]!.split(",").map((r) => r.replace(/"/g, "").trim().toLowerCase()).filter(Boolean);
 }
 
-function clauseAt(stmt: string, marker: RegExp): { value: string | null; failed: boolean } {
+// `written` is the file's own text from the statement's start on.
+function clauseAt(stmt: string, marker: RegExp, written: string): { value: string | null; source: string | null; failed: boolean } {
   const m = marker.exec(stmt);
-  if (!m) return { value: null, failed: false };
+  if (!m) return { value: null, source: null, failed: false };
   const open = stmt.indexOf("(", m.index);
   const body = readBalanced(stmt, open);
-  return body === null ? { value: null, failed: true } : { value: body, failed: false };
+  if (body === null) return { value: null, source: null, failed: true };
+  const at = stmt.indexOf(body, open + 1);
+  return { value: body, source: written.slice(at, at + body.length), failed: false };
 }
 
 // Extracts every `create policy` in the migration set with its USING / WITH CHECK bodies intact,
 // so the connected-tier semantic reviewer (rls-policy-review.ts) can run against source alone.
-export function parsePolicies(sql: string): ParsedPolicySet {
+// `written` is the same text before any comment was blanked, where the caller already blanked some: stripLineComments keeps
+// every position, so a clause found in its output addresses the file's own text.
+export function parsePolicies(sql: string, written: string = sql): ParsedPolicySet {
   const clean = stripLineComments(sql);
   const policies: ParsedPolicy[] = [];
   const unparsed: UnparsedPolicy[] = [];
@@ -965,8 +974,8 @@ export function parsePolicies(sql: string): ParsedPolicySet {
       unparsed.push({ schema, table, name, reason: "statement has no terminating ';' — could not read its clauses" });
       continue;
     }
-    const qual = clauseAt(stmt, USING_AT);
-    const withCheck = clauseAt(stmt, WITH_CHECK_AT);
+    const qual = clauseAt(stmt, USING_AT, written.slice(m.index));
+    const withCheck = clauseAt(stmt, WITH_CHECK_AT, written.slice(m.index));
     if (qual.failed || withCheck.failed) {
       unparsed.push({ schema, table, name, reason: `unbalanced parentheses in the ${qual.failed ? "USING" : "WITH CHECK"} clause — could not read it` });
       continue;
@@ -978,6 +987,8 @@ export function parsePolicies(sql: string): ParsedPolicySet {
       cmd: (FOR_CMD.exec(stmt)?.[1] ?? "ALL").toUpperCase(),
       qual: qual.value,
       withCheck: withCheck.value,
+      qualSource: qual.source,
+      withCheckSource: withCheck.source,
       roles: policyRoles(stmt),
     });
   }
@@ -1053,7 +1064,7 @@ export function parseLivePolicies(migrations: { file: string; sql: string }[]): 
       const statement = statementText(clean, e.pos);
       const parsed = statement === null
         ? { policies: [], unparsed: [{ schema: e.schema, table: e.table, name: e.name, reason: "statement has no terminating ';' — could not read its clauses" }] }
-        : parsePolicies(`${statement};`);
+        : parsePolicies(`${statement};`, sql.slice(e.pos, e.pos + statement.length + 1));
       events.push({ seq: seq++, k, op: "create", rec: { schema: e.schema, table: e.table, name: e.name, file, line, parsed: parsed.policies[0], unparsed: parsed.unparsed[0] } });
     }
   }

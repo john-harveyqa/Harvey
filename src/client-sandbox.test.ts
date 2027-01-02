@@ -34,6 +34,35 @@ function write(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
+// GitLab #4271: PATH folders that lead into the running Node's folder through two or more links. `parentStep`: the link's
+// target holds a `..` after another link, which the system follows from where that link leads (`er/sec`), not from the
+// link's own folder (`sec`). `parentStepInEntry`: the same `..` in the PATH entry itself.
+function plantToolchainLinks(base: string): { checkout: string; prefix: string; links: Record<string, string>; entries: Record<"parentStep" | "parentStepInEntry" | "clientPair" | "operatorPair", string> } {
+  const prefix = dirname(dirname(realpathSync(process.execPath)));
+  const checkout = join(base, "client");
+  const operator = join(base, "operator");
+  const deep = join(checkout, "deep");
+  mkdirSync(join(deep, "er", "x"), { recursive: true });
+  mkdirSync(join(operator, "made-up-customer"), { recursive: true });
+  const link = (target: string, path: string): string => { symlinkSync(target, path, "dir"); return path; };
+  const version = link(prefix, join(operator, "v24"));
+  const other = link(join(operator, "made-up-customer"), join(operator, "other"));
+  const links = {
+    env: link("hop/../sec", join(deep, "env")),
+    hop: link("er/x", join(deep, "hop")),
+    nested: link(prefix, join(deep, "er", "sec")),
+    sec: link(other, join(deep, "sec")),
+    other,
+    pair: link(version, join(checkout, "pair")),
+    version,
+    current: link(version, join(operator, "current")),
+  };
+  return {
+    checkout, prefix, links,
+    entries: { parentStep: join(links.env, "bin"), parentStepInEntry: `${links.hop}/../sec/bin`, clientPair: join(links.pair, "bin"), operatorPair: join(links.current, "bin") },
+  };
+}
+
 // GitLab #2606: a row may build more than one fixture, so each loopback server is kept in a list and every one is closed
 // when the row ends. Resolves to "ok" while something still listens on the port, and to the error code once it does not.
 function closeAll(servers: Server[]): Promise<void> {
@@ -326,9 +355,9 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
   });
 
   // GitLab #2576: a PATH folder that does not exist opens its first link and no link after it, whichever entry comes first;
-  // one that leads to the running Node still opens every link on its way. With the chain followed whole, `current` and
-  // `second` are opened too.
-  it("opens only the first link on the way to a PATH folder that does not exist, and every link on the way to the toolchain's", () => {
+  // so does one that leads to the running Node, whose real folder the child's PATH names instead (GitLab #4271). With the
+  // chain followed whole, `current`, `second` and `version` are opened too.
+  it("opens only the first link on the way to a PATH folder that does not exist, and to one in the toolchain, which the child's PATH names by its real path", () => {
     const base = fresh("harvey-client-sandbox-2576-built-");
     const checkout = join(base, "client");
     const operator = join(base, "operator");
@@ -347,10 +376,48 @@ describe("detectClientSandbox and clientSandbox (GitLab #2383)", () => {
       try {
         const metadata = profileOf(run).split("\n").find((line) => line.startsWith("(allow file-read-metadata "))!;
         const opened = Object.entries({ client, current, first, second, node, version }).filter(([, path]) => metadata.includes(`(literal ${JSON.stringify(path)})`)).map(([name]) => name);
-        expect(opened).toEqual(["client", "first", "node", "version"]);
+        expect(opened).toEqual(["client", "first", "node"]);
+        expect(run.env.PATH!.split(":").sort()).toEqual([join(client, "bin"), join(first, "bin"), join(realpathSync(version), "bin")].sort());
       } finally {
         run.cleanup();
       }
+    }
+  });
+
+  // GitLab #4271: a PATH folder that leads into the toolchain opens its first link only, and the child's PATH and the
+  // program it starts name the real folder, so no later link is needed. The entries share one PATH, in both orders.
+  it("opens only the first link on the way to a PATH folder in the toolchain, and gives the child that folder's real path", () => {
+    const base = fresh("harvey-client-sandbox-4271-built-");
+    const { checkout, links, entries, prefix } = plantToolchainLinks(base);
+    const elsewhere = join(base, "elsewhere", "bin");
+    mkdirSync(elsewhere, { recursive: true });
+    const bin = join(prefix, "bin");
+    const given = [entries.parentStep, entries.parentStepInEntry, entries.clientPair, "relative/bin", entries.operatorPair, "", elsewhere, "/usr/bin"];
+    const expected = [bin, bin, bin, "relative/bin", bin, "", elsewhere, "/usr/bin"];
+    for (const checkoutIsRunCopy of [false, true]) {
+      for (const [PATH, childPath] of [[given, expected], [[...given].reverse(), [...expected].reverse()]].map((pair) => pair.map((order) => order.join(":")))) {
+        const run = sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy, network: "none", parent: { PATH } }, join(entries.operatorPair, "npm"), ["--version"]);
+        try {
+          const metadata = profileOf(run).split("\n").find((line) => line.startsWith("(allow file-read-metadata "))!;
+          expect(Object.entries(links).filter(([, path]) => metadata.includes(`(literal ${JSON.stringify(path)})`)).map(([name]) => name)).toEqual(["env", "hop", "pair", "current"]);
+          expect(run.env.PATH).toBe(childPath);
+          expect(run.args.slice(-2)).toEqual([join(bin, "npm"), "--version"]);
+        } finally {
+          run.cleanup();
+        }
+      }
+    }
+    // A PATH with nothing to replace is not granted (an entry whose real path holds a colon stays as written), and a
+    // program elsewhere is started as named.
+    const corepack = join(base, "corepack:home");
+    mkdirSync(corepack);
+    symlinkSync(corepack, join(base, "colon"), "dir");
+    const plain = sandboxedClientRun(BUILT_ONLY, { checkout, checkoutIsRunCopy: false, network: "none", parent: { COREPACK_HOME: corepack, PATH: `${bin}:${elsewhere}:${join(base, "colon")}` } }, join(elsewhere, "zq-tool"), []);
+    try {
+      expect(plain.env).not.toHaveProperty("PATH");
+      expect(plain.args.at(-1)).toBe(join(elsewhere, "zq-tool"));
+    } finally {
+      plain.cleanup();
     }
   });
 
@@ -775,6 +842,45 @@ process.stdout.write(JSON.stringify({
     expect(outcome(clientSandbox(), join(tmpdir(), basename(base), "global", "bin"))).toEqual({ clientLink: "ok", operatorLink: "EPERM", npm: "ok" });
     // The same probe with no sandbox reads both links: each refusal above is the profile's.
     expect(outcome(NONE, join(clientLink, "bin"))).toEqual({ clientLink: "ok", operatorLink: "ok", npm: "ok" });
+  });
+
+  // GitLab #4271: the same PATH folders under the real profile. Each is the only PATH folder holding npm, so npm is found
+  // through it, by name from a Node child and as the program Harvey looked up on PATH.
+  it("finds npm through a PATH folder that leads to the toolchain over several links, and reads only the first of them", () => {
+    const base = fresh("harvey-client-sandbox-4271-");
+    const { checkout, links, entries } = plantToolchainLinks(base);
+    const probe = `const { execFileSync } = require("node:child_process"); const fs = require("node:fs");
+const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
+const read = (path) => attempt(() => fs.readlinkSync(path));
+process.stdout.write(JSON.stringify({
+  npm: attempt(() => execFileSync("npm", ["--version"], { stdio: "ignore" })),
+  ...Object.fromEntries(Object.entries(${JSON.stringify({ other: links.other, version: links.version, current: links.current })}).map(([name, path]) => [name, read(path)])),
+}));`;
+    const outcome = (sandbox: ClientSandbox, entry: string, checkoutIsRunCopy = false): Record<string, string> => {
+      const PATH = `${entry}:/usr/bin:/bin`;
+      const start = (file: string, args: string[]): ReturnType<typeof spawnSync> => {
+        const run = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy, network: "none", parent: { ...process.env, PATH } }, file, args);
+        try {
+          return spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv({ ...process.env, PATH }, run.env), encoding: "utf8" });
+        } finally {
+          run.cleanup();
+        }
+      };
+      const child = start(process.execPath, ["-e", probe]);
+      if (child.status !== 0 || !child.stdout) throw new Error(`the probe failed (${child.status}): ${child.stderr}`);
+      return { program: String(start(`${entry}/npm`, ["--version"]).status), ...JSON.parse(String(child.stdout)) as Record<string, string> };
+    };
+    const closed = { program: "0", npm: "ok", other: "EPERM", version: "EPERM", current: "EPERM" };
+    const inTmpdir = (path: string): string => join(tmpdir(), basename(base), relative(base, path));
+    for (const entry of [entries.parentStep, entries.parentStepInEntry, entries.clientPair, inTmpdir(entries.parentStep), inTmpdir(entries.clientPair)]) {
+      for (const checkoutIsRunCopy of [false, true]) expect(outcome(clientSandbox(), entry, checkoutIsRunCopy), entry).toEqual(closed);
+    }
+    // The entry in another letter case, where the volume takes it for the same folder.
+    const recased = entries.clientPair.replace(`${checkout}/`, `${join(base, "CLIENT")}/`);
+    if (existsSync(recased)) expect(outcome(clientSandbox(), recased)).toEqual(closed);
+    for (const checkoutIsRunCopy of [false, true]) expect(outcome(clientSandbox(), entries.operatorPair, checkoutIsRunCopy)).toEqual({ ...closed, current: "ok" });
+    // The same probe with no sandbox reads every link: each refusal above is the profile's.
+    expect(outcome(NONE, entries.clientPair)).toEqual({ program: "0", npm: "ok", other: "ok", version: "ok", current: "ok" });
   });
 
   // The next-auth mint's seam: the target's own next-auth module is the client's code. This stand-in reports what it

@@ -123,12 +123,20 @@ export function startResourceLog(running: () => readonly string[], write: (line:
   return () => clearInterval(timer);
 }
 
+/** GitLab #3778: one finished file as a shard records it. The time is all a worker spends on it, imports and hooks included, which no other reporter gives. */
+function fileResult(module: TestModule): { file: string; passed: boolean; seconds: number } {
+  const { environmentSetupDuration, prepareDuration, collectDuration, setupDuration, duration } = module.diagnostic();
+  const ms = environmentSetupDuration + prepareDuration + collectDuration + setupDuration + duration;
+  return { file: relative(process.cwd(), module.moduleId), passed: module.ok(), seconds: Math.round(ms) / 1000 };
+}
+
 export default class InfrastructureErrorReporter implements Reporter {
   private verdict: string[] | null = null;
   private readonly inFlight = new Set<string>();
   private runEnded = false;
   private lastError: unknown = undefined;
   private stopResourceLog: (() => void) | undefined;
+  private resultsFile: string | undefined;
 
   onInit(): void {
     if (process.env.CI) this.stopResourceLog = startResourceLog(() => [...this.inFlight], (line) => writeSync(2, line));
@@ -136,6 +144,9 @@ export default class InfrastructureErrorReporter implements Reporter {
     // test-deps started and a vitest a test runs on purpose (its own worker killed) cannot write the outer run's.
     const marker = process.env.HARVEY_WORKER_DEATH_MARKER;
     delete process.env.HARVEY_WORKER_DEATH_MARKER;
+    // GitLab #3778: read once and removed for the same reason.
+    this.resultsFile = process.env.HARVEY_FILE_RESULTS;
+    delete process.env.HARVEY_FILE_RESULTS;
     // Prepended so it records the error before vitest's own listener calls process.exit(). It only
     // observes: vitest's listener still decides the exit.
     process.prependListener("unhandledRejection", (reason) => { this.lastError ??= reason; });
@@ -161,6 +172,7 @@ export default class InfrastructureErrorReporter implements Reporter {
   onTestRunEnd(modules: ReadonlyArray<TestModule>, unhandledErrors: ReadonlyArray<{ message?: string }>): void {
     this.runEnded = true;
     this.stopResourceLog?.();
+    if (this.resultsFile) writeFileSync(this.resultsFile, JSON.stringify(modules.map(fileResult)));
     const first = this.verdict === null;
     this.verdict = infrastructureVerdict(tallyRun(modules), unhandledErrors);
     // The default reporter prints its summary concurrently with this hook, after its own awaits, so the

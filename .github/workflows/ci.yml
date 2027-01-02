@@ -10,6 +10,7 @@
 #  - No container-memory readout: ci/gitlab/cgroup-memory-readout.sh is sized for the owned runners.
 #  - No ci:ready step and no path filter on site-build: hosted runners are not this Mac, so every
 #    job starts with the push.
+#  - `pnpm verify` is split over the verify-plan, verify-shard, verify-static and verify jobs (GitLab #3778).
 #  - runtime-freshness always starts and decides from the diff inside the job; GitLab's light:runtime-freshness
 #    started only on a `changes:` rule, which it no longer has (no GitLab pipeline creates it, GitLab #2922).
 # Every GitLab job that used to start on its own on a merge request or on main has a job here, and since GitLab
@@ -47,14 +48,53 @@ env:
   AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
 
 jobs:
-  verify:
+  # GitLab #3778: GitLab's `pnpm verify` as seven jobs. `verify-plan` makes the test selection once and splits it,
+  # four `verify-shard` jobs run the tests, `verify-static` runs every other step of `verify:steps` beside them, and
+  # the required check `verify` passes only when all of those succeeded and the shards' records together are the
+  # selection. src/hosted-workflow-contract.test.ts holds the steps of these jobs to the steps of `verify:steps`.
+  verify-plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 15
     # actions: read lets the test selection list and download main's manifest artifact. A fork's pull
     # request gets the same scopes read-only, which is all the fetch needs.
     permissions:
       contents: read
       actions: read
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Select the tests and split them into shards
+        # The token is for the manifest fetch. The jobs that run tests hold none.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: $AS_NODE pnpm test-deps plan --shards 4 </dev/null
+      # `overwrite`: a rerun of a job replaces the file its first attempt left in the same run.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-plan
+          path: .harvey-verify/shards/plan.json
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  verify-shard:
+    needs: verify-plan
+    runs-on: ubuntu-24.04
+    # A full shard takes about 15 minutes. The rest is room for the one retry on a single worker that
+    # src/cli/test-deps.ts makes after a memory kill. A shard stopped here ends `cancelled`, and `verify` fails on it.
+    timeout-minutes: 60
+    strategy:
+      # Every shard runs to its end, so one push names every failing test.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     container:
       image: node:24.19.0-bookworm
       # An init process reaps orphaned children. Without one a killed grandchild stays a zombie that
@@ -66,14 +106,78 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Before the prepare action, which hands the checkout and everything in it to the unprivileged user.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verify-plan
+          path: .harvey-verify/shards
       - uses: ./.github/actions/prepare
-      - name: pnpm verify
-        # The token is for the manifest fetch; src/cli/test-deps.ts removes it from the test processes' environment.
+      - name: Run the tests of this shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        # verify-guard ends the log with the load profile docs/runbooks/flaky-test-policy.md reads a timeout against.
+        run: $AS_NODE pnpm exec verify-guard pnpm test-deps shard "$SHARD" </dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: verify-shard-${{ matrix.shard }}
+          path: .harvey-verify/shards/shard-${{ matrix.shard }}.json
+          include-hidden-files: true
+          if-no-files-found: warn
+          overwrite: true
+          retention-days: 7
+
+  verify-static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: node:24.19.0-bookworm
+      options: --init --memory=14g --memory-swap=14g --pids-limit=8192
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Every verify step but the tests
+        run: $AS_NODE node tools/verify-steps.mjs -- pnpm typecheck:measured -- pnpm validate:typecheck-memory -- pnpm lint -- pnpm knip -- pnpm test-only-exports -- pnpm validate:precision -- pnpm validate:doctrine -- pnpm validate:env-census </dev/null
+
+  verify:
+    needs: [verify-plan, verify-shard, verify-static]
+    # Not `!cancelled()` and not the default: a job that is skipped counts as passed for a required check, so this one
+    # runs whatever happened to the jobs it waits for and fails on any result but success.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # A pattern, so that a missing record is named by the verdict below and not by a failed download.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verify-*
+          merge-multiple: true
+          path: .harvey-verify/shards
+      - uses: ./.github/actions/prepare
+      - name: Every job passed and every selected test ran in exactly one shard
+        # The token is for the fetch of main's previous manifest, on a run that publishes one.
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: $AS_NODE pnpm verify </dev/null
+          VERIFY_NEEDS: ${{ toJSON(needs) }}
+        run: $AS_NODE pnpm test-deps merge </dev/null
+      # GitLab #3877: in this job's log, where src/manifest-log.ts looks for it.
+      - name: Print the manifest copy
+        run: $AS_NODE pnpm manifest:log </dev/null
       # The publish half of GitLab #2722: on exactly the runs src/test-deps.ts publishReason names (a push or
-      # manual run of the default branch), the traced run staged the gzipped manifest and this step makes it
+      # manual run of the default branch), the verdict above staged the gzipped manifest and this step makes it
       # the run's artifact. A missing file fails the run, so selecting runs never fall to FULL unnoticed.
       - name: Publish the test-dependency manifest
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
