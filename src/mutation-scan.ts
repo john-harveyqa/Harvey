@@ -2637,11 +2637,13 @@ export function scaffoldStrykerConfig(runner: ScaffoldRunner, presentDirs: reado
   };
 }
 
-// #1285: Stryker's two write locations into the project tree — the mutant sandbox parent
-// (`tempDirName`) and the json reporter's output (`jsonReporter.fileName`) — plus the incremental
-// file (`incrementalFile`, default `reports/stryker-incremental.json`, written only under
-// `--incremental`). All three are ordinary config values, and all three accept an ABSOLUTE path
-// pointing outside the project.
+// #1285: Stryker's write locations that a config names — the mutant sandbox parent (`tempDirName`),
+// the json and html reporters' outputs, the incremental file (`incrementalFile`, default
+// `reports/stryker-incremental.json`, written only under `--incremental`) and the event-recorder
+// reporter's folder (`eventReporter.baseDir`, default `reports/mutation/events`). All are ordinary
+// config values, and all accept an ABSOLUTE path pointing outside the project. The event recorder
+// EMPTIES its folder when it starts, so a client's value left as written can delete the client's
+// files (GitLab #4290; MEASURED with 9.6.1: `baseDir: "src"` deleted the sources).
 //
 // MEASURED 2026-07-28 against @stryker-mutator/core 9.6.1, two runs of the same fixture differing
 // only in these values (`stryker run stryker.control.json` vs `stryker run stryker.abs.json`,
@@ -2664,9 +2666,19 @@ export function withOffTreeScratch(config: Record<string, unknown>, paths: { tem
     // Spread the target's own jsonReporter first so any other key it set survives the redirect.
     jsonReporter: { ...((config.jsonReporter as Record<string, unknown> | undefined) ?? {}), fileName: paths.reportFile },
     htmlReporter: { ...((config.htmlReporter as Record<string, unknown> | undefined) ?? {}), fileName: resolve(dirname(paths.reportFile), "index.html") },
+    eventReporter: { ...((config.eventReporter as Record<string, unknown> | undefined) ?? {}), baseDir: resolve(dirname(paths.reportFile), "events") },
     tempDirName: paths.tempDir,
     incrementalFile: paths.incrementalFile,
   };
+}
+
+// GitLab #4290: the overrides for a Stryker run whose working directory is the client's checkout, applied over
+// withOffTreeScratch's. With `inPlace` Stryker rewrites the files of its working directory, and `fileLogLevel` writes
+// `stryker.log` there. Such a run is a dry run whose exit status is all that is read, so it needs no reporter. A config
+// that set `inPlace` never had node_modules linked into a sandbox (`symlinkNodeModules` does nothing in place), so that
+// setting of it is not honoured once Harvey makes Stryker use a sandbox outside the tree.
+export function withCheckoutAsCwd(config: Record<string, unknown>): Record<string, unknown> {
+  return { ...config, inPlace: false, fileLogLevel: "off", reporters: [], ...(config.inPlace === true ? { symlinkNodeModules: true } : {}) };
 }
 
 // #773: TypeScript 7 (the native/Go-rewritten compiler) restructured the "typescript" package's
@@ -2675,8 +2687,8 @@ export function withOffTreeScratch(config: Record<string, unknown>, paths: { tem
 // namespace. Stryker's OWN sandbox step (@stryker-mutator/core/dist/src/sandbox/ts-config-
 // preprocessor.js) dynamically imports "typescript" and unconditionally calls
 // `ts.parseConfigFileTextToJson(...)` on the target's tsconfig.json whenever Stryker isn't running
-// `inPlace` (Harvey never sets `inPlace` — it would mutate the live checkout, defeating #600's
-// disposable-copy crash-safety guarantee) — regardless of whether that tsconfig's `extends`/
+// `inPlace` (Harvey never sets `inPlace`; a client's config can, and it is honoured only where Stryker runs from a copy
+// Harvey staged, GitLab #4290) — regardless of whether that tsconfig's `extends`/
 // `references` even need rewriting for the sandbox copy. `parseConfigFileTextToJson` is undefined
 // on TS7's restructured package, so the call throws before Stryker runs a single mutant.
 //

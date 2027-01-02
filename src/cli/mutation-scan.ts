@@ -64,7 +64,9 @@
 // Stryker honours absolute output paths — MEASURED, see withOffTreeScratch in
 // src/mutation-scan.ts for the two-run control/treatment and the exact commands. Ordinarily no
 // copy of the target is made: Stryker already copies the project into its sandbox on every run
-// (Harvey never sets `inPlace`), so this moves an existing copy rather than adding one — EXCEPT the
+// (Harvey never sets `inPlace`), so this moves an existing copy rather than adding one. A client's config can set
+// `inPlace`, which is honoured only where Stryker runs from a copy Harvey staged; a run whose working directory is the
+// client's checkout forces it off (withCheckoutAsCwd, GitLab #4290). The other exception is the
 // #773 TS7 tsconfig-chain fix below, which does stage its own disposable copy (stageTs7TsconfigFix)
 // because getting a rewritten file into Stryker's sandbox means it has to already be on disk at the
 // path Stryker copies from, and #1285 forbids writing that into the target itself.
@@ -207,6 +209,7 @@ import {
   vacuousTestFindings,
   verifyMutationScope,
   validateMutationRunnerReport,
+  withCheckoutAsCwd,
   withOffTreeScratch,
   withClientSandboxState,
   withTs7TsconfigBypass,
@@ -1984,7 +1987,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const selectionConfig = (cfgPath?.endsWith(".json") && configuration.contents ? parseJsonObject(configuration.contents) : undefined) ?? { contents: configuration.contents };
   // Output destinations are allocated outside the client tree by withOffTreeScratch; every execution option,
   // including test selection, concurrency and timeout policy, stays in the comparison identity.
-  for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];
+  for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter", "eventReporter"]) delete selectionConfig[key];
   const comparisonIdentity = {
     sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readAnySizeRegularFileBytes(resolve(cwd, path))) ?? "unreadable")]))),
     selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental: incrementalRun, timeout: "no-parent-timeout" })),
@@ -2635,7 +2638,7 @@ if (reportPath) {
     throw error;
   }
   mutationInvocationRoot = runCwd;
-  console.error(`M8: invoking Stryker against ${targetDir} (#1285) — its mutant sandboxes, HTML/JSON reports and incremental file are redirected to ${redirect.scratchRoot}, outside the target tree; ${targetDir} is not written to at all, and that is asserted after the run.`);
+  console.error(`M8: invoking Stryker against ${targetDir} (#1285) — its mutant sandboxes, HTML/JSON reports and incremental file are redirected to ${redirect.scratchRoot}, outside the target tree; Stryker runs from a copy of ${targetDir} Harvey staged, and a check after the run fails it if ${targetDir} changed (node_modules and .git are not compared).`);
   // The target-owned config is executable input even though it is not product source. Preserve
   // its bytes explicitly as part of the declared invocation inputs.
   pristine = snapshotPristine(targetDir, loadSourceFiles(targetDir), [...protectedInputPaths]);
@@ -2675,14 +2678,20 @@ if (reportPath) {
   }
   // 431-R2-1: the dry run failed in the copy Harvey staged, with no sandbox. M8-03 is the suite's finding only once the
   // same dry run fails in the checkout itself, the way Stryker ran before staging (cwd: the target, its outputs still
-  // redirected off the tree); a dry run that passes there was failed by Harvey's copy, and M8 is not assessed.
+  // redirected off the tree, and `inPlace` forced off whatever the client's config says, GitLab #4290); a dry run that passes there was failed by Harvey's copy, and M8 is not assessed.
   if (run.dryRunFailure !== undefined) {
     const staged = dryRunDetail(run.dryRunFailure);
     console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
     let confirmation: StrykerRunResult;
     const cachesBefore = viteCaches(targetDir);
+    const staging = JSON.parse(readChildFile(redirect.scratchRoot, redirect.cfgPath)) as Record<string, unknown>;
+    const confirmationConfig = join(redirect.scratchRoot, "stryker.checkout-confirmation.config.json");
+    replaceChildFile(redirect.scratchRoot, confirmationConfig, JSON.stringify(withCheckoutAsCwd(staging), null, 2) + "\n");
+    const inPlaceOff = staging.inPlace === true
+      ? " Your Stryker configuration sets inPlace. Harvey turned it off for the rerun in the checkout, so that Stryker would not write into your files; it ran the suite from its own copy outside the checkout, and a suite that passes only in place would fail that rerun too."
+      : "";
     try {
-      confirmation = runStryker(redirect.cfgPath, targetDir, redirect.scratchRoot, targetDir, ["--dryRunOnly"]);
+      confirmation = runStryker(confirmationConfig, targetDir, redirect.scratchRoot, targetDir, ["--dryRunOnly"]);
     } catch (error) {
       if (!(error instanceof ClientSandboxRefusal)) throw error;
       assertTreePristine(pristine, "#1285");
@@ -2698,14 +2707,17 @@ if (reportPath) {
       // timeout. Accepted: only the second run tells a failure Harvey's copy caused from the suite's own, and M8-03 is
       // reported against the suite only on that evidence. The record says so.
       const twice = " Harvey ran that dry run twice, in its staged copy and then in the checkout itself, to tell a failure its copy caused from one the suite has; each run is bounded by Stryker's own dry-run timeout, so a suite that fails this way costs up to two of them.";
+      const finding = dryRunFailureFinding(confirmed, detectedEnv);
+      // GitLab #4290: M8's row leads with the failed receipt on this path, so what the rerun changed or wrote is said in
+      // the finding, which the report carries.
       emitAndExit(
-        { finding: dryRunFailureFinding(confirmed, detectedEnv), moduleRecord: { ...record, note: `${record.note}${twice}${cacheWrites}` } },
+        { finding: { ...finding, evidence: `${finding.evidence}${inPlaceOff}${cacheWrites}` }, moduleRecord: { ...record, note: `${record.note}${twice}${inPlaceOff}${cacheWrites}` } },
         `✗ Stryker's initial dry run failed in Harvey's staged copy and again in the target itself — the target suite does not pass under the invoked env: ${confirmation.dryRunFailure}\nM8 coverage: partial (dry-run failure, #503) — emitting the env-fragile-suite finding instead.`,
       );
     }
     const passed = confirmation.execution.outcome.state === "exited" && confirmation.execution.outcome.exitCode === 0 && !confirmation.executionFailure && !confirmation.ts7Crash;
     const reason = stagedDryRunReason(staged, passed ? undefined : dryRunDetail(confirmation.executionFailure ?? `the confirming run ended ${confirmation.execution.outcome.state} (exit ${confirmation.execution.outcome.exitCode ?? "none"})`));
-    emitAndExit({ moduleRecord: stagedDryRunModuleRecord(`${reason}.${cacheWrites}`.replace(/\.$/, "")) }, `✗ M8: ${reason}`);
+    emitAndExit({ moduleRecord: stagedDryRunModuleRecord(`${reason}.${inPlaceOff}${cacheWrites}`.replace(/\.$/, "")) }, `✗ M8: ${reason}`);
   }
   if (run.ts7Crash) {
     degradeExit(
