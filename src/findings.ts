@@ -692,6 +692,9 @@ export interface MaskedName {
   priorRowsOnly?: true;
 }
 
+/** A MaskedName a document holds without printing it. */
+export type CarriedName = Pick<MaskedName, "name" | "shown">;
+
 export interface FindingsDocument {
   meta: ReportMeta;
   findings: Finding[];
@@ -709,6 +712,11 @@ export interface FindingsDocument {
    * (GitLab#4095). Stored sentences and locations keep the name; every printed text replaces it, without judging it again.
    */
   maskedNames?: MaskedName[];
+  /**
+   * GitLab#4216: names a prior audit's document held that this document does not print, each with its masked form. Nothing
+   * prints them; the next re-audit reads them with maskedNames.
+   */
+  carriedNames?: CarriedName[];
   populations?: { total: number; counts: Record<FindingDisposition, number> };
   conservation?: ReturnType<typeof import("./conservation-ledger.js").conservationLedger>;
   // The derived per-module coverage ledger (#349). Optional for back-compat with hand-authored
@@ -1752,9 +1760,12 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     }
   }
   if (data.identityMigrations !== undefined && !Array.isArray(data.identityMigrations)) errors.push("identityMigrations: expected an array");
-  // The message names no entry: the values are what the field keeps out of print.
-  if (data.maskedNames !== undefined && (!Array.isArray(data.maskedNames) || data.maskedNames.some((entry) => !isRecord(entry) || !isMaskedForm(entry.name, entry.shown) || (entry.priorRowsOnly !== undefined && entry.priorRowsOnly !== true)))) {
-    errors.push("maskedNames: expected entries of an entry name and a shown form that only hides parts of it");
+  // The message names no entry: the values are what the fields keep out of print.
+  for (const field of ["maskedNames", "carriedNames"] as const) {
+    const list = data[field];
+    if (list !== undefined && (!Array.isArray(list) || list.some((entry) => !isRecord(entry) || !isMaskedForm(entry.name, entry.shown) || (entry.priorRowsOnly !== undefined && entry.priorRowsOnly !== true)))) {
+      errors.push(`${field}: expected entries of an entry name and a shown form that only hides parts of it`);
+    }
   }
   // #1156: membership is decided before any seam reads the document. An undeclared key is refused
   // here rather than passing admission and being dropped or rendered by a consumer that never knew it.

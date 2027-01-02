@@ -26,7 +26,7 @@ import { detectExpressPoweredByFindings } from "./scan/express-powered-by.js";
 import { isOrdinaryHeld, setDeclaredCredentials } from "./secret-redact.js";
 import type { ModuleCoverage } from "./audit-coverage.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
-import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
+import { assembleDeliveredDocument, readBaselinePrior } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { render as renderQuickScan } from "./cli/quick-scan.js";
 import { BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type CoverageRow, type Finding, type FindingsDocument } from "./findings.js";
@@ -1597,7 +1597,7 @@ describe("a prior audit's name list, which the client holds", () => {
     }
   };
   const again = (before: FindingsDocument, at: string, found: Finding[] = []) => assembled(at, found, {}, { baseline: { prior: before, withheld: new Set() } }).document;
-  const REFUSED = "Delivery refused: 1 name(s) that the prior audit document masked would print readable.";
+  const REFUSED = "Delivery refused: 1 name(s) that an earlier audit masked would print readable.";
 
   describe.each([["a numeric held value", "48151623"], ["a capitalised word", "Falconry"]])("a prior entry for %s, which this run does not hold", (_label, held) => {
     // Made per test: each tree is removed when its test ends.
@@ -1728,6 +1728,62 @@ describe("a prior audit's name list, which the client holds", () => {
       const document = JSON.parse(readFileSync(join(out, "out.json"), "utf8")) as FindingsDocument;
       expect(document.maskedNames).toEqual(before.maskedNames);
       expect(buildHtml(document)).not.toContain(`Folder ${held}`);
+    });
+  });
+
+  // GitLab#4216: each prior is the document the audit before it stored, read back as a re-audit reads it. The audits between
+  // the first and the last do not mention the name, and only the first holds the credential.
+  describe("a name the re-audits in between do not mention", () => {
+    const stored = (document: FindingsDocument) => readBaselinePrior(join(tree({ "prior.json": JSON.stringify(document) }), "prior.json"));
+    const after = (before: FindingsDocument, at: string, found: Finding[] = []) => assembled(at, found, {}, { baseline: stored(before) }).document;
+    const mention = (held: string) => sentenceRow("src", { id: "NEW-9", title: "t", evidence: `The folder ${held} is served.`, impact: "i", fix: "f" });
+    // The first audit's rows are left out of the second's prior, so nothing after the first mentions the name.
+    const silentAfter = (held: string, count: number): FindingsDocument => {
+      let document: FindingsDocument = { ...firstAudit(held, tree({ [`svc/${held}/keep`]: "" }), [sentenceRow(held, { id: "OLD-4" })]), findings: [] };
+      for (let audit = 0; audit < count; audit++) document = after(document, tree({ x: "" }));
+      return document;
+    };
+
+    it.each([1, 4])("is still masked after %i silent re-audit(s)", (count) => {
+      const held = ["Orchid7", "Falcon2", "Marble9"].join("");
+      const silent = silentAfter(held, count);
+      const document = after(silent, tree({ [`svc/${held}/keep`]: "" }), [mention(held)]);
+      expect(document.findings.find((row) => row.id === "NEW-9")?.evidence).toContain(held);
+      const html = buildHtml(document);
+      expect(html).toContain("is served.");
+      expect(html).not.toContain(held);
+      expect(document.maskedNames).toEqual([{ name: held, shown: "[REDACTED]" }]);
+      expect(document.carriedNames).toBeUndefined();
+      // The silent audit stores the entry once, however many came before it, and its own report prints nothing of it.
+      expect(silent.maskedNames).toBeUndefined();
+      expect(silent.carriedNames).toEqual([{ name: held, shown: "[REDACTED]" }]);
+      expect(validateFindings(silent).errors).toEqual([]);
+      expect(buildHtml(silent)).not.toContain(held);
+    });
+
+    it.each([1, 4])("refuses delivery of one that reads as prose after %i silent re-audit(s)", (count) => {
+      const before = silentAfter("Falconry", count);
+      expect(() => after(before, tree({ "svc/Falconry/keep": "" }), [mention("Falconry")])).toThrow(REFUSED);
+      expect(before.carriedNames).toEqual([{ name: "Falconry", shown: "[REDACTED]" }]);
+    });
+
+    it("stays masked when the residual inventory adds the name's file after a silent re-audit", () => {
+      const held = ["Orchid7", "Falcon2", "Marble9"].join("");
+      const root = tree({ "src/a.ts": "" });
+      symlinkSync("gone", join(root, "src", held));
+      const out = tree({ "in.json": JSON.stringify(silentAfter(held, 1)) });
+      const [command, ...args] = tsxArgs("residual-scope.ts", ["--target", root, "--revision", META.commit, "--findings", join(out, "in.json"), "--out", join(out, "out.json")]);
+      execFileSync(command!, args, { cwd: REPO, stdio: "pipe" });
+      const document = JSON.parse(readFileSync(join(out, "out.json"), "utf8")) as FindingsDocument;
+      expect(JSON.stringify(document.residualScope)).toContain(held);
+      expect(buildHtml(document)).not.toContain(held);
+      expect(document.maskedNames?.map((entry) => entry.name)).toEqual([held]);
+      expect(document.carriedNames).toBeUndefined();
+    });
+
+    it("is refused by the validator when a carried form is not the name with parts hidden", () => {
+      const { errors } = validateFindings({ meta: META, findings: [], carriedNames: [{ name: "password=abc", shown: "fine" }] });
+      expect(errors).toEqual(["carriedNames: expected entries of an entry name and a shown form that only hides parts of it"]);
     });
   });
 

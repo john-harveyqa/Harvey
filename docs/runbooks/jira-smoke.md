@@ -10,7 +10,7 @@ Run `tools/harvey-tsx src/cli/file-findings.ts --auth-intake jira` for the curre
 
 ## 2. Offline checks (no token, no network)
 
-`src/trackers/jira.test.ts` is a light-suite file. No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): it runs in the hosted `verify` job of the GitHub `ci` workflow, and a push run of `main` runs the whole light suite. Find that run for the commit you smoke from and read its `verify` job, then run the dry run here (a Harvey CLI, not a test):
+`src/trackers/jira.test.ts` is a light-suite file. Its test evidence is the hosted `verify` job of the GitHub `ci` workflow (`CLAUDE.md`, "Verification"), and a push run of `main` runs the whole light suite; run it here as well (`pnpm test:file src/trackers/jira.test.ts`) only where a local run adds value. Find that run for the commit you smoke from and read its `verify` job, then run the dry run here (a Harvey CLI, not a test):
 
 ```bash
 gh run list -R john-harveyqa/Harvey --workflow ci.yml --event push --commit "$(git rev-parse HEAD)" --json databaseId,conclusion,headSha
