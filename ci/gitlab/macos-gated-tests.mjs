@@ -9,12 +9,17 @@
 // the line before asserts it, or it reads only the row's parameters), and a platform or sandbox read that no gate took
 // in and the registry does not record as gating nothing.
 // What it does not see: an `if` that neither skips nor returns, on an unnamed probe of its own; a host check a test
-// makes inside a helper imported from another file; and a probe whose body reads no platform, used outside a gate.
+// makes inside a helper imported from another file; a probe whose body reads no platform, used outside a gate; a probe
+// computed in an `it.each` table and read back through a row parameter; and a platform read through an `os` or `process`
+// object kept under another name by assignment, or under a property name built at run time.
 import { accessSync, constants, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import ts from "typescript";
 
+// Required, not imported: vitest rewrites each use of an import into a getter, which made reading the tree about three
+// times as slow in the guard test and held its worker past vitest's 60 s reply window on the shared Mac.
+const ts = createRequire(import.meta.url)("typescript");
 const REGISTRY = "src/macos-test-gates.json";
 const HOSTS = { mac: { platform: "darwin", sandbox: true, arch: "arm64" }, linux: { platform: "linux", sandbox: false, arch: "x64" } };
 
@@ -74,6 +79,55 @@ function builtinAtom(node) {
   return undefined;
 }
 
+const moduleOf = (node) => (node && ts.isStringLiteralLike(node) ? /^(?:node:)?(os|process)$/.exec(node.text)?.[1] : undefined);
+
+/** `require("os")`, `await import("node:process")`: the module the expression loads, if it is one of the two. */
+function loadedModule(node) {
+  const call = ts.isAwaitExpression(node) ? node.expression : node;
+  return ts.isCallExpression(call) && /^(import|require)$/.test(squash(call.expression)) ? moduleOf(call.arguments[0]) : undefined;
+}
+
+/** The names this file holds the `os` and `process` objects under: their own, and any import or require of the module. */
+function hostObjects(source) {
+  const held = { os: new Set(["os"]), process: new Set(["process", "globalThis.process"]) };
+  const find = (node) => {
+    if (ts.isImportDeclaration(node) && moduleOf(node.moduleSpecifier)) {
+      const clause = node.importClause;
+      const object = clause?.namedBindings && ts.isNamespaceImport(clause.namedBindings) ? clause.namedBindings.name : clause?.name;
+      if (object) held[moduleOf(node.moduleSpecifier)].add(object.text);
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const loads = loadedModule(node.initializer);
+      if (loads) held[loads].add(node.name.text);
+    }
+    ts.forEachChild(node, find);
+  };
+  find(source);
+  return held;
+}
+
+/**
+ * A platform read spelled so that no gate reading takes it in: destructured, a renamed or `process` import, `os` or
+ * `process` under another name, the bracket form, or `os.type()`. Each is a host read for the closing sweep.
+ */
+function aliasedRead(node, held) {
+  const is = (kind, object) => held[kind].has(squash(object)) || loadedModule(object) === kind;
+  const read = (object, name) => (is("process", object) && name === "platform") || (is("os", object) && (name === "platform" || name === "type"));
+  if (ts.isPropertyAccessExpression(node)) return read(node.expression, node.name.text) && !["process.platform", "os.platform"].includes(squash(node));
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) return read(node.expression, node.argumentExpression.text);
+  if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ts.isVariableDeclaration(node.parent.parent) && node.parent.parent.initializer) {
+    const name = node.propertyName ?? node.name;
+    return ts.isIdentifier(name) && read(node.parent.parent.initializer, name.text);
+  }
+  if (ts.isImportSpecifier(node)) {
+    const from = moduleOf(node.parent.parent.parent.moduleSpecifier);
+    const imported = (node.propertyName ?? node.name).text;
+    // `platform` from `os` under its own name is read where it is called.
+    return (from === "process" && imported === "platform") || (from === "os" && (imported === "type" || (imported === "platform" && node.name.text !== "platform")));
+  }
+  return false;
+}
+
 /**
  * {mac, linux, names, unknown, reads}: each host's truth (undefined: either), the registry names met, the leaves not
  * recognised, and the host reads that went into the answer. A read no gate's answer holds is reported by analyzeFile.
@@ -85,7 +139,9 @@ function evaluate(node, gates, path, depth = 0) {
   const into = (child) => evaluate(child, gates, path, depth);
   const entry = (name) => ({ mac: gates[name].mac, linux: gates[name].linux, names: [name], unknown: [], reads: [node] });
   const text = squash(node);
-  if (gates[`${path}#${text}`]) return entry(`${path}#${text}`);
+  // A `value` entry records a read that gates nothing: only the closing sweep reads it, never a gate.
+  const ownEntry = gates[`${path}#${text}`];
+  if (ownEntry && !ownEntry.value) return entry(`${path}#${text}`);
   if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return into(node.expression);
   if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
     const inner = into(node.operand);
@@ -244,7 +300,11 @@ export function analyzeFile(path, text, gates) {
       const callee = node.expression;
       const skipCall = ts.isPropertyAccessExpression(callee) ? callee.name.text === "skip" && !REGISTRAR_VALUE.test(squash(callee.expression)) : ts.isIdentifier(callee) && callee.text === "skip";
       const first = node.arguments[0];
-      if (skipCall && !ts.isStringLiteralLike(first) && !ts.isTemplateExpression(first) && inTestBody(node)) gate(first, false, (names) => span(enclosingCall(node), "row", names));
+      if (skipCall && !ts.isStringLiteralLike(first) && !ts.isTemplateExpression(first) && inTestBody(node)) {
+        gate(first, false, (names) => span(enclosingCall(node), "row", names));
+        // The second argument is the note the skip prints, which gates nothing.
+        for (const note of node.arguments.slice(1)) consumed.add(note);
+      }
     }
     if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && node.name.getText() === "skip") {
       const reading = read(ts.isPropertyAssignment(node) ? node.initializer : node.name);
@@ -311,8 +371,9 @@ export function analyzeFile(path, text, gates) {
     const reading = evaluate(node, gates, path);
     return reading.unknown.length === 0 && reading.mac !== reading.linux && reading.reads.length > 1;
   };
+  const objects = hostObjects(source);
   const sweep = (node) => {
-    if (hostRead(node)) {
+    if (hostRead(node) || aliasedRead(node, objects)) {
       if (!held(node) && !sameOnBoth(node) && !keptInConst(node)) {
         let around = node;
         while (around.parent && (equality(around.parent) || ts.isPrefixUnaryExpression(around.parent) || ts.isParenthesizedExpression(around.parent))) around = around.parent;

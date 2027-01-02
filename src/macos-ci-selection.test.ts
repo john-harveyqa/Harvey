@@ -176,6 +176,52 @@ describe("what counts as a Mac-only row", () => {
   });
 });
 
+describe("a host read the reader may not pass over (625-R2-2)", () => {
+  // A recorded `value` read gates nothing: a real gate spelled the same in that file is still selected.
+  it.each([
+    ["src/audit-readiness-containment-flow.test.ts", 'process.platform === "darwin"'],
+    ["src/client-git.test.ts", 'process.platform !== "linux"'],
+    ["src/cli/quick-scan-link-loop.test.ts", 'process.platform === "linux"'],
+    ["src/launcher-diagnostics.test.ts", 'process.platform === "linux"'],
+  ])("does not answer a gate from the recorded value in %s", (path, condition) => {
+    const linuxOnly = condition === 'process.platform === "linux"';
+    const appended = `${read(path)}\nit.${linuxOnly ? "skipIf" : "runIf"}(${condition})("appended", f);\n`;
+    const before = analyzeFile(path, read(path), gates).spans.length;
+    expect(analyzeFile(path, appended, gates).spans).toHaveLength(before + 1);
+  });
+
+  it("does not answer a gate from a `value` entry, whichever file holds it", () => {
+    const extra: Gates = { 'src/x.test.ts#process.platform === "darwin"': { why: "w", value: true } };
+    expect(spansOf('it.runIf(process.platform === "darwin")("a", f);', extra)).toMatchObject({ problems: [], spans: [{ start: 1 }] });
+  });
+
+  it.each([
+    'const { platform } = process;\nit.each(platform === "darwin" ? rows : [])("a", f);',
+    'const { platform: host } = process;\nfor (const row of host === "darwin" ? rows : []) it(row, f);',
+    'import { platform } from "node:process";\nit.each(platform === "darwin" ? rows : [])("a", f);',
+    'import { platform as hostPlatform } from "node:os";\nfor (const row of hostPlatform() === "darwin" ? rows : []) it(row, f);',
+    'import * as nodeOs from "node:os";\nit.each(nodeOs.platform() === "darwin" ? rows : [])("a", f);',
+    'import proc from "node:process";\nit.each(proc.platform === "darwin" ? rows : [])("a", f);',
+    'const nodeOs = await import("node:os");\nit.each(nodeOs.platform() === "darwin" ? rows : [])("a", f);',
+    'it.each(process["platform"] === "darwin" ? rows : [])("a", f);',
+    'const { platform } = await import("node:process");\nit.each(platform === "darwin" ? rows : [])("a", f);',
+    'it.each(require("os").platform() === "darwin" ? rows : [])("a", f);',
+    'for (const row of os.type() === "Darwin" ? rows : []) it(row, f);',
+    'import { type } from "node:os";\nit.each(type() === "Darwin" ? rows : [])("a", f);',
+  ])("reports the read in %s", (source) => {
+    expect(spansOf(source).problems.join("\n")).toContain("the host read");
+  });
+
+  // The limits the reader's header states, pinned so the header and the code stay in step.
+  it.each([
+    'it.each([{ fold: volumeFolds() }])("a", (row) => { if (row.fold) return; });',
+    'const p = process;\nit.each(p.platform === "darwin" ? rows : [])("a", f);',
+    'it.each(process[key] === "darwin" ? rows : [])("a", f);',
+  ])("does not see, as its header says: %s", (source) => {
+    expect(spansOf(source)).toMatchObject({ spans: [], problems: [] });
+  });
+});
+
 describe("the judgement of the macOS run", () => {
   const files = new Map<string, Span[]>([["src/x.test.ts", [{ start: 10, end: 20, kind: "row", names: ["MECHANICAL_BINARIES_PRESENT"] }]]]);
   const report = (rows: [string, number][]) => ({ testResults: [{ name: "/r/src/x.test.ts", assertionResults: rows.map(([status, line], i) => ({ status, fullName: `row ${i}`, location: { line } })) }] });

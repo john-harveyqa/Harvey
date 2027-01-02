@@ -177,10 +177,6 @@
     "src/cli/scan-session-tls.test.ts#row": {
       "why": "data: whether the scan emitted the finding, asserted on the line that reads it"
     },
-    "src/client-git.test.ts#process.platform !== \"linux\"": {
-      "why": "the reason string NO_PROC, judged where `Boolean(NO_PROC)` gates a row",
-      "value": true
-    },
     "src/clone-evidence.test.ts#name.endsWith(\".env\")": {
       "why": "data: the fixture file name of the table row"
     },
