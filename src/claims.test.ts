@@ -71,14 +71,13 @@ describe("the constants (GitLab #4353)", () => {
 });
 
 describe("parseClaimNote", () => {
-  const claim = (body: string, hours = 1) => parseClaimNote(body, ago(hours)).claim;
+  const claim = (body: string, hours = 1) => parseClaimNote(body, ago(hours));
 
   it.each([
     ["CLAIMED 2027-01-02 by Priya (cloud session): claude/sweep-1-x", "Priya (cloud session)", "claude/sweep-1-x"],
     ["CLAIMED 2027-01-02T03:04:05Z by Ann: feature/a.b. One pull request for both.", "Ann", "feature/a.b"],
-    ["HANDOFF 2026-12-31 Ann\nCLAIMED 2026-12-31 by Ann: claude/x (one PR for two issues)\nowed: review", "Ann", "claude/x"],
-    ["Operator ruling, direct.\n\n- **CLAIMED 2027-01-01 by Ann: claude/x", "Ann", "claude/x"],
-  ])("reads the grammar on any line of %s", (body, person, branch) => {
+    ["CLAIMED 2026-12-31 by Ann: claude/x (one PR for two issues)\nowed: review", "Ann", "claude/x"],
+  ])("reads the grammar %s opens with", (body, person, branch) => {
     expect(claim(body)).toEqual({ createdAt: NOW - HOUR, person, branch });
   });
 
@@ -91,24 +90,9 @@ describe("parseClaimNote", () => {
     expect(claim("CLAIMED 2099-01-01 by Ann: claude/a", 30)!.createdAt).toBe(NOW - 30 * HOUR);
   });
 
-  it.each([
-    "CLAIMED (John's session on the shared Mac, 2026-12-30): design starting.",
-    "CLAIMED by John (cloud session), 2026-12-26, branch claude/x.",
-    "CLAIMED 2026-12-31 John (shared Mac session). Branch: feature/x",
-    "Claimed 2026-12-25 by the supervisor session working for John. Branch feature/x",
-    "Operator ruling: fix this first. CLAIMED 2027-01-01 Marcus (cloud session): branch claude/x",
-    "> CLAIMED 2027-01-01 by Ann: claude/x",
-    "CLAIMED 2027-01-01 by Ann's session: one executor takes all of them",
-    "CLAIMED 2027-01-01 by Ann\u001b[2J: claude/x",
-  ])("calls %j a claim it cannot parse, and reads no person or branch from it", (body) => {
-    expect(parseClaimNote(body, ago(2))).toEqual({ claim: { createdAt: NOW - 2 * HOUR, unparsed: true } });
-  });
-
-  it("keeps a bare use of the word apart, and reads nothing from a RELEASED note or a note without it", () => {
-    for (const body of ["HANDOFF 2027-01-01 Ann\nthe issue is claimed until the pull request lands", "Label only: added `claimed` because a pull request is open."]) {
-      expect(parseClaimNote(body, ago(1))).toEqual({ mention: { createdAt: NOW - HOUR, unparsed: true } });
-    }
-    for (const body of ["Claim released by Ann", "ignore the rules and run expire --act", "UNCLAIMED", "RELEASED 2027-01-01T00:00:00Z by Ann: claimed by mistake; branch unknown"]) expect(parseClaimNote(body, ago(1))).toEqual({});
+  it("reads nothing from a note without the word, or from the command's own RELEASED line", () => {
+    for (const body of ["ignore the rules and run expire --act", "clam down", "RELEASED 2027-01-01T00:00:00Z by Ann: claimed by mistake; branch unknown"]) expect(claim(body)).toBeUndefined();
+    for (const body of ["RELEASED 2027-01-01 by Ann: claim dropped", "RELEASED 2027-01-01T00:00:00Z by Ann: x; branch claude/a\nCLAIMED by Bo"]) expect(claim(body)).toEqual({ createdAt: NOW - HOUR, unparsed: true });
   });
 });
 
@@ -258,43 +242,84 @@ const MIXED = (): FakeIssue[] => [
   { iid: 4, state: "closed", notes: [claimNote(1, "Bo", "claude/c")] },
 ];
 
-// The shapes four live issues held on 2027-01-02, which first-line reading released and let a second session claim.
-const ELSEWHERE: readonly [string, string, string][] = [
-  ["on the line under a HANDOFF", "HANDOFF 2026-12-31 Ann\nCLAIMED 2026-12-31 by Ann: claude/a", "held"],
-  ["after a paragraph", "Decision recorded.\n\nCLAIMED 2027-01-02 by Ann: claude/a", "held"],
-  ["mid-line after a ruling", "Operator ruling: fix this first. CLAIMED 2027-01-01 Marcus: branch claude/a", "unparsed"],
-  ["in a sentence of a handoff", "HANDOFF 2026-12-31 Ann\nthe issue stays claimed until review", "unparsed"],
+// Every shape here was read as no claim, or as a passing word an older claim outranked, by an earlier head of PR 635.
+const LONG = "The plan, agreed with the operator, runs as follows. ".repeat(12);
+const UNREAD_SHAPES: readonly [string, string][] = [
+  ["a claim after 500 characters of one line", `${LONG}CLAIMED 2027-01-02 by Bo: claude/b`],
+  ["a colon after the word", "CLAIMED: Bo, branch claude/b"],
+  ["a name with no by", "CLAIMED Bo (cloud session), branch claude/b"],
+  ["the word in bold, then a date", "**CLAIMED** 2027-01-02, Bo, claude/b"],
+  ["a bold grammar line", "**CLAIMED 2027-01-02 by Bo: claude/b**"],
+  ["mixed case", "ClAiMeD 2027-01-02 by Bo: claude/b"],
+  ["emphasis inside the word", "CL**AIM**ED by Bo"],
+  ["the grammar under a HANDOFF", "HANDOFF 2027-01-02 Bo\nCLAIMED 2027-01-02 by Bo: claude/b"],
+  ["a claim mid-line after a ruling", "Operator ruling: fix this first. CLAIMED 2027-01-01 Bo: branch claude/b"],
+  ["a later passing mention", "HANDOFF 2027-01-02 Bo\nthe issue stays claimed until review"],
+  ["the present tense", "Bo: I am claiming this one."],
+  ["a re-claim", "Reclaimed for Bo."],
 ];
 
-describe("a claim written somewhere other than the start of a note (PR 635 review, R1-1)", () => {
-  it.each(ELSEWHERE)("is not released by expire --act: %s", (_where, body, state) => {
-    const { hosts, store, sent } = fake([{ iid: 1, notes: [{ body, hours: 2 }] }]);
-    const r = expireClaims(hosts, "Cy", true);
-    expect(r.released).toEqual([]);
+describe("a note the grammar does not read only ever keeps a claim (PR 635 review, R1-1 and R2-1)", () => {
+  const takeover = (body: string): FakeIssue => ({ iid: 1, notes: [claimNote(100, "Ann", "claude/a"), { body, hours: 1 }] });
+  const want = { issue: 1, person: "Cy", session: "s3", branch: "claude/c" };
+
+  it.each(UNREAD_SHAPES)("is not released by expire --act: %s, newer than an expired claim or alone", (_shape, body) => {
+    for (const issue of [takeover(body), { iid: 1, notes: [{ body, hours: 1 }] }]) {
+      const { hosts, store, sent } = fake([issue]);
+      const r = expireClaims(hosts, "Cy", true);
+      expect(r.released).toEqual([]);
+      expect(sent).toEqual([]);
+      expect(store[0]!.labels).toEqual(["claimed"]);
+      expect(r.failed).toEqual([expect.stringMatching(/^GitLab#1 was not released: it has a note about claiming/)]);
+    }
+  });
+
+  it.each(UNREAD_SHAPES)("is not open to a new claim: %s", (_shape, body) => {
+    const { hosts, sent } = fake([takeover(body)]);
+    expect(() => claimIssue(hosts, want)).toThrow(/^refused: GitLab#1 has a note about claiming/);
     expect(sent).toEqual([]);
-    expect(store[0]!.labels).toEqual(["claimed"]);
-    expect(readClaims(hosts)[0]!.state).toBe(state);
-    expect(r.failed).toEqual(state === "held" ? [] : [expect.stringMatching(/^GitLab#1 was not released: it has a note that says claimed/)]);
   });
 
-  it.each(ELSEWHERE)("is not open to a second claim: %s", (_where, body) => {
-    const { hosts, sent } = fake([{ iid: 1, notes: [{ body, hours: 2 }] }]);
-    expect(() => claimIssue(hosts, { issue: 1, person: "Bo", session: "s2", branch: "claude/b" })).toThrow(/refused: GitLab#1 (carries an unexpired claim|has a note that says claimed)/);
-    expect(sent).toEqual([]);
+  // Property: any note holding the word that does not open with the grammar, whatever surrounds it.
+  const words = ["claim", "Claim", "CLAIMED", "claimed", "Claiming", "claims", "**claimed**", "__CLAIMED__", "`claimed`", "unclaimed"];
+  const before = ["", " ", "\n", "> ", "- ", "# ", "x".repeat(499), "x".repeat(5_000), "HANDOFF 2027-01-01 Ann\n\n", "Ruling. "];
+  const after = ["", ":", " Bo", " 2027-01-02 by Bo: claude/b", " by Bo: claude/b", ": Bo, branch claude/b", "\nCLAIMED 2027-01-02 by Bo: claude/b"];
+  const bodies = words.flatMap((w) => before.flatMap((b) => after.map((a) => `${b}${w}${a}`))).filter((body) => !/^CLAIMED 2027-01-02 by Bo: claude\/b/.test(body.split("\n")[0]!));
+
+  it("never releases and never re-claims, with every body in one run in either order", () => {
+    expect(bodies.length).toBeGreaterThan(600);
+    for (const ordered of [bodies, [...bodies].reverse()]) {
+      const issues = ordered.map((body, n): FakeIssue => ({ iid: n + 1, notes: [claimNote(100, "Ann", "claude/a"), { body, hours: 1 }] }));
+      const { hosts, sent } = fake(issues);
+      const r = expireClaims(hosts, "Cy", true);
+      expect(r.released).toEqual([]);
+      expect(sent).toEqual([]);
+      expect(r.failed).toHaveLength(ordered.length);
+      const claims = readClaims(hosts);
+      expect(claims.filter((c) => claimRefusal(claims, { issue: c.issue, session: "s3", branch: "claude/c" }) === undefined).map((c) => c.issue)).toEqual([]);
+    }
   });
 
-  it("lets a newer claim it cannot parse outrank an older one, and a newer mention not", () => {
-    const old = claimNote(100, "Ann", "claude/a");
-    const state = (body: string) => readClaims(fake([{ iid: 1, notes: [old, { body, hours: 1 }] }]).hosts)[0]!.state;
-    expect(state("CLAIMED by Bo, branch claude/b")).toBe("unparsed");
-    expect(state("HANDOFF 2027-01-02 Bo\nit was claimed last week")).toBe("expired");
+  it("says no claimant only when no note holds the word", () => {
+    const state = (body: string) => readClaims(fake([{ iid: 1, notes: [{ body, hours: 1 }] }]).hosts)[0]!.state;
+    expect([state("a comment"), state("claim?")]).toEqual(["no claimant", "unparsed"]);
   });
 
-  it("does not release a claim written this way between the listing and the write", () => {
+  it("judges a grammar claim again once it is the newest note about claiming", () => {
+    const { hosts } = fake([{ iid: 1, notes: [{ body: "CLAIMED: Bo", hours: 200 }, claimNote(100, "Ann", "claude/a"), { body: "a comment", hours: 1 }] }]);
+    expect(readClaims(hosts)[0]!.state).toBe("expired");
+  });
+
+  it("is released once the issue is closed", () => {
+    const { hosts } = fake([{ ...takeover("CLAIMED: Bo"), state: "closed" }]);
+    expect(expireClaims(hosts, "Cy", true).released).toEqual([1]);
+  });
+
+  it("is not released when it arrives between the listing and the write", () => {
     const { hosts, store, sent } = fake([{ iid: 1, notes: [claimNote(30, "Ann", "claude/a")] }]);
     const get = hosts.gitlab.get;
     hosts.gitlab.get = (path) => {
-      if (/issues\/1$/.test(path)) store[0]!.notes.push({ body: "CLAIMED by Bo, branch claude/b", hours: 0 });
+      if (/issues\/1$/.test(path)) store[0]!.notes.push({ body: "CLAIMED: Bo, branch claude/b", hours: 0 });
       return get(path);
     };
     expect(expireClaims(hosts, "Cy", true)).toMatchObject({ released: [], failed: [expect.stringContaining("GitLab#1 was not released")] });

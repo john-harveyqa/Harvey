@@ -10,8 +10,8 @@
 // writes the two hosts through readers the caller supplies. An issue whose own reads fail is `unread`, never
 // expired or unclaimed, and a failed list ends the run.
 //
-// Note and pull-request text is data. Only the CLAIMED grammar is read from a note, on any of its lines; a
-// note that says claimed some other way stops a release and a new claim. A note's age is
+// Note and pull-request text is data. A claim is judged only when the newest note that says `claim` in any form
+// opens with the grammar `claim` writes; any other such note stops a release and a new claim. A note's age is
 // GitLab's `created_at`, never the date written in it.
 import { blockingSleep, isRateLimited, retryOnRateLimit } from "./rate-limit-retry.js";
 import type { GlabApi } from "./review-threads.js";
@@ -35,41 +35,29 @@ interface ClaimNote {
   person?: string;
   session?: string;
   branch?: string;
-  /** The note says something is claimed, in words the grammar does not read. Nothing releases it but a person. */
+  /** The note is about claiming and does not open with the grammar. Nothing releases the issue but a person. */
   unparsed?: boolean;
 }
 
-/** The most of one line that is matched: a claim line is short, and note text is anyone's. */
-const MAX_LINE = 500;
-
-// A branch holds a `/`, so prose after the colon ("by X: one executor takes ...") is not read as one.
-// A note written before the session was named has no `(session <id>)`, and counts toward no session's limit.
+// The whole of what is read from a note: it opens with this. A branch holds a `/`, so prose after the colon
+// ("by X: one executor takes ...") is not read as one. A note written before the session was named has no
+// `(session <id>)`, and counts toward no session's limit.
 const GRAMMAR = /^CLAIMED \d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z)? by ([^:\p{Cc}]+?)(?: \(session ([A-Za-z0-9._-]{1,128})\))?: ([A-Za-z0-9._-]+\/[A-Za-z0-9._/-]*[A-Za-z0-9_-])/u;
-
-// A claim written another way: `CLAIMED` followed by a date, `by` or a bracket anywhere in a line, or the same
-// words in any case opening one.
-const SHAPED = /\bCLAIMED\s+(?:\(|by\b|\d{4}-)/;
-const OPENS = /^claimed\s+(?:\(|by\b|\d{4}-)/i;
-/** Markdown list, heading and emphasis marks in front of a line. A quote mark is kept: a quoted claim is not a new one. */
-const MARKS = /^[\s*_#-]+/;
+/** The one line `release` and `expire` write: it ends a claim and says nothing about a new one. */
+const RELEASE = /^RELEASED \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z by [^:\n]+: [^\n]*; branch \S+$/;
 
 /**
- * What one note says about a claim. `claim` is a line in the grammar, wherever in the note it stands, or words
- * shaped like a claim that the grammar does not read (`unparsed`). `mention` is a note that only holds the word,
- * which counts when no note of the issue holds a claim. A RELEASED note records the end of a claim and is neither.
+ * What one note says about a claim, or undefined when it does not bear on one. Every note but a RELEASED line
+ * that holds `claim` anywhere bears on it, however long the note and whatever its emphasis marks. The shapes
+ * people write are not listed: what does not open with the grammar is `unparsed`, which only keeps a claim.
  */
-export function parseClaimNote(body: string, createdAt: string): { claim?: ClaimNote; mention?: ClaimNote } {
-  if (/^RELEASED \d{4}-/.test(body)) return {};
-  const lines = body.split("\n").map((l) => l.slice(0, MAX_LINE).replace(MARKS, ""));
-  if (!lines.some((l) => /\bclaimed\b/i.test(l))) return {};
+export function parseClaimNote(body: string, createdAt: string): ClaimNote | undefined {
+  if (RELEASE.test(body) || !/claim/i.test(body.replace(/[*_~`]/g, ""))) return undefined;
   const at = Date.parse(createdAt);
   if (Number.isNaN(at)) throw new Error(`a claim note has no readable created_at: ${JSON.stringify(createdAt)}`);
-  for (const line of lines) {
-    const m = GRAMMAR.exec(line);
-    if (m) return { claim: { createdAt: at, person: m[1]!.trim(), ...(m[2] === undefined ? {} : { session: m[2] }), branch: m[3]! } };
-  }
-  const unparsed = { createdAt: at, unparsed: true };
-  return lines.some((l) => SHAPED.test(l) || OPENS.test(l)) ? { claim: unparsed } : { mention: unparsed };
+  const m = GRAMMAR.exec(body);
+  if (!m) return { createdAt: at, unparsed: true };
+  return { createdAt: at, person: m[1]!.trim(), ...(m[2] === undefined ? {} : { session: m[2] }), branch: m[3]! };
 }
 
 export interface ClaimFacts {
@@ -92,7 +80,7 @@ export interface JudgedClaim extends ClaimFacts {
 export function judge(claim: ClaimFacts, now: number, lastActivity: (pr: number) => number): JudgedClaim {
   if (claim.closed) return { ...claim, state: "expired", reason: "the issue is closed" };
   if (!claim.note) return { ...claim, state: "no claimant", reason: "the label has no claim note" };
-  if (claim.note.unparsed) return { ...claim, state: "unparsed", reason: "has a note that says claimed in words no claim can be read from; read it, then use `claims.ts release`" };
+  if (claim.note.unparsed) return { ...claim, state: "unparsed", reason: "has a note about claiming that is not in the claim grammar; read it, then use `claims.ts release`" };
   if (now - claim.note.createdAt <= WINDOW_MS) return { ...claim, state: "held", pr: claim.prs[0] };
   const live = claim.prs.find((pr) => now - lastActivity(pr) <= WINDOW_MS);
   if (live !== undefined) return { ...claim, state: "held", pr: live };
@@ -149,24 +137,18 @@ function pages<T>(read: (page: number) => unknown, what: string, done?: (rows: T
   throw new Error(`${what}: still more after ${MAX_PAGES} pages of ${PAGE}, so it was not read whole`);
 }
 
-/** The newest note that holds a claim, or when none does, the newest that says the word. */
+/** What the newest note that bears on claiming says. */
 function newestNote(gitlab: GlabApi, iid: number): ClaimNote | undefined {
   let found: ClaimNote | undefined;
-  let mentioned: ClaimNote | undefined;
   pages<{ body: string; system: boolean; created_at: string }>(
     (page) => gitlab.get(`${ISSUES}/${iid}/notes?sort=desc&order_by=created_at&per_page=${PAGE}&page=${page}`),
     `notes of GitLab#${iid}`,
     (rows) => {
-      for (const n of rows) {
-        if (found || n.system) continue;
-        const read = parseClaimNote(n.body, n.created_at);
-        found = read.claim;
-        mentioned ??= read.mention;
-      }
+      for (const n of rows) if (!found && !n.system) found = parseClaimNote(n.body, n.created_at);
       return found !== undefined;
     },
   );
-  return found ?? mentioned;
+  return found;
 }
 
 /**
@@ -263,7 +245,7 @@ export function claimIssue(hosts: Hosts, want: { issue: number; person: string; 
   const person = checkPerson(want.person);
   if (!/^[A-Za-z0-9._-]{1,128}$/.test(want.session)) throw new Error(`--session must be a session id of letters, digits, dots, dashes or underscores: ${JSON.stringify(want.session)}`);
   const line = `CLAIMED ${stamp(hosts.now())} by ${person} (session ${want.session}): ${want.branch}`;
-  if (parseClaimNote(line, new Date(hosts.now()).toISOString()).claim?.branch !== want.branch) throw new Error(`--branch must be a branch name such as claude/<name> or feature/<name>: ${JSON.stringify(want.branch)}`);
+  if (parseClaimNote(line, new Date(hosts.now()).toISOString())?.branch !== want.branch) throw new Error(`--branch must be a branch name such as claude/<name> or feature/<name>: ${JSON.stringify(want.branch)}`);
   const target = hosts.gitlab.get(`${ISSUES}/${want.issue}`) as Issue;
   if (target.state === "closed") throw new Error(`refused: GitLab#${want.issue} is closed`);
   const one = judger(hosts);
