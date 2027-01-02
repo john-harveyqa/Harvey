@@ -164,10 +164,17 @@ export function installHook(cwd: string, env: NodeJS.ProcessEnv, log: (line: str
     }
   }
   const shim = join(hooks, "pre-push");
-  const installed = value !== undefined && existsSync(shim) && readFileSync(shim, "utf8") === SHIM;
-  mkdirSync(hooks, { recursive: true });
-  writeFileSync(shim, SHIM);
-  chmodSync(shim, 0o755);
+  let installed: boolean;
+  try {
+    installed = value !== undefined && existsSync(shim) && readFileSync(shim, "utf8") === SHIM;
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(shim, SHIM);
+    chmodSync(shim, 0o755);
+  } catch (error) {
+    // A read-only or protected git directory: a reason and a status, like the refusals above.
+    log(`prepush install: could not write the hook in ${hooks}: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
   if (value === undefined) {
     const set = git(run, cwd, env, "config", "--local", "core.hooksPath", hooks);
     if (set.status !== 0) {

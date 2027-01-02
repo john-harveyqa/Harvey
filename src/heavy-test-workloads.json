@@ -622,6 +622,7 @@
       "testFile": "src/effectiveness-registry.test.ts",
       "weightSeconds": 296,
       "paths": [
+        "src/prepare-hook.mjs",
         ".github/workflows/semantic-freshness.yml",
         ".gitlab-ci.yml",
         "ci/gitlab/run-scored-source-gates.sh",
@@ -777,6 +778,7 @@
       "testFile": "src/effectiveness-delivery.test.ts",
       "weightSeconds": 198,
       "paths": [
+        "src/prepare-hook.mjs",
         ".github/workflows/semantic-freshness.yml",
         ".gitlab-ci.yml",
         "ci/gitlab/run-scored-source-gates.sh",
