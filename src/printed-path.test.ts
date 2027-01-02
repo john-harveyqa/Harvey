@@ -1781,6 +1781,66 @@ describe("a prior audit's name list, which the client holds", () => {
       expect(document.carriedNames).toBeUndefined();
     });
 
+    // GitLab#4360: one name holds two values, and no audit holds both. Neither run's form hides what the other's does.
+    const ONE = ["Orchid7", "Falcon2", "Marble9"].join("");
+    const TWO = ["Juniper4", "Heron8", "Quartz5"].join("");
+    const BOTH = `${ONE}-${TWO}`;
+    const holding = <T>(values: string[], run: () => T): T => {
+      setDeclaredCredentials(values);
+      try {
+        return run();
+      } finally {
+        setDeclaredCredentials([]);
+      }
+    };
+    const audit = (values: string[], run: () => FindingsDocument) =>
+      holding(values, () => {
+        const document = run();
+        return { document, html: buildHtml(document) };
+      });
+    // The page, which holds the comparison with the prior audit, and the tickets, under `values`.
+    const mentions = () => [mention(BOTH), sentenceRow("src", { id: "NEW-10", title: "t", location: `svc/${BOTH}/a.ts:3`, evidence: "e", impact: "i", fix: "f" })];
+    const expectNeither = (values: string[], { document, html }: { document: FindingsDocument; html: string }) => {
+      const tickets = holding(values, () => planTickets(document.findings, { paid: true, documentRows: document.findings, maskedNames: document.maskedNames }).tickets);
+      expect(html).toContain("REDACTED");
+      expect(tickets.length).toBeGreaterThan(0);
+      for (const out of [html, ...tickets.map((ticket) => `${ticket.title}\n${ticket.body}`)]) {
+        expect(out).not.toContain(ONE);
+        expect(out).not.toContain(TWO);
+      }
+    };
+
+    describe.each([["the first value first", ONE, TWO], ["the second value first", TWO, ONE]])("a name holding two values, %s", (_order, first, second) => {
+      const one = () => firstAudit(first, tree({ [`svc/${BOTH}/keep`]: "" }), [sentenceRow(BOTH, { id: "OLD-4" })]);
+
+      it("prints neither where the next audit holds only the other and mentions it, nor in the audits after", () => {
+        const before = one();
+        const two = audit([second], () => after(before, tree({ [`svc/${BOTH}/keep`]: "" }), mentions()));
+        expect(two.html).toContain("is served.");
+        const compared = [two.document.baseline?.resolved, two.document.baseline?.unresolved].flatMap((rows) => rows ?? []);
+        expect(compared.map((row) => row.id)).toContain("OLD-4");
+        expectNeither([second], two);
+        expect(two.document.maskedNames).toEqual([{ name: BOTH, shown: "[REDACTED]" }]);
+        for (const values of [[], [first], [second]]) expectNeither(values, audit(values, () => after(two.document, tree({ [`svc/${BOTH}/keep`]: "" }), mentions())));
+      });
+
+      it("prints neither where the audit holding only the other is silent and a later one mentions it", () => {
+        const before = { ...one(), findings: [] };
+        const two = audit([second], () => after(before, tree({ x: "" })));
+        expect(two.document.carriedNames).toEqual([{ name: BOTH, shown: "[REDACTED]" }]);
+        const three = audit([], () => after(two.document, tree({ [`svc/${BOTH}/keep`]: "" }), mentions()));
+        expect(three.html).toContain("is served.");
+        expectNeither([], three);
+      });
+    });
+
+    it.each([["the earlier run held both", [ONE, TWO], [TWO]], ["the later run holds both", [ONE], [ONE, TWO]]])("keeps the form that hides both where %s", (_which, earlier, later) => {
+      const before = holding(earlier, () => delivered(tree({ [`svc/${BOTH}/keep`]: "" }), mentions()));
+      const two = audit(later, () => after(before, tree({ [`svc/${BOTH}/keep`]: "" }), mentions()));
+      expect(two.document.maskedNames).toEqual([{ name: BOTH, shown: "[REDACTED]-[REDACTED]" }]);
+      expectNeither(later, two);
+    });
+
     it("is refused by the validator when a carried form is not the name with parts hidden", () => {
       const { errors } = validateFindings({ meta: META, findings: [], carriedNames: [{ name: "password=abc", shown: "fine" }] });
       expect(errors).toEqual(["carriedNames: expected entries of an entry name and a shown form that only hides parts of it"]);
