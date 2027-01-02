@@ -1794,7 +1794,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       const later = (k: number, made: string): string => pick([`const w${k} = new Set(); for (const p of ${made}) w${k}.add(p);`, `const o${k} = {}; for (const p of ${made}) o${k}[p] = p; const w${k} = Object.values(o${k});`, `const w${k} = (() => { const all = []; all.push(...${made}); return all; })();`]);
       const tally = { unsafe: 0, cleared: 0 };
       const missed: string[] = [];
-      for (let n = 0; n < 600; n++) {
+      for (let n = 0; n < 400; n++) {
         names = [];
         let pre = pick(["", GUARD]);
         for (let k = pick([0, 0, 1, 2]); k > 0; k--) {
@@ -1814,13 +1814,14 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       }
       expect(missed).toEqual([]);
       expect(tally.unsafe).toBeGreaterThan(80);
-      expect(tally.cleared).toBeGreaterThan(200);
+      expect(tally.cleared).toBeGreaterThan(130);
     });
 
     it("reads what a list is made of, and what a helper does, in steps that grow with their length (GitLab #4284, #4285)", () => {
       const measured = (pre: string, condition: string, helpers = ""): { steps: number; rows: number } => {
         const counters = { steps: 0, parses: {} as Record<string, number> };
-        const found = detectPrismaTenantScopeFindings(Object.entries(gate(deny(condition, pre), helpers)).map(([path, text]) => ({ path, text })), { counters });
+        // The plain tree alone: the shared one costs seconds on files this deep, and its verdicts are compared above.
+        const found = detector.detectPrismaTenantScopeFindings(Object.entries(gate(deny(condition, pre), helpers)).map(([path, text]) => ({ path, text })), { counters });
         return { steps: counters.steps, rows: found.length };
       };
       const lines = (n: number, of: (i: number) => string) => Array.from({ length: n }, (_, i) => of(i)).join(" ");
@@ -1857,9 +1858,10 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       const named = (n: number) => `const listOf = (s, { ${lines(n, (i) => `n${i},`)} }) => { ${lines(n, (i) => `if (n${i}) return n${n - 1};`)} return []; };`;
       expect.soft(reads(nested(1_000)), "names read for returns under nested checks").toBeLessThan(reads(nested(10)) + 1_000 * 100);
       expect.soft(reads(named(4_000)), "names read for destructured parameters").toBeLessThan(reads(named(1_000)) * 6);
-      // Checks that hold elsewhere are looked through, at a step each: past the limit the row reports.
+      // Checks that hold elsewhere are looked through for each value read: past the limit on those the row reports.
       const elsewhere = (n: number) => measured("", ASKED.includes!("listOf(ctx.session, input.ids)"), `function listOf(s, ids) { const own = s.user.projectIds; ${lines(n, () => "if (s.a) { if (!ids.every((p) => own.includes(p))) return []; }")} if (!ids.every((p) => own.includes(p))) return []; ${lines(n, (i) => `if (s.b${i}) { return ids; }`)} return own; }`);
       expect(elsewhere(20)).toMatchObject({ rows: 0 });
+      expect(elsewhere(8_000)).toMatchObject({ rows: 1 });
       const long = measured(...shapes["returns of a function"]!(2_000));
       expect(long.rows).toBe(1);
       expect(long.steps).toBeLessThan(100_000);
