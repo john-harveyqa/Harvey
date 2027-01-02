@@ -1033,7 +1033,9 @@ interface HelperRead {
   // chain in the helper steps over, which must have a value.
   dropped: readonly { slot: string; under?: string }[];
   unread: boolean; // whether such a filter is made of the parameters in a way that gives no slot
-  handsBack?: readonly string[]; // the slots whose value it may return, or return the items of; undefined: not read to the end
+  // The slots whose value it may return, or return the items of; undefined: not read to the end. `within`: it returns
+  // only what is also in the lists of those slots.
+  handsBack?: readonly { slot: string; within?: readonly string[] }[];
 }
 const NOTHING: Proof = { keys: [] };
 const EVERY_KEY: Proof = { keys: ["*"] };
@@ -1332,12 +1334,17 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
   // Each member written to after its object was made, by name: what is written, or undefined where that is not read
   // (`delete`, a pattern, `+=`), to which object, and where it stands (GitLab #3810).
   const written = new Map<string, { to: ts.Expression; at: number; value?: ts.Expression }[]>();
-  // Each value a name is given, for one that is given several: `let ids = a; if (b) ids = b`.
-  const givenTo = new Map<string, ts.Expression[]>();
-  const giveTo = (name: string, value: ts.Expression): void => {
+  // Each value a name is given, for one that is given several: `let ids = a; if (b) ids = b`. `from`: what a pattern
+  // takes it from. `plain`: the statement `at` always gives it, so a later read in that block finds no earlier value.
+  // `inside`: the function it is given in.
+  type Gift = { value: ts.Expression; from?: Binding; at: ts.Node; plain: boolean; inside: ts.Node };
+  const givenTo = new Map<string, Gift[]>();
+  let inside: ts.Node = fn;
+  const giveTo = (name: string, value: ts.Expression, at: ts.Node, plain: boolean, from?: Binding): void => {
     const known = givenTo.get(name);
-    if (known) known.push(value);
-    else givenTo.set(name, [value]);
+    const gift = { value, from, at, plain: plain && ts.isBlock(at.parent), inside };
+    if (known) known.push(gift);
+    else givenTo.set(name, [gift]);
   };
   const mergedIn: { to: ts.Expression; at: number; value: ts.Expression }[] = []; // `Object.assign(<a name>, …)`: its sources
   const write = (target: ts.Expression, value?: ts.Expression): void => {
@@ -1354,7 +1361,8 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       const t = unwrap(target);
       if (ts.isIdentifier(t)) {
         assigned.add(t.text);
-        if (value && sub.length === 0) giveTo(t.text, value);
+        const plain = ts.isBinaryExpression(to.parent) && to.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isExpressionStatement(to.parent.parent);
+        if (value) giveTo(t.text, value, plain ? to.parent.parent : to, plain, sub.length > 0 ? { init: value, prop: sub[0]! } : undefined);
       } else write(t, sub.length === 0 ? value : undefined);
     }
   };
@@ -1367,14 +1375,24 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       const own = new Map<string, Binding>();
       if (n.initializer && ts.isIdentifier(n.name)) {
         own.set(n.name.text, { init: n.initializer });
-        giveTo(n.name.text, n.initializer);
+        giveTo(n.name.text, n.initializer, n.parent.parent, true);
       }
       else if (n.initializer && ts.isObjectBindingPattern(n.name)) for (const el of n.name.elements) {
         const prop = keyText(el.propertyName && ts.isComputedPropertyName(el.propertyName) && ts.isStringLiteralLike(el.propertyName.expression) ? el.propertyName.expression : (el.propertyName ?? el.name));
-        if (!el.dotDotDotToken && ts.isIdentifier(el.name) && prop !== ANY) own.set(el.name.text, { init: n.initializer, prop, fallback: el.initializer && !harmlessDefault(el.initializer) ? el.initializer : undefined });
+        if (!el.dotDotDotToken && ts.isIdentifier(el.name) && prop !== ANY) {
+          const binding = { init: n.initializer, prop, fallback: el.initializer && !harmlessDefault(el.initializer) ? el.initializer : undefined };
+          own.set(el.name.text, binding);
+          giveTo(el.name.text, n.initializer, n.parent.parent, true, binding);
+        }
       }
       // A name this does not follow still hides one of an outer block.
       for (const { text } of names) if (text !== first) inits.set(text, inits.has(text) ? null : (own.get(text) ?? null));
+    }
+    // `for (const id of ids)`: an item of the list.
+    if (ts.isForOfStatement(n) && ts.isVariableDeclarationList(n.initializer)) {
+      const names: ts.Identifier[] = [];
+      bindingIdentifiers(n.initializer.declarations[0]!.name, names);
+      for (const { text } of names) giveTo(text, n.expression, n.initializer, false);
     }
     if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) assign(n.left, VALUE_ASSIGNMENTS.has(n.operatorToken.kind) ? n.right : undefined);
     if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assign(n.operand);
@@ -1386,7 +1404,10 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       if (calleeName(expression) === "Object.assign") mergedIn.push(...args.slice(1).map((value) => ({ to, at: n.pos, value })));
       else written.set(ANY, [...(written.get(ANY) ?? []), { to, at: n.pos }]);
     }
+    const outer = inside;
+    if (ts.isFunctionLike(n)) inside = n;
     ts.forEachChild(n, visitDecls);
+    inside = outer;
   };
   visitDecls(body);
   for (const name of assigned) inits.set(name, null);
@@ -1506,20 +1527,28 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       if (ts.isIdentifier(el.name) && !el.dotDotDotToken && !el.initializer && (!el.propertyName || ts.isIdentifier(el.propertyName))) slots.set(el.name.text, `${i}.${el.propertyName ? (el.propertyName as ts.Identifier).text : el.name.text}`);
     }
   });
+  // Each name a function's parameters bind: the parameter and the members it is read from, and, where a default stands
+  // in for a missing one of them, how many of those come before it. Read once for a function.
+  type Bound = { path: string[]; filled?: { upTo: number; by: ts.Expression } };
+  const boundBy = new Map<ts.SignatureDeclaration, Map<string, Bound>>();
+  const namesOf = (f: ts.SignatureDeclaration): Map<string, Bound> => {
+    let names = boundBy.get(f);
+    if (names) return names;
+    boundBy.set(f, (names = new Map()));
+    const bind = (n: ts.BindingName, path: string[], filled: Bound["filled"]): void => {
+      counters.steps += 1;
+      if (ts.isIdentifier(n)) names.set(n.text, { path, filled });
+      else for (const el of n.elements) if (!ts.isOmittedExpression(el)) {
+        const at = ts.isObjectBindingPattern(n) && !el.dotDotDotToken ? [...path, keyText(el.propertyName ?? (el.name as ts.Identifier))] : path;
+        bind(el.name, at, el.initializer ? { upTo: at.length, by: el.initializer } : filled);
+      }
+    };
+    for (const [i, p] of f.parameters.entries()) bind(p.name, [`${i}`], p.initializer && { upTo: 1, by: p.initializer });
+    return names;
+  };
   // The nested function whose parameters rebind an identifier's name between it and `fn`.
   const rebinder = (id: ts.Identifier): ts.SignatureDeclaration | undefined => {
-    for (let p = id.parent; p && p !== fn; p = p.parent) {
-      if (!ts.isFunctionLike(p)) continue;
-      for (const q of p.parameters) {
-        const names: string[] = [];
-        const collect = (b: ts.BindingName): void => {
-          if (ts.isIdentifier(b)) names.push(b.text);
-          else for (const el of b.elements) if (!ts.isOmittedExpression(el)) collect(el.name);
-        };
-        collect(q.name);
-        if (names.includes(id.text)) return p;
-      }
-    }
+    for (let p = id.parent; p && p !== fn; p = p.parent) if (ts.isFunctionLike(p) && namesOf(p).has(id.text)) return p;
     return undefined;
   };
   const shadowed = (id: ts.Identifier): boolean => rebinder(id) !== undefined;
@@ -1606,7 +1635,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
         if (at >= 0) return reads(x.expression, depth, judges) || x.arguments.slice(0, at).some((a) => reads(a, depth, judges)) || lookup(objectOf(x.arguments[at]!)!);
         const method = ts.isPropertyAccessExpression(x.expression) ? x.expression.name.text : "";
         if (NO_FILTER_STEP.test(method)) return reads(x.expression, depth, judges);
-        if ((LIST_READ.test(method) || PREDICATE.test(method)) && !(method === "filter" && looksUpItem(x.arguments[0])) && mixed((x.expression as ts.PropertyAccessExpression).expression)) return false;
+        if ((LIST_READ.test(method) || PREDICATE.test(method)) && (method === "filter" && lookedUp(x.arguments[0], true) ? isJoined : mixed)((x.expression as ts.PropertyAccessExpression).expression)) return false;
         if (PREDICATE.test(method)) return reads(x.expression, depth, judges) || x.arguments.some((a) => reads(a, depth, true));
       }
       // A member of an object written out is what it holds there, not whatever else the object holds. A step on a list
@@ -1629,9 +1658,34 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       return answers.includes(true) && sides.every((side, i) => answers[i] || asksOnly(unwrap(side)) || givesNobody(side));
     };
     // `[...<the caller's>, ...input.ids]` and `<the caller's>.concat(input.ids)`, a step on it or a const of it: a list
-    // that something else than the caller's was joined to, or that is something else's on another way (GitLab #4284).
-    const mixed = (e: ts.Expression): boolean =>
-      partsOf(e)?.every(({ x, joined }) => !joined || (!ts.isFunctionLike(x) && (mentions(x) ? reads(x, 0, false) || (joined === "named" && !isNamed(x)) : !(joined === "named" ? isNamed(x) : foreign(x))))) !== true;
+    // that something else than the caller's was joined to.
+    const isJoined = (e0: ts.Expression, depth = 0): boolean => {
+      const e = unwrap(e0);
+      if (depth > MAX_VALUE_DEPTH) return true;
+      return kept(joined, e, "", () => {
+        const parts = (of: readonly ts.Expression[]): boolean =>
+          of.some((p0) => {
+            const p = ts.isSpreadElement(p0) ? p0.expression : p0;
+            return mentions(p) ? !reads(p, 0, false) || isJoined(p, depth + 1) : foreign(p);
+          });
+        if (ts.isIdentifier(e)) {
+          const b = shadowed(e) ? undefined : inits.get(e.text);
+          return b != null && b.prop === undefined && isJoined(b.init, depth + 1);
+        }
+        if (ts.isArrayLiteralExpression(e)) return parts(e.elements);
+        if (ts.isBinaryExpression(e)) return isJoined(e.left, depth + 1) || isJoined(e.right, depth + 1);
+        if (ts.isConditionalExpression(e)) return isJoined(e.whenTrue, depth + 1) || isJoined(e.whenFalse, depth + 1);
+        if (ts.isNewExpression(e) || (ts.isCallExpression(e) && /^(?:Array|Object)\.|^structuredClone$/.test(calleeName(e.expression) ?? ""))) return (e.arguments ?? []).some((a) => isJoined(a, depth + 1));
+        if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression)) return false;
+        // `.map(() => input.projectId)` puts the request's own value in it as well.
+        return isJoined(e.expression.expression, depth + 1) || (/^(?:concat|with|toSpliced)$/.test(e.expression.name.text) && parts(e.arguments)) || (/^(?:map|flatMap|reduce|reduceRight)$/.test(e.expression.name.text) && e.arguments.some(foreign));
+      });
+    };
+    const joined = new Map<string, boolean>();
+    // The same of what the list is made of, and of a list that is the request's on another way (GitLab #4284). It only
+    // adds to the rule above, which judges what has no parts here.
+    const mixed = (e: ts.Expression): boolean => isJoined(e) || partsOf(e)?.every((p) => !p.joined || isOwnPart(p.x, p.joined) || (p.within?.every((x) => mentions(x) && reads(x, 0, false)) ?? false)) !== true;
+    const isOwnPart = (x: ts.Expression, joined: Part["joined"]): boolean => !ts.isFunctionLike(x) && (mentions(x) ? reads(x, 0, false) || (joined === "named" && !isNamed(x)) : !(joined === "named" ? isNamed(x) : foreign(x)));
     // A lookup's options, or the filter itself (`findOneBy({ … })`).
     const lookup = (o: ts.ObjectLiteralExpression): boolean => {
       const where = propertyOf(o, "where", 0);
@@ -1700,49 +1754,71 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     const handed = call.arguments.filter((a) => mentions(a));
     return handed.length > 0 && handed.every((a) => [...gives(a)].some(isMade) && [["user", "id"], ["userId"], ["id"]].every((path) => unproven(valueAt(a, path, path.length))));
   };
-  // What a helper reads at `path` of the value `e0` it is handed, the first `optional` members by `?.`. `present`: a
-  // default stands in where `e0` is missing.
-  const valueAt = (e0: ts.Expression, path: readonly string[], optional: number, present = false, depth = 0): Given => {
+  // What a helper reads at `path` of the value `e0` it is handed at the place `at`, the first `optional` members by
+  // `?.`. `present`: a default stands in where `e0` is missing.
+  const valueAt = (e0: ts.Expression, path: readonly string[], optional: number, present = false, depth = 0, at: ts.Node = e0): Given => {
     const e = unwrap(e0);
     if (depth > MAX_VALUE_DEPTH || overspent(1)) return only("other");
-    const next = (x: ts.Expression, there = present): Given => valueAt(x, path, optional, there, depth + 1);
+    const next = (x: ts.Expression, there = present): Given => valueAt(x, path, optional, there, depth + 1, at);
     const all = [...gives(e)];
     const t = trail(e);
     // The id of a user is there when the user is, but not in an object written out.
     const need = /^(?:id|sub)$/.test(path.at(-1) ?? "") && !all.some(isMade) ? path.length - 1 : path.length;
-    if (t && path.length > 0 && holdsAt(e, [...t.path, ...path, ""], t.path.length + need)) return only("caller");
+    if (t && path.length > 0 && [e, at].some((n) => holdsAt(n, [...t.path, ...path, ""], t.path.length + need))) return only("caller");
     const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
     if (path.length > 0 && b && b.prop === undefined) return next(b.init);
     if (path.length > 0 && (ts.isConditionalExpression(e) || (ts.isBinaryExpression(e) && FALLBACK_OPS.has(e.operatorToken.kind)))) {
       const sides = choices(e);
+      // A left side that holds a proved session is what there is.
+      const sure = ts.isBinaryExpression(e) && sides.length > 1 ? next(e.left, false) : undefined;
+      if (sure && sure.size > 0 && [...sure].every((g) => g === "caller")) return sure;
       return union(sides.map((x) => next(x, present || (sides.length > 1 && ts.isBinaryExpression(e) && x === e.left))));
     }
+    const inner = path.length > 0 ? heldBy(e) : undefined;
+    if (inner) return next(inner);
     if (path.length > 0 && ts.isObjectLiteralExpression(e) && !isTouched(e)) {
       const { names, loose } = layersOf(e);
-      const at = names.get(path[0]!);
-      const value = at === undefined ? undefined : valueOf(e.properties[at]!);
-      const over = loose.filter((i) => at === undefined || i > at).map((i) => e.properties[i]!);
-      if ((at === undefined || value) && over.every(ts.isSpreadAssignment)) {
+      const own = names.get(path[0]!);
+      const value = own === undefined ? undefined : valueOf(e.properties[own]!);
+      const over = loose.filter((i) => own === undefined || i > own).map((i) => e.properties[i]!);
+      if ((own === undefined || value) && over.every(ts.isSpreadAssignment)) {
         const found: Given[] = [];
         for (const p of over) { // a spread of nothing leaves what stands before it
-          const g = valueAt(p.expression, path, Math.max(1, optional), false, depth + 1);
+          const g = valueAt(p.expression, path, Math.max(1, optional), false, depth + 1, at);
           // A user of null spread over another leaves null.
           found.push(path.length > 1 && g.size > 1 ? g : without(g, "missing"));
           if (!g.has("missing")) return union(found);
         }
-        return union([...found, value ? valueAt(value, path.slice(1), optional - 1, false, depth + 1) : path.length > 1 && optional < 2 ? only("throws") : only("missing")]);
+        return union([...found, value ? valueAt(value, path.slice(1), optional - 1, false, depth + 1, at) : path.length > 1 && optional < 2 ? only("throws") : only("missing")]);
       }
     }
     let g: Given = present ? new Set(all.filter((x) => x !== "missing" && x !== "null").map((x) => (x === "perhaps" ? "caller" : x))) : new Set(all);
     path.forEach((name, i) => (g = union([...g].map((x) => (isMade(x) ? memberIn(x, name, depth + 1) : x === "nobody" ? only("missing") : stepFrom(x, i < optional ? "optional" : "plain", name))))));
     return g;
   };
+  // `ctx.session` for `h.s` of `h = { s: ctx.session }`, which nothing writes to, and for `g()` of `g = () => ctx.session`.
+  const heldBy = (e: ts.Expression): ts.Expression | undefined => {
+    if (ts.isCallExpression(e)) {
+      const f = e.arguments.length === 0 ? writtenFunction(e.expression) : undefined;
+      return f && f.parameters.length === 0 ? callbackResult(f) : undefined;
+    }
+    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e)) return undefined;
+    const of = unwrap(e.expression);
+    const o = objectOf(heldBy(of) ?? of);
+    if (!o || mergedIn.length > 0 || isTouched(o)) return undefined;
+    const at = layersOf(o).names.get(ts.isPropertyAccessExpression(e) ? e.name.text : literalKey(e.argumentExpression));
+    return at === undefined || layersOf(o).loose.some((i) => i > at) ? undefined : valueOf(o.properties[at]!);
+  };
   // What the items of a list come from, followed through consts, members, choices, steps and functions written here
   // (GitLab #4284). `joined`: put beside others, or given on one way out of several. "named": where only a value the
-  // request names refuses the list, so that rows anybody may see, kept so beside the caller's, do not. Undefined: not
-  // read to the end.
-  type Part = { x: ts.Expression; joined: false | "named" | "any" };
-  const onlyNamed = (parts: readonly Part[] | undefined): readonly Part[] | undefined => parts?.map(({ x, joined }) => ({ x, joined: joined && "named" }));
+  // request names refuses the list, so that rows anybody may see, kept so beside the caller's, do not. `within`: only
+  // what is also in each of these is in it. Undefined: not read to the end.
+  type Part = { x: ts.Expression; joined: false | "named" | "any"; within?: readonly ts.Expression[] };
+  const onlyNamed = (parts: readonly Part[] | undefined): readonly Part[] | undefined => parts?.map((p) => ({ ...p, joined: p.joined && "named" }));
+  const keptWithin = (parts: readonly Part[] | undefined, list: ts.Expression, depth: number): readonly Part[] | undefined => {
+    const of = partsOf(list, depth + 1);
+    return of && of.length > 0 ? parts?.map((p) => ({ ...p, within: p.within ?? of.map(({ x }) => x) })) : parts;
+  };
   const partsRead = new Map<ts.Node, readonly Part[] | undefined>();
   const partsOf = (e0: ts.Expression, depth = 0): readonly Part[] | undefined => {
     const e = unwrap(e0);
@@ -1757,25 +1833,44 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
   const readParts = (e: ts.Expression, depth: number): readonly Part[] | undefined => {
     const self: readonly Part[] = [{ x: e, joined: false }];
     const all = (of: readonly ts.Expression[], joined: Part["joined"]): readonly Part[] | undefined => {
-      const found = new Map<ts.Expression, Part["joined"]>();
+      const found = new Map<ts.Expression, Part>();
       for (const x of of) {
         const parts = partsOf(x, depth + 1);
         if (!parts || overspent(parts.length)) return undefined;
-        for (const p of parts) found.set(p.x, [found.get(p.x), joined, p.joined].includes("any") ? "any" : found.get(p.x) || joined || p.joined);
+        for (const p of parts) {
+          const before = found.get(p.x);
+          found.set(p.x, { x: p.x, joined: [before?.joined, joined, p.joined].includes("any") ? "any" : before?.joined || joined || p.joined, within: before && !before.within ? undefined : p.within });
+        }
       }
-      return [...found].map(([x, j]) => ({ x, joined: j }));
+      return [...found.values()];
     };
+    const list = checkedAgainst(e);
+    if (list) return keptWithin(unchecked(e, depth, self, all), list, depth);
+    return unchecked(e, depth, self, all);
+  };
+  const unchecked = (e: ts.Expression, depth: number, self: readonly Part[], all: (of: readonly ts.Expression[], joined: Part["joined"]) => readonly Part[] | undefined): readonly Part[] | undefined => {
     const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
     if (b && b.prop === undefined) return all([b.init], false);
-    // In a helper only what is given back matters; here a name given several values is never the caller's.
-    if (helper && b === null) return all(givenTo.get((e as ts.Identifier).text) ?? [], "named");
-    if (b || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-      const [of, name] = b ? [b.init, b.prop!] : ts.isPropertyAccessExpression(e) ? [e.expression, e.name.text] : [(e as ts.ElementAccessExpression).expression, literalKey((e as ts.ElementAccessExpression).argumentExpression)];
+    // The member `name` of an object written out here.
+    const memberParts = (of: ts.Expression, name: string): readonly Part[] | undefined | "unmade" => {
       const o = objectOf(of);
       const at = o && layersOf(o).names.get(name);
       const value = at !== undefined && !layersOf(o!).loose.some((i) => i > at) ? valueOf(o!.properties[at]!) : undefined;
-      const made = value ? [value] : [...gives(e)].filter(isMade);
-      return made.length > 0 ? onlyNamed(all(made, false)) : self;
+      const made = value ? [value] : [...memberOf(of, name, "plain", depth)].filter(isMade);
+      return made.length > 0 ? onlyNamed(all(made, false)) : "unmade";
+    };
+    const several = ts.isIdentifier(e) ? heldAt(e) : undefined;
+    if (several) {
+      const given = all(several.gifts.flatMap((g) => (g.from ? [] : [g.value])), several.gifts.length + (several.handed ? 1 : 0) > 1 ? "named" : false);
+      const members = several.gifts.flatMap((g) => (g.from ? [memberParts(g.from.init, g.from.prop!)] : []));
+      if (!given || members.some((m) => m === undefined)) return undefined;
+      // What it is handed, or is taken out of an object not written here, stands for itself.
+      const itself = several.handed || members.includes("unmade");
+      return [...given, ...members.flatMap((m) => (m === "unmade" ? [] : m!.map((p) => ({ ...p, joined: p.joined || ("named" as const) })))), ...(itself ? [{ x: e, joined: "named" as const }] : [])];
+    }
+    if (b || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      const parts = b ? memberParts(b.init, b.prop!) : ts.isPropertyAccessExpression(e) ? memberParts(e.expression, e.name.text) : memberParts((e as ts.ElementAccessExpression).expression, literalKey((e as ts.ElementAccessExpression).argumentExpression));
+      return parts === "unmade" ? self : parts;
     }
     if (ts.isArrayLiteralExpression(e)) return all(e.elements.map((x) => (ts.isSpreadElement(x) ? x.expression : x)), "any");
     if (ts.isConditionalExpression(e) || (ts.isBinaryExpression(e) && FALLBACK_OPS.has(e.operatorToken.kind))) return all(choices(e), false);
@@ -1790,12 +1885,15 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     if (!ts.isCallExpression(e)) return self;
     const f = writtenFunction(e.expression);
     if (f) {
-      const parts = onlyNamed(all(returnedBy(f), ts.isBlock(f.body) && returnsOf(f.body).length > 1 ? "named" : false));
-      // What it is handed and gives back is the argument.
-      return parts?.flatMap((p) => {
-        const slot = slotIn(p.x, f);
-        return slot ? argumentsAt(e.arguments, slot).map((x) => ({ x, joined: p.joined })) : [p];
-      });
+      const parts = onlyNamed(all(returnedBy(f), ts.isBlock(f.body) ? "named" : false));
+      // What it is handed and gives back is the argument, or the parameter's default; the call itself where neither is found.
+      const handed = (x: ts.Expression): readonly Part[] => {
+        const slot = slotIn(x, f, true);
+        const found = slot ? argumentsAt(e.arguments, slot) : [x];
+        const filled = slot?.length === 1 && found.length === 0 ? f.parameters[Number(slot[0])]!.initializer : undefined;
+        return (filled && partsOf(filled, depth + 1)) ?? (found.length > 0 ? found : [e]).map((y) => ({ x: y, joined: false }));
+      };
+      return parts?.flatMap((p) => handed(p.x).map((q) => ({ x: q.x, joined: p.joined || q.joined, within: p.within?.flatMap((w) => handed(w).map((y) => y.x)) ?? q.within })));
     }
     if (!ts.isPropertyAccessExpression(e.expression) || (dropsUndefined(e) && e.arguments.some((a) => objectOf(a) !== undefined))) return self;
     const { name, expression: from } = e.expression;
@@ -1803,9 +1901,17 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
       const [before, after] = [all([from], "named"), all(e.arguments.map((a) => (ts.isSpreadElement(a) ? a.expression : a)), "any")];
       return before && after && [...before, ...after];
     }
-    // `input.ids.filter((id) => <the caller's>.includes(id))` is limited by the caller.
-    if (name.text === "filter" && looksUpItem(e.arguments[0])) return self;
-    const parts = all([from], false);
+    // `input.ids.filter((id) => <a list>.includes(id))` is in both.
+    const looked = name.text === "filter" ? lookedUp(e.arguments[0], true) : undefined;
+    if (looked) return keptWithin(all([from], false), looked, depth);
+    // `input.ids.reduce((all, id) => [...all, id], <the caller's>)` joins the two, unless it looks up what it adds.
+    const folds = /^reduce/.test(name.text) ? e.arguments[0] : undefined;
+    if (folds && holdsNode(folds, (x) => ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && /^(?:includes|has)$/.test(x.expression.name.text) && isLimitedList(x.expression.expression) && !isOfCallback(x.expression.expression, folds))) return self;
+    const seed = folds && e.arguments[1];
+    const seeded = seed && partsOf(seed, depth + 1)?.length !== 0;
+    const start = seeded ? all([seed], "any") : [];
+    const source = all([from], seeded ? "named" : false);
+    const parts = source && start && [...source, ...start];
     // `.map(() => input.projectId)` puts the request's own value in it as well.
     const put = /^(?:map|flatMap|reduce|reduceRight)$/.test(name.text) ? e.arguments.filter(foreign).map((x): Part => ({ x, joined: "any" })) : [];
     if (!parts) return undefined;
@@ -1821,62 +1927,136 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     counters.steps += 1;
     limiting.set(n, false); // a const that reads itself
     const b = ts.isIdentifier(n) && isReference(n) && !shadowed(n) ? inits.get(n.text) : undefined;
-    const r = (ts.isIdentifier(n) && isReference(n) && slotIn(n, fn) !== undefined) || (b != null && limits(b.init)) || ts.forEachChild(n, limits) === true;
+    const several = b === null ? givenTo.get((n as ts.Identifier).text) : undefined;
+    const r = (ts.isIdentifier(n) && isReference(n) && slotIn(n, fn) !== undefined) || (b != null && limits(b.init)) || (b === null && helper && namesOf(fn).has((n as ts.Identifier).text)) || several?.some((g) => limits(g.value)) === true || ts.forEachChild(n, limits) === true;
     limiting.set(n, r);
     return r;
   };
-  // Each value a function written out returns, but those a guard rules out, and a list returned only when each of its
-  // items is in another that the caller limits: `if (ids.every((id) => own.includes(id))) return ids`.
+  // Each value a function written out returns, but those a guard rules out.
   const returnedBy = (f: ts.FunctionLikeDeclaration): ts.Expression[] => {
     const block = f.body;
     if (!block || !ts.isBlock(block)) return block ? [block] : [];
-    return returnsOf(block).flatMap((x) => (x.expression && isReached(x, block) && !isChecked(x, x.expression.getText(), block) ? [x.expression] : []));
+    return returnsOf(block).flatMap((x) => (x.expression && isReached(x, block) ? [x.expression] : []));
   };
-  // `(id) => <a list the caller limits>.includes(id)`.
-  const looksUpItem = (callback: ts.Expression | undefined): boolean => {
-    const test = callbackResult(callback);
-    const of = test && unwrap(test);
-    return of !== undefined && ts.isCallExpression(of) && ts.isPropertyAccessExpression(of.expression) && /^(?:includes|has)$/.test(of.expression.name.text) && limits(of.expression.expression);
+  const within = (n: ts.Node, x: ts.Node): boolean => x.pos <= n.pos && n.end <= x.end;
+  // What a name given several values can hold where `e` reads it, and whether that may be what its function was handed.
+  const heldAt = (e: ts.Identifier): { gifts: readonly Gift[]; handed: boolean } | undefined => {
+    const known = givenTo.get(e.text);
+    if (!known || !(shadowed(e) || inits.get(e.text) === null) || overspent(known.length)) return undefined;
+    const f = rebinder(e) ?? fn;
+    const isParameter = namesOf(f).has(e.text);
+    const own = isParameter ? known.filter((g) => within(g.at, f)) : known;
+    if (own.length === 0) return undefined;
+    const last = own.findLast((g) => g.plain && g.at.end <= e.pos && within(e, g.at.parent));
+    // One given in a function of its own may be given at any time.
+    return { gifts: last ? own.filter((g) => g.at.pos >= last.at.pos || !within(e, g.inside)) : own, handed: isParameter && !last };
   };
-  const isChecked = (x: ts.Node, list: string, block: ts.Node): boolean => {
-    const checks = (c0: ts.Expression): boolean => {
-      const c = unwrap(c0);
-      if (ts.isBinaryExpression(c) && c.operatorToken.kind === K.AmpersandAmpersandToken) return checks(c.left) || checks(c.right);
-      if (!ts.isCallExpression(c) || !ts.isPropertyAccessExpression(c.expression) || c.expression.name.text !== "every" || c.expression.expression.getText() !== list) return false;
-      return looksUpItem(c.arguments[0]);
+  // `i.ids` of `i.ids`, as text, for a name and the members read of it.
+  const placeOf = (e0: ts.Expression): { text: string; root: ts.Identifier } | undefined => {
+    const e = unwrap(e0);
+    if (ts.isIdentifier(e)) return { text: e.text, root: e };
+    const of = ts.isPropertyAccessExpression(e) ? placeOf(e.expression) : undefined;
+    return of && { text: `${of.text}.${(e as ts.PropertyAccessExpression).name.text}`, root: of.root };
+  };
+  // `if (ids.every((id) => <a list>.includes(id))) return ids`, `if (!<a list>.includes(id)) return []; return [id]`:
+  // what a condition shows to be in a list the caller limits, and from where to where it holds. A name given another
+  // value, and a member written to, is not taken from it.
+  type Check = { root: ts.Identifier; list: ts.Expression; from: number; to: number };
+  let checks: Map<string, Check[]> | undefined;
+  const checkedAgainst = (e: ts.Expression): ts.Expression | undefined => {
+    if (!ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e)) return undefined;
+    checks ??= readChecks();
+    const place = checks.size > 0 ? placeOf(e) : undefined;
+    const known = place && checks.get(place.text);
+    if (!known || assigned.has(place.root.text) || (ts.isPropertyAccessExpression(e) && (written.has(e.name.text) || written.has(ANY)))) return undefined;
+    return known.findLast((c) => !overspent(1) && c.from <= e.pos && e.end <= c.to && rebinder(c.root) === rebinder(place.root))?.list;
+  };
+  const readChecks = (): Map<string, Check[]> => {
+    const found = new Map<string, Check[]>();
+    const add = (shown: readonly Shown[], from: number, to: number): void => {
+      for (const { text, root, list } of shown) {
+        const known = found.get(text);
+        if (known) known.push({ root, list, from, to });
+        else found.set(text, [{ root, list, from, to }]);
+      }
     };
-    for (let at = x; at !== block; at = at.parent) if (ts.isIfStatement(at.parent) && at === at.parent.thenStatement && checks(at.parent.expression)) return true;
-    return false;
+    const visit = (n: ts.Node): void => {
+      if (ts.isConditionalExpression(n)) for (const [side, truth] of [[n.whenTrue, true], [n.whenFalse, false]] as const) add(shownBy(n.condition, truth), side.pos, side.end);
+      if (ts.isIfStatement(n)) {
+        add(shownBy(n.expression, true), n.thenStatement.pos, n.thenStatement.end);
+        const otherwise = shownBy(n.expression, false);
+        if (n.elseStatement) add(otherwise, n.elseStatement.pos, n.elseStatement.end);
+        if (otherwise.length > 0 && ts.isBlock(n.parent) && alwaysEnds(n.thenStatement)) add(otherwise, n.end, n.parent.end);
+      }
+      ts.forEachChild(n, visit);
+    };
+    visit(body);
+    return found;
   };
-  // The parameter of `f`, and the members of it, that `e0` is read from.
-  const slotIn = (e0: ts.Expression, f: ts.SignatureDeclaration, depth = 0): string[] | undefined => {
+  type Shown = { text: string; root: ts.Identifier; list: ts.Expression };
+  const shownBy = (c0: ts.Expression, truth: boolean): Shown[] => {
+    const c = unwrap(c0);
+    counters.steps += 1;
+    if (ts.isPrefixUnaryExpression(c) && c.operator === K.ExclamationToken) return shownBy(c.operand, !truth);
+    if (ts.isBinaryExpression(c)) {
+      const op = c.operatorToken.kind;
+      if (op !== K.AmpersandAmpersandToken && op !== K.BarBarToken) return [];
+      if ((op === K.AmpersandAmpersandToken) === truth) return [...shownBy(c.left, truth), ...shownBy(c.right, truth)];
+      // `ids && !ids.every(…)` is false for no list at all, too.
+      const there = op === K.AmpersandAmpersandToken ? placeOf(c.left)?.text : undefined;
+      return there === undefined ? [] : shownBy(c.right, truth).filter((s) => s.text === there);
+    }
+    if (!ts.isCallExpression(c) || !ts.isPropertyAccessExpression(c.expression) || !c.arguments[0]) return [];
+    const { name, expression: of } = c.expression;
+    const item = /^(?:includes|has)$/.test(name.text);
+    const place = placeOf(item ? c.arguments[0] : ts.isBinaryExpression(unwrap(of)) && isEmptyArray((unwrap(of) as ts.BinaryExpression).right) ? (unwrap(of) as ts.BinaryExpression).left : of);
+    if (!place) return [];
+    const list = item ? (truth && isLimitedList(of) ? of : undefined) : name.text === (truth ? "every" : "some") ? lookedUp(c.arguments[0], truth) : undefined;
+    return list ? [{ ...place, list }] : [];
+  };
+  // The list each item is in for which `(id) => <a list>.includes(id)` is true, or its negation false.
+  const lookedUp = (callback: ts.Expression | undefined, truth: boolean): ts.Expression | undefined => {
+    const test = callbackResult(callback);
+    const p = test && (unwrap(callback!) as ts.ArrowFunction | ts.FunctionExpression).parameters[0];
+    if (!p || !ts.isIdentifier(p.name)) return undefined;
+    const item = p.name.text;
+    const names = (n: ts.Node): boolean => (ts.isIdentifier(n) && n.text === item && isReference(n)) || ts.forEachChild(n, names) === true;
+    return shownBy(test, truth).find((s) => s.text === item && !names(s.list))?.list;
+  };
+  // A list that may limit what is looked up in it: in a helper one made of what it is handed, elsewhere any, judged by
+  // what it holds. A text is none: one that holds the id itself includes it, whoever asks.
+  const isLimitedList = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    const b = ts.isIdentifier(e) && !shadowed(e) ? inits.get(e.text) : undefined;
+    if (b && b.prop === undefined && isText(unwrap(b.init))) return false;
+    return !isText(e) && (!helper || limits(e));
+  };
+  const isOfCallback = (e: ts.Expression, callback: ts.Expression): boolean => {
+    const root = placeOf(e)?.root;
+    return root !== undefined && rebinder(root) === unwrap(callback);
+  };
+  const isText = (e: ts.Expression): boolean =>
+    ts.isStringLiteralLike(e) || ts.isTemplateExpression(e) || (ts.isBinaryExpression(e) && e.operatorToken.kind === K.PlusToken) ||
+    (ts.isCallExpression(e) && (/^(?:String|JSON\.stringify)$/.test(calleeName(e.expression) ?? "") || (ts.isPropertyAccessExpression(e.expression) && (e.expression.name.text === "join" || STRING_NORMALISER.test(e.expression.name.text)))));
+  // The parameter of `f`, and the members of it, that `e0` is read from. `held`: a name given another value too stands for
+  // what it was handed, or taken from.
+  const slotIn = (e0: ts.Expression, f: ts.SignatureDeclaration, held = false, depth = 0): string[] | undefined => {
     const e = unwrap(e0);
     if (depth > MAX_VALUE_DEPTH) return undefined;
     const then = (of: ts.Expression, name: string): string[] | undefined => {
-      const slot = slotIn(of, f, depth + 1);
+      const slot = slotIn(of, f, held, depth + 1);
       return slot && (name === ANY ? slot : [...slot, name]);
     };
     if (ts.isPropertyAccessExpression(e)) return then(e.expression, e.name.text);
     if (ts.isElementAccessExpression(e)) return then(e.expression, literalKey(e.argumentExpression));
-    if (ts.isBinaryExpression(e) && FALLBACK_OPS.has(e.operatorToken.kind) && isEmptyObject(e.right)) return slotIn(e.left, f, depth + 1);
+    if (ts.isBinaryExpression(e) && FALLBACK_OPS.has(e.operatorToken.kind) && isEmptyObject(e.right)) return slotIn(e.left, f, held, depth + 1);
     if (!ts.isIdentifier(e)) return undefined;
     const by = rebinder(e);
     const b = by ? undefined : inits.get(e.text);
     if (b) return then(b.init, b.prop ?? ANY);
-    if (b === null || (by ?? fn) !== f) return undefined;
-    const inPattern = (n: ts.BindingName, path: string[]): string[] | undefined => {
-      if (ts.isIdentifier(n)) return n.text === e.text ? path : undefined;
-      for (const el of n.elements) {
-        const found = ts.isOmittedExpression(el) ? undefined : inPattern(el.name, ts.isObjectBindingPattern(n) && !el.dotDotDotToken ? [...path, keyText(el.propertyName ?? (el.name as ts.Identifier))] : path);
-        if (found) return found;
-      }
-      return undefined;
-    };
-    for (const [i, p] of f.parameters.entries()) {
-      const found = inPattern(p.name, [`${i}`]);
-      if (found) return found;
-    }
-    return undefined;
+    const from = b === null && held ? givenTo.get(e.text)?.find((g) => g.from)?.from : undefined;
+    if (from) return then(from.init, from.prop!);
+    return (b === null && !held) || (by ?? fn) !== f ? undefined : namesOf(f).get(e.text)?.path;
   };
   // What a call hands over at that slot. Of the whole context only what the request sent is the request's.
   const argumentsAt = (args: readonly ts.Expression[], [index, ...path]: readonly string[]): ts.Expression[] => {
@@ -1895,7 +2075,7 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
   // For a list made of what helpers give: each, unless it gives back something of the request's.
   const isHelperCall = (x: ts.Expression): x is ts.CallExpression & { expression: ts.Identifier } => ts.isCallExpression(x) && ts.isIdentifier(x.expression) && !declaredBelowTopLevel(x.expression);
   const listAsks = (list: ts.Expression): Proof[] =>
-    helper || cautious ? [] : (partsOf(list) ?? []).flatMap(({ x }) => (isHelperCall(x) ? [asking(x, (h, find) => givesRequests(x, h, find))] : []));
+    helper || cautious ? [] : (partsOf(list) ?? []).flatMap(({ x, within }) => (isHelperCall(x) && !within?.every(readsCaller) ? [asking(x, (h, find) => givesRequests(x, h, find))] : []));
   // Answered once: every key asks it, and an answer may not hang on how many asked before.
   const asking = (call: ts.CallExpression, judge: Extract<Proof, { asks: string }>["refused"]): Proof => {
     let answer: boolean | undefined;
@@ -1905,13 +2085,14 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
   const givesRequests = (call: ts.CallExpression, h: HelperRead | undefined, find: (name: string) => HelperRead | undefined, depth = 0): boolean => {
     if (!h) return false;
     if (depth > MAX_VALUE_DEPTH) return true;
-    const back = h.handsBack?.flatMap((slot) => argumentsAt(call.arguments, slot.split("."))) ?? call.arguments;
-    return back.some((a) => {
+    const named = (a: ts.Expression): boolean => {
       const parts = partsOf(a);
-      return !parts || overspent(parts.length) || parts.some(({ x }) => isHelperCall(x) ? givesRequests(x, find(x.expression.text), find, depth + 1) : !mentions(x) && isNamed(x));
-    });
+      return !parts || overspent(parts.length) || parts.some(({ x, within }) => within?.every((w) => mentions(w)) !== true && (isHelperCall(x) ? givesRequests(x, find(x.expression.text), find, depth + 1) : !mentions(x) && isNamed(x)));
+    };
+    const at = (slot: string): boolean => argumentsAt(call.arguments, slot.split(".")).some(named);
+    return h.handsBack ? h.handsBack.some(({ slot, within }) => at(slot) && (!within || within.some(at))) : call.arguments.some(named);
   };
-  // Whether the request names the value `n`, or something in it.
+  // Whether the request names the value `n`, or something in it: the procedure's input, or `ctx.req.body`.
   const requested = new Map<ts.Node, boolean>();
   const isNamed = (n: ts.Node): boolean => {
     const known = requested.get(n);
@@ -1922,7 +2103,8 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     const several = b === null ? givenTo.get((n as ts.Identifier).text) : undefined;
     const r =
       ((ts.isIdentifier(n) ? isReference(n) : ts.isPropertyAccessExpression(n)) && isInput(n as ts.Expression)) ||
-      (b === null ? several === undefined || several.some(isNamed) : b !== undefined && isNamed(b.init)) ||
+      (ts.isPropertyAccessExpression(n) && REQUEST_BAG.test(n.name.text)) ||
+      (b === null ? several === undefined || several.some((g) => isNamed(g.value)) : b !== undefined && isNamed(b.init)) ||
       ts.forEachChild(n, isNamed) === true;
     requested.set(n, r);
     return r;
@@ -2904,9 +3086,21 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     results.set(f, (r = readResult(f, depth)));
     return r;
   };
+  const reachable = new Map<ts.Node, boolean>(); // of each block on the way, once for all that stands in it
   const isReached = (x: ts.Node, block: ts.Node): boolean => {
-    for (let at = x; at !== block; at = at.parent) if (ts.isIfStatement(at.parent) && at !== at.parent.expression && settledTruth(at.parent.expression) === (at === at.parent.elseStatement)) return false;
-    return true;
+    const way: ts.Node[] = [];
+    let r: boolean | undefined;
+    for (let at = x; r === undefined; at = at.parent) {
+      if (at !== x && ts.isBlock(at)) {
+        r = reachable.get(at);
+        if (r !== undefined) break;
+        way.push(at);
+      }
+      if (at === block) r = true;
+      else if (ts.isIfStatement(at.parent) && at !== at.parent.expression && settledTruth(at.parent.expression) === (at === at.parent.elseStatement)) r = false;
+    }
+    for (const at of way) reachable.set(at, r);
+    return r;
   };
   const readResult = (f: ts.SignatureDeclaration, depth: number): Given => {
     const block = "body" in f ? (f.body as ts.Node | undefined) : undefined;
@@ -3805,49 +3999,162 @@ function reader(fn: ts.FunctionLikeDeclaration, helper: boolean, counters: Steps
     if (values.size === 1) return [...values][0]!;
     return [...values].every((v) => v === "nullish" || v === "row" || v === "undefined") ? "nullish" : "mixed";
   };
+  // Whether the value at `place` is there when the condition is true (`truth`) or false.
+  const showsThere = (c0: ts.Expression, truth: boolean, place: string): boolean => {
+    const c = unwrap(c0);
+    if (ts.isPrefixUnaryExpression(c) && c.operator === K.ExclamationToken) return showsThere(c.operand, !truth, place);
+    if (!ts.isBinaryExpression(c)) return truth && placeOf(c)?.text === place;
+    const op = c.operatorToken.kind;
+    if (op === K.AmpersandAmpersandToken || op === K.BarBarToken) return (op === K.AmpersandAmpersandToken) === truth && (showsThere(c.left, truth, place) || showsThere(c.right, truth, place));
+    const none = [c.left, c.right].some((x) => ["null", "undefined"].includes(literal(x) ?? ""));
+    return none && EQUALITY_OPS.has(op) && (op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken) === truth && [c.left, c.right].some((x) => placeOf(x)?.text === place);
+  };
+  // `id ??= ""`, `if (!id) id = ""`: what the name is given stands in where it is missing.
+  const fillsIn = (g: Gift, name: string): boolean => {
+    if (ts.isBinaryExpression(g.at.parent) && (g.at.parent.operatorToken.kind === K.QuestionQuestionEqualsToken || g.at.parent.operatorToken.kind === K.BarBarEqualsToken)) return true;
+    const s = ts.isBlock(g.at.parent) ? g.at.parent : g.at;
+    return ts.isIfStatement(s.parent) && s === s.parent.thenStatement && showsThere(s.parent.expression, false, name);
+  };
+  // Whether a helper does not go on to `n` when the value at `place` is missing: `if (!id) return null`, `if (id) …`.
+  const refusedWithout = new Map<string, boolean>();
+  const isRefusedWithout = (place: string, n: ts.Node): boolean => kept(refusedWithout, n, place, () => {
+    const shows = (c: ts.Expression, truth: boolean): boolean => showsThere(c, truth, place);
+    for (let at = n; at !== fn && at.parent; at = at.parent) {
+      if (overspent(1)) return false;
+      const p = at.parent;
+      if (ts.isConditionalExpression(p) && at !== p.condition && shows(p.condition, at === p.whenTrue)) return true;
+      if (ts.isIfStatement(p) && at !== p.expression && shows(p.expression, at === p.thenStatement)) return true;
+      if (ts.isBlock(p)) for (const s of p.statements) {
+        if (s === at) break;
+        if (overspent(1)) return false;
+        if (ts.isIfStatement(s) && refuses(s.thenStatement) && shows(s.expression, false)) return true;
+      }
+    }
+    return false;
+  });
   // The slots the helper's lookups take in an object filter, but those it refuses to look up without.
   const droppedSlots = (): Pick<HelperRead, "dropped" | "unread"> => {
     const found: { slot: string; under?: string }[] = [];
     let unread = false;
     const seen = new Set<ts.Node>();
-    const filter = (e: ts.Expression): void => {
+    // `v`, a value of the filter of a lookup at `at`. `may`: a condition leaves it out of the filter.
+    const take = (v0: ts.Expression, at: ts.Node, may: boolean, depth = 0): void => {
+      let v = unwrap(v0);
+      // `id || undefined` is dropped as `id` is. A const of one is that.
+      const orNothing = (x: ts.Expression): x is ts.BinaryExpression => ts.isBinaryExpression(x) && FALLBACK_OPS.has(x.operatorToken.kind) && literal(x.right) === "undefined";
+      const isChoice = (x: ts.Expression): boolean => orNothing(x) || ts.isConditionalExpression(x) || (ts.isBinaryExpression(x) && x.operatorToken.kind === K.AmpersandAmpersandToken);
+      const init = ts.isIdentifier(v) && !shadowed(v) ? inits.get(v.text) : undefined;
+      if (init && init.prop === undefined && isChoice(unwrap(init.init))) {
+        if (isRefusedWithout((v as ts.Identifier).text, at)) return;
+        v = unwrap(init.init);
+      }
+      while (orNothing(v)) v = unwrap(v.left);
+      if (depth > MAX_VALUE_DEPTH) return void (unread = true);
+      if (isChoice(v)) {
+        const sides = ts.isConditionalExpression(v) ? [v.whenTrue, v.whenFalse] : [(v as ts.BinaryExpression).right];
+        for (const x of sides) take(x, at, may || sides.length === 1 || sides.some((y) => literal(y) === "undefined"), depth + 1);
+        return;
+      }
+      const several = ts.isIdentifier(v) ? heldAt(v) : undefined;
+      if (several && ts.isIdentifier(v)) {
+        const values = several.gifts.flatMap((g) => (g.from ? [] : [g]));
+        if (isRefusedWithout(v.text, at)) return;
+        // `let id = ""`: with no other value it is the id of nobody.
+        const empty = values.filter((g) => literal(g.value) !== "undefined" && givesNobody(g.value));
+        if (empty.some((g) => fillsIn(g, (v as ts.Identifier).text))) return;
+        const filled = empty.length > 0;
+        for (const g of values) take(g.value, at, may || !(filled || (g.plain && within(at, g.at.parent))), depth + 1);
+        return;
+      }
+      const slot = inputKey(v) ?? slotIn(v, fn)?.join(".");
+      const t = trail(v);
+      const nobody = ts.isBinaryExpression(v) && FALLBACK_OPS.has(v.operatorToken.kind) && givesNobody(v.right);
+      const from = may ? at : v;
+      const isId = t !== undefined && t.path.length > 1 && /^(?:id|sub)$/.test(t.path.at(-1)!);
+      if (slot !== undefined && may && isId && holdsAt(at, t!.path, t!.path.length - 1)) return void found.push({ slot });
+      if (depth === 0 && slot === undefined && !objectOf(v) && !ts.isArrayLiteralExpression(v) && limits(v) && !nobody && !(t && (t.sure === 0 || holdsAt(v, t.path, t.sure)))) unread = true;
+      if (slot === undefined || !t || holdsAt(from, t.path, t.path.length)) return;
+      const { path: root, filled } = namesOf(fn).get(t.path[0]!) ?? { path: undefined, filled: undefined };
+      // `{ userId = "" }`: the default is the id of nobody.
+      if (filled && t.path.length === 1 && filled.upTo === root!.length && !isEmptyObject(filled.by) && givesNobody(filled.by)) return;
+      found.push({ slot });
+      if (!root) return;
+      const under = (members: number): void => void found.push({ slot, under: [...root, ...t.path.slice(1)].slice(0, members).join(".") });
+      if (t.sure > 0 && !holdsAt(from, t.path, t.sure)) under(root.length - 1 + t.sure);
+      // `({ user } = {})`: a member is read of the default as `?.` reads it, unless the helper refuses it missing.
+      if (filled && !holdsAt(from, t.path, Math.min(t.path.length, Math.max(1, filled.upTo - root.length + 2)))) under(filled.upTo);
+      const whole = root.length - 1 + t.path.length;
+      if (may) under(isId ? whole - 1 : whole);
+    };
+    const filter = (e: ts.Expression, at: ts.Node, may: (name: string) => boolean): void => {
       const o = objectOf(e);
       if (!o || seen.has(o)) return;
       seen.add(o);
       for (const p of o.properties) {
+        // `...(session?.user ? { userId: session.user.id } : {})`
+        if (ts.isSpreadAssignment(p)) picked(p.expression, at, may);
         const v = valueOf(p);
         if (!v || (objectOf(v) && isCompoundKey(nameOf(p), objectOf(v)!))) continue;
-        const slot = inputKey(v) ?? slotIn(v, fn)?.join(".");
-        const t = trail(v);
-        const nobody = ts.isBinaryExpression(unwrap(v)) && FALLBACK_OPS.has((unwrap(v) as ts.BinaryExpression).operatorToken.kind) && givesNobody((unwrap(v) as ts.BinaryExpression).right);
-        if (slot === undefined && !objectOf(v) && !ts.isArrayLiteralExpression(unwrap(v)) && limits(v) && !nobody && !(t && (t.sure === 0 || holdsAt(v, t.path, t.sure)))) unread = true;
-        const root = t && slots.get(t.path[0]!);
-        if (slot !== undefined && t && !holdsAt(v, t.path, t.path.length)) {
-          found.push({ slot });
-          if (t.sure > 0 && root !== undefined && !holdsAt(v, t.path, t.sure)) found.push({ slot, under: [root, ...t.path.slice(1, t.sure)].join(".") });
-        }
-        filter(v);
-        if (ts.isArrayLiteralExpression(unwrap(v))) (unwrap(v) as ts.ArrayLiteralExpression).elements.forEach(filter);
+        take(v, at, may(nameOf(p)));
+        filter(v, at, may);
+        if (ts.isArrayLiteralExpression(unwrap(v))) for (const x of (unwrap(v) as ts.ArrayLiteralExpression).elements) filter(x, at, may);
       }
+      // What is written to it after it is made: `if (session?.user) where.userId = session.user.id`.
+      for (const [name, all] of written) for (const w of all) {
+        if (overspent(1)) return void (unread = true);
+        if (!w.value || w.at > at.pos || !reaches(w.to, o)) continue;
+        const own = layersOf(o).names.get(name);
+        const first = own === undefined ? undefined : valueOf(o.properties[own]!);
+        const place = placeOf(w.to)?.text;
+        const filled = first !== undefined && literal(first) !== "undefined" && givesNobody(first);
+        if (place !== undefined && isRefusedWithout(`${place}.${name}`, at)) continue;
+        take(w.value, at, may(name) || !(filled || isAlwaysRun(w.to, at)));
+      }
+      if (overspent(mergedIn.length)) return void (unread = true);
+      for (const w of mergedIn) if (w.at <= at.pos && reaches(w.to, o)) picked(w.value, at, isAlwaysRun(w.to, at) ? may : () => true);
+    };
+    // One of several objects, or none: a name each of them has is always there.
+    const picked = (e: ts.Expression, at: ts.Node, may: (name: string) => boolean): void => {
+      const sides = partly(e);
+      for (const x of sides) filter(x, at, sides[0] === e ? may : (name) => may(name) || !sides.every((y) => objectOf(y) !== undefined && layersOf(objectOf(y)!).names.has(name)));
+    };
+    // The objects an expression may be, where a condition picks one of them or nothing.
+    const partly = (e0: ts.Expression): ts.Expression[] => {
+      const e = unwrap(e0);
+      if (ts.isConditionalExpression(e)) return [...partly(e.whenTrue), ...partly(e.whenFalse)];
+      if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.AmpersandAmpersandToken) return [...partly(e.right), e.left];
+      if (ts.isBinaryExpression(e) && FALLBACK_OPS.has(e.operatorToken.kind)) return [...partly(e.left), ...partly(e.right)];
+      return [e0];
+    };
+    // Whether the statement `n` is in is one of a block `at` stands in, later.
+    const isAlwaysRun = (n: ts.Node, at: ts.Node): boolean => {
+      let s = n;
+      while (!ts.isStatement(s)) s = s.parent;
+      return ts.isExpressionStatement(s) && ts.isBlock(s.parent) && s.end <= at.pos && at.end <= s.parent.end;
     };
     const visit = (n: ts.Node): void => {
-      if (ts.isCallExpression(n) && dropsUndefined(n)) n.arguments.forEach(filter);
+      if (ts.isCallExpression(n) && dropsUndefined(n)) for (const a of n.arguments) filter(a, n, () => false);
       ts.forEachChild(n, visit);
     };
     visit(body);
     return { dropped: found, unread };
   };
   const handsBack = (): HelperRead["handsBack"] => {
-    const found = new Set<string>();
+    const found = new Map<string, { slot: string; within?: readonly string[] }>();
+    const slotOf = (x: ts.Expression): string | undefined => slotIn(x, fn, true)?.join(".");
     for (const x of returnedBy(fn)) {
       const parts = partsOf(x);
       if (!parts) return undefined;
       for (const p of parts) {
-        const slot = slotIn(p.x, fn);
-        if (slot) found.add(slot.join("."));
+        const slot = slotOf(p.x);
+        const within = p.within?.map(slotOf);
+        // A list it looks up itself limits what it keeps.
+        if (slot === undefined || within?.every((w) => w === undefined)) continue;
+        const kept = within?.flatMap((w) => w ?? []);
+        found.set([slot, ...(kept ?? [])].join("|"), { slot, within: kept });
       }
     }
-    return [...found];
+    return [...found.values()];
   };
   const returning = (): HelperRead | undefined => {
     const { refused: falsy } = ts.isBlock(body) ? sequence(body.statements) : { refused: returnedFalsy(body) };
