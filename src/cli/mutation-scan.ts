@@ -109,7 +109,6 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { stripVTControlCharacters } from "node:util";
 import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
@@ -2616,7 +2615,7 @@ export default async (env) => {
  * there is no such line, or what is left of it still holds a path that leads out of a known folder.
  */
 function errorMessageLine(output: string, folders: readonly string[]): string | undefined {
-  const line = stripVTControlCharacters(output).split("\n").find((text) => /Error\b[^:]*:/.test(text))?.trim().slice(0, 2000);
+  const line = output.split("\n").find((text) => /Error\b[^:]*:/.test(text))?.trim().slice(0, 2000);
   if (line === undefined) return undefined;
   const whole = clientFailureExcerpt(line, 2000, folders);
   // A parent step, a home-relative path, or a `/` that begins a path rather than continues a name or a placeholder.
