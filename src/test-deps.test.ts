@@ -910,11 +910,15 @@ describe("packageJsonSuiteChange", () => {
     }
   });
 
-  it("starts from the one script the hosted verify job runs, and the chain it follows reaches the test step", () => {
-    const job = (parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")) as { jobs: { verify: unknown } }).jobs.verify;
-    expect([...JSON.stringify(job).matchAll(/\bpnpm (?:run )?([\w:-]+)/g)].map((m) => m[1]).filter((name, i, all) => all.indexOf(name) === i)).toEqual(["verify"]);
+  it("starts from `verify`, whose chain holds every script the hosted verify jobs run and reaches the test step", () => {
+    const { jobs } = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8")) as { jobs: Record<string, unknown> };
+    const hosted = Object.entries(jobs).filter(([name]) => /^verify(?:-|$)/.test(name)).map(([, job]) => JSON.stringify(job)).join("\n");
+    // `pnpm exec` runs an installed program, not a script of package.json.
+    const run = [...new Set([...hosted.matchAll(/\bpnpm (?:run )?(?!exec )([\w:-]+)/g)].map((m) => m[1]!))];
+    expect(run).toEqual(expect.arrayContaining(["test-deps", "typecheck:measured", "lint", "manifest:log"]));
     const chain = Object.keys((JSON.parse(REAL) as { scripts: Named }).scripts).filter((name) => packageJsonSuiteChange(REAL, edited((p) => { p.scripts[name] += " "; })) !== null);
     expect(chain).toEqual(expect.arrayContaining(["verify", "verify:guarded", "verify:steps", "test:select", "typecheck:measured", "lint"]));
+    expect(chain).toEqual(expect.arrayContaining(run));
     expect(chain).not.toContain("prepush");
   });
 });

@@ -85,6 +85,8 @@ export interface Manifest {
   /** Every `content` prefix, hashed over the tracked names AND contents under it. */
   contents: Record<string, string>;
   tests: Record<string, TestRow>;
+  /** Seconds each test file took in the run that traced it (GitLab #3778). The split of the suite into shards is balanced by it and nothing else reads it, so a manifest without it is complete. */
+  seconds?: Record<string, number>;
 }
 
 /**
@@ -370,10 +372,13 @@ export function unionRetrace(previous: TestRow | undefined, fresh: TestRow, root
 
 /** The rows for freshly traced tests: each classified from the records and unioned with its row in `existing`. */
 export function retraceRows(existing: Manifest | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, traced: readonly string[]): { rows: Record<string, TestRow>; fresh: Record<string, TestRow>; dropped: Record<string, string[]>; kept: number } {
+  return unionRows(existing, classifyTrace(records, universe, traced), root, universe);
+}
+
+function unionRows(existing: Manifest | null, freshRows: Record<string, TestRow>, root: string, universe: ReadonlySet<string>): ReturnType<typeof retraceRows> {
   const rows: Record<string, TestRow> = {};
   const dropped: Record<string, string[]> = {};
   let kept = 0;
-  const freshRows = classifyTrace(records, universe, traced);
   for (const [test, fresh] of Object.entries(freshRows)) {
     const previous = existing?.tests[test];
     // A row whose digest no longer matches its edges was edited or damaged; it is not carried.
@@ -395,15 +400,24 @@ export function retraceRows(existing: Manifest | null, records: Iterable<TraceRe
  * suite is never carried; a manifest of another schema version is not unioned.
  */
 export function publishRows(previous: { manifest: Manifest } | { reason: string } | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, suite: readonly string[]): { rows: Record<string, TestRow>; fresh: Record<string, TestRow>; lines: string[] } {
+  return publishFreshRows(previous, classifyTrace(records, universe, suite), root, universe);
+}
+
+/**
+ * `publishRows` over rows classified already, which is how the shards of one run hand theirs over (GitLab #3778): the raw
+ * trace holds the arguments of every child process, and classifyTrace is what keeps them out of a public artifact. A
+ * row is classified from its own test's records alone, so the rows of disjoint shards together are the rows of one trace.
+ */
+export function publishFreshRows(previous: { manifest: Manifest } | { reason: string } | null, freshRows: Record<string, TestRow>, root: string, universe: ReadonlySet<string>): { rows: Record<string, TestRow>; fresh: Record<string, TestRow>; lines: string[] } {
   const none = (lines: string[]): { rows: Record<string, TestRow>; fresh: Record<string, TestRow>; lines: string[] } => {
-    const out = retraceRows(null, records, root, universe, suite);
+    const out = unionRows(null, freshRows, root, universe);
     return { rows: out.rows, fresh: out.fresh, lines };
   };
   const noUnion = (why: string): string[] => [`test-deps: no union with a previous published manifest: ${why}; publishing the fresh trace as is`];
   if (previous === null) return none([]);
   if ("reason" in previous) return none(noUnion(previous.reason));
   if (previous.manifest.version !== MANIFEST_VERSION) return none(noUnion(`the previous manifest is schema version ${String(previous.manifest.version)}, not ${MANIFEST_VERSION}`));
-  const out = retraceRows(previous.manifest, records, root, universe, suite);
+  const out = unionRows(previous.manifest, freshRows, root, universe);
   const lines = Object.entries(out.dropped).map(([test, edges]) => `test-deps: ${test}: dropped ${edges.length} previous edge(s): ${edges.join(", ")}`);
   const droppedCount = Object.values(out.dropped).reduce((sum, edges) => sum + edges.length, 0);
   lines.push(`test-deps: union with the previous published manifest (traced at ${previous.manifest.commit}): kept ${out.kept} previous edge(s) the fresh trace lacked, dropped ${droppedCount}`);
