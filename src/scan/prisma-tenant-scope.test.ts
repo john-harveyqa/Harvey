@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import { afterAll, describe, expect, it } from "vitest";
 import { parseFresh, withSourceParseCache } from "../detectors/common.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
@@ -873,7 +874,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       let ran = false;
       for (const session of sessions) {
         const user = (session as { user?: unknown } | undefined)?.user;
-        await run({ ctx: { prisma, session, user }, input: { projectId: "p1", ...input }, next: async () => { ran = true; } }).catch(() => undefined);
+        await run({ ctx: { prisma, session, user, req: { body: input } }, input: { projectId: "p1", ...input }, next: async () => { ran = true; } }).catch(() => undefined);
       }
       return ran;
     };
@@ -1496,6 +1497,437 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       await judged("the context's own id written", [`${GUARD} if (input.userId) ctx.user.id = input.userId; const who = { id: ctx.user.id }; ${by("who?.id")}`], { rows: 1, signedOut: false, outsider: true });
       await judged("the object's own id written", [`const who = { id: ${ID} }; who.id = ctx.user?.id; ${compound("who?.id")}`], { rows: 0, signedOut: false });
       await judged("the same key written again", [`${GUARD} const where = { ${KEY}, userId: ${ME} }; where.projectId = input.projectId; const m = await ctx.prisma.member.findFirst({ where });`], { rows: 0, signedOut: false });
+    });
+
+    const SESSION_HELPER = "const memberOf = async (session, projectId) => prisma.member.findFirst({ where: { userId: session?.user?.id } });";
+    const handing = (v: string) => `const m = await memberOf(${v}, input.projectId);`;
+    const HANDED: Record<string, string> = {
+      "the session ?? {}": "ctx.session ?? {}",
+      "the session || {}": "ctx.session || {}",
+      "a spread copy of the session": "{ ...ctx.session }",
+      "an object with the user and an empty default": "{ user: ctx.session?.user ?? {} }",
+      "an object with a user literal holding an optional id": "{ user: { id: ctx.session?.user?.id } }",
+    };
+    // The helper beside the middleware, and in a module of its own.
+    const inModules = (mw: string, helpers: string, names: string) => [gate(mw, helpers), gate(mw, `import { ${names} } from "./access";`, { "src/server/access.ts": `import { prisma } from "./db";\n${helpers.replace(/^(?=const |function |async function )/gm, "export ")}\n` })];
+
+    it("reports a helper handed the session with an empty default, when the deny is the project comparison (GitLab #4285)", async () => {
+      const helpers: Record<string, string> = {
+        "": SESSION_HELPER,
+        ", destructured": "const memberOf = async ({ user }) => prisma.member.findFirst({ where: { userId: user?.id } });",
+        ", destructured with a default": "const memberOf = async (session) => { const { user } = session ?? {}; return prisma.member.findFirst({ where: { userId: user?.id } }); };",
+        ", with the key": "const memberOf = async (session, projectId) => prisma.member.findFirst({ where: { userId: session?.user?.id, projectId } });",
+      };
+      for (const [kind, helper] of Object.entries(helpers)) for (const [name, v] of Object.entries(HANDED)) {
+        await judged(`${name}${kind}`, [handing(v), OTHER, helper], { rows: 1, signedOut: true });
+        await judged(`${name}${kind}, through a const`, [`const handed = ${v}; ${handing("handed")}`, OTHER, helper], { rows: 1, signedOut: true });
+        await judged(`${name}${kind}, behind a throw for no session`, [`if (!ctx.session) ${T3}; ${handing(v)}`, OTHER, helper], { rows: 1, signedOut: true });
+        await judged(`${name}${kind}, behind a throw for no user`, [`${GUARD} ${handing(v)}`, OTHER, helper], { rows: 0, signedOut: false });
+        await judged(`${name}${kind}, behind a throw for no id`, [`if (!${ID}) ${T3}; ${handing(v)}`, OTHER, helper], { rows: 0, signedOut: false });
+        for (const files of inModules(deny(OTHER, handing(v)), helper, "memberOf")) expect.soft(unverified(files), `reports: ${name}${kind}, ${Object.keys(files).length} modules`).toBe(1);
+      }
+    });
+
+    it("clears a helper handed an empty default that finds nobody without a user (GitLab #4285)", async () => {
+      const helpers: Record<string, string> = {
+        "refuses without a user": "const memberOf = async (session) => { if (!session?.user?.id) return null; return prisma.member.findFirst({ where: { userId: session.user.id } }); };",
+        "has an empty id for no user": 'const memberOf = async (session) => prisma.member.findFirst({ where: { userId: session?.user?.id ?? "" } });',
+        "reads a unique key": "const memberOf = async (session, projectId) => prisma.member.findUnique({ where: { projectId_userId: { projectId, userId: session?.user?.id } } });",
+      };
+      for (const [kind, helper] of Object.entries(helpers)) for (const [name, v] of Object.entries(HANDED)) {
+        await judged(`${name}, a helper that ${kind}`, [handing(v), OTHER, helper], { rows: 0, signedOut: false });
+        for (const files of inModules(deny(OTHER, handing(v)), helper, "memberOf")) expect.soft(scan(files), `clears: ${name}, ${kind}, ${Object.keys(files).length} modules`).toBe(0);
+      }
+      const PLAIN = "const memberOf = async (session) => prisma.member.findFirst({ where: { userId: session.user.id } });";
+      await judged("a default, to a helper that reads the user plainly", [handing("ctx.session ?? {}"), OTHER, PLAIN], { rows: 0, signedOut: false });
+      await judged("an empty user, to a helper that reads the id plainly", [handing("{ user: ctx.session?.user ?? {} }"), OTHER, PLAIN], { rows: 1, signedOut: true });
+      await judged("an id that no row has", [handing(`{ user: { id: ${ID} ?? "" } }`), OTHER, SESSION_HELPER], { rows: 0, signedOut: false });
+      await judged("a value beside it that throws for nobody", [handing("{ user: ctx.session?.user ?? {}, email: ctx.session.user.email }"), OTHER, SESSION_HELPER], { rows: 0, signedOut: false });
+      await judged("a user of the request's as the default", [handing("ctx.session ?? { user: input.user }"), OTHER, SESSION_HELPER], { rows: 1, signedOut: true });
+    });
+
+    const OWN_LIST = "(ctx.session?.user?.projectIds ?? [])";
+    const IS_KEY = "(p) => p === input.projectId";
+    const ASKED: Record<string, (list: string) => string> = {
+      some: (l) => `!${l}.some(${IS_KEY})`,
+      find: (l) => `!${l}.find(${IS_KEY})`,
+      filter: (l) => `${l}.filter(${IS_KEY}).length === 0`,
+      includes: (l) => `!${l}.includes(input.projectId)`,
+      indexOf: (l) => `${l}.indexOf(input.projectId) === -1`,
+      "a Set": (l) => `!new Set(${l}).has(input.projectId)`,
+    };
+    type Listed = [pre: string, list: string, helpers?: string];
+
+    it("reports a membership test on a list the request can name, whatever joins it to the caller's (GitLab #4284)", async () => {
+      const joined = `[...${OWN_LIST}, ...(input.ids ?? [])]`;
+      const lists: Record<string, Listed> = {
+        "the request's, the caller's joined by concat": ["", `(input.ids ?? []).concat(${OWN_LIST})`],
+        "the same in a const": [`const all = (input.ids ?? []).concat(${OWN_LIST});`, "all"],
+        "a function called in place": ["", `(() => { if (input.ids) return input.ids; return ${OWN_LIST}; })()`],
+        "a function called in place, a choice": ["", `(() => input.ids ?? ${OWN_LIST})()`],
+        "a local function (576-S3-4)": [`const pick = () => { if (input.ids) return input.ids; return ${OWN_LIST}; };`, "pick()"],
+        "a local function handed the input": [`const pick = (i) => { if (i.ids) return i.ids; return ${OWN_LIST}; };`, "pick(input)"],
+        "a helper": ["", "listOf(ctx.session, input)", "const listOf = (s, i) => i.ids ?? s?.user?.projectIds ?? [];"],
+        "a helper of two returns": ["", "listOf(ctx.session, input)", "function listOf(s, i) { if (i.ids) return i.ids; return s?.user?.projectIds ?? []; }"],
+        "a helper that writes to a name": ["", "listOf(ctx.session, input)", "function listOf(s, i) { let ids = s?.user?.projectIds ?? []; if (i.ids) ids = i.ids; return ids; }"],
+        "a helper handed the list": ["", "listOf(ctx.session, input.ids)", "const listOf = (s, ids = []) => ids.concat(s?.user?.projectIds ?? []);"],
+        "a helper handed one object": ["", "listOf({ session: ctx.session, input })", "const listOf = ({ session, input }) => input.ids ?? session?.user?.projectIds ?? [];"],
+        "a helper handed what another gives": ["", "copyOf(listOf(ctx.session, input))", "const listOf = (s, i) => i.ids ?? s?.user?.projectIds ?? [];\nconst copyOf = (ids) => [...ids];"],
+        "both, a member of an object": [`const own = { ids: ${joined} };`, "own.ids"],
+        "both, destructured": [`const { ids } = { ids: ${joined} };`, "ids"],
+        "both, destructured out of a const": [`const own = { ids: ${joined} }; const { ids } = own;`, "ids"],
+        "Object.values of both": ["", `Object.values({ mine: ${OWN_LIST}, more: input.ids ?? [] }).flat()`],
+        "Object.values of a const": [`const both = { mine: ${OWN_LIST}, more: input.ids ?? [] };`, "Object.values(both).flat()"],
+        // These reported before.
+        "the caller's, the request's joined by concat": ["", `${OWN_LIST}.concat(input.ids ?? [])`],
+        "the spread of both": ["", joined],
+      };
+      for (const [name, [pre, list, helpers = ""]] of Object.entries(lists)) {
+        for (const [step, of] of Object.entries(ASKED)) for (const guard of ["", GUARD]) {
+          await judged(`${name}, ${step}${guard && ", behind a throw"}`, [`${guard} ${pre}`, of(list), helpers], { rows: 1, signedOut: !guard, outsider: true });
+        }
+        if (helpers) for (const files of inModules(deny(ASKED.includes!(list), pre), helpers, "listOf, copyOf")) expect.soft(unverified(files), `reports: ${name}, ${Object.keys(files).length} modules`).toBe(1);
+      }
+      await judged("?? the request's", ["", ASKED.includes!("(ctx.session?.user?.projectIds ?? input.ids ?? [])")], { rows: 1, signedOut: true });
+    });
+
+    it("clears a membership test on the caller's own list however it is made (GitLab #4284)", async () => {
+      const mine = "(p) => (ctx.session?.user?.projectIds ?? []).includes(p)";
+      const lists: Record<string, Listed> = {
+        "the list": ["", OWN_LIST],
+        "joined to an empty list": ["", `[].concat(${OWN_LIST})`],
+        "joined to itself": ["", `${OWN_LIST}.concat(ctx.user?.projectIds ?? [])`],
+        "joined to a constant of the module": ["", `SHARED.concat(${OWN_LIST})`, "const SHARED = [];"],
+        "a function called in place": ["", `(() => { if (!ctx.session?.user) return []; return ${OWN_LIST}; })()`],
+        "a local function that leaves one of the request's out": [`const own = (i) => ${OWN_LIST}.filter((p) => p !== i.skip);`, "own(input)"],
+        "a helper handed the input": ["", "listOf(ctx.session, input)", "const listOf = (s, i) => (s?.user?.projectIds ?? []).filter((p) => p !== i.skip);"],
+        "a helper handed the key": ["", "listOf(ctx.session, input.projectId)", "function listOf(s, id) { if (!s?.user || !id) return []; return s.user.projectIds; }"],
+        "a helper that keeps the caller's of the request's": ["", "listOf(ctx.session, input)", "const listOf = (s, i) => (i.ids ?? []).filter((p) => (s?.user?.projectIds ?? []).includes(p)).concat(s?.user?.projectIds ?? []);"],
+        "a helper that checks each of the request's": ["", "listOf(ctx.session, input)", "function listOf(s, i) { const own = s?.user?.projectIds ?? []; if (i.ids && i.ids.every((p) => own.includes(p))) return i.ids; return own; }"],
+        "a member of an object, the request's beside it": [`const own = { ids: ${OWN_LIST}, asked: input.ids };`, "own.ids"],
+        "the request's, kept where the caller has it": ["", `(input.ids ?? []).filter(${mine}).concat(${OWN_LIST})`],
+        "Object.values of the caller's": ["", `Object.values({ a: ${OWN_LIST}, b: ctx.user?.projectIds ?? [] }).flat()`],
+        "rows anybody may see, the caller's joined": ['const open = (await ctx.prisma.member.findMany({ where: { role: "guest" } })).map((m) => m.projectId);', `open.concat(${OWN_LIST})`],
+      };
+      for (const [name, [pre, list, helpers = ""]] of Object.entries(lists)) {
+        for (const [step, of] of Object.entries(ASKED)) for (const guard of ["", GUARD]) {
+          await judged(`${name}, ${step}${guard && ", behind a throw"}`, [`${guard} ${pre}`, of(list), helpers], { rows: 0, signedOut: false });
+        }
+        if (helpers) for (const files of inModules(deny(ASKED.includes!(list), pre), helpers, "listOf, SHARED")) expect.soft(scan(files), `clears: ${name}, ${Object.keys(files).length} modules`).toBe(0);
+      }
+    });
+
+    // 645-S1-1, 645-R1-1, 645-S1-2: each of these reported before the list was read by what it is made of.
+    it("still reports a list with something in it that is not read to the end, or looked up in no list of the caller's", async () => {
+      const own = "ctx.session.user.projectIds";
+      const both = (made: string) => `[...${own}, ...${made}]`;
+      const ids = "(input.ids ?? [])";
+      const lists: Record<string, Listed> = {
+        "a Set filled in a loop": [`const more = new Set(); for (const id of ${ids}) more.add(id);`, both("more")],
+        "a Set filled by forEach, joined by concat": [`const more = new Set(); ${ids}.forEach((id) => more.add(id));`, `${own}.concat([...more])`],
+        "Array.from of such a Set": [`const more = new Set(); for (const id of ${ids}) more.add(id);`, `${own}.concat(Array.from(more))`],
+        "the keys of a Map filled later": [`const more = new Map(); for (const id of ${ids}) more.set(id, true);`, both("more.keys()")],
+        "an object written to later": [`const more = {}; more.a = ${ids};`, both("Object.values(more).flat()")],
+        "an object filled in a loop": [`const more = {}; for (const id of ${ids}) more[id] = id;`, both("Object.values(more)")],
+        "an object merged into later": [`const more = {}; Object.assign(more, { a: ${ids} });`, both("Object.values(more).flat()")],
+        "a getter of an object": ["", both(`Object.values({ get a() { return ${ids}; } }).flat()`)],
+        "a function that fills a list of its own": [`const more = () => { const all = []; all.push(...${ids}); return all; };`, both("more()")],
+        "a function handed the context": ["const more = (c) => c.req.body.ids ?? [];", both("more(ctx)")],
+        "the default of a parameter": [`const more = (list = ${ids}) => list;`, both("more()")],
+        "a rest parameter after another": ["const more = (first, ...list) => list;", both(`more(0, 1, ...${ids})`)],
+        "a parameter given another value": [`const more = (list) => { list = ${ids}; return list; };`, both("more([])")],
+        "reduce, a spread": ["", `${ids}.reduce((all, id) => [...all, id], ${own})`],
+        "reduce, a push": ["", `${ids}.reduce((all, id) => { all.push(id); return all; }, [...${own}])`],
+        "reduce, a concat": ["", `${ids}.reduce((all, id) => all.concat(id), ${own})`],
+        "reduce, each once": ["", `${ids}.reduce((all, id) => (all.includes(id) ? all : [...all, id]), ${own})`],
+        reduceRight: ["", `${ids}.reduceRight((all, id) => [...all, id], ${own})`],
+        "the caller's reduced into the request's": ["", `${own}.reduce((all, id) => [...all, id], ${ids})`],
+        "each looked up in a list joined to the request's": [`const more = () => { if (${ids}.every((id) => ${own}.concat(${ids}).includes(id))) return ${ids}; return []; };`, both("more()")],
+        "each looked up in the list itself": [`const all = ${own}.with(0, input.projectId);`, "all.filter((id) => all.includes(id))"],
+        "each looked up in a text that holds it": ["", `${both(ids)}.filter((id) => \`${"${ctx.session.user.id}"} ${"${id}"}\`.includes(id))`],
+        "a name given the request's after the check": [`const more = () => { let list = []; if (list.every((id) => ${own}.includes(id))) { list = ${ids}; return list; } return []; };`, both("more()")],
+        "a parameter given the request's after the check": [`const more = (list) => { if (list.every((id) => ${own}.includes(id))) { list = ${ids}; return list; } return []; };`, both("more([])")],
+      };
+      for (const [name, [pre, list]] of Object.entries(lists)) for (const step of ["includes", "some"]) {
+        await judged(`${name}, ${step}`, [`${GUARD} ${pre}`, ASKED[step]!(list)], { rows: 1, signedOut: false, outsider: true });
+      }
+      const clear: Record<string, Listed> = {
+        "a Set of it": [`const more = new Set(${own});`, both("more")],
+        "a default of the caller's": [`const more = (list = ${own}) => list;`, both("more()")],
+        "reduced from an empty list": ["", `${own}.reduce((all, id) => [...all, id], [])`],
+      };
+      for (const [name, [pre, list]] of Object.entries(clear)) await judged(name, [`${GUARD} ${pre}`, ASKED.includes!(list)], { rows: 0, signedOut: false });
+    });
+
+    // 645-R1-3, and the list side of 645-R1-4.
+    it("reads a name given another value by what can still be in it, and a checked list by what it was checked against (GitLab #4284)", async () => {
+      const own = "s?.user?.projectIds ?? []";
+      const open: Record<string, string> = {
+        "if (!ids) ids = own": `if (!ids) ids = ${own}; return ids;`,
+        "the same in a block": `if (!ids) { ids = ${own}; } return ids;`,
+        "ids ??= own": `ids ??= ${own}; return ids;`,
+        "ids = ids ?? own": `ids = ids ?? ${own}; return ids;`,
+        "a loop": `for (const p of ${own}) ids = [...(ids ?? []), p]; return ids;`,
+        "a let of it": `let all = ids; if (!all) all = ${own}; return all;`,
+        "taken out of an object": `let { list } = { list: ids }; list ??= ${own}; return list;`,
+        "given to it by a pattern": `let all = ${own}; if (ids) { ({ all } = { all: ids }); } return all;`,
+        "checked against itself": `if (ids && ids.every((p) => ids.includes(p))) return ids; return ${own};`,
+        "checked against both": `const mine = ${own}; if (ids && ids.every((p) => mine.concat(ids).includes(p))) return ids; return mine;`,
+        "checked for another item": `const mine = ${own}; if (ids && ids.every(() => mine.includes(mine[0]))) return ids; return mine;`,
+        "checked for some other": `const mine = ${own}; return ids && ids.every((p) => mine.some((q) => q !== p || true)) ? ids : mine;`,
+        "checked on one condition": `const mine = ${own}; if (mine.length > 5 && ids && !ids.every((p) => mine.includes(p))) return []; return ids ?? mine;`,
+        "checked before it is given": `const mine = ${own}; let all = mine; if (!all.every((p) => mine.includes(p))) return []; all = ids ?? mine; return all;`,
+      };
+      const closed: Record<string, string> = {
+        "always overwritten": `ids = ${own}; return ids;`,
+        "overwritten by what the caller has of it": `const mine = ${own}; ids = (ids ?? mine).filter((p) => mine.includes(p)); return ids;`,
+        "a let overwritten": `const mine = ${own}; let all = ids ?? mine; all = all.filter((p) => mine.includes(p)); return all;`,
+        "a list made in a loop": `ids = []; for (const p of ${own}) ids = [...ids, p]; return ids;`,
+        "refused unless each is the caller's": `const mine = ${own}; if (ids && !ids.every((p) => mine.includes(p))) ${T3}; return ids ?? mine;`,
+        "refused if one is not the caller's": `const mine = ${own}; if (ids?.some((p) => !mine.includes(p))) ${T3}; return ids ?? mine;`,
+        "a choice": `const mine = ${own}; return ids && ids.every((p) => mine.includes(p)) ? ids : mine;`,
+        "each found by some": `const mine = ${own}; return ids && ids.every((p) => mine.some((q) => q === p)) ? ids : mine;`,
+      };
+      for (const [want, bodies] of [[{ rows: 1, signedOut: false, outsider: true }, open], [{ rows: 0, signedOut: false }, closed]] as const) for (const [name, of] of Object.entries(bodies)) for (const step of ["includes", "some"]) {
+        const asked = ASKED[step]!("listOf(ctx.session, input.ids)");
+        await judged(`${name}, a helper, ${step}`, [GUARD, asked, `function listOf(s, ids) { ${of} }`], want);
+        await judged(`${name}, a local function, ${step}`, [`${GUARD} const listOf = (s, ids) => { ${of} };`, asked], want);
+        await judged(`${name}, handed the caller's, ${step}`, [GUARD, ASKED[step]!("listOf(ctx.session, ctx.user?.projectIds)"), `function listOf(s, ids) { ${of} }`], { rows: 0, signedOut: false });
+      }
+      await judged("members of the input, a let", [GUARD, ASKED.includes!("listOf(ctx.session, input)"), `function listOf(s, i) { let { ids } = i; ids ??= ${own}; return ids; }`], { rows: 1, signedOut: false, outsider: true });
+      await judged("no guard", ["", ASKED.includes!("listOf(ctx.session, input.ids)"), `function listOf(s, ids) { ids ??= ${own}; return ids; }`], { rows: 1, signedOut: true, outsider: true });
+      await judged("one id, refused unless it is the caller's", [GUARD, ASKED.includes!("listOf(ctx.session, input.projectId)"), `function listOf(s, id) { if (!(${own}).includes(id)) return []; return [id]; }`], { rows: 0, signedOut: false });
+      await judged("the caller's that the request names, handed to a helper that adds the caller's", [GUARD, ASKED.includes!("listOf(ctx.session, (ctx.user?.projectIds ?? []).filter((p) => (input.ids ?? [input.projectId]).includes(p)))"), `const listOf = (s, ids) => (ids ?? []).concat(${own});`], { rows: 0, signedOut: false });
+      await judged("one id, found by some", [GUARD, ASKED.includes!("listOf(ctx.session, input.projectId)"), `function listOf(s, id) { if (!(${own}).some((p) => p === id)) return []; return [id]; }`], { rows: 0, signedOut: false });
+      await judged("one id, some other found", [GUARD, ASKED.includes!("listOf(ctx.session, input.projectId)"), `function listOf(s, id) { if (!(${own}).some((p) => p !== id || true)) return []; return [id]; }`], { rows: 1, signedOut: false, outsider: true });
+    });
+
+    // 645-R1-2. `null`: the helper finds nobody without an id.
+    it("reads a helper's filter however it takes the id (GitLab #4285)", async () => {
+      const find = (where: string) => `prisma.member.findFirst({ where: ${where} })`;
+      const open: Record<string, string> = {
+        "a default for the session": `async (session = {}) => ${find("{ userId: session?.user?.id }")}`,
+        "a default for what it takes apart": `async ({ user } = {}) => ${find("{ userId: user?.id }")}`,
+        "a default for the user": `async ({ user = {} }) => ${find("{ userId: user.id }")}`,
+        "a default for the user, the id taken out": `async ({ user: { id } = {} }) => ${find("{ userId: id }")}`,
+        "a spread on a condition": `async (session) => ${find("{ ...(session?.user ? { userId: session.user.id } : {}) }")}`,
+        "a spread after &&": `async (session) => ${find("{ ...(session?.user && { userId: session.user.id }) }")}`,
+        "a let given in an if": `async (session) => { let userId; if (session?.user) userId = session.user.id; return ${find("{ userId }")}; }`,
+        "a let given in a try": `async (session) => { let userId; try { userId = session.user.id; } catch {} return ${find("{ userId }")}; }`,
+        "a choice kept in a const": `async (session) => { const userId = session?.user ? session.user.id : undefined; return ${find("{ userId }")}; }`,
+        "|| undefined": `async (session) => ${find("{ userId: session?.user?.id || undefined }")}`,
+        "a filter written to later": `async (session) => { const where = {}; if (session?.user) where.userId = session.user.id; return ${find("where")}; }`,
+        "a filter merged into later": `async (session) => { const where = {}; if (session?.user) Object.assign(where, { userId: session.user.id }); return ${find("where")}; }`,
+        // 645-R2-4: an id that is undefined is not null.
+        "a choice, refused when it is null": `async (session) => { const userId = session?.user ? session.user.id : undefined; if (userId === null) return null; return ${find("{ userId }")}; }`,
+        "a let, refused when it is null": `async (session) => { let userId; if (session?.user) userId = session.user.id; if (userId === null) return null; return ${find("{ userId }")}; }`,
+        "a filter written to later, refused when it is null": `async (session) => { const where = {}; if (session?.user) where.userId = session.user.id; if (where.userId === null) return null; return ${find("where")}; }`,
+        "the email": `async (session) => ${find("{ email: session?.user?.email }")}`,
+        "the email, a spread on a condition": `async (session) => ${find("{ ...(session?.user ? { email: session.user.email } : {}) }")}`,
+        "the session given another value": `async (session) => { session = session ?? {}; return ${find("{ userId: session.user?.id }")}; }`,
+      };
+      const closed: Record<string, string> = {
+        "a default, refused without a user": `async ({ user } = {}) => { if (!user?.id) return null; return ${find("{ userId: user.id }")}; }`,
+        "a default, a user read plainly": `async (session = {}) => ${find("{ userId: session.user.id }")}`,
+        "a spread of something else": `async (session, projectId) => ${find('{ userId: session?.user?.id ?? "", ...(projectId ? { projectId } : {}) }')}`,
+        "a spread of one of two ids": `async (session) => ${find('{ ...(session?.user ? { userId: session.user.id } : { userId: "" }) }')}`,
+        "a let, refused without it": `async (session) => { let userId; if (session?.user) userId = session.user.id; if (!userId) return null; return ${find("{ userId }")}; }`,
+        "a choice, refused when it is == null": `async (session) => { const userId = session?.user ? session.user.id : undefined; if (userId == null) return null; return ${find("{ userId }")}; }`,
+        "a let, refused when it is undefined": `async (session) => { let userId; if (session?.user) userId = session.user.id; if (userId === undefined) return null; return ${find("{ userId }")}; }`,
+        "a let of an empty id": `async (session) => { let userId = ""; if (session?.user) userId = session.user.id; return ${find("{ userId }")}; }`,
+        "a let filled in": `async (session) => { let userId = session?.user?.id; if (!userId) userId = ""; return ${find("{ userId }")}; }`,
+        "|| null": `async (session) => ${find("{ userId: session?.user?.id || null }")}`,
+        "a filter written to later, refused without it": `async (session) => { const where = {}; if (session?.user) where.userId = session.user.id; if (!where.userId) return null; return ${find("where")}; }`,
+        "a filter of an empty id, written to later": `async (session) => { const where = { userId: "" }; if (session?.user) where.userId = session.user.id; return ${find("where")}; }`,
+        "another key written to later": `async (session, projectId) => { const where = { userId: session.user.id }; if (projectId) where.projectId = projectId; return ${find("where")}; }`,
+      };
+      for (const v of ["ctx.session ?? {}", "{ ...ctx.session }"]) {
+        for (const [name, helper] of Object.entries(open)) await judged(`${name}: ${v}`, [handing(v), OTHER, `const memberOf = ${helper};`], { rows: 1, signedOut: true });
+        for (const [name, helper] of Object.entries(closed)) await judged(`${name}: ${v}`, [handing(v), OTHER, `const memberOf = ${helper};`], { rows: 0, signedOut: false });
+        for (const [name, helper] of Object.entries({ ...open, ...closed })) await judged(`${name}, behind a throw: ${v}`, [`${GUARD} ${handing(v)}`, OTHER, `const memberOf = ${helper};`], { rows: 0, signedOut: false });
+      }
+    });
+
+    // 645-R2-2: a guard for the user, or for the id, proves the email of that user as it proves the id.
+    it("clears a helper that looks up by the email of a session a guard proved (GitLab #4285)", async () => {
+      for (const key of ["session?.user?.email", "session.user?.email"]) for (const v of ["ctx.session", "ctx.session ?? {}", "{ ...ctx.session }"]) {
+        const helper = `const memberOf = async (session) => prisma.member.findFirst({ where: { email: ${key} } });`;
+        for (const guard of [GUARD, `if (!ctx.session?.user?.id) ${T3};`, `if (!ctx.session || !ctx.session.user) ${T3};`]) await judged(`${key} of ${v}, ${guard}`, [`${guard} ${handing(v)}`, OTHER, helper], { rows: 0, signedOut: false });
+        if (key.startsWith("session?.") || v !== "ctx.session") await judged(`${key} of ${v}, no guard`, [handing(v), OTHER, helper], { rows: 1, signedOut: true });
+      }
+    });
+
+    // 645-R1-4, the session side.
+    it("follows a session kept in an object, or given by a local function, to the guard that proved it (GitLab #4285)", async () => {
+      const kept: Record<string, [string, string]> = {
+        "a member of an object": ["const h = { s: ctx.session };", "h.s"],
+        "a spread of one": ["const h = { s: ctx.session };", "{ ...h.s }"],
+        "a member of a member": ["const h = { a: { s: ctx.session } };", "h.a.s"],
+        "with a default": ["const h = { s: ctx.session };", "h.s ?? {}"],
+        "a local function": ["const g = () => ctx.session;", "g()"],
+        "a local function with a block": ["const g = () => { const s = ctx.session; return s; };", "g()"],
+        "a local function, with a default": ["const g = () => ctx.session;", "g() ?? {}"],
+      };
+      for (const [name, [pre, v]] of Object.entries(kept)) {
+        await judged(`${name}, no guard`, [`${pre} ${handing(v)}`, OTHER, SESSION_HELPER], { rows: 1, signedOut: true });
+        await judged(`${name}, a guard before it`, [`${GUARD} ${pre} ${handing(v)}`, OTHER, SESSION_HELPER], { rows: 0, signedOut: false });
+        await judged(`${name}, a guard after it`, [`${pre} ${GUARD} ${handing(v)}`, OTHER, SESSION_HELPER], { rows: 0, signedOut: false });
+      }
+      for (const [name, pre] of Object.entries({ "written to later": "const h = { s: ctx.session }; h.s = {};", "merged into later": "const h = { s: ctx.session }; Object.assign(h, { s: {} });", "spread over": "const h = { s: ctx.session, ...{ s: {} } };" })) {
+        expect.soft(unverified(gate(deny(OTHER, `${GUARD} ${pre} ${handing("h.s")}`), SESSION_HELPER)), `reports: ${name}`).toBe(1);
+      }
+    });
+
+    // 645-R2-1, 645-S2-1: of a function without a block only the values of a block were judged as one way out of several.
+    it("reads a function written in the middleware the same with a block, without one, and declared (GitLab #4284)", async () => {
+      const own = "s?.user?.projectIds ?? []";
+      const mine = "(ctx.session?.user?.projectIds ?? [])";
+      type Written = [params: string, value: string, handed: string];
+      const open: Record<string, Written> = {
+        "??": ["(s, i)", `i.ids ?? ${own}`, "(ctx.session, input)"],
+        "||": ["(s, i)", "i.ids || s?.user?.projectIds || []", "(ctx.session, input)"],
+        "a choice": ["(s, i)", `i.ids ? i.ids : ${own}`, "(ctx.session, input)"],
+        "the two lists": ["(a, b)", "a ?? b", `(input.ids, ${mine})`],
+        "a parameter default": [`(a = ${mine})`, "a", "(input.ids)"],
+        "an object taken apart": ["({ s, ids })", `ids ?? ${own}`, "({ s: ctx.session, ids: input.ids })"],
+        "only the request's": ["(s, i)", "i.ids ?? [i.projectId]", "(ctx.session, input)"],
+        "some that is another": ["(s, i)", `(i.ids ?? [input.projectId]).filter((p) => (${own}).some((q) => q !== p || true))`, "(ctx.session, input)"],
+      };
+      const closed: Record<string, Written> = {
+        "the caller's": ["(s, i)", own, "(ctx.session, input)"],
+        "two of the caller's": ["(a, b)", "a ?? b", `(${mine}, ctx.user?.projectIds)`],
+        "the caller's of the request's": ["(s, i)", `(i.ids ?? [input.projectId]).filter((p) => (${own}).includes(p))`, "(ctx.session, input)"],
+        "the same by some": ["(s, i)", `(i.ids ?? [input.projectId]).filter((p) => (${own}).some((q) => q === p))`, "(ctx.session, input)"],
+      };
+      for (const [want, shapes] of [[{ rows: 1, signedOut: false, outsider: true }, open], [{ rows: 0, signedOut: false }, closed]] as const) for (const [name, [params, value, handed]] of Object.entries(shapes)) for (const step of ["includes", "some"]) {
+        const written: Record<string, [pre: string, list: string]> = {
+          "in place": ["", `(${params} => (${value}))${handed}`],
+          "in place, a block": ["", `(${params} => { return ${value}; })${handed}`],
+          "a const": [`const pick = ${params} => (${value});`, `pick${handed}`],
+          "a const, a block": [`const pick = ${params} => { return ${value}; };`, `pick${handed}`],
+          "declared": [`function pick${params} { return ${value}; }`, `pick${handed}`],
+        };
+        for (const [how, [pre, list]] of Object.entries(written)) await judged(`${name}, ${how}, ${step}`, [`${GUARD} ${pre}`, ASKED[step]!(list)], want);
+      }
+      await judged("no guard", ["", ASKED.includes!(`((s, i) => i.ids ?? ${own})(ctx.session, input)`)], { rows: 1, signedOut: true, outsider: true });
+      const inner = `if (input.strict) { function pick(i) { return i.projectId; } pick(input); } const pick = () => ${mine};`;
+      await judged("another of its name in a block", [`${GUARD} ${inner}`, ASKED.includes!("pick()")], { rows: 0, signedOut: false });
+    });
+
+    // What a helper does is kept once for its module, and each call is judged by what it hands over.
+    it("judges each call of one helper on its own, in either order (GitLab #4284, #4285)", () => {
+      const helpers = `${SESSION_HELPER}\nconst listOf = (s, ids) => ids ?? s?.user?.projectIds ?? [];`;
+      const two = (used: string, other: string) => {
+        const files = gate(used, helpers);
+        return { ...files, "src/server/trpc.ts": files["src/server/trpc.ts"].replace("const mw = ", `export const before = t.middleware(${other});\nconst mw = `) + `export const after = t.middleware(${other});\n` };
+      };
+      const pairs = [
+        [deny(OTHER, handing("ctx.session ?? {}")), deny(OTHER, `${GUARD} ${handing("ctx.session ?? {}")}`)],
+        [deny(ASKED.includes!("listOf(ctx.session, input.ids)")), deny(ASKED.includes!("listOf(ctx.session, ctx.user.projectIds)"))],
+      ] as const;
+      for (const [open, closed] of pairs) {
+        expect.soft(unverified(two(open, closed)), `the open one is used: ${open}`).toBe(1);
+        expect.soft(scan(two(closed, open)), `the closed one is used: ${closed}`).toBe(0);
+        for (const [a, b] of [[open, closed], [closed, open]] as const) {
+          const [first, second] = [a, b].map((mw) => mw.slice(P3.length, -E3.length));
+          expect.soft(scan(gate(`${P3} ${first} ${second!.replace(/\bm\b/g, "row")} ${E3}`, helpers)), "one of two checks holds").toBe(0);
+        }
+      }
+    });
+
+    it("reports every generated list that lets a signed-out caller or a non-member in (GitLab #4284)", async () => {
+      let seed = 4284;
+      const pick = <T,>(all: readonly T[]): T => {
+        seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+        return all[(seed >>> 8) % all.length]!;
+      };
+      const helpers = "const SHARED = []; const copy = (ids) => [...ids]; const orOwn = (s, i) => i.ids ?? s?.user?.projectIds ?? []; const own = (s, i) => (s?.user?.projectIds ?? []).filter((p) => p !== i.skip); const join = (a, b) => (a ?? []).concat(b ?? []); function late(s, ids) { let out = s?.user?.projectIds ?? []; if (ids) out = ids; return out; } const within = (s, ids) => (ids ?? []).filter((p) => (s?.user?.projectIds ?? []).includes(p)); const both = (s, { ids = [] }) => { const mine = s?.user?.projectIds ?? []; return [...mine, ...ids]; }; function fill(s, ids) { ids ??= s?.user?.projectIds ?? []; return ids; } function over(s, ids) { ids = s?.user?.projectIds ?? []; return ids; } const fold = (s, ids) => (ids ?? []).reduce((all, p) => [...all, p], s?.user?.projectIds ?? []); function strict(s, ids) { const mine = s?.user?.projectIds ?? []; if (ids && !ids.every((p) => mine.includes(p))) return mine; return ids ?? mine; }";
+      let names: string[] = [];
+      const list = (d: number): string => {
+        if (d <= 0) return pick([OWN_LIST, OWN_LIST, OWN_LIST, "(ctx.user?.projectIds ?? [])", "(input.ids ?? [])", "[]", "SHARED", ...names]);
+        const [a, b] = [list(d - 1), list(d - 1)];
+        return pick([list(0), `${a}.concat(${b})`, `[...${a}, ...${b}]`, `${a}.filter((p) => p !== input.skip)`, `${a}.map((p) => p)`, `${a}.slice()`, `[${a}, ${b}].flat()`, `Object.values({ a: ${a}, b: ${b} }).flat()`, `({ ids: ${a}, other: ${b} }).ids`, `(() => { if (input.strict) return ${a}; return ${b}; })()`, `(() => { if (!ctx.session?.user) return ${a}; return ${b}; })()`, `(input.strict ? ${a} : ${b})`, `Array.from(${a})`, `${a}.filter((p) => ${OWN_LIST}.includes(p))`, `copy(${a})`, "orOwn(ctx.session, input)", `orOwn(ctx.session, { ids: ${a} })`, "own(ctx.session, input)", `join(${a}, ${b})`, `late(ctx.session, ${a})`, "within(ctx.session, input.ids)", `both(ctx.session, { ids: ${a} })`, `${a}.reduce((all, p) => [...all, p], ${b})`, `${a}.reduceRight((all, p) => all.concat(p), ${b})`, `${a}.reduce((all, p) => [...all, p], [])`, `fill(ctx.session, ${a})`, "over(ctx.session, input.ids)", `fold(ctx.session, ${a})`, "strict(ctx.session, input.ids)", "((c) => c.req.body.ids ?? [])(ctx)", `((ids) => { ids ??= ${b}; return ids; })(input.ids)`]);
+      };
+      // A list written to after it is made. Filled from what a helper gives, or not joined to the caller's: GitLab #4392.
+      const later = (k: number, made: string): string => pick([`const w${k} = new Set(); for (const p of ${made}) w${k}.add(p);`, `const o${k} = {}; for (const p of ${made}) o${k}[p] = p; const w${k} = Object.values(o${k});`, `const w${k} = (() => { const all = []; all.push(...${made}); return all; })();`]);
+      const tally = { unsafe: 0, cleared: 0 };
+      const missed: string[] = [];
+      for (let n = 0; n < 400; n++) {
+        names = [];
+        let pre = pick(["", GUARD]);
+        for (let k = pick([0, 0, 1, 2]); k > 0; k--) {
+          const made = list(1);
+          pre += pick([`const v${k} = ${made};`, `const { ids: v${k} } = { ids: ${made} };`, `const o${k} = { ids: ${made} }; const v${k} = o${k}.ids;`]);
+          names.push(`v${k}`);
+        }
+        const filled = pick([false, false, true]);
+        if (filled) pre += later(9, pick([OWN_LIST, "(input.ids ?? [])", "((c) => c.req.body.ids ?? [])(ctx)"]));
+        const mw = deny(pick(Object.values(ASKED))(filled ? `[...${OWN_LIST}, ...w9]` : list(pick([1, 2]))), pre);
+        let open = false;
+        for (const input of [{}, NAMED, { strict: true }]) open ||= await reaches(mw, helpers, [...SIGNED_OUT, ...who("out")], input);
+        const reported = scan(gate(mw, helpers)) > 0;
+        if (open) tally.unsafe += 1;
+        else if (!reported) tally.cleared += 1;
+        if (open && !reported) missed.push(mw);
+      }
+      expect(missed).toEqual([]);
+      expect(tally.unsafe).toBeGreaterThan(80);
+      expect(tally.cleared).toBeGreaterThan(130);
+    });
+
+    it("reads what a list is made of, and what a helper does, in steps that grow with their length (GitLab #4284, #4285)", () => {
+      const measured = (pre: string, condition: string, helpers = ""): { steps: number; rows: number } => {
+        const counters = { steps: 0, parses: {} as Record<string, number> };
+        // The plain tree alone: the shared one costs seconds on files this deep, and its verdicts are compared above.
+        const found = detector.detectPrismaTenantScopeFindings(Object.entries(gate(deny(condition, pre), helpers)).map(([path, text]) => ({ path, text })), { counters });
+        return { steps: counters.steps, rows: found.length };
+      };
+      const lines = (n: number, of: (i: number) => string) => Array.from({ length: n }, (_, i) => of(i)).join(" ");
+      const asks = ASKED.includes!("listOf(ctx.session, input)");
+      const shapes: Record<string, (n: number) => [pre: string, condition: string, helpers?: string]> = {
+        "returns of a function": (n) => [`const f = () => { ${lines(n, (i) => `if (input.a${i}) return ${OWN_LIST};`)} return []; };`, ASKED.includes!("f()")],
+        "returns of a helper": (n) => ["", asks, `const listOf = (s, i) => { ${lines(n, (i) => `if (i.a${i}) return s.user.l${i};`)} return []; };`],
+        "values a helper's name is given": (n) => ["", asks, `function listOf(s, i) { let ids = []; ${lines(n, (i) => `if (i.a${i}) ids = s.user.l${i};`)} return ids; }`],
+        "checks around a helper's return": (n) => ["", asks, `const listOf = (s, i) => { ${lines(n, () => "if (i.ids.every((p) => s.ids.includes(p))) {")} return i.ids; ${lines(n, () => "}")} return []; };`],
+        "filters of a helper": (n) => [handing("ctx.session ?? {}"), OTHER, `const memberOf = async (s) => prisma.member.findFirst({ where: { ${lines(n, (i) => `k${i}: s?.user?.a${i},`)} userId: s?.user?.id } });`],
+        "spreads handed over": (n) => [handing(`{ ${lines(n, () => "...ctx.session,")} }`), OTHER, SESSION_HELPER],
+      };
+      for (const [name, of] of Object.entries(shapes)) expect.soft(measured(...of(400)).steps, `${name}: 400 against 100`).toBeLessThan(measured(...of(100)).steps * 6);
+      // A list named twice by the next is read once, and one too long to read reports.
+      const twice = (k: number) => measured(`const c0 = ${OWN_LIST}; ${lines(k, (i) => `const c${i + 1} = [...c${i}, ...c${i}];`)}`, ASKED.includes!(`c${k}`));
+      expect(twice(3)).toMatchObject({ rows: 0 });
+      expect(twice(20).steps).toBeLessThan(2_000);
+      expect(twice(60)).toMatchObject({ rows: 1 });
+      // 645-S1-3: one walk up the checks for every return, and one over the parameters for every name, cost seconds.
+      const name = (ts.createSourceFile("a.ts", "a", ts.ScriptTarget.Latest).statements[0] as ts.ExpressionStatement).expression;
+      const prototype = Object.getPrototypeOf(name) as object;
+      const text = Object.getOwnPropertyDescriptor(prototype, "text")!;
+      const reads = (helper: string, pre = ""): number => {
+        let count = 0;
+        Object.defineProperty(prototype, "text", { configurable: true, get(this: object) { count += 1; return text.get!.call(this) as string; } });
+        try {
+          measured(pre, asks, helper);
+        } finally {
+          Object.defineProperty(prototype, "text", text);
+        }
+        return count;
+      };
+      const nested = (n: number) => `const listOf = (s, i) => { ${lines(450, () => "if (i.ids.every((p) => s.ids.includes(p))) {")} ${lines(n, () => "if (i.a) return i.zz;")} ${"}".repeat(450)} return []; };`;
+      const named = (n: number) => `const listOf = (s, { ${lines(n, (i) => `n${i},`)} }) => { ${lines(n, (i) => `if (n${i}) return n${n - 1};`)} return []; };`;
+      expect.soft(reads(nested(1_000)), "names read for returns under nested checks").toBeLessThan(reads(nested(10)) + 1_000 * 100);
+      expect.soft(reads(named(4_000)), "names read for destructured parameters").toBeLessThan(reads(named(1_000)) * 6);
+      // 645-S1-3: a looked-in list was read again for each item looked up in it, in a helper and in the middleware.
+      const items = (n: number, of: string) => Array.from({ length: n }, (_, i) => `${of}${i}`).join(", ");
+      const filtered = (n: number) => `(s, i) => [${items(n, "i.a")}].filter((p) => [${items(n, "s.b")}].includes(p))`;
+      const readsFor = (n: number, local: boolean) => (local ? reads("", `const listOf = ${filtered(n)};`) : reads(`const listOf = ${filtered(n)};`));
+      for (const local of [false, true]) expect.soft(readsFor(800, local), `names read for a long list looked up in a long list${local ? ", a local function" : ""}`).toBeLessThan(readsFor(200, local) * 6);
+      // Checks that hold elsewhere are looked through for each value read: past the limit on those the row reports.
+      const elsewhere = (n: number) => measured("", ASKED.includes!("listOf(ctx.session, input.ids)"), `function listOf(s, ids) { const own = s.user.projectIds; ${lines(n, () => "if (s.a) { if (!ids.every((p) => own.includes(p))) return []; }")} if (!ids.every((p) => own.includes(p))) return []; ${lines(n, (i) => `if (s.b${i}) { return ids; }`)} return own; }`);
+      expect(elsewhere(20)).toMatchObject({ rows: 0 });
+      expect(elsewhere(8_000)).toMatchObject({ rows: 1 });
+      const long = measured(...shapes["returns of a function"]!(2_000));
+      expect(long.rows).toBe(1);
+      expect(long.steps).toBeLessThan(100_000);
     });
 
     // 576-R2-6, 576-S2-1: a function called many times was read whole at each call, uncounted: 79 KB took 73 seconds.
