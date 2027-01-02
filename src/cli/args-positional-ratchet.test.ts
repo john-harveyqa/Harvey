@@ -23,6 +23,7 @@ const REPO_ROOT = join(CLI_DIR, "..", "..");
 // CLIs that document a positional argument, and say so with `{ positionals: N }`. Anything else that
 // passes the option is a new opt-in and needs a reason here.
 const POSITIONAL_OPT_IN: Record<string, string> = {
+  "claims.ts": "takes a command word (`list`, `claim`, `expire` or `release`) as its first argument",
   "corpus-baselines.ts": "takes a command word (`check` or `table`) as its first argument",
   "corpus-m8.ts": "takes a mode word (`plan` or `run`) as its first argument",
   "dynamic-validate.ts": "takes the target dir or repo URL as its one positional argument",
@@ -193,7 +194,7 @@ describe("every src/cli consumer of args.ts refuses a stray positional (#1567)",
     expect({ code, refused: refusal(stderr, "stray-positional-path") }).toEqual({ code: 2, refused: true });
   });
 
-  it.concurrent.each(["corpus-baselines.ts", "corpus-m8.ts", "discover-journeys.ts", "dynamic-validate.ts", "heavy-weigh.ts", "review-threads.ts", "review-verdicts.ts", "validate-render-fidelity.ts"])("%s allows its documented positional and refuses a SECOND one", async (file) => {
+  it.concurrent.each(["claims.ts", "corpus-baselines.ts", "corpus-m8.ts", "discover-journeys.ts", "dynamic-validate.ts", "heavy-weigh.ts", "review-threads.ts", "review-verdicts.ts", "validate-render-fidelity.ts"])("%s allows its documented positional and refuses a SECOND one", async (file) => {
     const { code, stderr } = await run(file, ["first-positional", "second-positional"]);
     expect({ code, refused: refusal(stderr, "second-positional") }).toEqual({ code: 2, refused: true });
     expect(stderr).not.toContain("first-positional,");

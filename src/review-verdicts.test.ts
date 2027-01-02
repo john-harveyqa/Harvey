@@ -276,7 +276,7 @@ describe("the gh call", () => {
     const { bin, calls } = fake(full);
     const got = createCommentsApi(bin).list(REPO, 7);
     expect(got).toHaveLength(100);
-    expect(got[0]).toEqual({ body: "c0", authorAssociation: "OWNER", login: "u", edited: false });
+    expect(got[0]).toEqual({ body: "c0", authorAssociation: "OWNER", login: "u", edited: false, createdAt: "2026-12-22T00:00:00Z" });
     expect(got[1]!.edited).toBe(true);
     expect(calls().map((c) => c.argv.at(-1))).toEqual(["repos/john-harveyqa/Harvey/issues/7/comments?per_page=100&page=1", "repos/john-harveyqa/Harvey/issues/7/comments?per_page=100&page=2"]);
   });
