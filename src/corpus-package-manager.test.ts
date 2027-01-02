@@ -309,7 +309,7 @@ process.exit(0);
       // settlement plus disclosure, not containment.
       expect(() => process.kill(Number(readFileSync(grandchildPid, "utf8")), 0)).not.toThrow();
     } finally {
-      if (existsSync(grandchildPid)) { try { process.kill(Number(readFileSync(grandchildPid, "utf8")), "SIGKILL"); } catch { /* already gone */ } }
+      if (existsSync(grandchildPid)) { try { const pid = Number(readFileSync(grandchildPid, "utf8")); if (pid > 1) process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
     }
   });
 

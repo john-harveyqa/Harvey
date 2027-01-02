@@ -1583,7 +1583,7 @@ function startEntry(fixture: { root: string; pidFile: string }, args: string[]) 
     },
     /** Everything this test started: the launcher's group, the vitest group (its leader is the worker's parent) and each recorded pid. */
     cleanUp(): void {
-      for (const target of [-entry.pid!, ...(pids[1] ? [-pids[1]] : []), ...pids]) { try { process.kill(target, "SIGKILL"); } catch { /* already gone */ } }
+      for (const target of [-entry.pid!, ...(pids[1] ? [-pids[1]] : []), ...pids.filter((pid) => pid > 1)]) { try { process.kill(target, "SIGKILL"); } catch { /* already gone */ } }
     },
   };
 }
