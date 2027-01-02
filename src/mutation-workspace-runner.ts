@@ -20,7 +20,7 @@ import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type Comm
 import type { Finding } from "./findings.js";
 
 type State = "complete" | "bounded" | "no-production" | "no-tests" | "tests-not-assessed" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed" | "folder-link";
-type Unreachable = (path: string, cause: "name" | "gone") => void;
+type Unreachable = (path: string, cause: "name" | "gone", bytes?: Buffer) => void;
 interface WorkspaceResult {
   id: string;
   state: State;
@@ -365,9 +365,9 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
   const reports = join(child, "out"); mkdirSync(reports);
   try {
     // GitLab #4294: an entry not found by its name is left out for the caller to name; anything else stops.
-    copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path), undefined, (path, unreachable) => {
+    copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path), undefined, (path, unreachable, bytes) => {
       if (!unreachable || !onUnreachable) throw new SourceCopyError(`Cannot stage source entry ${printedPath(path)}: the audit process could not read it`);
-      onUnreachable(path, unreachable);
+      onUnreachable(path, unreachable, bytes);
     });
     notMirrored = dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
     const cwd = join(copy, workspace.invocationDirectory);

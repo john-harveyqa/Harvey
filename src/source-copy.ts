@@ -3,7 +3,7 @@ import {
   closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync,
   readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNameBytesBounded, readNamesBounded } from "./fs-walk.js";
 import { printedPath } from "./scan/evidence-label.js";
 
@@ -103,14 +103,14 @@ const wideDirectoryReason = (limit: number): string =>
   `it holds more than ${limit} entries, the per-directory enumeration bound; Harvey stopped reading it at the bound and left it out of the scratch copy, so no file beneath it was examined`;
 
 /** An entry not reached by its name as text, with that name as it reads. */
-type Unread = { name: string; isDirectory: boolean };
+type Unread = { name: string; isDirectory: boolean; bytes?: Buffer };
 
 /** One listing's names that are UTF-8, in byte order; every other one goes to `unread`. */
 function textNames(dir: string, limit: number, exceeded: () => Error, unread: Unread[]): string[] {
   return readNameBytesBounded(dir, limit, exceeded).flatMap(({ bytes, isDirectory }) => {
     const name = bytes.toString("utf8");
     if (Buffer.from(name, "utf8").equals(bytes)) return [name];
-    unread.push({ name, isDirectory });
+    unread.push({ name, isDirectory, bytes });
     return [];
   });
 }
@@ -152,7 +152,7 @@ export function copyFilteredSourceTree(
    * Called for a file the process may not read, and for an entry not found by its name (GitLab #4294, `undecodable`
    * true when its name is not UTF-8, which then reads with U+FFFD); without it either one aborts the copy.
    */
-  onUnreadable?: (path: string, unreachable?: "name" | "gone") => void,
+  onUnreadable?: (path: string, unreachable?: "name" | "gone", bytes?: Buffer) => void,
   /**
    * Called for a FIFO, socket or device the copy leaves out, and for a link to one (GitLab #2180). Neither is
    * opened: a FIFO would block the copy. Without it they are still left out, unreported.
@@ -241,9 +241,9 @@ export function copyFilteredSourceTree(
       const child = `${path ? `${path}/` : ""}${entry.name}`;
       if (!included(child)) continue;
       const named = entry.isDirectory ? `${child}/` : child;
-      const cause = entry.name.includes("\uFFFD") ? "name" : "gone";
+      const cause = entry.bytes ? "name" : "gone";
       if (!onUnreadable) throw new SourceCopyError(`Cannot stage source entry ${printedPath(named)}: ${cause === "name" ? "its name is not valid UTF-8 text" : "it was listed and then could not be read"}`);
-      onUnreadable(named, cause);
+      onUnreadable(named, cause, entry.bytes);
     }
     if (entries) return entries;
     const named = path ? `${path}/` : "./";
@@ -292,7 +292,20 @@ export function copyFilteredSourceTree(
       onSpecialFile?.(path, "not a regular file (a FIFO, socket or device)");
     }
   };
+  // GitLab #4294: git's text of a name that is not UTF-8 names nothing. The folder's own listing holds the bytes, and two
+  // names that read alike are both there.
+  const spelledAs = (path: string): Buffer[] => {
+    const parent = posix(dirname(path));
+    const unread: Unread[] = [];
+    try {
+      textNames(join(root, parent), maxDirectoryEntries, () => wideDirectory(parent), unread);
+    } catch {
+      return [];
+    }
+    return unread.filter((entry) => entry.name === basename(path)).map((entry) => entry.bytes!);
+  };
   if (tracked) {
+    const unreadNames = new Set<string>();
     for (const path of tracked) {
       const src = resolve(root, path);
       if (!inside(root, src)) throw new SourceCopyError(`Tracked source path leaves the selected tree: ${path}`);
@@ -307,7 +320,11 @@ export function copyFilteredSourceTree(
         // GitLab #4294: git's text of a name that is not UTF-8 names nothing, which is not a file that is gone.
         if (path.includes("\uFFFD") && included(path)) {
           if (!onUnreadable) throw new SourceCopyError(`Cannot stage source entry ${printedPath(path)}: its name is not valid UTF-8 text`);
-          onUnreadable(path, "name");
+          if (unreadNames.has(path)) continue;
+          unreadNames.add(path);
+          const spellings = spelledAs(path);
+          if (spellings.length === 0) onUnreadable(path, "name");
+          for (const bytes of spellings) onUnreadable(path, "name", bytes);
         }
       }
       if (present) copyEntry(src, path);

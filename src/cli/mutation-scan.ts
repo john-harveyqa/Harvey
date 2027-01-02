@@ -117,7 +117,8 @@ import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, 
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { specialFileRow } from "../special-file-row.js";
-import { printedPath } from "../scan/evidence-label.js";
+import { printedPath, redactedPath } from "../scan/evidence-label.js";
+import { bareSpelling, spelledPath } from "../scan/target-path-identity.js";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { isSpecialFile, isUnreadablePathError, manifestUnder, omitUndecodableNames, readBytesInside, readEntriesLstatSafe, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup, statSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
@@ -253,15 +254,16 @@ const unreadablePaths = new Set<string>();
 const unreadableOutside = new Set<string>();
 // GitLab #4294: why some of them could not be reached, beside a refusal, when that happened.
 const unreachableCauses = new Set<"name" | "gone">();
-function recordUnreadable(root: string, absolute: string, directory: boolean, unreachable?: "name" | "gone"): boolean {
+function recordUnreadable(root: string, absolute: string, directory: boolean, unreachable?: "name" | "gone", bytes?: Buffer): boolean {
   const named = unreadableFolderName(targetDir, root, absolute, directory);
   if (named === undefined) return false;
   if (unreachable) unreachableCauses.add(unreachable);
-  (named.outside ? unreadableOutside : unreadablePaths).add(named.path);
+  // GitLab #4294: keyed on the name's bytes. A name holding a credential shape keeps its text, which printing masks.
+  (named.outside ? unreadableOutside : unreadablePaths).add(bytes && redactedPath(named.path) === named.path ? spelledPath(named.path, bytes) : named.path);
   return true;
 }
 // GitLab #4294: a name that is not UTF-8 is left out of every listing of the target and named with the unread entries.
-omitUndecodableNames(targetDir, (path, isDirectory) => { recordUnreadable(targetDir, path, isDirectory, "name"); });
+omitUndecodableNames(targetDir, (path, isDirectory, bytes) => { recordUnreadable(targetDir, path, isDirectory, "name", bytes); });
 // GitLab #4000: a FIFO, socket or device (or a link to one) is set aside by the lister, so no walk opens it, and is
 // named for M8-SPECIAL-00. `keepSpecial` is the pristine census, which only stats it.
 const specialPaths = new Set<string>();
@@ -342,7 +344,7 @@ function withUnreadable<T extends Record<string, unknown>>(unnoted: T): T {
   const existing = Array.isArray(output.findings) ? output.findings as unknown[] : output.finding ? [output.finding] : [];
   return {
     ...output, findings: [...existing, ...(disclosure ? [disclosure.row] : []), ...(wide ? [wide.row] : []), ...(special ? [special] : [])], moduleRecord,
-    ...(disclosure ? { unreadablePaths: [...unreadablePaths].sort(), ...(unreadableOutside.size ? { unreadableBesideTarget: [...unreadableOutside].sort() } : {}) } : {}),
+    ...(disclosure ? { unreadablePaths: [...unreadablePaths].sort().map(bareSpelling), ...(unreadableOutside.size ? { unreadableBesideTarget: [...unreadableOutside].sort().map(bareSpelling) } : {}) } : {}),
     ...(wide ? { wideDirectories: [...wideFolders.keys()].sort() } : {}),
   };
 }
@@ -685,7 +687,7 @@ const readRel = (root: string, rel: string): { path: string; text: string } | un
 // files inside a retained mixed source/output directory. Source aliases resolve within the copy.
 const copySource = (root: string, destination: string): void => {
   const inventory = productSourceInventoryForTarget(root);
-  copyFilteredSourceTree(root, destination, (path) => !inventory.excludedDirectoryFor(path), undefined, (path, unreachable) => { recordUnreadable(root, join(root, path), path.endsWith("/"), unreachable); },
+  copyFilteredSourceTree(root, destination, (path) => !inventory.excludedDirectoryFor(path), undefined, (path, unreachable, bytes) => { recordUnreadable(root, join(root, path), path.endsWith("/"), unreachable, bytes); },
     undefined, (path, reason) => recordWide(root, path, reason));
 };
 
@@ -802,7 +804,7 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // GitLab #2521 (item 5), decided: a link out of `dir` among the files Stryker reads (in a build-output folder too) stops
   // the run with SourceCopyError's reason, as before. Skipping it would run the suite on a copy missing a file it reads in
   // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
-  copyFilteredSourceTree(dir, copy, include, undefined, (path, unreachable) => { recordUnreadable(dir, join(dir, path), path.endsWith("/"), unreachable); },
+  copyFilteredSourceTree(dir, copy, include, undefined, (path, unreachable, bytes) => { recordUnreadable(dir, join(dir, path), path.endsWith("/"), unreachable, bytes); },
     undefined, (path, reason) => recordWide(dir, path, reason), undefined, noteLeftOutLink, noteFolderLink);
   refuseLinks();
   // The same disclosure every disposable copy makes (refuseUnstagedLinks): a workspace package whose source the
@@ -1176,7 +1178,7 @@ if (!reportPath && !stubCheck && !detectOnly && !args.includes("--single-workspa
     const pristine = snapshotPristine(targetDir, loadSourceFiles(targetDir), [...protectedInputPaths]);
     const storage = allocateMutationWorkspaceStorage(join(scratchRoot(), "workspaces-"));
     const forwarded = [...(concurrency ? ["--concurrency", concurrency] : []), ...(incremental ? ["--incremental"] : []), ...(install ? ["--install"] : []), ...(hotspotsPath ? ["--hotspots", resolve(hotspotsPath)] : [])];
-    const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan"), onUnreachable: (path, unreachable) => { recordUnreadable(plan.root, join(plan.root, path), path.endsWith("/"), unreachable); } });
+    const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan"), onUnreachable: (path, unreachable, bytes) => { recordUnreadable(plan.root, join(plan.root, path), path.endsWith("/"), unreachable, bytes); } });
     for (const manifest of (output.specialManifests as ReturnType<typeof manifestUnder>[] | undefined) ?? []) (manifest.above ? specialAbove : specialPaths).add(manifest.path);
     assertTreePristine(pristine, "#1285");
     output.targetTreeUntouched = { pristine: true, scratchDir: storage, note: `${args.includes("--plan") ? "Plan-only; no workspace commands executed." : "Invoked workspace commands used disposable source copies."} Original source, configurations and existing reports passed the complete target snapshot assertion.` };
@@ -1304,7 +1306,7 @@ function attemptRootScopedRun(rootSuite: { root: string; levels: number; reason:
 
   // #1285: the root-scoped rung writes into the WORKSPACE ROOT, not the app dir — same redirect,
   // same invariant, a different tree to keep pristine.
-  omitUndecodableNames(rootSuite.root, (path, isDirectory) => { recordUnreadable(rootSuite.root, path, isDirectory, "name"); });
+  omitUndecodableNames(rootSuite.root, (path, isDirectory, bytes) => { recordUnreadable(rootSuite.root, path, isDirectory, "name", bytes); });
   const redirect = redirectStrykerWritesOffTree(rootCfgPath, "root-scoped", rootSuite.root);
   if ("blocked" in redirect) return { degradeReason: redirect.blocked };
   // GitLab #2448 (431-R1-1): Stryker runs from a disposable copy of the root inside its work folder; see stageStrykerSource.
@@ -1436,7 +1438,7 @@ if (!reportPath) {
     process.exit(0);
   }
   // GitLab #2597 (479-R1-1): paths the census could not read that may hold tests. With any, "no tests" is not asserted.
-  const unreadableTestPaths = [...unreadablePaths].filter(couldHoldTests);
+  const unreadableTestPaths = [...unreadablePaths].map(bareSpelling).filter(couldHoldTests);
   const { missing, reason, censusIncomplete } = detectNoTestSuite(targetPackageManifest, hasStrykerConfig, detectOnlyTestFiles, manifestUnreadable, unreadableTestPaths);
   if (censusIncomplete) {
     const why = reason ?? "the test census was incomplete";
@@ -2447,16 +2449,32 @@ function compareMutantWithNativeVitest(file: string, mutant: StrykerReport["file
 
 const VITEST_CONFIG_NAMES = ["vitest.config", "vite.config"].flatMap((name) => [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].map((extension) => `${name}${extension}`));
 
+// Where Vitest 3 looks for a workspace file, in the folder of the configuration it was given.
+const VITEST_WORKSPACE_NAMES = ["vitest.workspace", "vitest.projects"].flatMap((name) => [".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".json"].map((extension) => `${name}${extension}`));
+
+/** A test file Stryker's report does not name, and the client's own setting that leaves it out, when one was found. */
+interface OmittedTestFile { file: string; setBy?: string }
+
 /**
- * GitLab #4289: the test files the checkout's own Vitest loads a test from (those related to the mutated files, unless Stryker's
- * configuration turns `related` off) that Stryker's report does not name, checkout-relative; Stryker drops a test file it
- * fails to load, without an error. `declined` carries why Vitest gave no list. Vitest lists (it loads the test files and runs no
- * test) in the checkout itself: its
- * configuration is wrapped from a run folder, where Vite also writes the bundle of it, so the checkout is not written.
+ * GitLab #4289: the test files the checkout's own Vitest loads a test from (those related to the mutated files, unless
+ * Stryker's configuration turns `related` off) that Stryker's report does not name, checkout-relative; Stryker drops a test
+ * file it fails to load, without an error. `notes` says what could not be compared, and `declined` why nothing was.
+ * `vitest list` loads the client's configuration and test files and runs no test. What they write while loading must not
+ * land in the checkout, so it runs in a copy of the whole checkout but node_modules, which is mirrored, and Git's own
+ * folder; not Stryker's copy, which leaves out what its configuration ignores, nor the inventory's, which leaves out build
+ * output. The checkout is asserted pristine after each run of it.
  */
-function testFilesStrykerOmitted(root: string, runCwd: string, report: StrykerReport): { missing: string[] } | { declined: string } {
+function testFilesStrykerOmitted(root: string, runCwd: string, report: StrykerReport): { missing: OmittedTestFile[]; notes: string[] } | { declined: string } {
   const options = (report.config?.vitest ?? {}) as { configFile?: unknown; dir?: unknown; related?: unknown };
-  const named = typeof options.configFile === "string" ? options.configFile : VITEST_CONFIG_NAMES.find((name) => existsSync(join(root, name)));
+  /** A path the configuration or the report names, relative to the checkout; undefined when it leads outside. */
+  const within = (path: string): string | undefined => {
+    const base = [runCwd, realOrSelf(runCwd), root, realOrSelf(root)].find((folder) => isAbsolute(path) && pathInside(folder, path));
+    const rel = base === undefined ? (isAbsolute(path) ? undefined : posix.normalize(path.split(sep).join("/"))) : relative(base, path).split(sep).join("/");
+    return rel === undefined || rel === ".." || rel.startsWith("../") ? undefined : rel;
+  };
+  const configured = typeof options.configFile === "string" ? options.configFile : VITEST_CONFIG_NAMES.find((name) => existsSync(join(root, name)));
+  const named = configured === undefined ? undefined : within(configured);
+  if (configured !== undefined && named === undefined) return { declined: "the Vitest configuration Stryker names lies outside the checkout" };
   const copied = copyPackagesFor(root);
   if (copied && "refused" in copied) return { declined: copied.refused };
   let bin: string;
@@ -2467,47 +2485,112 @@ function testFilesStrykerOmitted(root: string, runCwd: string, report: StrykerRe
     return { declined: "no installed Vitest was found from the checkout" };
   }
   const workDir = makeRunFolder(temporaryPrefix("harvey-test-list-"));
-  const config = join(workDir, "harvey.vitest.config.mts");
-  const listing = join(workDir, "tests.json");
-  const related = options.related === false ? undefined : Object.keys(report.files).map((file) => resolve(root, isAbsolute(file) ? relative(realOrSelf(runCwd), file) : file));
-  writeFileSync(config, `${named === undefined ? "const original = {};" : `import original from ${JSON.stringify(resolve(root, named))};`}
+  try {
+    const pristine = snapshotPristine(root, loadSourceFiles(root), [...protectedInputPaths]);
+    const runDir = join(workDir, "run");
+    mkdirSync(runDir);
+    const leftOut = new Set<string>();
+    copyFilteredSourceTree(root, runDir, (path) => !path.split("/").some((part) => part === "node_modules" || part === ".git"), undefined,
+      (path, unreachable, bytes) => { leftOut.add(path); recordUnreadable(root, join(root, path), path.endsWith("/"), unreachable, bytes); },
+      (path) => { leftOut.add(path); }, (path, reason) => { leftOut.add(path); recordWide(root, path, reason); }, undefined,
+      (path) => { if (existsSync(join(root, path))) leftOut.add(path); });
+    if (copied) mirrorCopyPackages(copied, runDir, workDir);
+    else for (const link of mirrorForSuite(root, runDir)) leftOut.add(link);
+    const copy = realpathSync.native(runDir);
+    const dir = typeof options.dir === "string" ? within(options.dir) : undefined;
+    const related = options.related === false ? undefined : Object.keys(report.files).flatMap((file) => { const rel = within(file); return rel === undefined ? [] : [resolve(copy, rel)]; });
+    // The wrapper is outside the folder Vitest would search for a workspace file, so the client's is named to it.
+    const workspace = VITEST_WORKSPACE_NAMES.map((name) => join(named === undefined ? copy : dirname(join(copy, named)), name)).find(existsSync);
+    const config = join(workDir, "harvey.vitest.config.mts");
+    writeFileSync(config, `${named === undefined ? "const original = {};" : `import original from ${JSON.stringify(join(copy, named))};`}
 import { resolve } from "node:path";
 export default async (env) => {
   const config = await (typeof original === "function" ? original(env) : original);
-  const root = config.root === undefined ? ${JSON.stringify(root)} : resolve(${JSON.stringify(root)}, config.root);
-  const dir = ${JSON.stringify(typeof options.dir === "string" ? resolve(root, options.dir) : null)} ?? config.test?.dir;
-  return { ...config, root, test: { ...config.test, ...(dir === undefined ? {} : { dir }), ...${JSON.stringify(related ? { related } : {})}, passWithNoTests: true, typecheck: { enabled: false } } };
+  const root = config.root === undefined ? ${JSON.stringify(copy)} : resolve(${JSON.stringify(copy)}, config.root);
+  const dir = ${JSON.stringify(dir === undefined ? null : resolve(copy, dir))} ?? config.test?.dir;
+  const workspace = config.test?.projects === undefined && config.test?.workspace === undefined ? ${JSON.stringify(workspace ?? null)} : null;
+  return { ...config, root, test: { ...config.test, ...(dir === undefined ? {} : { dir }), ...(workspace === null ? {} : { workspace }), ...${JSON.stringify(related ? { related } : {})}, passWithNoTests: true, typecheck: { enabled: false } } };
 };
 `);
-  try {
     const sandbox = clientSandbox();
     noteUnsandboxed(sandbox, "M8's test file listing");
-    const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...withCopyPackages(suiteReadAccess([root]), copied) }, process.execPath, [bin, "list", "--config", config, `--json=${listing}`]);
-    startedSuiteChild(sandbox, suiteNetwork());
-    const run = ownedRunSync(launch.file, launch.args, { cwd: root, env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), suite: {}, timeoutMs: toolDeadlineMs(10 * 60) });
-    launch.cleanup();
-    suiteRunEnded("M8's test file listing", run.end);
-    const failure = runFailure(run);
-    if (failure !== undefined) return { declined: `\`vitest list\` in the checkout ${failure}: ${clientFailureExcerpt(`${run.stderr}\n${run.stdout}`, 300, [root, targetDir])}` };
-    if (!existsSync(listing)) return { declined: "Vitest wrote no list" };
-    const text = readChildFile(workDir, listing);
-    let rows: unknown;
-    try {
-      rows = JSON.parse(text);
-    } catch {
-      return { declined: "the list Vitest wrote is not valid JSON" };
-    }
-    if (!Array.isArray(rows)) return { declined: "what Vitest wrote is not a list" };
-    const observed = new Set(Object.keys(report.testFiles ?? {}).map((file) => (isAbsolute(file) ? relative(realOrSelf(runCwd), file) : file).split(sep).join("/")));
-    const listed = (rows as ({ file?: unknown } | null)[]).flatMap((row) => (typeof row?.file === "string" ? [relative(realOrSelf(root), realOrSelf(row.file)).split(sep).join("/")] : []));
-    return { missing: [...new Set(listed)].filter((file) => !observed.has(file)).sort() };
+    const access = withCopyPackages(suiteReadAccess([root]), copied);
+    const unreachable = sandbox.kind !== "seatbelt" ? undefined : packagesOutsideAccess(root, access);
+    if (unreachable) return { declined: unreachable };
+    /** The test files one `vitest list` names: those in the copy by their path in the checkout, and how many are not. */
+    const list = (name: string, extra: Record<string, string>): { files: Set<string>; outside: number } | { declined: string } => {
+      const listing = join(workDir, name);
+      const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, process.execPath, [bin, "list", "--config", config, `--json=${listing}`]);
+      startedSuiteChild(sandbox, suiteNetwork());
+      const run = ownedRunSync(launch.file, launch.args, { cwd: copy, env: clientChildEnv(process.env, { ...suiteGrants, ...extra, ...launch.env }), suite: {}, timeoutMs: toolDeadlineMs(10 * 60) });
+      launch.cleanup();
+      suiteRunEnded("M8's test file listing", run.end);
+      assertTreePristine(pristine, "#1285");
+      const failure = runFailure(run);
+      if (failure !== undefined) return { declined: `\`vitest list\` in a copy of the checkout ${failure}: ${clientFailureExcerpt(`${run.stderr}\n${run.stdout}`, 300, [copy, workDir, root, targetDir])}` };
+      if (!existsSync(listing)) return { declined: "Vitest wrote no list" };
+      const text = readChildFile(workDir, listing);
+      let rows: unknown;
+      try {
+        rows = JSON.parse(text);
+      } catch {
+        return { declined: "the list Vitest wrote is not valid JSON" };
+      }
+      if (!Array.isArray(rows)) return { declined: "what Vitest wrote is not a list" };
+      const files = new Set<string>();
+      const outside = new Set<string>();
+      for (const row of rows as ({ file?: unknown } | null)[]) {
+        if (typeof row?.file !== "string") continue;
+        // The client's code wrote this path: one that is not a file inside the copy is counted and never printed.
+        const path = resolve(copy, row.file);
+        if (pathInside(copy, path) && pathInside(copy, realOrSelf(path))) files.add(relative(copy, path).split(sep).join("/"));
+        else outside.add(path);
+      }
+      return { files, outside: outside.size };
+    };
+    const listed = list("tests.json", {});
+    if ("declined" in listed) return listed;
+    const observed = new Set(Object.keys(report.testFiles ?? {}).flatMap((file) => within(file) ?? []));
+    const notes = [
+      ...(listed.outside ? [`${listed.outside} test file(s) Vitest lists lie outside the checkout and were not compared with Stryker's report.`] : []),
+      ...(leftOut.size ? [`Harvey's copy of the checkout for that comparison left out ${leftOut.size} file(s), folder(s) or link(s), so a test file that needs one of them may not be noticed.`] : []),
+    ];
+    if (![...listed.files].some((file) => observed.has(file))) return { declined: "`vitest list` named none of the test files Stryker reports" };
+    const missing = [...listed.files].filter((file) => !observed.has(file)).sort();
+    if (missing.length === 0) return { missing: [], notes };
+    // GitLab #4289: a file the client's own configuration leaves out of a Stryker run is not one Stryker failed to load.
+    const ignoring = (patterns: unknown): ((file: string) => boolean) => {
+      const include = strykerProjectInclude(root, { ignorePatterns: patterns });
+      return (file) => file.split("/").every((_, at, parts) => include(parts.slice(0, at + 1).join("/")));
+    };
+    const [kept, copiedAnyway] = [ignoring(report.config?.ignorePatterns), ignoring([])];
+    const testFiles = Array.isArray(report.config?.testFiles) ? report.config.testFiles.filter((entry): entry is string => typeof entry === "string") : [];
+    const asWorker = list("worker-tests.json", { STRYKER_MUTATOR_WORKER: "0" });
+    const setBy = (file: string): string | undefined => {
+      if (copiedAnyway(file) && !kept(file)) return "Stryker's `ignorePatterns` option leaves it out of the copy Stryker runs";
+      if (testFiles.length && !testFiles.some((pattern) => posix.normalize(pattern) === file || posix.matchesGlob(file, posix.normalize(pattern)))) return "Stryker's `testFiles` option does not name it";
+      if (!("declined" in asWorker) && !asWorker.files.has(file)) return "the Vitest configuration does not list it when `STRYKER_MUTATOR_WORKER` is set, as it is in a Stryker run";
+      return undefined;
+    };
+    return { missing: missing.map((file) => ({ file, setBy: setBy(file) })), notes };
   } catch (error) {
-    if (error instanceof ClientSandboxRefusal) return { declined: error.message };
+    if (error instanceof ClientSandboxRefusal || error instanceof SourceCopyError) return { declined: error.message };
     if (error instanceof RefusedTargetFileError) return { declined: "the list Vitest wrote was not a regular file Harvey may read" };
     throw error;
   } finally {
     removeRunFolder(workDir);
   }
+}
+
+/** GitLab #4289: why no score is given, naming each dropped file under what the configuration was found to say about it. */
+function omittedTestFilesReason(missing: readonly OmittedTestFile[]): string {
+  const groups = [...new Set(missing.map((entry) => entry.setBy))].map((setBy) => {
+    const names = encodedNames(missing.filter((entry) => entry.setBy === setBy).map((entry) => entry.file));
+    return setBy === undefined
+      ? `No setting Harvey reads leaves out ${names}; Stryker drops a test file it cannot load without an error.`
+      : `The client's own configuration leaves out ${names}: ${setBy}.`;
+  });
+  return `Stryker's report names no test from ${missing.length} test file(s) that the checkout's own suite loads tests from. ${groups.join(" ")} No mutation score was measured and no M8 finding comes from this run. Provenance: MEASURED, \`vitest list\` in a copy of the checkout and Stryker's report. Falsifier: rerun M8; a run whose report names every test file the checkout loads is scored`;
 }
 
 const defaultConfigPath = STRYKER_CONFIG_NAMES.map((f) => join(targetDir, f)).find(existsSync);
@@ -2846,7 +2929,8 @@ const strykerRawReport = rootScopedComparison?.report ?? rawReport;
 if (strykerExecution && !args.includes("--single-workspace") && strykerRawReport.config?.testRunner === "vitest" && Object.keys(strykerRawReport.testFiles ?? {}).length > 0) {
   const checked = testFilesStrykerOmitted(rootScopedComparison?.root ?? targetDir, rootScopedComparison?.runCwd ?? mutationInvocationRoot!, strykerRawReport);
   if ("declined" in checked) testFileCheckGap = `Harvey could not compare the test files Stryker reports with the ones the checkout's Vitest loads (${checked.declined}), so a test file Stryker dropped would not be noticed.`;
-  else if (checked.missing.length) degradeExit(`Stryker's report names no test from ${checked.missing.length} test file(s) that the checkout's own suite loads tests from: ${encodedNames(checked.missing)}. Stryker drops a test file it cannot load without an error, so no mutation score was measured and no M8 finding comes from this run. Provenance: MEASURED, \`vitest list\` in the checkout and Stryker's report. Falsifier: rerun M8; a run whose report names every test file the checkout loads is scored`);
+  else if (checked.missing.length) degradeExit(omittedTestFilesReason(checked.missing));
+  else if (checked.notes.length) testFileCheckGap = checked.notes.join(" ");
 }
 const nativeComparisons = new Map<string, NativeMutationComparison | { declined: string }>();
 // A replay proves only what its bound report contains. A live run can additionally reproduce a

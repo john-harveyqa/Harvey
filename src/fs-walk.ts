@@ -98,6 +98,7 @@ export function readNameBytesBounded(dir: string, limit: number, exceeded: () =>
 /** A directory entry whose name is not valid UTF-8, with the name as it reads (U+FFFD for each byte that does not decode). */
 export interface UndecodableEntry {
   name: string;
+  bytes: Buffer;
   isDirectory: boolean;
 }
 
@@ -120,13 +121,13 @@ function listEntries(dir: string, collect?: UndecodableEntry[]): ListedEntry[] {
   for (const entry of readdirSync(dir, { withFileTypes: true, encoding: "buffer" })) {
     const name = entry.name.toString("utf8");
     if (Buffer.from(name, "utf8").equals(entry.name)) listed.push({ name, isDirectory: () => entry.isDirectory(), isSymbolicLink: () => entry.isSymbolicLink() });
-    else undecodable.push({ name, isDirectory: entry.isDirectory() });
+    else undecodable.push({ name, bytes: entry.name, isDirectory: entry.isDirectory() });
   }
-  if (omitted) for (const entry of undecodable) omitted.named(join(dir, entry.name), entry.isDirectory);
+  if (omitted) for (const entry of undecodable) omitted.named(join(dir, entry.name), entry.isDirectory, entry.bytes);
   return listed;
 }
 
-const undecodableOmittedUnder: { root: string; named: (path: string, isDirectory: boolean) => void }[] = [];
+const undecodableOmittedUnder: { root: string; named: (path: string, isDirectory: boolean, bytes: Buffer) => void }[] = [];
 
 /**
  * GitLab #4294: leave out of every later listing at or below `root` each entry whose name is not valid UTF-8, which no
@@ -134,7 +135,7 @@ const undecodableOmittedUnder: { root: string; named: (path: string, isDirectory
  * reads a sibling in its place. Only for a caller that discloses what `named` is handed. A listing given its own
  * `undecodable` list is not affected.
  */
-export function omitUndecodableNames(root: string, named: (path: string, isDirectory: boolean) => void): void {
+export function omitUndecodableNames(root: string, named: (path: string, isDirectory: boolean, bytes: Buffer) => void): void {
   for (const spelling of new Set([root, realOrSelfPath(root)])) undecodableOmittedUnder.push({ root: spelling, named });
 }
 

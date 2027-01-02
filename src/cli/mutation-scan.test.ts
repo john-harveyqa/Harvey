@@ -15,13 +15,13 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Finding, ReportMeta } from "../findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import { plantLinkPair, withOverlongPath } from "../__tests__/client-links.js";
-import { readNamesSafe, statSafe } from "../fs-walk.js";
+import { readNamesSafe, statSafe, readEntriesLstatSafe } from "../fs-walk.js";
 import { clientSandbox } from "../client-sandbox.js";
 import { sandboxNotAssessedModuleRecord, testQualityFromArtifact, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
 import { RUN_FOLDER_MOVED, setRunFolderMovedHandler, STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
@@ -1062,15 +1062,8 @@ describe("mutation-scan on a tree its copy for Stryker does not fully hold (GitL
     expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
   }, 240_000);
 
-  // A listing that gives nothing to compare with is said in the record, and the run still ends with one.
-  it.each<{ shape: string; body: string; why: string }>([
-    { shape: "writes no list", body: "", why: "Vitest wrote no list" },
-    { shape: "writes text that is not JSON", body: "fs.writeFileSync(out, 'no');", why: "the list Vitest wrote is not valid JSON" },
-    { shape: "writes JSON that is not a list", body: "fs.writeFileSync(out, '{}');", why: "what Vitest wrote is not a list" },
-  ])("records that no test files were compared where Vitest $shape", async ({ body, why }) => {
-    const repo = tree({ "test/a.test.js": full() });
-    const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
-    const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "test/a.test.js": { tests: [{ id: "t1", name: "grades" }] } }, files: { "src/a.js": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+  /** A stand-in Stryker that writes `report`, and a stand-in `vitest list` that runs `body`, with `out` naming its list. */
+  function standIns(repo: string, report: unknown, body: string): void {
     writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/a.js"] }));
     for (const path of ["node_modules/vitest", "node_modules/.bin/stryker"]) rmSync(join(repo, path));
     mkdirSync(join(repo, "node_modules", "vitest"));
@@ -1083,6 +1076,19 @@ fs.mkdirSync(path.dirname(file), { recursive: true });
 fs.writeFileSync(file, ${JSON.stringify(JSON.stringify(report))});
 `);
     chmodSync(join(repo, "node_modules", ".bin", "stryker"), 0o755);
+  }
+
+  // A listing that gives nothing to compare with is said in the record, and the run still ends with one.
+  it.each<{ shape: string; body: string; why: string }>([
+    { shape: "writes no list", body: "", why: "Vitest wrote no list" },
+    { shape: "writes text that is not JSON", body: "fs.writeFileSync(out, 'no');", why: "the list Vitest wrote is not valid JSON" },
+    { shape: "writes JSON that is not a list", body: "fs.writeFileSync(out, '{}');", why: "what Vitest wrote is not a list" },
+    { shape: "lists nothing", body: "fs.writeFileSync(out, '[]');", why: "`vitest list` named none of the test files Stryker reports" },
+  ])("records that no test files were compared where Vitest $shape", async ({ body, why }) => {
+    const repo = tree({ "test/a.test.js": full() });
+    const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+    const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "test/a.test.js": { tests: [{ id: "t1", name: "grades" }] } }, files: { "src/a.js": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+    standIns(repo, report, body);
     const { status, out } = await runCli(repo, []);
     expect(status).toBe(0);
     const parsed = JSON.parse(out) as Output;
@@ -1092,9 +1098,9 @@ fs.writeFileSync(file, ${JSON.stringify(JSON.stringify(report))});
 
   // Linux keeps any byte but `/` and NUL in a name; APFS takes only UTF-8, so this fixture is made on Linux.
   it.skipIf(process.platform !== "linux").each<{ shape: string; path: string; named: string }>([
-    { shape: "a file", path: "docs/n\xff", named: "docs/n\ufffd" },
-    { shape: "a source file", path: "src/n\xff.js", named: "src/n\ufffd.js" },
-    { shape: "a folder", path: "src/d\xff/y.js", named: "src/d\ufffd/" },
+    { shape: "a file", path: "docs/n\xff", named: "docs/n%FF" },
+    { shape: "a source file", path: "src/n\xff.js", named: "src/n%FF.js" },
+    { shape: "a folder", path: "src/d\xff/y.js", named: "src/d%FF/" },
   ])("ends with a record that names $shape whose name is not UTF-8", async ({ path, named }) => {
     const repo = tree({ "test/a.test.js": full(), "docs/keep.md": "x\n" });
     const bytes = Buffer.concat([Buffer.from(`${repo}/`), Buffer.from(path, "latin1")]);
@@ -1106,10 +1112,116 @@ fs.writeFileSync(file, ${JSON.stringify(JSON.stringify(report))});
     const parsed = JSON.parse(out) as Output;
     expect(parsed.unreadablePaths).toEqual([named]);
     expect(parsed.moduleRecord?.status).toBe("partial");
-    expect(parsed.moduleRecord?.note).toContain("A name shown with U+FFFD is not valid UTF-8 text");
+    expect(parsed.moduleRecord?.note).toContain("A name that is not valid UTF-8 text is shown with each byte that does not decode as %XX");
     expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
     const row = await m8RowAndReport(repo, repo, parsed as Record<string, unknown>);
     for (const text of [row.reason, row.html]) expect(text).toContain(named);
+  }, 240_000);
+
+  // 633-R1-5: two names that differ only in the byte that does not decode read as one text, and so does a readable
+  // sibling holding a real U+FFFD.
+  it.skipIf(process.platform !== "linux").each<{ shape: string; latin1: string[]; readable: string[]; named: string[] }>([
+    { shape: "two names that differ only in the bad byte", latin1: ["src/n\xe8.js", "src/n\xe9.js"], readable: [], named: ["src/n%E8.js", "src/n%E9.js"] },
+    { shape: "one beside a sibling holding a real U+FFFD", latin1: ["src/n\xff.js"], readable: ["src/n\ufffd.js"], named: ["src/n%FF.js"] },
+  ])("names and counts $shape", async ({ latin1, readable, named }) => {
+    const repo = tree({ "test/a.test.js": full(), ...Object.fromEntries(readable.map((path) => [path, "export const z = 1;\n"])) });
+    for (const path of latin1) writeFileSync(Buffer.concat([Buffer.from(`${repo}/`), Buffer.from(path, "latin1")]), "export const y = 2;\n");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.unreadablePaths).toEqual(named);
+    expect(parsed.moduleRecord?.note).toContain(`${named.length} file${named.length === 1 ? "" : "s"} the audit could not read`);
+    for (const name of named) expect(parsed.moduleRecord?.note).toContain(name);
+  }, 240_000);
+
+  /** Every path of `repo` but node_modules, with what each file holds. */
+  function holds(repo: string): Record<string, string> {
+    const under = (folder: string): [string, string][] => readEntriesLstatSafe(folder).flatMap((entry): [string, string][] => {
+      if (entry.name === "node_modules" || entry.name === "m8-out.json") return [];
+      return [[relative(repo, entry.path), entry.isFile ? readFileSync(entry.path, "utf8") : ""], ...(entry.isDirectory ? under(entry.path) : [])];
+    });
+    return Object.fromEntries(under(repo).sort(([a], [b]) => a.localeCompare(b)));
+  }
+  // Writes both where it is run from and beside itself, which is what a route or type generator does on load.
+  const GENERATOR = `import { writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+export default { plugins: [{ name: 'gen', configResolved() { writeFileSync('generated.d.ts', 'x'); writeFileSync(fileURLToPath(new URL('./beside.d.ts', import.meta.url)), 'x'); } }] };
+`;
+  const writingTest = (from: string) => `import { mkdirSync, writeFileSync } from 'node:fs';
+import { it, expect } from 'vitest';
+import { grade } from '${from}';
+mkdirSync('test/output', { recursive: true });
+writeFileSync('test/output/o.txt', 'x');
+it('grades', () => { expect([grade(1), grade(3)]).toEqual(['low', 'high']); });
+`;
+
+  async function scoredAndUnchanged(repo: string, target: string): Promise<Output> {
+    const before = holds(repo);
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(holds(repo)).toEqual(before);
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+    return parsed;
+  }
+
+  // 633-S1-1, 633-R1-1: the listing loads the client's configuration and test files, which may write.
+  it("leaves the checkout as it was where a test file and a config plugin write on load", async () => {
+    const repo = tree({ "test/a.test.js": writingTest("../src/a.js"), "vitest.config.mjs": GENERATOR });
+    const parsed = await scoredAndUnchanged(repo, repo);
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+  }, 240_000);
+
+  it("leaves a workspace root as it was where its suite writes on load, on the root-scoped route", async () => {
+    const repo = tree({ "package.json": JSON.stringify({ name: "ws", private: true, type: "module", workspaces: ["apps/*"], scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }), "apps/web/package.json": JSON.stringify({ name: "web", type: "module" }), "apps/web/src/a.js": GRADE, "test/a.test.js": writingTest("../apps/web/src/a.js"), "vitest.config.mjs": GENERATOR });
+    rmSync(join(repo, "test", "smoke.test.js"));
+    rmSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, ".git"));
+    const parsed = await scoredAndUnchanged(repo, join(repo, "apps", "web"));
+    expect(parsed.moduleRecord?.note ?? "").not.toContain("could not compare");
+  }, 240_000);
+
+  // 633-R1-3: Vite resolves an import to its real path, so a source spelled through a link is related to no test.
+  it("gives no score where Stryker dropped a test file of a target reached through a link", async () => {
+    const repo = tree({ "helpers/index.js": "export const x = 1;\n", "test/a.test.js": full("../helpers/index.js"), "stryker.config.json": ignoring("helpers") });
+    const linked = join(repo, "..", `${basename(repo)}-link`);
+    symlinkSync(repo, linked);
+    dirs.push(linked);
+    await notScored(linked, "names no test from 1 test file(s)");
+  }, 240_000);
+
+  // 633-R1-2: the client's workspace file is what its suite loads, and Vitest looks for it beside the configuration.
+  it("scores a tree whose vitest.workspace file leaves a spec out", async () => {
+    const repo = tree({ "test/a.test.js": full(), "e2e/login.spec.js": "import '../src/a.js';\nimport { it } from 'vitest';\nit('logs in', () => {});\n", "vitest.workspace.js": "export default [{ test: { name: 'unit', include: ['test/**/*.test.js'] } }];\n" });
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+
+  const CONFIGURED = { testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], mutate: ["src/a.js"] };
+  it.each<{ shape: string; files: Record<string, string>; why: string }>([
+    { shape: "ignorePatterns names its folder", files: { "integration/slow.test.js": smoke, "stryker.config.json": ignoring("integration") }, why: "The client's own configuration leaves out integration/slow.test.js: Stryker's `ignorePatterns` option" },
+    { shape: "testFiles does not name it", files: { "stryker.config.json": JSON.stringify({ ...CONFIGURED, testFiles: ["test/a.test.js"] }) }, why: "The client's own configuration leaves out test/smoke.test.js: Stryker's `testFiles` option" },
+    { shape: "the Vitest configuration excludes it in a Stryker worker", files: { "test/slow.test.js": smoke, "vitest.config.mjs": "export default { test: { exclude: ['node_modules/**', ...(process.env.STRYKER_MUTATOR_WORKER ? ['test/slow.test.js'] : [])] } };\n" }, why: "The client's own configuration leaves out test/slow.test.js: the Vitest configuration does not list it when `STRYKER_MUTATOR_WORKER` is set" },
+  ])("withholds the score and says the client's configuration left a test file out where $shape", async ({ files, why }) => {
+    const repo = tree({ "test/a.test.js": full(), ...files });
+    await notScored(repo, why);
+  }, 240_000);
+
+  // 633-S1-2: a path the client's code wrote into the list, outside the checkout, is counted and never printed.
+  it("counts a listed test file outside the checkout without naming it, and keeps the score", async () => {
+    const repo = tree({ "test/a.test.js": full() });
+    const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+    const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "test/a.test.js": { tests: [{ id: "t1", name: "grades" }] } }, files: { "src/a.js": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+    standIns(repo, report, "fs.writeFileSync(out, JSON.stringify([{ file: process.cwd() + '/test/a.test.js' }, { file: '/etc/hostname' }, { file: process.cwd() + '/../secret-folder/x.test.js' }]));");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toContain("2 test file(s) Vitest lists lie outside the checkout and were not compared");
+    expect(out).not.toMatch(/etc\/hostname|secret-folder/);
+    expect(parsed.summary?.overall.mutationScore).toBe(100);
   }, 240_000);
 });
 

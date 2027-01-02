@@ -16,7 +16,7 @@
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { readBytesInside } from "./fs-walk.js";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { encodedTargetPath, bareSpelling } from "./scan/target-path-identity.js";
 import { redactedPath } from "./scan/evidence-label.js";
 import { ROW_PATHS_NAMED } from "./quality-scan.js";
 import type { SourceInventoryGap } from "./source-inventory.js";
@@ -1532,7 +1532,7 @@ const printedPathForm = (path: string): string => (NOT_SHOWN.test(path) ? encode
 export function projectPaths(paths: readonly string[]): string[] {
   const held = withheldValues();
   // The printed form goes through the shared step for quoted paths too, which source-text discovery reads as its end.
-  return paths.map((path) => (passesAsPath(path, held) ? redactedPath(printedPathForm(path)) : "[path not printed]"));
+  return paths.map((path) => (passesAsPath(bareSpelling(path), held) ? redactedPath(printedPathForm(bareSpelling(path))) : "[path not printed]"));
 }
 export const projectPath = (path: string): string => projectPaths([path])[0]!;
 
@@ -3059,7 +3059,7 @@ export function unreadableDisclosure(inTarget: readonly string[], outside: reado
   if (inTarget.length + outside.length === 0) return undefined;
   // GitLab #4294: said only when it happened.
   const causes = ["access was refused", "a path is longer than the system allows",
-    ...(unreachable.has("name") ? ["a name is not valid UTF-8 text, shown with U+FFFD where a byte does not decode"] : []),
+    ...(unreachable.has("name") ? ["a name is not valid UTF-8 text, shown with each byte that does not decode as %XX"] : []),
     ...(unreachable.has("gone") ? ["an entry was listed and then could not be read"] : [])];
   const why = causes.length === 2 ? causes.join(", or ") : `${causes.slice(0, -1).join("; ")}; or ${causes.at(-1)}`;
   const inRow = checkUnreadablePaths(inTarget, "M8-UNREAD-00", {
@@ -3067,7 +3067,7 @@ export function unreadableDisclosure(inTarget: readonly string[], outside: reado
     impact: M8_UNREAD_IMPACT,
   })[0];
   const outRow = checkUnreadablePaths(outside, "M8-UNREAD-00", {
-    evidenceLead: `${inRow ? "The same checkout holds more folders or files beside the target that it could not read either" : "mutation-scan reads the target in place, and the checkout holds folders or files beside the target that it could not list or read (${why})"} (the paths below are relative to the workspace root, not to the target), so it did not read the source files or tests beneath them or the files named:`,
+    evidenceLead: `${inRow ? "The same checkout holds more folders or files beside the target that it could not read either" : `mutation-scan reads the target in place, and the checkout holds folders or files beside the target that it could not list or read (${why})`} (the paths below are relative to the workspace root, not to the target), so it did not read the source files or tests beneath them or the files named:`,
     impact: M8_UNREAD_IMPACT,
   })[0];
   const everything = checkUnreadablePaths([...inTarget, ...outside], "M8-UNREAD-00", { evidenceLead: "", impact: M8_UNREAD_IMPACT })[0]!;
@@ -3082,6 +3082,6 @@ export function unreadableDisclosure(inTarget: readonly string[], outside: reado
   const folders = all.filter((path) => path.endsWith("/")).length;
   const files = count - folders;
   const what = [folders ? `${folders} folder${folders === 1 ? "" : "s"}` : undefined, files ? `${files} file${files === 1 ? "" : "s"}` : undefined].filter(Boolean).join(" and ");
-  const note = `Not assessed: ${what} the audit could not ${files ? (folders ? "list or read" : "read") : "list"} (${parts}), so ${files ? (folders ? "the source files and tests beneath them, and the files named, were" : count === 1 ? "that file was" : "those files were") : `the source files and tests beneath ${count === 1 ? "it were" : "them were"}`} not examined by mutation testing (M8-UNREAD-00).${unreachable.has("name") ? " A name shown with U+FFFD is not valid UTF-8 text, so nothing could be opened by it." : ""}`;
+  const note = `Not assessed: ${what} the audit could not ${files ? (folders ? "list or read" : "read") : "list"} (${parts}), so ${files ? (folders ? "the source files and tests beneath them, and the files named, were" : count === 1 ? "that file was" : "those files were") : `the source files and tests beneath ${count === 1 ? "it were" : "them were"}`} not examined by mutation testing (M8-UNREAD-00).${unreachable.has("name") ? " A name that is not valid UTF-8 text is shown with each byte that does not decode as %XX; nothing could be opened by it." : ""}`;
   return { row, note };
 }

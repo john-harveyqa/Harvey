@@ -15,7 +15,7 @@ import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact
 import { heldRedactor, redactTerminalText } from "../terminal-controls.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
 import type { CarriedName, MaskedName } from "../findings.js";
-import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER } from "./target-path-identity.js";
+import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER, bareSpelling, isSpelledPath } from "./target-path-identity.js";
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
 
@@ -143,6 +143,8 @@ export function redactedBeforeCut(text: string): string {
 // turns the separator of `word=value` into an escape the assignment rules do not read, and only the encoded form shows a
 // key that sat next to a character the encoder changed.
 export function printedPath(path: string): string {
+  // GitLab #4294: a spelled name is percent-encoded already.
+  if (isSpelledPath(path)) return redactedPath(bareSpelling(path));
   return redactedPath(encodedTargetPath(redactedPath(path)));
 }
 

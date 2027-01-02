@@ -132,7 +132,7 @@ describe("a lister handed a list for names that are not valid UTF-8 keeps them o
     if (!dir) return;
     const list: NonNullable<Parameters<typeof readEntriesSafe>[1]> = [];
     expect(names(dir, list).sort()).toEqual(["plain.js", "real\ufffd.js"]);
-    expect([...list].sort((a, b) => a.name.localeCompare(b.name))).toEqual([{ name: "d\ufffd", isDirectory: true }, { name: "real\ufffd.js", isDirectory: false }]);
+    expect(list.map(({ name, isDirectory }) => ({ name, isDirectory })).sort((a, b) => a.name.localeCompare(b.name))).toEqual([{ name: "d\ufffd", isDirectory: true }, { name: "real\ufffd.js", isDirectory: false }]);
   });
 
   it("without the list, a lister that does not stat returns each name as it reads, as it did before", () => {

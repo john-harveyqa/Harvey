@@ -783,6 +783,17 @@ describe.skipIf(process.platform !== "linux")("an entry whose name is not UTF-8 
     expect(readFileSync(join(dest, "n\ufffd"), "utf8")).toBe("sibling");
   });
 
+  // 633-R1-5: git's text of two such names is one string, listed twice.
+  it("gives each of two tracked names that read alike its own bytes", () => {
+    const { root, dest } = tree();
+    rmSync(join(root, "to-it"));
+    writeFileSync(Buffer.concat([Buffer.from(`${root}/n`), Buffer.from([0xfe])]), "unreachable");
+    rmSync(join(root, "n\ufffd"));
+    const unread: [string, number | undefined][] = [];
+    copyFilteredSourceTree(root, dest, () => true, ["n\ufffd", "n\ufffd"], (path, _why, bytes) => unread.push([path, bytes?.at(-1)]));
+    expect(unread).toEqual([["n\ufffd", 0xfe], ["n\ufffd", 0xff]]);
+  });
+
   it("refuses the copy, and the verified projection, for a caller that discloses nothing", () => {
     const { root, dest } = tree();
     rmSync(join(root, "to-it"));
