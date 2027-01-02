@@ -2862,7 +2862,8 @@ export function leftoverAuthRateLimitFiles(files: readonly SourceInput[]): Sourc
 // (2) and (3) are read from CODE ONLY: this is a grep layer, and targets/calibration/lib/memo.js is
 // a memo cache whose own comment says "not a rate limiter", which un-stripped content reads as intent.
 const RATE_LIMIT_IDENTIFIER = /(rate.?limit|ratelimit|throttle|attempts?\b|quota|token.?bucket|\bhits\b)/i;
-const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/i;
+// GitLab #4326: one digit answers the same as a run of them, and `\d+` rescans an unanchored run from each of its digits.
+const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d|\d\s*[<>]=?)/i;
 // #1197: `new Map<string, number>()` — a generic type argument between the class name and the
 // call parens — did not match here, so a module-scope counter declared with an explicit value
 // type (the idiomatic TS form the fixture and most real code use) silently missed this detector

@@ -67,3 +67,26 @@ describe("a module-scope store is found among several declarations (GitLab #4272
     expect(found).toEqual([]);
   });
 });
+
+const LIMITED_STORE = "const m = new Map();\nconst hits = 1;\n";
+
+describe("the admission gate reads a digit run once (GitLab #4326)", () => {
+  // A clock and not a work count, for the same reason as src/blank-run-patterns.test.ts: the cost is inside one
+  // regular-expression execution. MEASURED 2027-01-02 on Linux: 80,000 digits took 7.8 s with `\d+`.
+  it("reads 80,000 digits with no comparison under 1000 ms of CPU", () => {
+    let found: string[] = [""];
+    expect(cpuMsPerPass(() => (found = taxonomies("src/a.ts", `${LIMITED_STORE}const big = ${"1".repeat(80_000)};\n`)))).toBeLessThan(1_000);
+    expect(found).toEqual([]);
+  });
+
+  // Every string of up to four of these characters, against the pattern as it was.
+  it("reports the same generated texts as the pattern that read whole digit runs", () => {
+    const before = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/i;
+    let texts = [""];
+    for (let length = 1; length <= 4; length++) texts = ["", ...texts.flatMap((text) => ["1", " ", "\n", "<", ">", "=", "x"].map((c) => text + c))];
+    texts.push("a >= 10", "10\n\n<= a", "1234 > b", "b < \r\n 1234");
+    const differing = texts.filter((text) => (taxonomies("src/a.ts", LIMITED_STORE + text).length > 0) !== before.test(LIMITED_STORE + text));
+    expect(differing).toEqual([]);
+    expect(texts.filter((text) => before.test(text)).length).toBeGreaterThan(100);
+  });
+});
