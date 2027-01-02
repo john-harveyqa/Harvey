@@ -55,10 +55,10 @@ function runner(failing: Record<string, string>): { run: Run; calls: { command: 
 }
 
 describe("pnpm prepush", () => {
-  it("runs the fast set by default: its two files, the census and knip, and no digest", () => {
+  it("runs the fast set by default: its six files, the census and knip, and no digest", () => {
     const { checks, problems, leftOut } = planChecks(REPO, "abc123");
     expect(problems).toEqual([]);
-    expect(checks.map((check) => check.name)).toEqual(["withheld replay-case text", "src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "environment census", "knip"]);
+    expect(checks.map((check) => check.name)).toEqual(["withheld replay-case text", "src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "src/vitest-timeout-budget.test.ts", "src/fs-walk.test.ts", "src/installed-lockfiles.test.ts", "src/heavy-test-plan.test.ts", "environment census", "knip"]);
     expect(leftOut.join()).toContain("the effectiveness digest");
   });
 
@@ -221,6 +221,48 @@ describe("pnpm prepush:install", () => {
     expect(install()).toBe(1);
     expect(() => git("config", "--get", "core.hooksPath")).toThrow();
     expect(lines.at(-1)).toContain("holds pre-commit");
+  });
+});
+
+// GitLab#4334: the hook is per clone, and nothing ran its installer in a fresh cloud session, so pushes
+// left with no local check and no message. Installing the dependencies now installs it.
+describe("the prepare script", () => {
+  const prepare = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts.prepare!;
+  /** Runs package.json's own `prepare` line in a scratch clone, where tools/harvey-tsx starts the real CLI. */
+  const runPrepare = (env: NodeJS.ProcessEnv) => {
+    const made = pushable();
+    put(join(made.repo, "tools/harvey-tsx"), `#!/bin/sh\ncli="$1"\nshift\nexec '${join(REPO, "tools/harvey-tsx")}' '${REPO}'"$cli" "$@"\n`);
+    chmodSync(join(made.repo, "tools/harvey-tsx"), 0o755);
+    const run = (extra: NodeJS.ProcessEnv = {}) => spawnSync("sh", ["-c", prepare], { cwd: made.repo, env: { ...made.env, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "", ...env, ...extra }, encoding: "utf8" });
+    const hooksPath = (): string => spawnSync("git", ["config", "--get", "core.hooksPath"], { cwd: made.repo, env: made.env, encoding: "utf8" }).stdout.trim();
+    return { ...made, run, hooksPath };
+  };
+
+  it("installs the hook, and the next push runs the checks", () => {
+    const { repo, run, hooksPath, push, recorded, fail } = runPrepare({});
+    const ran = run();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(hooksPath()).toBe(join(repo, ".git", "harvey-hooks"));
+    fail();
+    expect(push("origin", "main:feature").status).not.toBe(0);
+    expect(recorded()).toContain("prepush");
+  });
+
+  it("says the hook is not installed, and does not fail the dependency install, when the installer refuses", () => {
+    const { git, run, hooksPath } = runPrepare({});
+    git("config", "core.hooksPath", "my-hooks");
+    const ran = run();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toContain("pre-push hook NOT installed");
+    expect(hooksPath()).toBe("my-hooks");
+  });
+
+  it("does nothing on a GitHub or GitLab runner", () => {
+    for (const runner of [{ GITHUB_ACTIONS: "true" }, { GITLAB_CI: "true" }]) {
+      const { run, hooksPath } = runPrepare(runner);
+      expect(run().status).toBe(0);
+      expect(hooksPath()).toBe("");
+    }
   });
 });
 
