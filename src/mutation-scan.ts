@@ -17,8 +17,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:p
 import { readBytesInside } from "./fs-walk.js";
 import { checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { redactedPath } from "./scan/evidence-label.js";
-import { ROW_PATHS_NAMED } from "./quality-scan.js";
+import { redactedPath, ROW_PATHS_NAMED } from "./scan/evidence-label.js";
 import type { SourceInventoryGap } from "./source-inventory.js";
 import { heldCredentials, hideDottedPasswdThrough, isOrdinaryHeld, redactSecrets, redactSecretsWithoutQuotedValues, safeNativeDiagnostic } from "./secret-redact.js";
 import { heldRedactor, NODE_REMOVED, NOTHING_REMOVED, redactTerminalText, REMOVED_BY_LINE, stripTerminalControls, withControls } from "./terminal-controls.js";

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones } from "./clone-evidence.js";
 import { comparedProgrammingLanguage, divergedCloneFindings, NON_CODE_FORMATS, divergedLanguageScopeFinding, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
+import { ROW_PATHS_NAMED } from "./scan/evidence-label.js";
 import {
   comparedFilesByFormat,
   duplicationSummary,
@@ -24,7 +25,6 @@ import {
   RESERVED_POSITIONAL_IDS,
   jscpdToFindings,
   jscpdUnavailableFinding,
-  ROW_PATHS_NAMED,
   sourceGapEntries,
   gapEntries,
   rowScopes,

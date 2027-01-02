@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isSpecialFile, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
-import { ROW_PATHS_NAMED } from "./quality-scan.js";
+import { ROW_PATHS_NAMED } from "./scan/evidence-label.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
 import { detectTestRunner, helperReader, inTestLocation, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, packageTestGapReason, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, boundedSourceGaps, unnamedEntries, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";

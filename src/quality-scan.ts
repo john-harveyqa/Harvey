@@ -9,7 +9,7 @@ import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { posix } from "node:path";
 import { readWorkspaceYaml } from "./client-workspace-yaml.js";
 import type { ProductSourceInventory, SourceInventoryGap } from "./source-inventory.js";
-import { distinctPrinted, printedPath, redactedBeforeCut, redactedPath } from "./scan/evidence-label.js";
+import { distinctPrinted, printedPath, redactedBeforeCut, redactedPath, ROW_PATHS_NAMED } from "./scan/evidence-label.js";
 
 // #1804: the clone ladder and the security-path test moved unchanged to the import-free
 // src/clone-severity.ts so the diverged pass can share them; callers keep importing the test here.
@@ -893,8 +893,6 @@ export function gapsInTarget(
   return { named: [...inside, ...linked.map((link) => ({ ...link, kind: "source-alias" as const }))], elsewhere: gaps.filter((gap) => !inside.includes(gap) && !reached.has(linkOf(gap) ?? "")) };
 }
 
-/** GitLab#4091, GitLab#4210: how many gaps of one kind, excluded paths, or covered workspaces, one row names. */
-export const ROW_PATHS_NAMED = 20;
 /** GitLab#4210: how many characters of one name a row prints. */
 export const ROW_NAME_CHARS = 160;
 /** The same for one gap's sentence, which holds names: longer than any sentence Harvey writes around them. */
