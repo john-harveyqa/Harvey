@@ -146,6 +146,7 @@ const CALL_SITES: Record<string, string> = {
   "src/cli/review-scope.ts: rev-parse --verify --quiet *": "Harvey's own repository or clone",
   "src/cli/review-scope.ts: rev-parse --verify HEAD^{commit}": "Harvey's own repository or clone",
   "src/cli/review-scope.ts: status --porcelain --untracked-files=all --ignored -- *": "Harvey's own repository or clone",
+  "src/cli/spawn-policy-layout.ts: rev-parse --verify --quiet *": "Harvey's own repository or clone",
   "src/cli/simplify-scan.ts: ls-files -z": "files",
   "src/cli/verified-source-policy.ts: ls-files -z": "files",
   "src/cli/verified-source-policy.ts: rev-parse --is-inside-work-tree": "inside",

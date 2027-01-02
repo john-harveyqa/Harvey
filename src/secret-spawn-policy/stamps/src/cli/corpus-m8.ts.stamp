@@ -1,0 +1,23 @@
+version 3
+1c42b6b787da4827bdf90f4f6b074283f66fc6329c7da5a8ddaadc260853c470
+import "./sync-stdio.js"
+ab288f3db6b373fae4445dda8689f3e4d78315b920637745eb352e4111f0476b
+import "node:child_process"
+3394048891f600420b13e9b4968b874b73eecd47cb57a9fde485feaf8a2c0833
+import "node:fs"
+9875b00e41feaca355a2c69ba48058207e907d12c33590aadb94593bf1c4f50e
+import "node:path"
+70a998dd61a9e26f5367950755294fc649ce366d7d5af6eedac043ce5bddb315
+import "./args.js"
+8520c4c7b18267a743e6a546c7be46699d1d8cd6df07a9815dc95888ed1f3066
+import "../scan/external-corpus.js"
+7ccee90d65e77904d47c668ad0cd0acf7392a497d48ed3b7a45ca057f537bccb
+import "../scan/m8-corpus-artifacts.js"
+60dd2c4f84730679b3efe01e3e53c34d3fd49a1bb36ce7ea27ced6df56b7fa03
+import "../scan/m8-corpus.js"
+4376d97d4ff31eb95ceace7a00b4ad0b349441745fa799e001ee14907a492268
+import "../fs-walk.js"
+d5455421850869b573f3928d3fa5a3bc31aade3e5d16e6f0cc98978dc3906fe3
+import "../secret-redact.js"
+1c25893a45b2bf6b3e773ac7f1b96b80613293df71a6a9db5c93c0c0a4fc4bda
+TryStatement

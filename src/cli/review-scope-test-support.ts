@@ -8,6 +8,7 @@ import { expect } from "vitest";
 import { readNamesSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
 import { importClosure, parseUnifiedDiff, policyPaths, riskTier, tierInputs, type FileDiff, type TreeReader } from "../review-scope.js";
+import { gateFixturePolicy } from "./spawn-policy-test-support.js";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -98,9 +99,9 @@ export function ruleCodeFixture(gitIn: GitIn, run: RuleCodeRun) {
   const COMPARED = closure.length + 1;
   const data = ["CLAUDE.md", ...selectionClosure, "src/secret-spawn-policy.json", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", "package.json", ...rendererModuleFiles()];
   const populate = (repo: string): void => {
-    for (const path of new Set([...closure, ...data])) {
+    for (const [path, text] of Object.entries({ ...Object.fromEntries([...closure, ...data].map((path) => [path, read(path)])), ...gateFixturePolicy() })) {
       mkdirSync(dirname(join(repo, path)), { recursive: true });
-      writeFileSync(join(repo, path), read(path));
+      writeFileSync(join(repo, path), text);
     }
     symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
     writeFileSync(join(repo, ".gitignore"), "node_modules\n");

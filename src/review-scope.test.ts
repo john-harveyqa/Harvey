@@ -705,11 +705,9 @@ describe("a path that differs only in letter case or Unicode form from a rule pa
   });
 
   // A fold may only raise: an exact-path Low grant or demotion is not given to a variant spelling.
-  it("gives a variant none of an exact path's demotions: doctrine baseline, spawn-policy re-stamp, named baseline", () => {
+  it("gives a variant none of an exact path's demotions: doctrine baseline, named baseline", () => {
     expect(tierOf(diffOf("doctrine/baseline.json", "+x")).tier).toBe("medium");
     expect(tierOf(diffOf("doctrine/Baseline.json", "+x")).tier).toBe("high");
-    expect(tierOf(restamp).tier).toBe("medium");
-    expect(tierOf(restamp.replaceAll("src/secret-spawn-policy.json", "src/Secret-Spawn-Policy.json")).tier).toBe("high");
     expect(tierOf(diffOf("Test-Only-Exports.baseline.json", '-    "src/a.ts",')).paths[0]!.tier).not.toBe("low");
   });
 
@@ -886,11 +884,6 @@ const rewritten = diffOf("src/secret-spawn-policy.json", '-      "reason": "the 
 const CALL_SITE = [...POLICY].find((p) => p.startsWith("src/cli/") && !p.endsWith(".test.ts") && !securityGuardPaths().has(p) && !INPUTS.rendererModules.has(p))!;
 
 describe("narrowed High tier (GitLab #1929, option 3)", () => {
-  it("puts a spawn-policy change that only re-stamps fingerprints at Medium when no file it names changed", () => {
-    expect(tierOf(restamp)).toMatchObject({ tier: "medium", paths: [{ path: "src/secret-spawn-policy.json", reason: "a spawn-policy re-stamp: only fingerprint values changed, and no file the policy names" }] });
-    expect(tierOf(restamp + diffOf("src/planted.test.ts", '+spawn("node", ["x"]);')).tier).toBe("medium");
-  });
-
   // !246 review 246-S1-1, failing closed: any changed line of a non-test file the policy names is High.
   it("keeps any change to a non-test file the spawn policy names High, re-stamp or not", () => {
     expect(tierWith(INPUTS, restamp + diffOf(CALL_SITE, "+// a comment"), checkoutSource)).toMatchObject({

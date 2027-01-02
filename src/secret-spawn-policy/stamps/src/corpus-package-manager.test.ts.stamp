@@ -1,0 +1,27 @@
+version 3
+de53ae709db572909ed8b4c67a75bb168901ad796d9eb4635fa12f59eb172516
+import "node:crypto"
+a81c806568e5c1bfa0e6c350ef360b84aa31990f908a5f669990ea7869f9d6de
+import "node:child_process"
+1862f88bec08d33e759baa021c7bb2f71438bfeca3d11e67949b367c2a556c3f
+import "node:fs"
+0dcc3f7c214417a9c607581c1508d11d862a4df88231cc25cfabe9fb83ae28b2
+import "node:os"
+47ba058db4edb33bda0fa4b1540a5d1ffd94dcca92efc5de4bc1b81d7e03cf92
+import "node:path"
+1a91bba5e845758c2b7c001258356e08a8836003e0f52345ee910f3351ccae26
+import "vitest"
+51f67ee033a41f04c062519cab5902dbad1823457f2a6953b3d74f4f7eaff21c
+import "../report-template/render.mjs"
+8308fb1900c2060d0a49ffe974d3ff365a6586bfb9d3665085bdb41d46f29341
+import "./corpus-dependency-preparation.js"
+4987ab9e2c6265614e3354dab4b86788a378c5fd2c7eb3428fa07ee6323e7dd2
+import "./corpus-package-manager.js"
+0557c7236c47d6923348c0e1144949a760e9537724658f03866edc6309b53600
+import "./corpus-scanner-runner.js"
+ca8c118dd4f6bbb65d0644362cc4d85c7e9a2d3f81d85c5837ee58f81e210d2c
+import "./package-manager.js"
+75326f7ec04557cc9ddfb8f660bd8acaedc9f8bd68eb083e87267c4250872b05
+variable meta
+756760acd8d511795c30e4559d5d09d58e9e58ede19e3d07f1f29719a943f248
+call describe

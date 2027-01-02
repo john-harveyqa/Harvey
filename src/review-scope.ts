@@ -12,6 +12,7 @@ import { posix } from "node:path";
 import ts from "typescript";
 import { isAlias, isMap, isPair, isScalar, isSeq, parseAllDocuments, visit, type Node as YamlNode } from "yaml";
 import { foldPath } from "./path-fold.js";
+import { SPAWN_POLICY, SPAWN_POLICY_FOLDER } from "./spawn-policy-store.js";
 import { VERIFY_ARTIFACT_DIR } from "./verify-artifacts.js";
 
 type SecurityMatch = { path: string; reason: string };
@@ -25,9 +26,13 @@ const GUARD_PATHS: ReadonlyMap<string, string> = new Map([
   ["src/launch-diagnostics.ts", "the unsafe Node option and diagnostic rules sync-stdio and the launchers apply"],
   ["src/secret-redact.ts", "the redaction rules every client-facing excerpt passes through"],
   ["src/secret-argv.ts", "the sanctioned ways to hand a secret to a child (never argv)"],
-  ["src/secret-spawn-policy.json", "the audited child-process policy"],
+  [SPAWN_POLICY, "the audited child-process policy"],
   ["src/secret-spawn-guard.test.ts", "the guard that enforces the audited child-process policy"],
 ]);
+
+// GitLab #3780 (operator ruling 2026-12-28): every change to the policy is High with the security pass, its notes and its
+// stamps as much as its rows, so the folder is matched whole, in any letter case.
+export const SPAWN_POLICY_FOLDER_REASON = "a review note or a source stamp of the audited child-process policy";
 
 // GitLab #2613, #2662: files that are not guards themselves but decide what a guarded launch loads before the CLI's own
 // code runs, or which tests a merge request runs. A change to one takes the security pass by path (operator ruling on
@@ -1457,6 +1462,8 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   // checkout writes over the rule's path is rated as that path is.
   const guard = ruleMatch(GUARD_PATHS, paths);
   if (guard) reasons.push({ kind: "guard", path: guard.path, reason: `${GUARD_PATHS.get(guard.key)!}${variantOf(guard.path, guard.key)}` });
+  const stored = paths.find((p) => fold(p).startsWith(`${fold(SPAWN_POLICY_FOLDER)}/`));
+  if (stored) reasons.push({ kind: "guard", path: stored, reason: SPAWN_POLICY_FOLDER_REASON });
   const deciding = ruleMatch(LAUNCH_CONFIG_SET, paths) ??ruleMatch(launchConfig, paths) ?? ruleMatch(testSelection, paths);
   if (deciding) {
     const key = deciding.key;
@@ -2193,13 +2200,7 @@ function pathTierRead(path: string, file: FileDiff, inputs: TierInputs, focusedP
 
 // GitLab #1929 (3), failing closed after !246 review 246-S1-1: no line rule separates a routine edit of a
 // spawn call site or input from one that moves a credential into a child's argv, so any change to a
-// non-test file the spawn policy names is High. Only the policy file itself is demoted, and only when
-// its diff changes nothing but fingerprint values and no non-test file the policy names changed with it.
-export const SPAWN_POLICY = "src/secret-spawn-policy.json";
-const FINGERPRINT_LINE = /^\s*"(?:sourceSha256|reviewedSourceSha256)": "[0-9a-f]{64}",?$/;
-const fingerprintsOnly = (file: FileDiff): boolean =>
-  !file.oldPath && file.added.length > 0 && file.added.length === file.removed.length && file.lines.every((line) => FINGERPRINT_LINE.test(line));
-
+// non-test file the spawn policy names is High, and so is any change to the policy itself (GitLab #3780).
 // GitLab #1929 (3): a test or fixture file's spawn line is High only when the same change passes a child
 // an environment or strips one: a changed line in that file naming an identifier that ends in `env`
 // or `environment` (`env:`, `process.env`, `childEnv`, `childEnvironment`, `delete cleanEnv.NODE_OPTIONS`). A test's spawn with no environment
@@ -2234,11 +2235,10 @@ function signOffReason(path: string, inputs: TierInputs): string | undefined {
 }
 
 /** Whether a security reason makes its path High, or the reason it does not. */
-function securityHigh(reason: SecurityReason, path: string, file: FileDiff, restampOnly: boolean): true | string {
+function securityHigh(reason: SecurityReason, path: string, file: FileDiff): true | string {
   // Markdown executes nothing, so text in it that reads like a spawn, a redactor or a credential is
   // prose about one (SESSION.md naming a bearer header). Only a guard or spawn-policy path is High by name.
   if (path.endsWith(".md") && reason.kind !== "guard" && reason.kind !== "policy") return "prose";
-  if (reason.kind === "guard" && reason.path === SPAWN_POLICY && restampOnly) return "a spawn-policy re-stamp: only fingerprint values changed, and no file the policy names";
   if (reason.kind === "policy" && isTestSource(path)) return "a test the spawn policy names: its lines are read by the test rules";
   if (reason.kind === "child-process" && isTestSource(path) && !file.lines.some((line) => ENVIRONMENT_LINE.test(line))) return "a test's child-process call that neither passes nor strips an environment";
   return true;
@@ -2252,15 +2252,12 @@ function securityHigh(reason: SecurityReason, path: string, file: FileDiff, rest
  */
 export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain) {
   if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
-  const policyFile = files.find((f) => f.path === SPAWN_POLICY || f.oldPath === SPAWN_POLICY);
-  const namedSourceChanged = files.some((f) => [f.path, f.oldPath].some((p) => p !== undefined && p !== SPAWN_POLICY && inputs.spawnPolicyPaths.has(p) && !isTestSource(p)));
-  const restampOnly = policyFile !== undefined && fingerprintsOnly(policyFile) && !namedSourceChanged;
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
     const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced, verifyChain, changedPathSet(files));
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
-      const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
+      const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file) }));
       const high = verdicts.find((v) => v.high === true);
       if (file.unreadable) {
         paths.push({ path, tier: "high", reason: "a change the diff shows as binary or without lines, so no line rule read it" });
@@ -2406,8 +2403,8 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
 // new commits are then not reviewed work: the required pipeline, which runs on the rebased head, is what
 // checks the two together. A conflict resolution, a dropped or added commit, or a hunk whose context moved
 // shows as `!`, `<` or `>`, and the review runs again.
-// The one new commit that does not unbind is a merge of main whose only hand-resolved file is the spawn policy, resolved
-// the one way its runbook allows (GitLab #3495, src/review-policy-merge.ts, which the CLI passes as `carry`).
+// The one new commit that does not unbind is a merge of main whose only hand-resolved files are stamps of the spawn policy,
+// each its merged source's (GitLab #3495, #3780, src/review-policy-merge.ts, which the CLI passes as `carry`).
 
 /**
  * Runs a read-only git query in the repository under review; undefined when git exits non-zero. `latin1` returns each

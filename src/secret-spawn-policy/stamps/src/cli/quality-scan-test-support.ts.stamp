@@ -1,0 +1,11 @@
+version 3
+d71571ba56764b4912c5283411e5b54d43876bc38190380f628dcfeda5d540b3
+import "node:fs"
+0dcc3f7c214417a9c607581c1508d11d862a4df88231cc25cfabe9fb83ae28b2
+import "node:os"
+92b4c001f839d1a6e3cf765068b54eb3db75e18f2847103f069a35badd2d0c3c
+import "node:path"
+ee926b8e5ea75063267fe6989e1f5038f68629cce16ba8791830c268690dbe80
+import "../guard-mutation-process.js"
+1a79c8812d14c975e7ca591f45b9e5eb1fa9dee468ca43ff0883d83169abb12b
+function createQualityScanTestHarness

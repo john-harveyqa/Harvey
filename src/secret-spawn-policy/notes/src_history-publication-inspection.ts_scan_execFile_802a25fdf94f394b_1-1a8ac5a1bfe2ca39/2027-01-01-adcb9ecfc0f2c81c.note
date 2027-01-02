@@ -1,0 +1,1 @@
+Read scan and scannerArgs completely: dir is the realpath of a fresh mkdtemp payload directory, reportDir a fresh mkdtemp directory and reportPath a file inside it; all are generated pathnames. The report is parsed, hashed per candidate and removed in finally; failure messages omit scanner output.

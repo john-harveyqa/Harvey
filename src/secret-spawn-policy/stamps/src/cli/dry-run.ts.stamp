@@ -1,0 +1,81 @@
+version 3
+1c42b6b787da4827bdf90f4f6b074283f66fc6329c7da5a8ddaadc260853c470
+import "./sync-stdio.js"
+adfafac700ed3c08b997150c15f9ebe94fb5dbe6da0aa9f48b7a64ab707bdf2c
+import "node:child_process"
+87b96d4776a4d7271b3a2d288dbf0816a1ea181ac93f2a6d15368c42f09d0a00
+import "node:fs"
+0dcc3f7c214417a9c607581c1508d11d862a4df88231cc25cfabe9fb83ae28b2
+import "node:os"
+bf2e1323aa544dfa5edde72ed3b9f3a2c4b9ade14d9445e517d2ba447ec98a2a
+import "node:path"
+c7237dd76997a4c0ea540cfced27b748637e06dbe11562c9940688387788fd9c
+import "../ci-liveness.js"
+707de7948e4b601f76db6edda35fa1ceefa2c0baee10108c05b109ffd7444da9
+import "../dry-run-advisory-snapshot.js"
+3ca66661b0a41a9e7c95aed6168804ebf2fa13153e50a6d6a4916cd8d4aaa75a
+import "../corpus-advisory-snapshot.js"
+db97723d587c2c72762e0863c87ca6c56b870989380d1e60d65c2a50bb1f04e5
+import "../scan/mechanical-phase-cache.js"
+035ba47308131a2896157f471ade71a1f4d1d794a58c72d78dd48f1237a13220
+import "../fs-walk.js"
+d8cc142e422e536d1acfc0cbd5aba5e18a96b4be0024f16680a0b4668a7e177d
+import "../../tools/pii-classify.mjs"
+24d7cbf3f933662ebc6cd05fd6934240301a995911780bf48405ad94c18e2ff7
+import "../definer-classifier.js"
+58c184d751ce6dbbbcc9542fbed208dc71c7cb614280c1780649d50f6ecc3ac8
+import "../cwe-map.js"
+52f4a7861468734bef55a0e58247915344442f24e32756a5775ec0a3e03fd94c
+import "../findings.js"
+5ba3a5bd3e1660b477327cbd10cdcee88ed7f6099175b3d7c6ac5d26377fdc59
+import "../grant-classifier.js"
+1f11dd7121ddcab0d61858a73370cc6829f6a66111b1cdb9af2d002aa66bb360
+import "../migration-sql-parse.js"
+0f4126df98e3b8d7f003aafd8b53826597201636551f3c46261e41caa4724c08
+import "../scan/mechanical.js"
+04d0737be17d8bc6c8d47a6bc2fda92d39fff94d1a4b30d746b8b794390994d7
+import "../scan/scanner-not-run.js"
+05d81240cd65ec5005b6dcde2771e2b0b674c0baebb1d3c1fb872225f348544e
+import "../scan/manifest-osv.js"
+786bcb4079f85fd6d4f15835c17d7931457569e772ec52811dae03a6e2c1fb64
+import "../scan/registry-integrity.js"
+c6fa9333d26445f45621f5133a446572a5e3bad4ccd18ab0056416525759b3d6
+import "../scan/scan-scope.js"
+f1a8e6ca197f9f823a7c6a27673d1076ff334a1298646a0f9f697eb752aca44e
+import "../dry-run-artifacts.js"
+f992255b6036281edf02931331cacf3b835c1016cc6bf0325b12f72dcb732e3f
+import "../semgrep-registry-input.js"
+f687592afd6d81889863992328f8c47594b54d13ae34f1a97e876c082b0de3f1
+import "../pentest/scorecard.js"
+5c8f90cee0e8c2383e8e4ff17ea708a33bd682dc8a986ce41a81257b5c55bf63
+import "../cli-entry-point.js"
+767ceafe56d3261fd356f2ea8a990dea963010a808bf2307f6dfeb1d3eeb09a7
+interface PhaseResult
+21c34ff540214a85cdac3e43f4c69eece8a725bd91f7fb701382e1735b2e1d17
+function timePhase
+5f1e667a9b9a3d3d69edf092b964ac6033916c68bc8775dfe53103ddff8081f9
+function readMigrations
+bb049e452c681214db6f8298ee7d9b41c58aad78a906ae74b4067b5d565b54d6
+variable BUILD_ARTIFACT_IGNORE
+aee0c67ed65751fdd71a88e8facf494f5db48ff5163b27f825ccf0d4c3514e75
+function findEnvFixtures
+96051adce6cc452766e4b3d2f7ae12a2254f50131d6ae28f9f5bdfd2283e2604
+function buildScratchTarget
+8b7f93338a3abe8201b62d22713aea017ab8961dfaa2ba8dde2a5f658848b2fc
+variable ASSUMED_DEFAULT_FUNCTION_EXPOSURE
+e2cefc77df51c69b2d0c544fb29fcd3148eb8ce6e8b40be5c49b6cfb09d7d4db
+function calibrationManifestAdvisories
+d53aace54429bfd850302ba353a8b19f4ce1fa4fe3b3b7bcaf630d73406a4ab8
+function calibrationRegistryIntegrity
+7b0aebe27bc3a74498d22e1e9c8eed4eb6a5335e33a0bfa7dec3745efe662f81
+function arg
+9bbb8d81bca5715ef443af042de0270acb68b4a0a2536dc780bcf738e426cee6
+interface DryRunAdvisoryOptions
+0db7c535c6158c29c147935d3f189333b9d48f3aa436658a47dec9914ca75d0d
+function selectAdvisorySnapshot
+8ea9674577ae22b671748d1b13e435f87d390aad2691196caec19f24aa4649b5
+function generateDryRun
+9737a861f00a68c10ba0b47d4accfd465e90720fc385cf641939d4c1c830e578
+function main
+d83bff8d92300b7fd1c5e981774d014641b7ad6a664da1261de43c9b0a1d0ab9
+IfStatement

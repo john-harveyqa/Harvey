@@ -7,45 +7,18 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { automaticMergeDifference, storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
-import { policyMergeBinding } from "./review-policy-merge.js";
-import { importClosure, SPAWN_POLICY, type Git } from "./review-scope.js";
+import { mergedPolicyErrors, policyMergeBinding } from "./review-policy-merge.js";
+import { importClosure, type Git } from "./review-scope.js";
 import { postGate, type CommentsApi, type PrComment } from "./review-verdicts.js";
-import { sourceFingerprint } from "./spawn-policy-fingerprint.js";
+import { SPAWN_POLICY, stampPath } from "./spawn-policy-store.js";
+import { notesOf, policyFiles, stampsOf, type Files, type FixtureRow } from "./cli/spawn-policy-test-support.js";
 
-// GitLab #3495: a verdict is carried across a merge of main whose only hand-resolved file is the spawn policy, and across
-// nothing else. Each head is a real commit in a repository built here; the rows that decide a merge run the gate itself.
+// GitLab #3495, #3780: a verdict is carried across a merge of main whose only hand-resolved files are stamps of the spawn
+// policy, each its merged source's, and across nothing else. Each head is a real commit in a repository built here; the rows that decide a merge run the gate itself.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 const ENTRY = "src/cli/review-scope.ts";
 const closureOf = (entry: string): string[] => importClosure(entry, (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
-
-type Files = Record<string, string>;
-type Row = Record<string, unknown> & { provenance?: { reviewer: string; evidence: string; inputs: unknown[] } };
-type Policy = { schemaVersion: number; sourceRoot: string; entries: Row[]; templates: Row[] };
-
-const A = "src/zz-a.ts#run:spawnSync:1";
-const B = "src/zz-b.ts#run:spawnSync:1";
-const C = "src/zz-c.ts#run:spawnSync:1";
-/** The spawn policy of a tree that holds `files`: every fingerprint is the guard's, `evidence` is each row's text. */
-function policyOf(files: Files, evidence: Record<string, string>): Policy {
-  const print = (path: string): string => sourceFingerprint(path, files[path]!);
-  const entry = (callKey: string, path: string, inputs: string[]): Row => ({
-    path, symbol: "run", primitive: "spawnSync", callKey, argvSource: `the fixed argv of ${path}`, disposition: "no-target-secret", reason: `only fixed words reach the child of ${path}`,
-    provenance: { reviewer: "fixture", evidence: evidence[callKey]!, inputs: inputs.map((input) => ({ path: input, sourceSha256: print(input) })) },
-    falsifier: `pass a value to the child of ${path}`, reviewedSourceSha256: print(path), fingerprintVersion: 2,
-  });
-  return {
-    schemaVersion: 1, sourceRoot: "src",
-    entries: [entry(A, "src/zz-a.ts", ["src/zz-shared.ts"]), entry(B, "src/zz-b.ts", ["src/zz-shared.ts"]), entry(C, "src/zz-c.ts", [])],
-    templates: [{ templateKey: "src/zz-c.ts#template:T", path: "src/zz-c.ts", symbol: "T", templateSha256: "a".repeat(64), callKeys: [], consumer: { path: "src/zz-a.ts", symbol: "run", sourceSha256: print("src/zz-a.ts") }, fingerprintVersion: 2 }],
-  };
-}
-const text = (policy: Policy): string => `${JSON.stringify(policy, null, 2)}\n`;
-const edited = (policy: Policy, change: (policy: Policy) => void): string => {
-  const copy = structuredClone(policy);
-  change(copy);
-  return text(copy);
-};
 
 const repo = mkdtempSync(join(tmpdir(), "policy-merge-repo-"));
 const scratch = mkdtempSync(join(tmpdir(), "policy-merge-"));
@@ -86,27 +59,30 @@ const mergeOn = (ours: string, theirs: string, files: Files, message = "Merge ma
   return commitAll(message);
 };
 
-// main0: every row stamped. The branch changes zz-a.ts, so it re-stamps rows A and T and adds to A's evidence; main then
-// changes zz-shared.ts twice, so it re-stamps A and B beside the branch's lines each time and adds to A's evidence too.
+// The branch adds a statement to zz-shared.ts just before the one main changes, twice. Git merges the source, whose
+// statements stand apart, and leaves its stamp in conflict, where they are neighbours. Both sides add a note to one row.
 const plain = (first = "one", last = "nine"): string => [first, "two", "three", "four", "five", "six", "seven", "eight", last].map((word) => `export const ${word} = 1;\n`).join("");
-const files0: Files = { "src/zz-a.ts": "export const a = 0;\n", "src/zz-b.ts": "export const b = 0;\n", "src/zz-c.ts": "export const c = 0;\n", "src/zz-shared.ts": "export const s = 0;\n" };
-const evidence0 = { [A]: "Read A.", [B]: "Read B.", [C]: "Read C." };
-const branchFiles = { "src/zz-a.ts": "export const a = 100;\n" };
-const BRANCH_TEXT = " Branch: A takes one more fixed word.";
-const files1 = { ...files0, "src/zz-shared.ts": "export const s = 1;\n" };
-const evidence1 = { ...evidence0, [A]: `${evidence0[A]!} Main 1: shared grew.` };
-const files2 = { ...files0, "src/zz-shared.ts": "export const s = 2;\n" };
-const evidence2 = { ...evidence1, [A]: `${evidence1[A]!} Main 2: shared grew again.`, [C]: "Read C. Main 2 read it again." };
+const SHARED = "src/zz-shared.ts";
+const SHARED_STAMP = stampPath(SHARED);
+const GAP = "//\n".repeat(8);
+const shared = (two: number, extra = ""): string => `export const one = 1;\n${extra}${GAP}export const two = ${two};\n`;
+const EXTRA = "export const extra = 1;\n";
+const files0: Files = { "src/zz-a.ts": "export const a = 0;\n", "src/zz-b.ts": "export const b = 0;\n", "src/zz-c.ts": "export const c = 0;\n", [SHARED]: shared(0) };
+const A_NOTES: FixtureRow["notes"] = [["2027-01-01", "Read A."]];
+const rows: FixtureRow[] = [{ path: "src/zz-a.ts", inputs: [SHARED], notes: A_NOTES }, { path: "src/zz-b.ts", inputs: [SHARED], notes: [["2027-01-01", "Read B."]] }, { path: "src/zz-c.ts", notes: [["2027-01-01", "Read C."]] }];
+const rowsWith = (reason: string): string => policyFiles(files0, rows.map((row, i) => (i === 0 ? { ...row, reason } : row)))[SPAWN_POLICY]!;
+/** zz-shared.ts at `text`, and its stamp. */
+const sharedAt = (text: string): Files => ({ [SHARED]: text, ...stampsOf({ [SHARED]: text }, [SHARED]) });
 
 git("init", "-q", "-b", "main");
 const support = ["CLAUDE.md", "tsconfig.json", "package.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closureOf(ENTRY), ...closureOf("src/cli/test-deps.ts"), ...readNamesSafe(join(ROOT, "report-template")).filter((name) => name.endsWith(".mjs")).map((name) => `report-template/${name}`)];
 write(Object.fromEntries(support.map((path) => [path, read(path)])));
-write({ ...files0, "src/zz-plain.ts": plain(), "src/zz-clash.ts": "export const clash = 0;\n", [SPAWN_POLICY]: text(policyOf(files0, evidence0)) });
+write({ ...files0, "src/zz-plain.ts": plain(), "src/zz-clash.ts": "export const clash = 0;\n", ...policyFiles(files0, rows) });
 const main0 = commitAll("main 0");
 // A side branch that main later merges: its commit is an ancestor of main that main itself never pointed at.
 const side = commitOn(main0, { "src/zz-side.ts": "export const side = 1;\n" }, "side work");
-const main1 = commitOn(main0, { ...files1, "src/zz-plain.ts": plain("first"), [SPAWN_POLICY]: text(policyOf(files1, evidence1)) }, "main 1");
-const main2 = commitOn(main1, { ...files2, [SPAWN_POLICY]: text(policyOf(files2, evidence2)) }, "main 2");
+const main1 = commitOn(main0, { ...sharedAt(shared(1)), ...notesOf("src/zz-a.ts", [["2027-01-03", "Main 1: shared grew."]]), "src/zz-plain.ts": plain("first") }, "main 1");
+const main2 = commitOn(main1, { ...sharedAt(shared(2)), ...notesOf("src/zz-a.ts", [["2027-01-04", "Main 2: shared grew again."]]) }, "main 2");
 const mainTip = mergeOn(main2, side, {}, "Merge the side branch");
 git("branch", "-f", "main", mainTip);
 // GitLab #2614: an MR's base must be in the history of the checkout the gate runs from, so the gate here is the
@@ -115,16 +91,15 @@ const mainCheckout = join(scratch, "main-checkout");
 git("worktree", "add", "-q", "--detach", mainCheckout, mainTip);
 symlinkSync(join(ROOT, "node_modules"), join(mainCheckout, "node_modules"));
 
-const branchPolicy = policyOf({ ...files0, ...branchFiles }, { ...evidence0, [A]: `${evidence0[A]!}${BRANCH_TEXT}` });
 // `.gitlab-ci.yml` makes the operator's sign-off required beside the three reviews of a High change.
-const branchWork = { ...branchFiles, "src/zz-plain.ts": plain("one", "ninth"), ".gitlab-ci.yml": "# fixture\n" };
-const reviewed = commitOn(main0, { ...branchWork, [SPAWN_POLICY]: text(branchPolicy) }, "the reviewed work");
+const branchWork: Files = { ...sharedAt(shared(0, EXTRA)), ...notesOf("src/zz-a.ts", [["2027-01-03", "Branch: one more statement in shared."]]), "src/zz-plain.ts": plain("one", "ninth"), ".gitlab-ci.yml": "# fixture\n" };
+const reviewed = commitOn(main0, branchWork, "the reviewed work");
 
-// The resolution the runbook prescribes, written out by this test: main's file, the branch's two rows re-derived.
-const resolved1 = policyOf({ ...files1, ...branchFiles }, { ...evidence1, [A]: `${evidence1[A]!}${BRANCH_TEXT}` });
-const resolved2 = policyOf({ ...files2, ...branchFiles }, { ...evidence2, [A]: `${evidence2[A]!}${BRANCH_TEXT}` });
-const merged1 = mergeOn(reviewed, main1, { [SPAWN_POLICY]: text(resolved1) });
-const merged2 = mergeOn(merged1, main2, { [SPAWN_POLICY]: text(resolved2) });
+// The resolution the runbook prescribes: git's merge of everything, and the stamp of the merged source.
+const resolved1 = stampsOf({ [SHARED]: shared(1, EXTRA) }, [SHARED]);
+const resolved2 = stampsOf({ [SHARED]: shared(2, EXTRA) }, [SHARED]);
+const merged1 = mergeOn(reviewed, main1, resolved1);
+const merged2 = mergeOn(merged1, main2, resolved2);
 
 const PASSES = ["defect", "security", "acceptance", "operator"];
 const verdict = (pass: string, sha: string, says = "clean"): string => {
@@ -144,10 +119,11 @@ const gate = (head: string, verdicts: string[], mainSha: string | null = mainTip
 const all = (sha: string): string[] => PASSES.map((pass) => verdict(pass, sha));
 const crossed = (merge: string, main: string) => ({ merge, main });
 
-describe("the gate carries verdicts across a merge of main that only re-derives the spawn policy (GitLab #3495)", () => {
+describe("the gate carries verdicts across a merge of main that only re-stamps (GitLab #3495, #3780)", () => {
   it("accepts every verdict, the operator's among them, and names each one, its head and the merge; post-gate names them too", () => {
-    expect(tryGit("merge-tree", "--write-tree", "--no-messages", "--name-only", reviewed, main1).stdout.split("\n").slice(1).filter(Boolean), "the policy is what git left to resolve by hand").toEqual([SPAWN_POLICY]);
-    const { status, json } = gate(merged1, all(reviewed));
+    expect(tryGit("merge-tree", "--write-tree", "--no-messages", "--name-only", reviewed, main1).stdout.split("\n").slice(1).filter(Boolean), "the stamp is what git left to resolve by hand").toEqual([SHARED_STAMP]);
+    // At main 1: the later mains conflict with this head again, which the gate refuses whatever the verdicts are (below).
+    const { status, json } = gate(merged1, all(reviewed), main1);
     const carried = { from: reviewed, merges: [crossed(merged1, main1)] };
     expect(json.reviews.map(({ pass, reviewed_head_sha, binding, carried }) => ({ pass, reviewed_head_sha, binding, carried }))).toEqual(PASSES.map((pass) => ({ pass, reviewed_head_sha: reviewed, binding: "policy-merge", carried })));
     expect(json.reviews[0]!.detail).toContain("did not see the commits of main merged there");
@@ -176,39 +152,33 @@ describe("the gate carries verdicts across a merge of main that only re-derives 
   });
 
   // Each head below is one step from the accepted one. Every verdict is void, the operator's with the rest.
-  const at = (policy: string, extra: Files = {}, message?: string) => mergeOn(reviewed, main1, { [SPAWN_POLICY]: policy, ...extra }, message);
+  const at = (extra: Files = {}, message?: string) => mergeOn(reviewed, main1, { ...resolved1, ...extra }, message);
   const refused: [string, () => { from?: string; head: string; main?: string }, string][] = [
     ["a second file resolved by hand", () => {
       const from = commitOn(reviewed, { "src/zz-clash.ts": "export const clash = 1;\n" });
       const main = commitOn(main1, { "src/zz-clash.ts": "export const clash = 2;\n" });
-      return { from, main, head: mergeOn(from, main, { [SPAWN_POLICY]: text(resolved1), "src/zz-clash.ts": "export const clash = 3;\n" }) };
-    }, 'resolved a second file by hand: "src/zz-clash.ts"'],
-    ["an extra change to a file git merged by itself", () => ({ head: at(text(resolved1), { "src/zz-plain.ts": `${plain("first", "ninth")}export const extra = 1;\n` }) }), `holds a change that is not git's own merge of its parents: "src/zz-plain.ts"`],
-    ["a file the merge commit adds", () => ({ head: at(text(resolved1), { "src/zz-new.ts": "export const extra = 1;\n" }) }), `holds a change that is not git's own merge of its parents: "src/zz-new.ts"`],
-    ["a policy row added", () => ({ head: at(edited(resolved1, (p) => p.entries.push({ ...p.entries[2]!, callKey: "src/zz-c.ts#extra:spawnSync:1" }))) }), 'added the policy row(s) "src/zz-c.ts#extra:spawnSync:1"'],
-    ["a policy row removed", () => ({ head: at(edited(resolved1, (p) => p.entries.splice(2, 1))) }), `removed the policy row(s) ${JSON.stringify(C)}`],
-    ["policy rows reordered", () => ({ head: at(edited(resolved1, (p) => p.entries.reverse())) }), 'reordered the policy rows under "entries"'],
-    ["main's evidence dropped from a row the branch owns", () => ({ head: at(edited(resolved1, (p) => { p.entries[0]!.provenance!.evidence = `${evidence0[A]!}${BRANCH_TEXT}`; })) }), `changed the text of the policy row ${A} (provenance), which is not main's text with the branch's reviewed change`],
-    ["evidence changed in a row the branch does not own", () => ({ head: at(edited(resolved1, (p) => { p.entries[1]!.provenance!.evidence += " And more."; })) }), `changed the text of the policy row ${B} (provenance), which is not main's, in a row the branch did not own`],
-    ["a fingerprint changed on a row the branch does not own", () => ({ head: at(edited(resolved1, (p) => { p.entries[2]!.reviewedSourceSha256 = "b".repeat(64); })) }), `changed a fingerprint of the policy row ${C}, which the branch did not own`],
-    ["a merge whose other parent is not on main", () => ({ head: mergeOn(reviewed, commitOn(main1, { "src/zz-stray.ts": "export const stray = 1;\n" }), { [SPAWN_POLICY]: text(resolved1) }) }), "is not a commit of main (it is not on the first-parent history of"],
-    ["a rebase that is not identical", () => ({ head: commitOn(main1, { ...branchWork, "src/zz-plain.ts": plain("first", "ninth"), [SPAWN_POLICY]: text(resolved1) }, "the reviewed work") }), "the rebase changed, added or dropped a commit"],
+      return { from, main, head: mergeOn(from, main, { ...resolved1, "src/zz-clash.ts": "export const clash = 3;\n" }) };
+    }, 'resolved by hand a file that is no stamp of the spawn policy: "src/zz-clash.ts"'],
+    ["a conflict in the rows resolved by hand", () => {
+      const from = commitOn(reviewed, { [SPAWN_POLICY]: rowsWith("The branch reads only the fixed word `run`.") });
+      const main = commitOn(main1, { [SPAWN_POLICY]: rowsWith("Main reads only the fixed word `run`.") });
+      return { from, main, head: mergeOn(from, main, { ...resolved1, [SPAWN_POLICY]: rowsWith("The branch reads only the fixed word `run`.") }) };
+    }, `resolved by hand a file that is no stamp of the spawn policy: "${SPAWN_POLICY}"`],
+    ["an extra change to a file git merged by itself", () => ({ head: at({ "src/zz-plain.ts": `${plain("first", "ninth")}export const extra = 1;\n` }) }), `holds a change that is not git's own merge of its parents: "src/zz-plain.ts"`],
+    ["a file the merge commit adds", () => ({ head: at({ "src/zz-new.ts": "export const extra = 1;\n" }) }), `holds a change that is not git's own merge of its parents: "src/zz-new.ts"`],
+    ["a reason the merge commit rewrites", () => ({ head: at({ [SPAWN_POLICY]: rowsWith("Another reason, for the fixed word `run`.") }) }), `holds a change that is not git's own merge of its parents: "${SPAWN_POLICY}"`],
+    ["a note the merge commit adds", () => ({ head: at(notesOf("src/zz-b.ts", [["2027-01-05", "Read again."]])) }), 'holds a change that is not git\'s own merge of its parents: "src/secret-spawn-policy/notes/'],
+    ["main's own stamp taken whole", () => ({ head: at(stampsOf({ [SHARED]: shared(1) }, [SHARED])) }), `${SHARED_STAMP} at`],
+    ["the branch's own stamp taken whole", () => ({ head: at(stampsOf({ [SHARED]: shared(0, EXTRA) }, [SHARED])) }), `is not the stamp the spawn guard computes from the merged ${SHARED}`],
+    ["a wrong stamp of a file neither side changed", () => ({ head: at({ [stampPath("src/zz-c.ts")]: "version 3\n" }) }), "is not the stamp the spawn guard computes from the merged src/zz-c.ts"],
+    ["a merge whose other parent is not on main", () => ({ head: mergeOn(reviewed, commitOn(main1, { "src/zz-stray.ts": "export const stray = 1;\n" }), resolved1) }), "is not a commit of main (it is not on the first-parent history of"],
+    ["a rebase that is not identical", () => ({ head: commitOn(main1, { ...branchWork, [SHARED]: shared(1, EXTRA), ...resolved1, "src/zz-plain.ts": plain("first", "ninth") }, "the reviewed work") }), "the rebase changed, added or dropped a commit"],
     ["parents with two merge bases", () => {
       const early = commitOn(main0, { "src/zz-early.ts": "export const early = 1;\n" }, "early branch work");
       const main = mergeOn(main1, early, {}, "Merge the early work");
-      const from = commitOn(mergeOn(early, main1, {}), { ...branchWork, "src/zz-plain.ts": plain("first", "ninth"), [SPAWN_POLICY]: text(resolved1) });
+      const from = commitOn(mergeOn(early, main1, {}), { ...branchWork, [SHARED]: shared(1, EXTRA), ...resolved1, "src/zz-plain.ts": plain("first", "ninth") });
       return { from, main, head: mergeOn(from, main, {}) };
     }, "have 2 merge bases, not one"],
-    ["a policy the branch changed outside its rows, dropped in the merge", () => {
-      const from = commitOn(reviewed, { [SPAWN_POLICY]: text({ ...branchPolicy, schemaVersion: 2 }) });
-      return { from, head: mergeOn(from, main1, { [SPAWN_POLICY]: text(resolved1) }) };
-    }, "the branch changed the policy outside its rows"],
-    ["two policy rows under one key", () => ({ head: at(edited(resolved1, (p) => p.entries.push(p.entries[2]!))) }), 'holds two rows with one key under "entries"'],
-    ["a row of the branch stamped with another fingerprint version", () => {
-      const older = (policy: Policy): string => edited(policy, (p) => { p.entries[0]!.fingerprintVersion = 1; });
-      const from = commitOn(reviewed, { [SPAWN_POLICY]: older(branchPolicy) });
-      return { from, head: mergeOn(from, main1, { [SPAWN_POLICY]: older(resolved1) }) };
-    }, `the policy row ${A} is not stamped with fingerprint version 2`],
   ];
   it.each(refused)("voids every verdict on %s", (_label, build, reason) => {
     try {
@@ -230,7 +200,7 @@ describe("the gate carries verdicts across a merge of main that only re-derives 
 
   it("reads main from --main-sha, not from a ref the checkout under review can move", () => {
     const stray = commitOn(main1, { "src/zz-stray.ts": "export const stray = 2;\n" });
-    const head = mergeOn(reviewed, stray, { [SPAWN_POLICY]: text(resolved1) });
+    const head = mergeOn(reviewed, stray, resolved1);
     git("branch", "-f", "main", stray);
     try {
       const { json } = gate(head, all(reviewed));
@@ -242,12 +212,46 @@ describe("the gate carries verdicts across a merge of main that only re-derives 
   });
 });
 
+// GitLab #3780 (operator ruling 2026-12-28): the gate merges the head with main in memory and refuses a wrong stamp there.
+describe("the gate judges the spawn policy of the head merged with main (GitLab #3780)", () => {
+  type Judged = Gate & { mergedSpawnPolicy: string[] };
+  const judged = (head: string, main: string): { status: number | null; json: Judged } => gate(head, all(head), main) as { status: number | null; json: Judged };
+
+  it("passes two changes to different statements of one file, and refuses a clean merge whose stamp nobody made", () => {
+    // Main adds a row that names zz-plain.ts, stamped as main has it. The branch, whose policy names no such file, edited it.
+    const named = rows.map((row, i) => (i === 2 ? { ...row, inputs: ["src/zz-plain.ts"] } : row));
+    const main = commitOn(main0, policyFiles({ ...files0, "src/zz-plain.ts": plain() }, named));
+    const head = commitOn(main0, { ".gitlab-ci.yml": "# fixture\n", "src/zz-plain.ts": plain("one", "ninth") });
+    expect(tryGit("merge-tree", "--write-tree", "--no-messages", main, head).status, "git merges the two without a conflict").toBe(0);
+    const wrong = judged(head, main);
+    expect({ status: wrong.status, missing: wrong.json.missing, blocking: wrong.json.blocking, ok: wrong.json.ok }).toEqual({ status: 1, missing: [], blocking: [], ok: false });
+    expect(wrong.json.mergedSpawnPolicy).toEqual([expect.stringContaining(`stale stamp ${stampPath("src/zz-plain.ts")}: src/zz-plain.ts is not what was reviewed`)]);
+    // The same head against a main that does not name the file is right, and the gate passes.
+    const right = judged(head, main0);
+    expect({ status: right.status, merged: right.json.mergedSpawnPolicy, ok: right.json.ok }).toEqual({ status: 0, merged: [], ok: true });
+  });
+
+  it("refuses a head that does not merge cleanly, naming the file, whatever its verdicts say", () => {
+    const { status, json } = judged(merged1, mainTip);
+    expect({ status, missing: json.missing, ok: json.ok }).toEqual({ status: 1, missing: [], ok: false });
+    expect(json.mergedSpawnPolicy).toEqual([expect.stringContaining(`does not merge cleanly with main's ${mainTip} (${JSON.stringify(SHARED_STAMP)})`)]);
+  });
+
+  it("gives the reason when git makes no merge, and reads commits from either repository", () => {
+    expect(mergedPolicyErrors([repo], mainTip, "1".repeat(40))).toEqual([expect.stringMatching(/was not merged with main's .* so the merged spawn policy was not judged: /)]);
+    const apart = join(scratch, "apart.git");
+    git("init", "-q", "--bare", apart);
+    expect(mergedPolicyErrors([apart], mainTip, merged2), "a repository that holds neither commit").toHaveLength(1);
+    expect(mergedPolicyErrors([apart, repo], mainTip, merged2)).toEqual([]);
+  });
+});
+
 // Each row changes what plain git answers in the checkout without changing a commit. The gate's answer is the commits'.
 describe("the gate judges the stored commits, whatever else the checkout's repository holds (GitLab #3495)", () => {
   const PLAIN = "src/zz-plain.ts";
   // The merge base as it would read with main 1's edit already in it: git's merge then drops that edit.
   const otherTree = (): string => git("rev-parse", `${commitOn(main0, { [PLAIN]: plain("first") }, "another tree")}^{tree}`);
-  const dropsMainsEdit = (): string => mergeOn(reviewed, main1, { [SPAWN_POLICY]: text(resolved1), [PLAIN]: plain("one", "ninth") });
+  const dropsMainsEdit = (): string => mergeOn(reviewed, main1, { ...resolved1, [PLAIN]: plain("one", "ninth") });
   const plainGitDropsIt = (): void => expect(git("show", `${tryGit("merge-tree", "--write-tree", reviewed, main1).stdout.slice(0, 40)}:${PLAIN}`), "plain git answers from the planted state").toBe(plain("one", "ninth").trim());
   const graph = join(repo, ".git", "objects", "info", "commit-graph");
   const states: [string, () => string, () => void, () => void, string][] = [
@@ -270,7 +274,7 @@ describe("the gate judges the stored commits, whatever else the checkout's repos
       git("replace", main0, git("commit-tree", otherTree(), "-m", "another merge base"));
       plainGitDropsIt();
     }, () => git("replace", "-d", main0), `holds a change that is not git's own merge of its parents: "${PLAIN}"`],
-    ["a trailer setting", () => mergeOn(reviewed, main1, { [SPAWN_POLICY]: text(resolved1) }, "Merge main\n\nCensus-Ack: src/zz-a.ts#*"), () => {
+    ["a trailer setting", () => mergeOn(reviewed, main1, resolved1, "Merge main\n\nCensus-Ack: src/zz-a.ts#*"), () => {
       const shown = (): string => git("log", "-1", "--format=%(trailers:key=Census-Ack,valueonly)", "HEAD");
       expect(shown()).toBe("src/zz-a.ts#*");
       git("config", "trailer.separators", "=");
@@ -294,7 +298,7 @@ describe("the gate judges the stored commits, whatever else the checkout's repos
 
 describe("policyMergeBinding refuses every other shape (GitLab #3495)", () => {
   const bind = (head: string, from = reviewed, main = mainTip) => policyMergeBinding(from, head, main, repo, storedObjectsGit(repo));
-  const at = (policy: string, message?: string): string => mergeOn(reviewed, main1, { [SPAWN_POLICY]: policy }, message);
+  const at = (message?: string): string => mergeOn(reviewed, main1, resolved1, message);
   const raw = (tree: string, ...parents: string[]): string => git("commit-tree", `${tree}^{tree}`, ...parents.flatMap((parent) => ["-p", parent]), "-m", "raw");
 
   it("answers as the gate does, and leaves nothing in the repository or the temporary folder", () => {
@@ -305,36 +309,38 @@ describe("policyMergeBinding refuses every other shape (GitLab #3495)", () => {
 
   const shapes: [string, () => { head: string; from?: string; main?: string }, string][] = [
     ["an ordinary commit after the merge", () => ({ head: commitOn(merged1, {}, "one more") }), "is not a merge of main: it has 1 parent(s), not two"],
-    ["an ordinary commit before the merge", () => ({ head: mergeOn(commitOn(reviewed, {}, "one more"), main1, { [SPAWN_POLICY]: text(resolved1) }) }), "is not a merge of main: it has 1 parent(s), not two"],
+    ["an ordinary commit before the merge", () => ({ head: mergeOn(commitOn(reviewed, {}, "one more"), main1, resolved1) }), "is not a merge of main: it has 1 parent(s), not two"],
     ["a merge of three parents", () => ({ head: raw(merged1, reviewed, main1, side) }), "it has 3 parent(s), not two"],
     ["a merge with main, itself a merge commit, as its first parent", () => ({ head: raw(merged1, mergeOn(main0, side, {}), reviewed) }), "not the previous head"],
     ["a commit of a branch main merged, which main never pointed at", () => ({ head: mergeOn(reviewed, side, {}) }), "is not a commit of main"],
     ["a commit of main newer than the main the gate was given", () => ({ head: merged1, main: main0 }), "is not a commit of main"],
     ["a merge of a commit of main the branch already held, which changes nothing", () => ({ from: merged2, head: raw(merged2, merged2, main1) }), `merges ${main1}, which the branch already held`],
-    ["main's own policy taken whole", () => ({ head: at(text(policyOf(files1, evidence1))) }), `changed the text of the policy row ${A}`],
-    ["a fingerprint of an owned row that is not the file's", () => ({ head: at(edited(resolved1, (p) => { p.entries[0]!.reviewedSourceSha256 = "b".repeat(64); })) }), `a fingerprint of the policy row ${A} is not the one the spawn guard computes`],
-    ["a template row's fingerprint that is not the file's", () => ({ head: at(edited(resolved1, (p) => { (p.templates[0]!.consumer as Row).sourceSha256 = "b".repeat(64); })) }), "is not the one the spawn guard computes"],
-    ["a field changed outside the rows", () => ({ head: at(text({ ...resolved1, schemaVersion: 2 })) }), "differs outside its rows"],
-    ["a duplicate key the JSON reader drops", () => ({ head: at(text(resolved1).replace('"disposition": "no-target-secret"', '"disposition": "guarded",\n      "disposition": "no-target-secret"')) }), "in how the JSON is written"],
-    ["a policy that is not JSON", () => ({ head: at("<<<<<<< HEAD\n") }), "is not a JSON object"],
-    ["an executable policy file", () => {
+    ["an executable stamp", () => {
       git("checkout", "-q", "--detach", merged1);
-      chmodSync(join(repo, SPAWN_POLICY), 0o755);
+      chmodSync(join(repo, SHARED_STAMP), 0o755);
       git("add", "-A");
       const tree = git("write-tree");
       git("reset", "-q", "--hard");
       return { head: git("commit-tree", tree, "-p", reviewed, "-p", main1, "-m", "raw") };
-    }, "is not an ordinary file"],
-    ["a merge message that acknowledges environment census rows", () => ({ head: at(text(resolved1), "Merge main\n\nCensus-Ack: src/zz-a.ts#*") }), "names Census-Ack"],
-    ["a merge message that names the acknowledgement in other letters, outside its trailers", () => ({ head: at(text(resolved1), "Merge main\n\ncensus-ACK: src/zz-a.ts#*\n\nMore words.") }), "names Census-Ack"],
+    }, `${SHARED_STAMP} is not an ordinary file`],
+    ["a stamp that is a link", () => {
+      git("checkout", "-q", "--detach", merged1);
+      rmSync(join(repo, SHARED_STAMP));
+      symlinkSync("zz-c.ts.stamp", join(repo, SHARED_STAMP));
+      git("add", "-A");
+      const tree = git("write-tree");
+      git("reset", "-q", "--hard");
+      return { head: git("commit-tree", tree, "-p", reviewed, "-p", main1, "-m", "raw") };
+    }, `${SHARED_STAMP} is not an ordinary file`],
+    ["a merge message that acknowledges environment census rows", () => ({ head: at("Merge main\n\nCensus-Ack: src/zz-a.ts#*") }), "names Census-Ack"],
+    ["a merge message that names the acknowledgement in other letters, outside its trailers", () => ({ head: at("Merge main\n\ncensus-ACK: src/zz-a.ts#*\n\nMore words.") }), "names Census-Ack"],
     ["a merge commit that declares a text encoding", () => ({ head: git("-c", "i18n.commitEncoding=ISO-8859-1", "commit-tree", `${merged1}^{tree}`, "-p", reviewed, "-p", main1, "-m", "raw") }), "declares a text encoding"],
-    ["a policy whose rows are not a keyed list", () => ({ head: at(text({ ...resolved1, templates: [{ path: "src/zz-c.ts" }] })) }), 'has no list of keyed rows under "templates"'],
-    ["a file a policy row names that the merge does not hold", () => {
+    ["a stamp of a file the merge does not hold", () => {
       git("checkout", "-q", "--detach", reviewed);
       git("rm", "-q", "src/zz-b.ts");
       const from = commitAll("remove zz-b.ts");
-      return { from, head: mergeOn(from, main1, { [SPAWN_POLICY]: text(resolved1) }) };
-    }, '"src/zz-b.ts", which a policy row names, is not an ordinary file'],
+      return { from, head: mergeOn(from, main1, { ...resolved1, [stampPath("src/zz-b.ts")]: "version 3\n" }) };
+    }, '"src/zz-b.ts", which src/secret-spawn-policy/stamps/src/zz-b.ts.stamp stamps, is not an ordinary file'],
     ["a main that is a ref, not a full sha", () => ({ head: merged1, main: "main" }), "main's tip was not given as a full sha"],
     ["a main the checkout does not hold", () => ({ head: merged1, main: "1".repeat(40) }), `git rev-list of ${"1".repeat(40)} failed`],
   ];
@@ -344,18 +350,17 @@ describe("policyMergeBinding refuses every other shape (GitLab #3495)", () => {
   });
 
   // A command that fails is no answer, never an empty one: each row makes one of the proof's own reads fail or lie.
-  const reads: [string, string, string | undefined, string][] = [
-    ["the list of new commits", "rev-list --first-parent --parents", undefined, "git rev-list of the new commits failed"],
-    ["the merge bases", "merge-base --all", undefined, "have 0 merge bases, not one"],
-    ["the merge commit", "cat-file commit", undefined, "was not read"],
-    ["the merge commit's own bytes", "cat-file commit", "tree 0\n\nMerge main\n", "do not hash to its id"],
-    ["the policy's tree entry", "ls-tree -z", undefined, "is not an ordinary file at"],
-    ["the policy's bytes", "cat-file --batch", undefined, "was not read"],
-    ["the files main and the merge differ in", "diff --name-only", undefined, "git diff of main and the merge failed"],
+  const reads: [string, RegExp, string | undefined, string][] = [
+    ["the list of new commits", /^rev-list --first-parent --parents/, undefined, "git rev-list of the new commits failed"],
+    ["the merge bases", /^merge-base --all/, undefined, "have 0 merge bases, not one"],
+    ["the merge commit", /^cat-file commit/, undefined, "was not read"],
+    ["the merge commit's own bytes", /^cat-file commit/, "tree 0\n\nMerge main\n", "do not hash to its id"],
+    ["the stamp's tree entry", /^ls-tree -z/, undefined, "is not an ordinary file at"],
+    ["the stamp's bytes", /^cat-file (?:--batch|blob)/, undefined, "is not an ordinary file at"],
   ];
   it.each(reads)("voids the verdict when git does not give %s", (_label, command, answer, reason) => {
     const stored = storedObjectsGit(repo);
-    const failing: Git = (args, read) => (args.join(" ").startsWith(command) ? answer : stored(args, read));
+    const failing: Git = (args, read) => (command.test(args.join(" ")) ? answer : stored(args, read));
     expect(policyMergeBinding(reviewed, merged1, mainTip, repo, failing)).toEqual({ binding: "stale", detail: expect.stringContaining(reason) });
   });
 
@@ -364,37 +369,16 @@ describe("policyMergeBinding refuses every other shape (GitLab #3495)", () => {
     expect(automaticMergeDifference(repo, reviewed, main1, "1".repeat(40))).toContain("git diff failed");
   });
 
-  // What the branch itself did to the policy decides whether main's file with its rows re-stamped says the same thing.
-  const branches: [string, (policy: Policy) => void, (policy: Policy) => void, (policy: Policy) => void, string][] = [
-    ["the branch added a row", (p) => p.entries.push({ ...p.entries[2]!, callKey: "new" }), () => {}, (p) => p.entries.push({ ...p.entries[2]!, callKey: "new" }), "the branch itself added, removed or reordered a policy row"],
-    ["the branch and main both rewrote one reason", (p) => { p.entries[0]!.reason = "branch"; }, (p) => { p.entries[0]!.reason = "main"; }, (p) => { p.entries[0]!.reason = "branch"; }, `the branch and main both changed reason of the policy row ${A}`],
-    ["the branch rewrote evidence main extended", (p) => { p.entries[0]!.provenance!.evidence = "Rewritten."; }, () => {}, (p) => { p.entries[0]!.provenance!.evidence = "Rewritten."; }, `the branch and main both changed provenance.evidence of the policy row ${A}`],
-    ["main removed a row the branch changed", () => {}, (p) => p.entries.splice(0, 1), (p) => p.entries.splice(0, 1), "main removed the policy row(s)"],
-  ];
-  it.each(branches)("voids the verdict when %s", (_label, branchEdit, mainEdit, resolution, reason) => {
-    const from = commitOn(main0, { ...branchWork, [SPAWN_POLICY]: edited(branchPolicy, branchEdit) });
-    const main = commitOn(main0, { ...files1, "src/zz-plain.ts": plain("first"), [SPAWN_POLICY]: edited(policyOf(files1, evidence1), mainEdit) });
-    expect(bind(mergeOn(from, main, { [SPAWN_POLICY]: edited(resolved1, resolution) }), from, main)).toEqual({ binding: "stale", detail: expect.stringContaining(reason) });
-  });
-
-  it("voids the verdict when a row main added names a file the branch changed, which only a new stamp would answer", () => {
-    const extra = (policy: Policy, files: Files): Policy => ({ ...policy, entries: [...policy.entries, { ...policy.entries[2]!, callKey: "main-row", provenance: { reviewer: "fixture", evidence: "Read.", inputs: [{ path: "src/zz-a.ts", sourceSha256: sourceFingerprint("src/zz-a.ts", files["src/zz-a.ts"]!) }] } }] });
-    const main = commitOn(main0, { ...files1, [SPAWN_POLICY]: text(extra(policyOf(files1, evidence1), files1)) });
-    const bound = (files: Files) => bind(mergeOn(reviewed, main, { [SPAWN_POLICY]: text(extra(resolved1, files)) }), reviewed, main);
-    expect(bound(files1)).toEqual({ binding: "stale", detail: expect.stringContaining("a fingerprint of the policy row main-row is not the one the spawn guard computes") });
-    expect(bound({ ...files1, ...branchFiles })).toEqual({ binding: "stale", detail: expect.stringContaining("changed a fingerprint of the policy row main-row, which the branch did not own") });
-  });
-
   it("does not let the repository's configuration or attributes choose the merge it is compared with", () => {
     const from = commitOn(reviewed, { "src/zz-clash.ts": "export const clash = 1;\n" });
     const main = commitOn(main1, { "src/zz-clash.ts": "export const clash = 2;\n" });
-    const head = mergeOn(from, main, { [SPAWN_POLICY]: text(resolved1), "src/zz-clash.ts": "export const clash = 1;\nexport const clash = 2;\n" });
+    const head = mergeOn(from, main, { ...resolved1, "src/zz-clash.ts": "export const clash = 1;\nexport const clash = 2;\n" });
     const attributes = join(repo, ".git", "info", "attributes");
     mkdirSync(dirname(attributes), { recursive: true });
     writeFileSync(attributes, "src/zz-clash.ts merge=union\n");
     try {
       expect(tryGit("merge-tree", "--write-tree", "--no-messages", "--name-only", from, main).stdout, "git in the repository itself reports no conflict there").not.toContain("src/zz-clash.ts");
-      expect(bind(head, from, main)).toEqual({ binding: "stale", detail: expect.stringContaining('resolved a second file by hand: "src/zz-clash.ts"') });
+      expect(bind(head, from, main)).toEqual({ binding: "stale", detail: expect.stringContaining('resolved by hand a file that is no stamp of the spawn policy: "src/zz-clash.ts"') });
     } finally {
       rmSync(attributes);
     }

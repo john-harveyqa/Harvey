@@ -1,0 +1,1 @@
+Read scan completely: the version call has a literal one-element argv and env limited to PATH and HOME set to the payload temp dir, so GITLEAKS_CONFIG cannot alter the pinned rules.

@@ -1,0 +1,7 @@
+version 3
+ba97b07dd7e5c5d3a4c75ede9dfa44a59078e35ad40a00b66e7966169d293eb8
+import "node:path"
+ba5a981144d98059cd1a9e3e41a4a3ce68505d882a389f31e457ee4129253c6e
+interface CapturedOutputRewrite
+aa3d321074c24131a8810c1b791e51600f20916731356c5b332283396b385076
+function rewriteCapturedOutputPaths

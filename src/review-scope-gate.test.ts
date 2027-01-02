@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { ROOT, read, POLICY, diffOf, ENTRY, closure, selectionClosure, reviewToolCopy, ADMISSION, CHECK_LINE, METHOD_REASON } from "./cli/review-scope-test-support.js";
+import { gateFixturePolicy } from "./cli/spawn-policy-test-support.js";
 import { readNamesSafe } from "./fs-walk.js";
 
 // GitLab #3781: an exhaustive part of review-scope.test.ts.
@@ -38,6 +39,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   // rule-code check compares with this checkout's (GitLab #2613).
   git("init", "-q", "-b", "main");
   for (const path of new Set(["CLAUDE.md", "tsconfig.json", "package.json", ...selectionClosure, "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...closure, ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)])) put(path, read(path));
+  for (const [path, text] of Object.entries(gateFixturePolicy())) put(path, text);
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");

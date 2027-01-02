@@ -33,6 +33,7 @@ const POSITIONAL_OPT_IN: Record<string, string> = {
   "review-verdicts.ts": "takes a command word (`post`, `post-gate`, `fetch`, `handoff` or `read-handoff`) as its first argument",
   "review-scope.ts": "takes a mode word (`gate` or `history`) as its first argument; the default mode takes none",
   "reader-report.ts": "takes a mode word (`check` or `template`) as its first argument",
+  "spawn-policy-layout.ts": "takes a mode word (`split`, `compare` or `join`) as its first argument",
   "push-time-gates.ts": "takes a mode word (`files`, `digest-plan` or `digest-check`) and an optional file path for the last two",
 };
 

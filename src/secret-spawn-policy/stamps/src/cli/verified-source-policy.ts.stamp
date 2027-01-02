@@ -1,0 +1,21 @@
+version 3
+1c42b6b787da4827bdf90f4f6b074283f66fc6329c7da5a8ddaadc260853c470
+import "./sync-stdio.js"
+a7e9be11cfda22ae09d9bbe6a7b9f706c1c58da0539ecc80099241a6e645c17e
+import "node:fs"
+144c24f535d2ab04297c90385b7927e4ed2518e5795e549fd03ad0d147e213ab
+import "node:path"
+a6b321ee9b64d07b250eae72fecbc4a7090f9e35ffb51772342fd5f91a6f166c
+import "../client-git.js"
+3c170a3206e403875634f4318ce1cbdb4985b6a6c692df964632dd78907e1ff0
+import "../source-copy.js"
+e1adefa5e9b608a8f70dfc8ce34b9b4c68270020f7d7e46768a9b98e6ff75413
+import "../source-inventory.js"
+d4982a9cb0c2c7d84ffba85c38f1bfbf47e479ed715ce6a0e62fac75a0545490
+function trackedFiles
+49c17768ff7326b7300fe924818102461363e20cec85d32038a63fcb1481fc4c
+function request
+8f1446e15efdb6626e6d73cba856b245db3721ebf31e1c0e994e4a2ed1a0420d
+function main
+f5c2d22e12e2cc2f0e9242bdc7b08325dc97f4041b127fb9a6318613c87ed444
+TryStatement

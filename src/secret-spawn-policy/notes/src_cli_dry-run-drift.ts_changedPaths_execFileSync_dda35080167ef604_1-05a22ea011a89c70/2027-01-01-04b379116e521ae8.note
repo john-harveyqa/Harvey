@@ -1,0 +1,1 @@
+Read the complete src/cli/dry-run-drift.ts and shipping dry-run-drift.yml filter. changedPaths is called only with arg --base/--head or literal origin/main/HEAD; workflow supplies GitHub base SHA. classifyDryRunChanges consumes returned paths after the child exits and supplies no child arguments. There are no transitive argv builders.

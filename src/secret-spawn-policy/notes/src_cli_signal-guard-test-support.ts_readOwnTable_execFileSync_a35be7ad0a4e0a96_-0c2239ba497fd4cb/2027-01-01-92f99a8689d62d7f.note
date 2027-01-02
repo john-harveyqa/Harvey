@@ -1,0 +1,1 @@
+Read src/cli/signal-guard-test-support.ts at the GitLab#2604 branch: readOwnTable is the only spawn in the file, reached from installSignalGuard's wrapper, which only test files install. Argv is two literals, the program a literal absolute path, the env an object literal with two constants. Static inspection, not a physical execution audit.
