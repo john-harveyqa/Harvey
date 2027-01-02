@@ -29,6 +29,8 @@ const COMMON = "src/detectors/common.ts";
 const ORDINARY_TREE_ONLY = ["src/stub-check.ts", "src/test-only-exports.ts"];
 // A test file that judges its rows on both trees itself.
 const BOTH_TREES_ITSELF = ["src/scan/prisma-tenant-scope.test.ts"];
+// A namespace import names no function, so it counts as one that takes `parse`.
+const takesParse = (i: { target: string; names: string[] }): boolean => i.target === COMMON && (i.names.includes("parse") || i.names.includes("*"));
 const TAKES_SHARED_TREE = /^vi\.mock\("(?:\.\/|\.\.\/detectors\/|\.\/detectors\/)common\.js", async \(original\) => \(await import\("(?:\.\/|\.\.\/cli\/|\.\/cli\/)shared-tree-test-support\.js"\)\)\.onSharedTree\(await original\(\)\)\);$/m;
 
 function valueImports(path: string): { target: string; names: string[] }[] {
@@ -44,8 +46,8 @@ function valueImports(path: string): { target: string; names: string[] }[] {
 describe("detector test files take the read-only tree (GitLab #4277)", () => {
   it("is taken by every light test file that imports a module calling parse()", () => {
     const files = readRecursiveSafe(join(ROOT, "src")).filter((name) => name.endsWith(".ts")).map((name) => `src/${name}`);
-    const parsers = new Set(files.filter((file) => !file.endsWith(".test.ts") && !ORDINARY_TREE_ONLY.includes(file) && valueImports(file).some((i) => i.target === COMMON && i.names.includes("parse"))));
-    const detectorTests = files.filter((file) => file.endsWith(".test.ts") && !HEAVY_CLI_TESTS.includes(file) && valueImports(file).some((i) => parsers.has(i.target)));
+    const parsers = new Set(files.filter((file) => !file.endsWith(".test.ts") && !ORDINARY_TREE_ONLY.includes(file) && valueImports(file).some(takesParse)));
+    const detectorTests = files.filter((file) => file.endsWith(".test.ts") && !HEAVY_CLI_TESTS.includes(file) && valueImports(file).some((i) => parsers.has(i.target) || (i.target === COMMON && i.names.includes("*"))));
     expect(detectorTests).toEqual(expect.arrayContaining(["src/detectors/app-router-safe-action.test.ts", "src/scan/leftover-auth.test.ts", ...BOTH_TREES_ITSELF]));
     const without = detectorTests.filter((file) => !BOTH_TREES_ITSELF.includes(file) && !TAKES_SHARED_TREE.test(readFileSync(join(ROOT, file), "utf8")));
     expect(without, "copy the vi.mock line of a sibling detector test, so its rows run on the tree a scan gives a detector").toEqual([]);
