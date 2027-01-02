@@ -93,6 +93,9 @@ describe("runCommand", () => {
     ].join("\n");
     vi.stubEnv("HARVEY_CLIENT_TEST_PARENT", "inherited-parent-value");
     vi.stubEnv("HARVEY_CLIENT_VERIFY_COMMAND", "stale-parent-program-must-not-run");
+    // GitLab #4271: the sandbox names a PATH folder that leads into the toolchain by its real path, so this row's PATH holds
+    // system folders only, which reach the child as written whatever the host's own PATH is.
+    vi.stubEnv("PATH", "/usr/bin:/bin");
     mkdirSync(workflows, { recursive: true });
     writeFileSync(join(workflows, "verify.yml"), [
       "on: pull_request",
