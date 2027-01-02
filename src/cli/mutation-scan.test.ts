@@ -1063,11 +1063,11 @@ describe("mutation-scan on a tree its copy for Stryker does not fully hold (GitL
   }, 240_000);
 
   /** A stand-in Stryker that writes `report`, and a stand-in `vitest list` that runs `body`, with `out` naming its list. */
-  function standIns(repo: string, report: unknown, body: string): void {
+  function standIns(repo: string, report: unknown, body: string, version = "3.2.7"): void {
     writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/a.js"] }));
     for (const path of ["node_modules/vitest", "node_modules/.bin/stryker"]) rmSync(join(repo, path));
     mkdirSync(join(repo, "node_modules", "vitest"));
-    writeFileSync(join(repo, "node_modules", "vitest", "package.json"), JSON.stringify({ name: "vitest", version: "3.2.7" }));
+    writeFileSync(join(repo, "node_modules", "vitest", "package.json"), JSON.stringify({ name: "vitest", version }));
     writeFileSync(join(repo, "node_modules", "vitest", "vitest.mjs"), `import fs from "node:fs";\nconst out = process.argv.find((arg) => arg.startsWith("--json="))?.slice(7);\n${body}\n`);
     writeFileSync(join(repo, "node_modules", ".bin", "stryker"), `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path");
@@ -1132,6 +1132,7 @@ fs.writeFileSync(file, ${JSON.stringify(JSON.stringify(report))});
     expect(parsed.unreadablePaths).toEqual(named);
     expect(parsed.moduleRecord?.note).toContain(`${named.length} file${named.length === 1 ? "" : "s"} the audit could not read`);
     for (const name of named) expect(parsed.moduleRecord?.note).toContain(name);
+    expect(parsed.moduleRecord?.note).toContain(`left out ${named.length} file(s), folder(s) or link(s)`);
   }, 240_000);
 
   /** Every path of `repo` but node_modules, with what each file holds. */
@@ -1208,6 +1209,94 @@ it('grades', () => { expect([grade(1), grade(3)]).toEqual(['low', 'high']); });
   ])("withholds the score and says the client's configuration left a test file out where $shape", async ({ files, why }) => {
     const repo = tree({ "test/a.test.js": full(), ...files });
     await notScored(repo, why);
+  }, 240_000);
+
+  // 633-R2-1: a tsconfig chain that leaves the target is rewritten in the listing's copy as in Stryker's. Stryker works on
+  // such a tree where `tsconfigFile` names no file (Harvey's own TypeScript 7 bypass sets it so).
+  const TYPED = "export const grade = (n: number): string => (n > 2 ? 'high' : 'low');\n";
+  it.each<{ shape: string; dropped: boolean }>([
+    { shape: "Stryker drops a test file", dropped: true },
+    { shape: "nothing is dropped", dropped: false },
+  ])("compares a target whose tsconfig extends a file above it, where $shape", async ({ dropped }) => {
+    const typed = (also?: string) => full(also).replace("../src/a.js", "../src/a");
+    const repo = tree({ "src/a.ts": TYPED, "helpers/index.ts": "export const x: number = 1;\n", "test/a.test.ts": typed(dropped ? "../helpers/index" : undefined), "test/smoke.test.ts": smoke.replace("../src/a.js", "../src/a"), "stryker.config.json": JSON.stringify({ ...CONFIGURED, mutate: ["src/a.ts"], tsconfigFile: "no-such.json", ...(dropped ? { ignorePatterns: ["helpers"] } : {}) }) });
+    for (const path of ["src/a.js", "test/smoke.test.js"]) rmSync(join(repo, path));
+    const above = join(repo, "..", `${basename(repo)}-base.json`);
+    dirs.push(above);
+    writeFileSync(above, JSON.stringify({ compilerOptions: { strict: true } }));
+    writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ extends: `../${basename(above)}` }));
+    if (dropped) return notScored(repo, "names no test from 1 test file(s)");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+
+  // 633-R2-1: Vitest 4 is not installed here, so its refusal of `test.workspace` is the stand-in's.
+  it.each<{ shape: string; listed: string[] }>([
+    { shape: "Stryker drops a test file", listed: ["test/a.test.js", "test/b.test.js"] },
+    { shape: "nothing is dropped", listed: ["test/a.test.js"] },
+  ])("names no workspace file to Vitest 4, where $shape", async ({ listed }) => {
+    const repo = tree({ "test/a.test.js": full(), "vitest.workspace.js": "export default ['.'];\n" });
+    const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+    const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "test/a.test.js": { tests: [{ id: "t1", name: "grades" }] } }, files: { "src/a.js": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+    standIns(repo, report, `const wrapper = await import(process.argv[process.argv.indexOf("--config") + 1]);
+if ((await wrapper.default({})).test.workspace) { process.stderr.write("Error: test.workspace is not supported\\n"); process.exit(1); }
+fs.writeFileSync(out, JSON.stringify(${JSON.stringify(listed)}.map((file) => ({ file: process.cwd() + "/" + file }))));`, "4.1.0");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    if (listed.length > 1) expect(parsed.moduleRecord?.note).toContain("names no test from 1 test file(s)");
+    else expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary === undefined).toBe(listed.length > 1);
+  }, 240_000);
+
+  // 633-R2-2: the system's message of a full disk holds this machine's paths, and the score is Stryker's already.
+  it("keeps the score and reads partial where the copy for the listing cannot be written", async () => {
+    const repo = tree({ "test/a.test.js": full() });
+    const hooks = mkdtempSync(join(tmpdir(), "harvey-m8-full-disk-"));
+    dirs.push(hooks);
+    writeFileSync(join(hooks, "full.cjs"), `const fs = require("node:fs");
+const copy = fs.copyFileSync;
+fs.copyFileSync = (from, to, ...rest) => {
+  if (String(to).includes("harvey-test-list-")) throw Object.assign(new Error("ENOSPC: no space left on device, copyfile '" + from + "' -> '" + to + "'"), { code: "ENOSPC" });
+  return copy(from, to, ...rest);
+};
+require("node:module").syncBuiltinESMExports();
+`);
+    const { status, out } = await runCli(repo, [], { NODE_OPTIONS: `--require ${join(hooks, "full.cjs")}` });
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain("Harvey could not prepare a copy of the checkout to list its test files in (ENOSPC)");
+    expect(parsed.moduleRecord?.note).not.toContain(basename(repo));
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+
+  // 633-S2-1: a test file that throws at load from an installed package. Vitest prints that frame as parent steps from the
+  // copy down to where the package really is.
+  it.each<{ shape: string; linked: boolean; message: string; said: string }>([
+    { shape: "a package of the checkout", linked: false, message: "'b: setup needed'", said: "Error: b: setup needed" },
+    { shape: "a package linked from outside it", linked: true, message: "'b: setup needed'", said: "Error: b: setup needed" },
+    { shape: "a message that holds the package's own path", linked: true, message: "'b: cannot read ' + import.meta.url", said: "its output is not quoted" },
+  ])("quotes no path above the checkout where the listing fails in $shape", async ({ linked, message, said }) => {
+    const repo = tree({ "test/a.test.js": full(), "test/b.test.js": "import { it } from 'vitest';\nimport '../src/a.js';\nimport 'thrower';\nit('b', () => {});\n" });
+    // Outside every folder Harvey rewrites, the temporary ones included.
+    const store = mkdtempSync(join("/var/tmp", "harvey-m8-package-store-"));
+    dirs.push(store);
+    const installed = join(repo, "node_modules", "thrower");
+    const held = linked ? join(store, "thrower") : installed;
+    mkdirSync(held);
+    writeFileSync(join(held, "package.json"), JSON.stringify({ name: "thrower", type: "module", main: "i.js" }));
+    writeFileSync(join(held, "i.js"), `throw new Error(${message});\n`);
+    if (linked) symlinkSync(held, installed);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as Output).moduleRecord?.note ?? "";
+    expect(note).toContain(said);
+    expect(note).not.toMatch(/\.\.\//);
+    for (const folder of [basename(repo), basename(store)]) expect(note).not.toContain(folder);
   }, 240_000);
 
   // 633-S1-2: a path the client's code wrote into the list, outside the checkout, is counted and never printed.

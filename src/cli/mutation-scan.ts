@@ -109,6 +109,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
@@ -2478,31 +2479,51 @@ function testFilesStrykerOmitted(root: string, runCwd: string, report: StrykerRe
   const copied = copyPackagesFor(root);
   if (copied && "refused" in copied) return { declined: copied.refused };
   let bin: string;
+  // Vitest 4 takes no workspace file: it ignores one left in a tree and refuses the option that names it.
+  let major: number;
   try {
     const from = copied ? dirname(copied.modules[0]!) : realOrSelf(root);
-    bin = join(dirname(createRequire(join(from, "package.json")).resolve("vitest/package.json")), "vitest.mjs");
+    const manifest = createRequire(join(from, "package.json")).resolve("vitest/package.json");
+    bin = join(dirname(manifest), "vitest.mjs");
+    major = Number.parseInt(String(parseJsonObject(readRegularFileText(manifest))?.version), 10);
   } catch {
     return { declined: "no installed Vitest was found from the checkout" };
   }
-  const workDir = makeRunFolder(temporaryPrefix("harvey-test-list-"));
+  const pristine = snapshotPristine(root, loadSourceFiles(root), [...protectedInputPaths]);
+  let workDir: string | undefined;
+  /** A temporary disk that runs out under the copy costs the comparison and keeps the run. */
+  const unprepared = (error: unknown): { declined: string } => ({
+    declined: error instanceof ClientSandboxRefusal || error instanceof SourceCopyError ? error.message
+      // The system's own message holds this machine's paths, so only its code is said.
+      : `Harvey could not prepare a copy of the checkout to list its test files in (${(error as NodeJS.ErrnoException).code ?? (error as Error).name})`,
+  });
   try {
-    const pristine = snapshotPristine(root, loadSourceFiles(root), [...protectedInputPaths]);
-    const runDir = join(workDir, "run");
-    mkdirSync(runDir);
+    let copy: string;
+    let config: string;
     const leftOut = new Set<string>();
-    copyFilteredSourceTree(root, runDir, (path) => !path.split("/").some((part) => part === "node_modules" || part === ".git"), undefined,
-      (path, unreachable, bytes) => { leftOut.add(path); recordUnreadable(root, join(root, path), path.endsWith("/"), unreachable, bytes); },
-      (path) => { leftOut.add(path); }, (path, reason) => { leftOut.add(path); recordWide(root, path, reason); }, undefined,
-      (path) => { if (existsSync(join(root, path))) leftOut.add(path); });
-    if (copied) mirrorCopyPackages(copied, runDir, workDir);
-    else for (const link of mirrorForSuite(root, runDir)) leftOut.add(link);
-    const copy = realpathSync.native(runDir);
-    const dir = typeof options.dir === "string" ? within(options.dir) : undefined;
-    const related = options.related === false ? undefined : Object.keys(report.files).flatMap((file) => { const rel = within(file); return rel === undefined ? [] : [resolve(copy, rel)]; });
-    // The wrapper is outside the folder Vitest would search for a workspace file, so the client's is named to it.
-    const workspace = VITEST_WORKSPACE_NAMES.map((name) => join(named === undefined ? copy : dirname(join(copy, named)), name)).find(existsSync);
-    const config = join(workDir, "harvey.vitest.config.mts");
-    writeFileSync(config, `${named === undefined ? "const original = {};" : `import original from ${JSON.stringify(join(copy, named))};`}
+    try {
+      workDir = makeRunFolder(temporaryPrefix("harvey-test-list-"));
+      const runDir = join(workDir, "run");
+      mkdirSync(runDir);
+      copyFilteredSourceTree(root, runDir, (path) => !path.split("/").some((part) => part === "node_modules" || part === ".git"), undefined,
+        (path, unreachable, bytes) => { leftOut.add(bytes ? spelledPath(path, bytes) : path); recordUnreadable(root, join(root, path), path.endsWith("/"), unreachable, bytes); },
+        (path) => { leftOut.add(path); }, (path, reason) => { leftOut.add(path); recordWide(root, path, reason); }, undefined,
+        (path) => { if (existsSync(join(root, path))) leftOut.add(path); });
+      if (copied) mirrorCopyPackages(copied, runDir, workDir);
+      else for (const link of mirrorForSuite(root, runDir)) leftOut.add(link);
+      // As Stryker's copy has them (stageStrykerSource): a tsconfig chain that leaves the checkout would resolve against the
+      // copy's own folder.
+      for (const { path, text } of tsconfigChainRewrites(root)) {
+        const rel = relative(root, path);
+        if (rel.split(sep)[0] !== ".." && !isAbsolute(rel) && !rel.split(sep).includes("node_modules")) writeInCopy(runDir, join(runDir, rel), text);
+      }
+      copy = realpathSync.native(runDir);
+      const dir = typeof options.dir === "string" ? within(options.dir) : undefined;
+      const related = options.related === false ? undefined : Object.keys(report.files).flatMap((file) => { const rel = within(file); return rel === undefined ? [] : [resolve(copy, rel)]; });
+      // The wrapper is outside the folder Vitest would search for a workspace file, so the client's is named to it.
+      const workspace = major < 4 ? VITEST_WORKSPACE_NAMES.map((name) => join(named === undefined ? copy : dirname(join(copy, named)), name)).find(existsSync) : undefined;
+      config = join(workDir, "harvey.vitest.config.mts");
+      writeFileSync(config, `${named === undefined ? "const original = {};" : `import original from ${JSON.stringify(join(copy, named))};`}
 import { resolve } from "node:path";
 export default async (env) => {
   const config = await (typeof original === "function" ? original(env) : original);
@@ -2512,6 +2533,10 @@ export default async (env) => {
   return { ...config, root, test: { ...config.test, ...(dir === undefined ? {} : { dir }), ...(workspace === null ? {} : { workspace }), ...${JSON.stringify(related ? { related } : {})}, passWithNoTests: true, typecheck: { enabled: false } } };
 };
 `);
+    } catch (error) {
+      return unprepared(error);
+    }
+    const folder = workDir;
     const sandbox = clientSandbox();
     noteUnsandboxed(sandbox, "M8's test file listing");
     const access = withCopyPackages(suiteReadAccess([root]), copied);
@@ -2519,17 +2544,20 @@ export default async (env) => {
     if (unreachable) return { declined: unreachable };
     /** The test files one `vitest list` names: those in the copy by their path in the checkout, and how many are not. */
     const list = (name: string, extra: Record<string, string>): { files: Set<string>; outside: number } | { declined: string } => {
-      const listing = join(workDir, name);
-      const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(workDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, process.execPath, [bin, "list", "--config", config, `--json=${listing}`]);
+      const listing = join(folder, name);
+      const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(folder), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, process.execPath, [bin, "list", "--config", config, `--json=${listing}`]);
       startedSuiteChild(sandbox, suiteNetwork());
       const run = ownedRunSync(launch.file, launch.args, { cwd: copy, env: clientChildEnv(process.env, { ...suiteGrants, ...extra, ...launch.env }), suite: {}, timeoutMs: toolDeadlineMs(10 * 60) });
       launch.cleanup();
       suiteRunEnded("M8's test file listing", run.end);
       assertTreePristine(pristine, "#1285");
       const failure = runFailure(run);
-      if (failure !== undefined) return { declined: `\`vitest list\` in a copy of the checkout ${failure}: ${clientFailureExcerpt(`${run.stderr}\n${run.stdout}`, 300, [copy, workDir, root, targetDir])}` };
+      if (failure !== undefined) {
+        const message = errorMessageLine(`${run.stderr}\n${run.stdout}`, [copy, folder, root, targetDir]);
+        return { declined: `\`vitest list\` in a copy of the checkout ${failure}${message === undefined ? "; its output is not quoted" : `: ${message}`}` };
+      }
       if (!existsSync(listing)) return { declined: "Vitest wrote no list" };
-      const text = readChildFile(workDir, listing);
+      const text = readChildFile(folder, listing);
       let rows: unknown;
       try {
         rows = JSON.parse(text);
@@ -2578,8 +2606,21 @@ export default async (env) => {
     if (error instanceof RefusedTargetFileError) return { declined: "the list Vitest wrote was not a regular file Harvey may read" };
     throw error;
   } finally {
-    removeRunFolder(workDir);
+    if (workDir !== undefined) removeRunFolder(workDir);
   }
+}
+
+/**
+ * The first error message line of a child's output, rewritten like every quoted child text. No stack frame or code line is
+ * quoted: Vitest prints a frame in an installed package as parent steps down to the operator's own folders. Undefined when
+ * there is no such line, or what is left of it still holds a path that leads out of a known folder.
+ */
+function errorMessageLine(output: string, folders: readonly string[]): string | undefined {
+  const line = stripVTControlCharacters(output).split("\n").find((text) => /Error\b[^:]*:/.test(text))?.trim().slice(0, 2000);
+  if (line === undefined) return undefined;
+  const whole = clientFailureExcerpt(line, 2000, folders);
+  // A parent step, a home-relative path, or a `/` that begins a path rather than continues a name or a placeholder.
+  return /\.\.[\\/]|[\\/]\.\.|~[\\/]|(?<![\w.>*@-])[\\/][^\s'"]/.test(whole) ? undefined : clientFailureExcerpt(line, 300, folders);
 }
 
 /** GitLab #4289: why no score is given, naming each dropped file under what the configuration was found to say about it. */
