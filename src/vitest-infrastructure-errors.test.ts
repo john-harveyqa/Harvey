@@ -6,7 +6,7 @@ import { getHeapStatistics } from "node:v8";
 import { isMainThread } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TestModule } from "vitest/node";
-import InfrastructureErrorReporter, { infrastructureVerdict, type RunTally, startResourceLog, tallyRun, workerDeathVerdict } from "../vitest.infrastructure-errors.js";
+import InfrastructureErrorReporter, { infrastructureVerdict, runResults, type RunTally, startResourceLog, tallyRun, workerDeathVerdict } from "../vitest.infrastructure-errors.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -206,7 +206,7 @@ describe("recording what a CI run had left when it was killed (GitLab #3296)", (
     vi.useFakeTimers();
     vi.stubEnv("CI", ci);
     const emitter: NodeJS.EventEmitter = process;
-    const events = ["unhandledRejection", "exit"];
+    const events = ["unhandledRejection", "uncaughtExceptionMonitor", "exit"];
     const before = events.map((event) => emitter.listeners(event));
     const reporter = new InfrastructureErrorReporter();
     try {
@@ -219,5 +219,26 @@ describe("recording what a CI run had left when it was killed (GitLab #3296)", (
         for (const listener of emitter.listeners(event)) if (!before[index]!.includes(listener)) emitter.off(event, listener as () => void);
       });
     }
+  });
+});
+
+// GitLab#4354: src/cli/test-deps.ts forgives no run that holds either of these.
+describe("what a run's results file says beyond its failed files", () => {
+  const module = (name: string, state: string, tests: string[] = []) => ({
+    moduleId: resolve(process.cwd(), name),
+    state: () => state,
+    ok: () => state !== "failed",
+    diagnostic: () => ({ environmentSetupDuration: 0, prepareDuration: 0, collectDuration: 0, setupDuration: 0, duration: 0 }),
+    children: { allTests: () => tests.map((result) => ({ result: () => ({ state: result }) })) },
+  }) as unknown as TestModule;
+
+  it("names each file with no final state, though vitest calls it ok, and no finished one", () => {
+    const results = runResults([module("queued.test.ts", "queued"), module("pending.test.ts", "pending"), module("lost.test.ts", "passed", ["passed", "pending"]), module("passed.test.ts", "passed", ["passed"]), module("failed.test.ts", "failed", ["failed"]), module("skipped.test.ts", "skipped", ["skipped"])], []);
+    expect(results.unfinished).toEqual(["queued.test.ts", "pending.test.ts", "lost.test.ts"]);
+  });
+
+  it("keeps the first line of each unhandled error, with its file when vitest names one", () => {
+    const results = runResults([], [{ message: "boom\nsecond line", VITEST_TEST_PATH: resolve(process.cwd(), "a.test.ts") }, { message: "x".repeat(500) }]);
+    expect(results.unhandled).toEqual(["a.test.ts: boom", "x".repeat(300)]);
   });
 });

@@ -164,3 +164,95 @@ describe("the test step as shards (GitLab #3778)", () => {
     for (const args of [["plan"], ["plan", "--shards", "0"], ["shard"], ["shard", "x"], ["merge", "--base", "HEAD"], ["run", "--shards", "2"]]) expect(f.cli(args, {}).code, args.join(" ")).toBe(1);
   });
 });
+
+// GitLab#4354: a traced run reruns its failed files alone. Those passing says nothing about whatever else made vitest
+// exit non-zero, so the run is forgiven only when the failed files are the whole explanation.
+describe("a traced run that reruns a flaky file alone (GitLab#4354)", () => {
+  const FLAKE = 'if (!existsSync("flaked-once")) { writeFileSync("flaked-once", ""); throw new Error("fails once"); }';
+  const REJECT = 'void Promise.reject(new Error("left unhandled by this file"));\n  await new Promise((done) => setTimeout(done, 100));';
+
+  function fixture(bodies: Record<string, string>, config: { exclude?: string[]; globalSetup?: string } = {}): ReturnType<typeof repository> & { staged: string } {
+    const f = repository();
+    for (const [name, body] of Object.entries(bodies)) {
+      writeFileSync(join(f.root, "src", `${name}.test.ts`), `import { existsSync, readFileSync, writeFileSync } from "node:fs";\nimport { expect, it } from "vitest";\nit("runs", async () => {\n  ${name === "a" ? 'expect(readFileSync("src/data.ts", "utf8")).toContain("value");' : 'expect(readFileSync("src/other.ts", "utf8")).toContain("value");'}\n  ${body}\n});\n`);
+    }
+    if (config.globalSetup) writeFileSync(join(f.root, "setup.mjs"), config.globalSetup);
+    const trace = { include: ["src/**/*.test.ts"], exclude: config.exclude ?? [], setupFiles: [join(ROOT, "tools", "test-deps-trace-setup.ts")], ...(config.globalSetup ? { globalSetup: ["./setup.mjs"] } : {}) };
+    writeFileSync(join(f.root, "tools", "test-deps.vitest.config.ts"), `export default { test: ${JSON.stringify(trace)} };\n`);
+    appendFileSync(join(f.root, ".gitignore"), "flaked-once\nsetup-once\n");
+    f.git("add", "-A");
+    f.git("commit", "-q", "-m", "bodies");
+    return { ...f, staged: join(f.root, ".harvey-verify", "test-deps-manifest.json.gz") };
+  }
+
+  /** Main's push run both ways: the one job, then the shards. One shard, so both bodies share one vitest run. */
+  function bothPaths(make: () => ReturnType<typeof fixture>): { path: string; code: number | null; output: string; published: boolean }[] {
+    const single = make();
+    const run = single.cli(["run"], single.main);
+    const sharded = make();
+    sharded.cli(["plan", "--shards", "1"], sharded.main);
+    const shard = sharded.cli(["shard", "1"], sharded.main);
+    const merged = sharded.cli(["merge"], { ...sharded.main, VERIFY_NEEDS: SUCCESS });
+    return [
+      { path: "run", code: run.code, output: run.stdout + run.stderr, published: existsSync(single.staged) },
+      { path: "shard", code: shard.code, output: shard.stdout + shard.stderr, published: false },
+      { path: "merge", code: merged.code, output: merged.stdout + merged.stderr, published: existsSync(sharded.staged) },
+    ];
+  }
+
+  it.each([
+    { order: "the flaky file first", bodies: { a: FLAKE, b: REJECT }, erroring: "src/b.test.ts" },
+    { order: "the erroring file first", bodies: { a: REJECT, b: FLAKE }, erroring: "src/a.test.ts" },
+  ])("is red for an unhandled error in another file, with $order", ({ bodies, erroring }) => {
+    for (const { path, code, output, published } of bothPaths(() => fixture(bodies))) {
+      expect(code, `${path}\n${output}`).toBe(1);
+      expect(published, path).toBe(false);
+      if (path !== "merge") expect(output, path).toContain(`unhandled error: ${erroring}: left unhandled by this file`);
+    }
+  });
+
+  it("still forgives a file that fails once and passes alone, and says so", () => {
+    for (const { path, code, output, published } of bothPaths(() => fixture({ a: FLAKE }))) {
+      expect(code, `${path}\n${output}`).toBe(0);
+      expect(published, path).toBe(path !== "shard");
+      if (path !== "merge") expect(output, path).toContain("forgiven as load flakes, each passed alone: src/a.test.ts");
+    }
+  });
+
+  it("names twenty unhandled errors and counts the rest", () => {
+    const f = fixture({ a: FLAKE, b: 'for (let i = 0; i < 23; i++) void Promise.reject(new Error(`left ${i}`));\n  await new Promise((done) => setTimeout(done, 100));' });
+    const run = f.cli(["run"], f.main);
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(run.stderr.match(/^ {2}unhandled error: /gm)).toHaveLength(20);
+    expect(run.stderr).toContain("\n  and 3 more");
+  });
+
+  it("is red when a file of the run has no final state beside the flaky one", () => {
+    const f = fixture({ a: FLAKE }, { exclude: ["src/b.test.ts"] });
+    const run = f.cli(["run"], f.main);
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(run.stderr).toContain("no final state: src/b.test.ts");
+    expect(existsSync(f.staged)).toBe(false);
+  });
+
+  it.each([
+    { how: "a rejection left unhandled", body: 'void Promise.reject(new Error("failed in teardown"));\n  await new Promise((done) => setTimeout(done, 200));' },
+    { how: "a timer that throws", body: 'setTimeout(() => { throw new Error("failed in teardown"); });\n  await new Promise((done) => setTimeout(done, 200));' },
+    { how: "a teardown that rejects", body: 'throw new Error("failed in teardown");' },
+  ])("is red for $how after the run's end, beside the flaky file", ({ body }) => {
+    const f = fixture({ a: FLAKE }, { globalSetup: `import { existsSync, writeFileSync } from "node:fs";\nexport default () => async () => {\n  if (existsSync("setup-once")) return;\n  writeFileSync("setup-once", "");\n  ${body}\n};\n` });
+    const run = f.cli(["run"], f.main);
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(run.stderr).toContain("unhandled error: failed in teardown");
+    expect(existsSync(f.staged)).toBe(false);
+  });
+
+  it("does not retry a killed run that had already reported an unhandled error", () => {
+    const f = fixture({ b: REJECT.replace("void", 'if (!existsSync("flaked-once")) void') + '\n  writeFileSync("flaked-once", "");' }, { globalSetup: 'import { existsSync, writeFileSync } from "node:fs";\nexport default () => () => {\n  if (existsSync("setup-once")) return;\n  writeFileSync("setup-once", "");\n  process.kill(process.pid, "SIGKILL");\n};\n' });
+    const run = f.cli(["run"], f.main);
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(run.stdout).not.toContain("retrying the whole run");
+    expect(run.stderr).toContain("unhandled error: src/b.test.ts: left unhandled by this file");
+    expect(existsSync(f.staged)).toBe(false);
+  });
+});

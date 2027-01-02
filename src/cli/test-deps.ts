@@ -529,25 +529,42 @@ class TraceSignalled extends Error {
   constructor(readonly status: number, signal: NodeJS.Signals) { super(`test-deps: stopped by ${signal}; nothing was written`); }
 }
 
-/** One vitest run over `files`, with what its reporter wrote to `results`: the files that finished, none when the run died before its end. */
-async function reportedRun(root: string, files: readonly string[], results: string, args: readonly string[] = [], env: NodeJS.ProcessEnv = {}): Promise<{ status: number; received: NodeJS.Signals | null; ran: FileResult[] }> {
+/** What the reporter wrote at the run's end; all empty when the run died before it. */
+interface ReportedRun { status: number; received: NodeJS.Signals | null; ran: FileResult[]; unhandled: string[]; unfinished: string[] }
+
+/** One vitest run over `files`, with what its reporter wrote to `results`. */
+async function reportedRun(root: string, files: readonly string[], results: string, args: readonly string[] = [], env: NodeJS.ProcessEnv = {}): Promise<ReportedRun> {
   const { status, received } = await runInOwnGroup(vitestBin(root), ["run", "--reporter=default", `--reporter=${INFRASTRUCTURE_REPORTER}`, ...args, ...files.map((f) => join(root, f))], {
     cwd: root,
     stdio: "inherit",
     env: { ...testEnv(), HARVEY_FILE_RESULTS: results, ...env },
   });
-  return { status, received, ran: existsSync(results) ? (JSON.parse(readFileSync(results, "utf8")) as FileResult[]) : [] };
+  const wrote = existsSync(results) ? (JSON.parse(readFileSync(results, "utf8")) as { files: FileResult[]; unhandled: string[]; unfinished: string[] }) : { files: [], unhandled: [], unfinished: [] };
+  return { status, received, ran: wrote.files, unhandled: wrote.unhandled, unfinished: wrote.unfinished };
 }
 
 /** One traced vitest run over `files`; `failed` names the test files that did not pass. */
-async function traceRun(root: string, files: readonly string[], out: string, results: string, extraArgs: readonly string[] = []): Promise<{ status: number; failed: string[]; workerDied: boolean; ran: FileResult[] }> {
+async function traceRun(root: string, files: readonly string[], out: string, results: string, extraArgs: readonly string[] = []): Promise<Omit<ReportedRun, "received"> & { failed: string[]; workerDied: boolean }> {
   // GitLab #2145: the reporter in vitest.infrastructure-errors.ts writes this file when the run ended on a worker death.
   const workerDeath = `${results}.worker-death`;
-  const { status, received, ran } = await reportedRun(root, files, results, ["--config", TRACE_CONFIG, ...extraArgs], { HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out, HARVEY_WORKER_DEATH_MARKER: workerDeath });
+  const { status, received, ran, unhandled, unfinished } = await reportedRun(root, files, results, ["--config", TRACE_CONFIG, ...extraArgs], { HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out, HARVEY_WORKER_DEATH_MARKER: workerDeath });
   if (received) throw new TraceSignalled(status, received);
   // A marker with a zero status is another vitest's (a test that runs one on purpose), not this run's death.
-  return { status, failed: ran.filter((result) => !result.passed).map((result) => result.file), workerDied: status !== 0 && existsSync(workerDeath), ran };
+  return { status, failed: ran.filter((result) => !result.passed).map((result) => result.file), workerDied: status !== 0 && existsSync(workerDeath), ran, unhandled, unfinished };
 }
+
+/**
+ * GitLab#4354: what a non-zero exit of a run over `files` holds beyond its failed files. Any line here means rerunning
+ * those files alone cannot clear the run: an unhandled error names no test, and a file with no result was not judged.
+ */
+function unexplained(files: readonly string[], run: Awaited<ReturnType<typeof traceRun>>): string[] {
+  const reported = new Set(run.ran.map((result) => result.file));
+  const unfinished = new Set([...run.unfinished, ...files.filter((file) => !reported.has(file))]);
+  return [...run.unhandled.map((error) => `unhandled error: ${error}`), ...[...unfinished].map((file) => `no final state: ${file}`)];
+}
+
+/** A run that died before its end has no result for any file, so the failure names this many lines and counts the rest. */
+const UNEXPLAINED_LINES = 20;
 
 /** A traced run of `files`: its records, and what each file did. `ran` is filled as the run goes, so a caller that catches a failure still has it. */
 async function trace(root: string, files: readonly string[], ran: FileResult[] = []): Promise<TraceRecord[]> {
@@ -557,7 +574,8 @@ async function trace(root: string, files: readonly string[], ran: FileResult[] =
     writeFileSync(out, "");
     console.log(`test-deps: tracing ${files.length} test file(s) under ${TRACE_CONFIG}`);
     let first = await traceRun(root, files, out, join(dir, "results-1.json"));
-    if ((first.status === SIGKILL_STATUS || first.workerDied) && first.failed.length === 0) {
+    // A run that got to report an unhandled error or a lost result is not retried: the retry would discard it.
+    if ((first.status === SIGKILL_STATUS || first.workerDied) && first.failed.length === 0 && first.unhandled.length === 0 && first.unfinished.length === 0) {
       // GitLab #2145: a kill with no failed test is a memory kill, not a test result, and it turned main red
       // with no defect behind it. The kernel ends the largest process: the vitest main process (exit 137) or a
       // worker (vitest exits 1 on `Channel closed`, #1573). One retry, on one worker and from an empty trace,
@@ -572,7 +590,11 @@ async function trace(root: string, files: readonly string[], ran: FileResult[] =
       // A file that fails only under the load of the whole suite is a load artifact, not a defect
       // (CLAUDE.md: re-run the failed file isolated before reading a timeout as a failure). Its
       // second run appends to the same trace, so its edge set is the union of both attempts.
-      if (first.failed.length === 0) throw new Error(`test-deps: the trace run exited ${String(first.status)}${first.status === SIGKILL_STATUS || first.workerDied ? " (a memory kill, again after the one-worker retry)" : ""} without naming a failed file; nothing was written`);
+      const other = unexplained(files, first);
+      const shown = other.length > UNEXPLAINED_LINES ? [...other.slice(0, UNEXPLAINED_LINES), `and ${other.length - UNEXPLAINED_LINES} more`] : other;
+      const detail = shown.map((line) => `\n  ${line}`).join("");
+      if (first.failed.length === 0) throw new Error(`test-deps: the trace run exited ${String(first.status)}${first.status === SIGKILL_STATUS || first.workerDied ? " (a memory kill, again after the one-worker retry)" : ""} without naming a failed file; nothing was written${detail}`);
+      if (other.length > 0) throw new Error(`test-deps: the trace run exited ${String(first.status)} and its failed file(s) (${first.failed.join(", ")}) do not explain all of it, so passing alone would not clear the run; nothing was written${detail}`);
       console.log(`test-deps: ${first.failed.length} file(s) failed under full load; re-running each one alone: ${first.failed.join(", ")}`);
       // One file per vitest invocation: re-running the failed files together re-created the
       // contention (MEASURED 2026-10-29: a first-byte timing test failed in a four-file re-run at
@@ -584,6 +606,7 @@ async function trace(root: string, files: readonly string[], ran: FileResult[] =
         else ran.splice(0, ran.length, ...ran.map((result) => (result.file === file ? { ...result, passed: true } : result)));
       }
       if (stillFailing.length > 0) throw new Error(`test-deps: ${stillFailing.join(", ")} failed alone too; a failing test's edge set is partial, so nothing was written`);
+      console.log(`test-deps: forgiven as load flakes, each passed alone: ${first.failed.join(", ")}`);
     }
     const records: TraceRecord[] = [];
     for (const line of readFileSync(out, "utf8").split("\n")) {
