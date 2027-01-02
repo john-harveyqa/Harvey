@@ -2005,6 +2005,8 @@ describe("a prior audit's name list, which the client holds", () => {
         expect(rows).toHaveLength(3);
         expect(new Set(rows.map((row) => row.id)).size).toBe(3);
         expect(new Set(rows.map((row) => row.location)).size).toBe(3);
+        // One number each, counted over the whole report: the producer's own number is not kept beside another.
+        expect(rows.map((row) => row.location.match(/(?:~\d+)+(?=:)/)?.[0] ?? "").sort()).toEqual(["", "~2", "~3"]);
         // The repeated row is collapsed in the ledger, which quotes the key of the row as delivered.
         const repeated = two.conservation?.rows.filter((row) => row.disposition === "deduped") ?? [];
         expect(repeated.length).toBeGreaterThan(0);
