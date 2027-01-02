@@ -67,6 +67,16 @@ it("replaces an address the build wrote into the sandboxed copy, and adds it to 
   }
 });
 
+// GitLab #4414: a large file a script only names is left unread and said; it is not an address the build wrote, even with no sandbox.
+it("does not refuse the start over a file that was only too large to read, and adds it to what the record names", () => {
+  const unread = { name: "", file: "data/geo.mmdb", kind: "not-read" as const, root: dir };
+  const replaced: (typeof unread)[] = [];
+  expect(newAddressProblem({ sandboxed: false, settleAgain: () => [unread] }, replaced, dir)).toBeUndefined();
+  expect(replaced).toEqual([unread]);
+  const written = { name: "DATABASE_URL", file: ".env", kind: "database" as const, root: dir };
+  expect(newAddressProblem({ sandboxed: false, settleAgain: () => [unread, written] }, [], dir)).toContain("the app was not started: its build wrote settings");
+});
+
 it("offers no way round a refused install, and says nothing of what the sandbox let it do", () => {
   expect(appInstallFailure({ output: "nothing was copied", sandboxed: true, notRun: true }, (text) => text)).toBe("npm install was not run: nothing was copied");
 });
