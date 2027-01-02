@@ -2453,7 +2453,7 @@ const VITEST_CONFIG_NAMES = ["vitest.config", "vite.config"].flatMap((name) => [
 /**
  * GitLab #4289: the test files the checkout's own Vitest loads a test from (those related to the mutated files, unless Stryker's
  * configuration turns `related` off) that Stryker's report does not name, checkout-relative; Stryker drops a test file it
- * cannot load without an error. `declined` when Vitest could not say. Vitest lists (it loads the test files and runs no
+ * fails to load, without an error. `declined` carries why Vitest gave no list. Vitest lists (it loads the test files and runs no
  * test) in the checkout itself: its
  * configuration is wrapped from a run folder, where Vite also writes the bundle of it, so the checkout is not written.
  */

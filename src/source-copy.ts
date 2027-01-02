@@ -104,7 +104,7 @@ const wideDirectoryReason = (limit: number): string =>
 
 /**
  * One directory's entries, read no further than `limit` names (GitLab #1440): undefined when it holds more. GitLab #4294:
- * an entry that was listed but cannot be reached by its name as text goes to `unread`, never to the result: one whose
+ * an entry that was listed and then is not found by its name as text goes to `unread`, never to the result: one whose
  * bytes are not UTF-8 (its decoded name names nothing, or a sibling holding a real U+FFFD), or one no longer there.
  */
 function boundedEntries(dir: string, limit: number, unread: UndecodableEntry[]): { name: string; path: string }[] | undefined {
@@ -136,7 +136,7 @@ export function copyFilteredSourceTree(
   include: (relativePath: string) => boolean,
   tracked?: readonly string[],
   /**
-   * Called for a file the process may not read, and for an entry it cannot reach by name (GitLab #4294, `undecodable`
+   * Called for a file the process may not read, and for an entry not found by its name (GitLab #4294, `undecodable`
    * true when its name is not UTF-8, which then reads with U+FFFD); without it either one aborts the copy.
    */
   onUnreadable?: (path: string, unreachable?: "name" | "gone") => void,
@@ -657,7 +657,7 @@ function sourceProjectionPlan(root: string, include: (path: string) => boolean, 
       nodes.set(path, { path, info, kind: "directory" });
       const undecodable: UndecodableEntry[] = [];
       const names = readNamesBounded(join(root, path), limits.maxDirectoryEntries, () => wideDirectory(path), undecodable);
-      // GitLab #4294: the receipt binds the complete selected population, so an entry it cannot name refuses it.
+      // GitLab #4294: the receipt binds the complete selected population, so an entry with no text name ends it.
       for (const entry of undecodable) {
         const child = path ? `${path}/${entry.name}` : entry.name;
         if (included(child)) throw new SourceCopyError(`Selected source has an entry whose name is not valid UTF-8 text, so no verified projection was made: ${printedPath(child)}`);

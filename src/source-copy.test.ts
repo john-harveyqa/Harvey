@@ -749,7 +749,7 @@ describe("verified source projections", () => {
 });
 
 // GitLab #4294: a name that is not UTF-8 reads as a string that names no entry, or a sibling holding a real U+FFFD. Linux
-// keeps such a name; APFS refuses it, so the fixture cannot be made there.
+// keeps such a name and APFS takes only UTF-8, so this fixture is made on Linux.
 describe.skipIf(process.platform !== "linux")("an entry whose name is not UTF-8 (GitLab #4294)", () => {
   function tree(): { root: string; dest: string } {
     const base = mkdtempSync(join(tmpdir(), "harvey-source-name-"));

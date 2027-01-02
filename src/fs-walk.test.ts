@@ -555,7 +555,7 @@ describe("the gate (#1451)", () => {
   });
 });
 
-// GitLab #4294: Linux keeps any byte but `/` and NUL in a name; APFS refuses one that is not UTF-8.
+// GitLab #4294: Linux keeps any byte but `/` and NUL in a name; APFS takes only UTF-8 names.
 describe.skipIf(process.platform !== "linux")("omitUndecodableNames (GitLab #4294)", () => {
   it("leaves such an entry out of every listing below the folder and hands it over, and lists it again nowhere else", () => {
     const root = mkdtempSync(join(tmpdir(), "harvey-fs-walk-name-"));

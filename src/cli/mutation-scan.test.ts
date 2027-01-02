@@ -1061,7 +1061,7 @@ describe("mutation-scan on a tree its copy for Stryker does not fully hold (GitL
     expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
   }, 240_000);
 
-  // Linux keeps any byte but `/` and NUL in a name; APFS refuses one that is not UTF-8, so the fixture cannot be made there.
+  // Linux keeps any byte but `/` and NUL in a name; APFS takes only UTF-8, so this fixture is made on Linux.
   it.skipIf(process.platform !== "linux").each<{ shape: string; path: string; named: string }>([
     { shape: "a file", path: "docs/n\xff", named: "docs/n\ufffd" },
     { shape: "a source file", path: "src/n\xff.js", named: "src/n\ufffd.js" },
