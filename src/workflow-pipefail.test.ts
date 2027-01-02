@@ -280,7 +280,7 @@ describe("a piped CI command keeps its first stage's exit code (#1422)", () => {
     it("a pipeline planted in the real workflow is red once GitHub would not run it under pipefail, and the real file is clean", () => {
       const root = process.cwd();
       const real = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
-      const planted = real.replace("run: $AS_NODE pnpm verify </dev/null", "run: $AS_NODE pnpm verify 2>&1 </dev/null | tee verify.log");
+      const planted = real.replace("run: $AS_NODE pnpm test-deps merge </dev/null", "run: $AS_NODE pnpm test-deps merge 2>&1 </dev/null | tee verify.log");
       expect(planted).not.toBe(real);
       // The workflow sets `shell: bash`, so a plain run is guarded by GitHub; removing the default is what exposes it.
       const unshelled = planted.replace(/defaults:\n {2}run:\n {4}shell: bash\n/, "");
