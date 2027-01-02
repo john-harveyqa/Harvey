@@ -115,7 +115,8 @@ jobs:
       - name: Run the tests of this shard
         env:
           SHARD: ${{ matrix.shard }}
-        run: $AS_NODE pnpm test-deps shard "$SHARD" </dev/null
+        # verify-guard ends the log with the load profile docs/runbooks/flaky-test-policy.md reads a timeout against.
+        run: $AS_NODE pnpm exec verify-guard pnpm test-deps shard "$SHARD" </dev/null
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

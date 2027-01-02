@@ -130,7 +130,7 @@ const MIRRORS: readonly Mirror[] = [
     gitlab: "light:verify",
     step: "Run the tests of this shard",
     timeout: 60,
-    part: 'pnpm test-deps shard "$SHARD" </dev/null',
+    part: 'pnpm exec verify-guard pnpm test-deps shard "$SHARD" </dev/null',
     containerOptions: CAPPED,
     needs: "verify-plan",
     strategy: { "fail-fast": false, matrix: { shard: [1, 2, 3, 4] } },
