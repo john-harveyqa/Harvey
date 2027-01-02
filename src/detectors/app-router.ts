@@ -28,7 +28,7 @@ import {
 import type { BoundaryAdapter, M9Check, SafeAction, SafeActionSetAside, ServerMutation } from "./boundary-model.js";
 import { notAssessedCheckNote } from "./boundary-model.js";
 import { returnedRawRow, returnExpressions } from "./boundary-leak.js";
-import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
+import { callChainNames, leadingDirective, loc, parse, prologueDirective, type NextId, type SourceInput } from "./common.js";
 import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
 import {
   AUTH_PATTERN,
@@ -4377,8 +4377,7 @@ function detectMissingServerOnly(sources: Map<string, ts.SourceFile>, nextId: Ne
 type ServerAction = ServerMutation;
 
 function bodyStartsWithUseServer(body: ts.Block | undefined): boolean {
-  const first = body?.statements[0];
-  return !!first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use server";
+  return body !== undefined && prologueDirective(body.statements, "use server") !== undefined;
 }
 
 // #1680: a file-level `"use server"` directive marks that module's EXPORTED functions as RPC
@@ -4392,8 +4391,8 @@ function bodyStartsWithUseServer(body: ts.Block | undefined): boolean {
 // by an exported `actionClient(...).action(...)` whose middleware supplies an already-authorised
 // `ctx.emailAccountId` that scopes the Prisma call.
 //
-// The requirement is deliberately NOT applied to the INLINE spelling (`"use server"` as the first
-// statement of a function body). That form creates an action object which is commonly passed to a
+// The requirement is deliberately NOT applied to the INLINE spelling (`"use server"` in the directive
+// prologue of a function body). That form creates an action object which is commonly passed to a
 // Client Component as a prop rather than exported, so export tells you nothing about its
 // reachability — the two directives place the boundary in different places and collapsing them
 // would silence a real class.
@@ -6571,8 +6570,7 @@ function unstableCacheCalls(sf: ts.SourceFile): ts.CallExpression[] {
 }
 
 function hasUseCacheDirective(stmts: readonly ts.Statement[]): boolean {
-  const first = stmts[0];
-  return !!first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use cache";
+  return prologueDirective(stmts, "use cache") !== undefined;
 }
 
 // Scopes rendered by the Next `"use cache"` directive — the whole module, or an individual function.

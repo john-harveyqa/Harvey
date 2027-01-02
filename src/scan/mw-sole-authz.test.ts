@@ -523,6 +523,14 @@ describe("routes behind a confirmed gate", () => {
     expect(r.census).toMatchObject({ gatingMiddlewares: 1, routes: 0, privilegedRoutes: 0, emitted: 0 });
   });
 
+  it.each([
+    ["with nothing between", `"use strict";\n"use client";\n`],
+    ["with comments between", `/* a */\n"use strict";\n// b\n"use client";\n`],
+  ])("reads a 'use client' that follows 'use strict', %s (GitLab #4325)", (_name, head) => {
+    const pages = { "app/admin/page.tsx": `${head}${UNGATED_PAGE}`, "app/other/page.tsx": UNGATED_PAGE };
+    expect(analyzeMiddlewareSoleAuthz(files(pages)).census).toMatchObject({ routes: 1 });
+  });
+
   it("counts judged routes only, and tells the client how many were cleared by a check of their own (#1701)", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "app/admin/page.tsx": GUARDED_PAGE }));
     expect(r.census).toMatchObject({ covered: 1, selfAuthenticated: 1, emitted: 0 });

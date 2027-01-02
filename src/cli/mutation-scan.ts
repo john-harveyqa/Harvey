@@ -56,18 +56,13 @@
 // while the process is blocked inside a synchronous child-process wait, and nothing can run at
 // all after SIGKILL.
 //
-// #1285: a FULL mutation run (no --stub-check) is covered too, by a different mechanism. It still
-// invokes Stryker with `cwd: targetDir` — the target's own suite has to run from its own tree — but
-// every location Stryker writes to is REDIRECTED off-tree first: `tempDirName` (mutant sandboxes),
-// `jsonReporter.fileName` (the JSON report) and `incrementalFile` are rewritten to absolute paths
-// under a temp dir, in a COPY of whichever config is about to run (never the target's own file).
-// Stryker honours absolute output paths — MEASURED, see withOffTreeScratch in
-// src/mutation-scan.ts for the two-run control/treatment and the exact commands. Ordinarily no
-// copy of the target is made: Stryker already copies the project into its sandbox on every run
-// (Harvey never sets `inPlace`), so this moves an existing copy rather than adding one — EXCEPT the
-// #773 TS7 tsconfig-chain fix below, which does stage its own disposable copy (stageTs7TsconfigFix)
-// because getting a rewritten file into Stryker's sandbox means it has to already be on disk at the
-// path Stryker copies from, and #1285 forbids writing that into the target itself.
+// #1285: a FULL mutation run (no --stub-check) is covered too. Stryker runs from a disposable copy of the target inside
+// the run's work folder (stageStrykerSource, which also makes the #773 TS7 tsconfig-chain rewrite there), and every
+// location a config names for its writes is REDIRECTED off-tree first, in a COPY of whichever config is about to run
+// (never the target's own file). Stryker honours absolute output paths — MEASURED, see withOffTreeScratch in
+// src/mutation-scan.ts. The one Stryker run whose working directory is the client's checkout is the dry run that confirms
+// a failure seen in the copy (431-R2-1). Harvey never sets `inPlace`; a client's config can, and it is honoured in the
+// copy. No confirming run is made for such a config (GitLab #4290).
 //
 // The redirect only reaches what STRYKER writes. #819's line-coverage pass runs the target's OWN
 // test runner, whose caches no Stryker option can move (MEASURED: boxyhq's next/jest writes
@@ -207,6 +202,7 @@ import {
   vacuousTestFindings,
   verifyMutationScope,
   validateMutationRunnerReport,
+  withCheckoutAsCwd,
   withOffTreeScratch,
   withClientSandboxState,
   withTs7TsconfigBypass,
@@ -1057,7 +1053,7 @@ let strykerWorkFolder: string | undefined;
 // #1285: patch a COPY of whichever config is about to run so Stryker's output locations point
 // outside the target, and hand back where the report will land. `label` keeps a root-scoped run's
 // scratch from colliding with the per-app one in the same process.
-function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string, dir: string): { cfgPath: string; scratchRoot: string } | { blocked: string } {
+function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string, dir: string): { cfgPath: string; scratchRoot: string; config: Record<string, unknown> } | { blocked: string } {
   const cannotRedirect = (why: string): { blocked: string } => ({
     blocked: `M8 must never write into the target's own checkout (#1285), and ${why} — so Stryker's sandbox parent (tempDirName) and JSON report path cannot be redirected out of ${machinePath(dir)}. Re-run with --config pointing at a JSON copy of that config.`,
   });
@@ -1096,8 +1092,9 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   const command = usesCommandRunner(cfg);
   if (command) replaceChildFile(root, join(root, STRYKER_COMMAND_FILE), STRYKER_COMMAND_PROGRAM);
   if (command && (incremental || cfg.incremental === true)) console.error("⚠ M8: incremental mode is off for this run. Stryker's command test runner reports no coverage, so an incremental run would repeat old results whatever changed in the tests; every mutant runs again (GitLab #3312)");
-  replaceChildFile(root, redirectedPath, JSON.stringify(command ? strykerCommandInGroup(redirected) : redirected, null, 2) + "\n");
-  return { cfgPath: redirectedPath, scratchRoot: root };
+  const written = command ? strykerCommandInGroup(redirected) : redirected;
+  replaceChildFile(root, redirectedPath, JSON.stringify(written, null, 2) + "\n");
+  return { cfgPath: redirectedPath, scratchRoot: root, config: written };
 }
 
 // A path the census could not read may hold tests when it is a folder (tests may lie beneath it) or a file the census
@@ -1984,7 +1981,7 @@ function runStryker(cfgPath: string | undefined, cwd: string, workFolder: string
   const selectionConfig = (cfgPath?.endsWith(".json") && configuration.contents ? parseJsonObject(configuration.contents) : undefined) ?? { contents: configuration.contents };
   // Output destinations are allocated outside the client tree by withOffTreeScratch; every execution option,
   // including test selection, concurrency and timeout policy, stays in the comparison identity.
-  for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter"]) delete selectionConfig[key];
+  for (const key of ["tempDirName", "incrementalFile", "jsonReporter", "htmlReporter", "eventReporter"]) delete selectionConfig[key];
   const comparisonIdentity = {
     sourceSha256: sha256Text(JSON.stringify(walkRelPaths(cwd).sort().map((path) => [path, sha256Text(readOrNameUnreadable(cwd, resolve(cwd, path), () => readAnySizeRegularFileBytes(resolve(cwd, path))) ?? "unreadable")]))),
     selectionSha256: sha256Text(JSON.stringify({ config: selectionConfig, concurrency: concurrency ?? null, incremental: incrementalRun, timeout: "no-parent-timeout" })),
@@ -2443,6 +2440,11 @@ registerProtectedInput(effectiveConfigPath);
 // relatively, never as this machine's absolute paths.
 const dryRunDetail = (detail: string): string => relativizeRunPaths(detail, targetDir);
 
+/** GitLab #4290 (623-R1-1): why a dry run that failed in the staged copy is not confirmed for a config that sets `inPlace`. */
+function inPlaceDryRunReason(staged: string): string {
+  return `Mutation testing was not assessed: Stryker's initial dry run failed in the copy of the checkout Harvey staged for it (first failure: ${staged}). Your Stryker configuration sets inPlace, so Harvey could not confirm the failure without writing into the checkout: run in place, Stryker rewrites your files, and run from a copy it can leave out files your suite reads. No finding is reported against the suite. Provenance: MEASURED, the staged dry run's own output. Falsifier: in a disposable copy of the checkout, run your own Stryker with --dryRunOnly and your configuration; if it passes there, the failure came from Harvey's copy.`;
+}
+
 // 431-R2-1: M8's reason when Stryker's dry run failed in the copy Harvey staged and the confirming run in the checkout
 // itself did not fail the same way (`unconfirmed` says how it ended instead, when it did not pass).
 // 431-R3-1: said as observed, with no cause: a suite that fails now and then can pass its second run by chance.
@@ -2635,7 +2637,7 @@ if (reportPath) {
     throw error;
   }
   mutationInvocationRoot = runCwd;
-  console.error(`M8: invoking Stryker against ${targetDir} (#1285) — its mutant sandboxes, HTML/JSON reports and incremental file are redirected to ${redirect.scratchRoot}, outside the target tree; ${targetDir} is not written to at all, and that is asserted after the run.`);
+  console.error(`M8: invoking Stryker against ${targetDir} (#1285) — its mutant sandboxes, HTML/JSON reports and incremental file are redirected to ${redirect.scratchRoot}, outside the target tree; Stryker runs from a copy of ${targetDir} Harvey staged, and a check after the run fails it if ${targetDir} changed (node_modules and .git are not compared).`);
   // The target-owned config is executable input even though it is not product source. Preserve
   // its bytes explicitly as part of the declared invocation inputs.
   pristine = snapshotPristine(targetDir, loadSourceFiles(targetDir), [...protectedInputPaths]);
@@ -2676,13 +2678,22 @@ if (reportPath) {
   // 431-R2-1: the dry run failed in the copy Harvey staged, with no sandbox. M8-03 is the suite's finding only once the
   // same dry run fails in the checkout itself, the way Stryker ran before staging (cwd: the target, its outputs still
   // redirected off the tree); a dry run that passes there was failed by Harvey's copy, and M8 is not assessed.
+  // GitLab #4290 (623-R1-1): for a config that sets `inPlace` there is no such run. In place it would write into the
+  // client's files, and as a sandbox run it leaves out files an in-place run reads (ignorePatterns, Stryker's built-in
+  // exclusions, folder links), as the copy does, so a second failure would not be the suite's.
   if (run.dryRunFailure !== undefined) {
     const staged = dryRunDetail(run.dryRunFailure);
+    if (redirect.config.inPlace === true) {
+      const reason = inPlaceDryRunReason(staged);
+      emitAndExit({ moduleRecord: stagedDryRunModuleRecord(reason) }, `✗ M8: ${reason}`);
+    }
     console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
     let confirmation: StrykerRunResult;
     const cachesBefore = viteCaches(targetDir);
+    const confirmationConfig = join(redirect.scratchRoot, "stryker.checkout-confirmation.config.json");
+    replaceChildFile(redirect.scratchRoot, confirmationConfig, JSON.stringify(withCheckoutAsCwd(redirect.config), null, 2) + "\n");
     try {
-      confirmation = runStryker(redirect.cfgPath, targetDir, redirect.scratchRoot, targetDir, ["--dryRunOnly"]);
+      confirmation = runStryker(confirmationConfig, targetDir, redirect.scratchRoot, targetDir, ["--dryRunOnly"]);
     } catch (error) {
       if (!(error instanceof ClientSandboxRefusal)) throw error;
       assertTreePristine(pristine, "#1285");
@@ -2699,7 +2710,7 @@ if (reportPath) {
       // reported against the suite only on that evidence. The record says so.
       const twice = " Harvey ran that dry run twice, in its staged copy and then in the checkout itself, to tell a failure its copy caused from one the suite has; each run is bounded by Stryker's own dry-run timeout, so a suite that fails this way costs up to two of them.";
       emitAndExit(
-        { finding: dryRunFailureFinding(confirmed, detectedEnv), moduleRecord: { ...record, note: `${record.note}${twice}${cacheWrites}` } },
+        { finding: dryRunFailureFinding(confirmed, detectedEnv, cacheWrites), moduleRecord: { ...record, note: `${record.note}${twice}${cacheWrites}` } },
         `✗ Stryker's initial dry run failed in Harvey's staged copy and again in the target itself — the target suite does not pass under the invoked env: ${confirmation.dryRunFailure}\nM8 coverage: partial (dry-run failure, #503) — emitting the env-fragile-suite finding instead.`,
       );
     }
