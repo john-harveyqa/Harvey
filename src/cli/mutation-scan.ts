@@ -56,20 +56,13 @@
 // while the process is blocked inside a synchronous child-process wait, and nothing can run at
 // all after SIGKILL.
 //
-// #1285: a FULL mutation run (no --stub-check) is covered too, by a different mechanism. It still
-// invokes Stryker with `cwd: targetDir` — the target's own suite has to run from its own tree — but
-// every location Stryker writes to is REDIRECTED off-tree first: `tempDirName` (mutant sandboxes),
-// `jsonReporter.fileName` (the JSON report) and `incrementalFile` are rewritten to absolute paths
-// under a temp dir, in a COPY of whichever config is about to run (never the target's own file).
-// Stryker honours absolute output paths — MEASURED, see withOffTreeScratch in
-// src/mutation-scan.ts for the two-run control/treatment and the exact commands. Ordinarily no
-// copy of the target is made: Stryker already copies the project into its sandbox on every run
-// (Harvey never sets `inPlace`), so this moves an existing copy rather than adding one. A client's config can set
-// `inPlace`, which is honoured only where Stryker runs from a copy Harvey staged; a run whose working directory is the
-// client's checkout forces it off (withCheckoutAsCwd, GitLab #4290). The other exception is the
-// #773 TS7 tsconfig-chain fix below, which does stage its own disposable copy (stageTs7TsconfigFix)
-// because getting a rewritten file into Stryker's sandbox means it has to already be on disk at the
-// path Stryker copies from, and #1285 forbids writing that into the target itself.
+// #1285: a FULL mutation run (no --stub-check) is covered too. Stryker runs from a disposable copy of the target inside
+// the run's work folder (stageStrykerSource, which also makes the #773 TS7 tsconfig-chain rewrite there), and every
+// location a config names for its writes is REDIRECTED off-tree first, in a COPY of whichever config is about to run
+// (never the target's own file). Stryker honours absolute output paths — MEASURED, see withOffTreeScratch in
+// src/mutation-scan.ts. The one Stryker run whose working directory is the client's checkout is the dry run that confirms
+// a failure seen in the copy (431-R2-1). Harvey never sets `inPlace`; a client's config can, and it is honoured in the
+// copy, while the confirming run forces it off (withCheckoutAsCwd, GitLab #4290).
 //
 // The redirect only reaches what STRYKER writes. #819's line-coverage pass runs the target's OWN
 // test runner, whose caches no Stryker option can move (MEASURED: boxyhq's next/jest writes
@@ -2678,7 +2671,8 @@ if (reportPath) {
   }
   // 431-R2-1: the dry run failed in the copy Harvey staged, with no sandbox. M8-03 is the suite's finding only once the
   // same dry run fails in the checkout itself, the way Stryker ran before staging (cwd: the target, its outputs still
-  // redirected off the tree, and `inPlace` forced off whatever the client's config says, GitLab #4290); a dry run that passes there was failed by Harvey's copy, and M8 is not assessed.
+  // redirected off the tree, and `inPlace` forced off whatever the client's config says, GitLab #4290); a dry run that
+  // passes there was failed by Harvey's copy, and M8 is not assessed.
   if (run.dryRunFailure !== undefined) {
     const staged = dryRunDetail(run.dryRunFailure);
     console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
