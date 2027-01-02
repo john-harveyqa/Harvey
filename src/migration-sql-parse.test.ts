@@ -328,7 +328,6 @@ describe("parseDefinerFunctions", () => {
     ["a DO block that is itself a string", `do 'begin ${declaration(`p_n numeric(10,2), ${operatorDefault}`)}; end';\n`, ["[…]"]],
     ["a second level of quoting", `do 'begin execute ''${declaration("p_a text default ''''-a,plantQ==''''")}''; end';\n`, ["[…]"]],
     ["an escape string", `do $d$ begin execute E'${declaration(operatorDefault)}'; end $d$;\n`, ["[…]"]],
-    ["a block comment", `/* ${declaration(operatorDefault)} */\n`, ["[…]"]],
     ["a quote left open before it", `select 'open;\n${declaration(operatorDefault)};\n`, ["[…]"]],
     ["a value the reader does not know beside a dollar-quoted default", `${declaration(`p_n numeric(10,2), ${dollarDefault}`)};\n`, ["[…]"]],
     ["the same without the bracketed type", `${declaration(dollarDefault)};\n`, ["[…]"]],
@@ -360,12 +359,16 @@ describe("parseDefinerFunctions", () => {
     });
   }
 
+  it("reports no function for a declaration inside a block comment", () => {
+    expect(named(`/* ${declaration(operatorDefault)} */\n`)).toEqual([]);
+  });
+
   it("tells a statement from a declaration in a string or comment when several share a file, in either order", () => {
     const plain = `${declaration("p_b text default ''||'x', p_c uuid")};\n`;
     const inside = executed(`${declaration(operatorDefault)}; ${declaration(`p_n numeric(10,2), ${operatorDefault}`, "g")}`);
     const comment = `/* ${declaration(operatorDefault)} */\n`;
-    expect(named(plain + inside + comment + plain)).toEqual([["p_b", "p_c"], ["[…]"], ["[…]"], ["[…]"], ["p_b", "p_c"]]);
-    expect(named(inside + comment + plain + inside)).toEqual([["[…]"], ["[…]"], ["[…]"], ["p_b", "p_c"], ["[…]"], ["[…]"]]);
+    expect(named(plain + inside + comment + plain)).toEqual([["p_b", "p_c"], ["[…]"], ["[…]"], ["p_b", "p_c"]]);
+    expect(named(inside + comment + plain + inside)).toEqual([["[…]"], ["[…]"], ["p_b", "p_c"], ["[…]"], ["[…]"]]);
   });
 
   it("names every function of an export that leaves out the semicolons, and none after a psql command", () => {
@@ -743,4 +746,171 @@ it("binds reused policy names to each CREATE occurrence before renaming", () => 
 it("keeps punctuation in quoted policy identities out of statement boundaries", () => {
   const result = parseLivePolicies([{ file: "001.sql", sql: 'create policy "p;)" on "a;b" using ("x)y" = 1);' }]);
   expect(result.unparsed).toEqual([]); expect(result.policies[0]).toMatchObject({ name: "p;)", table: "a;b", qual: '"x)y" = 1' });
+});
+
+// GitLab #3860: each declaration is read on its own, whatever stands around it in the file.
+describe("parseDefinerFunctions over several declarations in one file", () => {
+  const read = (sql: string) => parseDefinerFunctions(sql).map((f) => [f.name, f.argNames.join(","), f.line]);
+  // Made-up declarations; each is one unit with what a reader should report for it.
+  const units: { sql: string; reported?: [string, string]; at: number }[] = [
+    { sql: "create function public.helper(p_a uuid) returns void language sql as $$ select 1 $$;", at: 0 },
+    { sql: "create function public.before_as(p_b uuid)\nreturns void language plpgsql security definer as $$\nbegin update t set a = 1; end $$;", reported: ["before_as", "p_b"], at: 0 },
+    { sql: "create or replace function after_body()\nreturns trigger as $fn$\nbegin update t set a = 2; return new; end\n$fn$ language plpgsql security definer;", reported: ["after_body", ""], at: 0 },
+    { sql: "create function public.invoker() returns trigger as $$ begin return new; end $$ language plpgsql security invoker;", at: 0 },
+    { sql: 'CREATE OR REPLACE FUNCTION "public"."quoted_name"(p_c uuid) RETURNS void\n    LANGUAGE "plpgsql" SECURITY DEFINER\n    AS $$ begin delete from t; end $$;', reported: ["quoted_name", "p_c"], at: 0 },
+    { sql: "-- create function public.commented() security definer as $$ x $$;\n/* create function public.blocked() security definer as $$ x $$; */", at: 0 },
+    { sql: "create function public.no_semicolon() returns void language sql as $function$ select 1 $function$", at: 0 },
+    { sql: "create function public.says(p_d text default 'security definer') returns void language sql as $$ select 1 $$;", at: 0 },
+  ];
+
+  it.each([["in order", units], ["reversed", [...units].reverse()], ["each twice", [...units, ...units]]])("reports each definer function under its own name, parameters and line: %s", (_, order) => {
+    const expected: [string, string, number][] = [];
+    let line = 1;
+    for (const unit of order) {
+      if (unit.reported) expected.push([...unit.reported, line]);
+      line += unit.sql.split("\n").length;
+    }
+    expect(read(order.map((u) => u.sql).join("\n"))).toEqual(expected);
+  });
+
+  // The names go into a finding's id and location, so a default's text must never come out as one.
+  it.each([
+    ["a quoted default holding commas", `p_a jsonb default '{"a":1,"k":"PLANTED"}', p_b int`, ["p_a", "p_b"]],
+    ["a dollar-quoted default", `p_a text default $d$x,PLANTED$d$, p_b int`, ["p_a", "p_b"]],
+    ["an escape string", `p_a text default E'x\\',PLANTED', p_b int`, ["p_a", "p_b"]],
+    ["an unnamed parameter whose default follows with no space", `text='PLANTED'`, ["text"]],
+    ["a default cut by a closing bracket", `p_a text default 'x),PLANTED'`, ["p_a"]],
+    ["a doubled quote inside an ordinary default", `p_a text default 'use ''id, PLANTED''', p_b int`, ["p_a", "p_b"]],
+    ["an empty string joined to a second one", `p_a text default ''|| 'q,PLANTED', p_b int`, ["p_a", "p_b"]],
+    ["empty string defaults", `p_a text default '', p_b text default ''`, ["p_a", "p_b"]],
+  ])("takes no name from %s", (_, params, names) => {
+    const [fn] = parseDefinerFunctions(`create function public.f(${params}) returns void as $$ select 1 $$ language sql security definer;`);
+    expect(fn!.argNames).toEqual(names);
+  });
+
+  it("prints the placeholder for the parameters of a declaration that stands in a string", () => {
+    const [fn] = parseDefinerFunctions("select run('create function public.f(p_a text default ''x,PLANTED'', p_b int) returns void security definer as $b$ select 1 $b$');");
+    expect(fn!.argNames).toEqual(["[…]"]);
+  });
+
+  // A quote the reader believes too long hides the function it stands in, and the ones behind it.
+  const lost: [string, string, string[]][] = [
+    ["an escape string continued on the next line", "p_b text default E'a'\n 'it\\'s, v', p_c int", ["p_b", "p_c"]],
+    ["the same with a line comment between", "p_b text default E'a' -- it's\n 'it\\'s, v'", ["p_b"]],
+    ["the same with a closing bracket in the second part", "p_b text default E'a'\n 'it\\'s) v', p_c int", ["p_b", "p_c"]],
+    ["a quote left open", "p_a text, p_b text default 'x,y", ["[…]"]],
+    ["an escape string left open", "p_b text default E'x\\',y", ["[…]"]],
+    ["a quote left open before a quoted default", "p_a text default 'x, p_b text default 'y'", ["[…]"]],
+    ["a quote left open behind a call", "p_a text default g(1), p_b text default ';x", ["[…]"]],
+    ["a quoted name left open", 'p_b "text, p_c int', ["[…]"]],
+  ];
+  it.each(lost)("reports a function whose parameter default is %s, alone and among others", (_, params, names) => {
+    const one = (name: string, list: string): string => `create function public.${name}(${list}) returns void language sql security definer as $$ update t set role = 'admin' $$;\n`;
+    const others = [one("before", "p uuid"), one("after", "q int -- don't\n, r int"), "create function public.plain(p uuid) returns void language sql as $$ select 'a' $$;\n"] as const;
+    const odd = one("odd", params);
+    const reported = (sql: string) => parseDefinerFunctions(sql).map((fn) => [fn.name, fn.source]);
+    const body = " update t set role = 'admin' ";
+    expect(parseDefinerFunctions(odd).map((fn) => [fn.name, fn.argNames, fn.source])).toEqual([["odd", names, body]]);
+    expect(reported(others[0] + odd + others[2] + others[1])).toEqual([["before", body], ["odd", body], ["after", body]]);
+    expect(reported(odd + others[1] + odd + others[0])).toEqual([["odd", body], ["after", body], ["odd", body], ["before", body]]);
+  });
+
+  it("names the definer function behind a plain one whose default is left open, and not the plain one", () => {
+    const plain = "create function public.plain(p text default 'x,y) returns void language sql as $$ select 'a' $$;\n";
+    expect(read(`${plain}create function public.writer(p uuid) returns void language sql security definer as $$ update t set role = 'admin' $$;\n`)).toEqual([["writer", "[…]", 2]]);
+  });
+
+  it("reports the function behind a declaration that stands in a string", () => {
+    const inString = "do $d$ begin execute 'create function public.f(p_a text default ''x'') returns void language sql security definer as $x$ delete from t $x$'; end $d$;\n";
+    expect(read(`${inString}create function public.g(p uuid) returns void language sql security definer as $$ update t set role = 'admin' $$;\n`)).toEqual([["f", "[…]", 1], ["g", "p", 2]]);
+  });
+
+  it("reports the function behind a dollar-quoted block that holds text reading like a declaration", () => {
+    expect(read("do $$ begin raise notice 'create function helper()'; end $$;\ncreate function public.g(p uuid) returns void language sql security definer as $$ update t set role = 'admin' $$;\n")).toEqual([["g", "p", 2]]);
+  });
+
+  it("keeps a function whose default quotes another declaration behind a bracketed type", () => {
+    expect(read("create function public.f(p_n numeric(10,2), p text default 'create function public.z(a int)') returns void language sql security definer as $$ delete from t $$;")).toEqual([["f", "p_n,p", 1]]);
+  });
+
+  it("judges a body with comments removed by the quoting PostgreSQL uses", () => {
+    const [fn] = parseDefinerFunctions("create function public.f() returns void security definer as $$\nbegin\n  perform g($c$a--b$c$); /* it's /* nested */ */ update t set a = 1; -- auth.uid()\n  perform h($c$/*$c$, E'\\'--', \"--\"); delete from u;\nend $$ language plpgsql;");
+    expect(fn!.body).not.toMatch(/auth\.uid|it's|nested/);
+    expect(fn!.body).toContain("update t set a = 1;");
+    expect(fn!.body).toContain("delete from u;");
+    expect(fn!.body).toHaveLength(fn!.source.length);
+    expect(fn!.source).toContain("-- auth.uid()");
+  });
+
+  it("keeps the statement behind a block comment that never ends", () => {
+    const [fn] = parseDefinerFunctions("create function public.f() security definer as $$ /* open; update t set a = 1; $$;");
+    expect(fn!.body).toContain("update t set a = 1;");
+  });
+
+  it("goes on behind a block comment that never ends, and still removes the comments after it", () => {
+    const [inBody, behind] = parseDefinerFunctions("create function public.f() security definer as $$ /* open /* in */; -- auth.uid()\n update t set a = 1; /* auth.uid() */ $$;\n/* open\ncreate function public.g() security definer as $$ -- auth.uid()\n delete from t; /* auth.uid() */ $$;");
+    expect(inBody!.body).toMatch(/^ \/\* open +; +\n update t set a = 1; +$/);
+    expect(behind!.body).toMatch(/^ +\n delete from t; +$/);
+  });
+
+  // What stands ahead of the function, and whether the block comment it opens goes on to the closer behind the function.
+  it.each([
+    ["COPY to stdout", "copy public.t to stdout;\n/*\n", false],
+    ["COPY from a file", "copy public.t from '/tmp/rows';\n/*\n", false],
+    ["COPY of a query on a table named stdin", "copy (select a from stdin) to stdout;\n/*\n", false],
+    ["a string that reads like COPY", "select 'copy t from stdin;';\n/*\n", false],
+    ["a comment that reads like COPY", "-- copy t from stdin;\n/*\n", false],
+    ["a backslash behind other text on its line", "select '\\' /*\n", false],
+    ["rows that have ended", "copy public.t from stdin;\na\n\\.\n/*\n", false],
+    ["a row like an end-of-data line", "copy public.t from stdin;\n\\.x\n\\\\.\n/*\n\\.\n", true],
+    ["COPY with its words parted by comments", "copy public.t /* c */ (a, b) from -- c\n stdin;\n/*\n\\.\n", true],
+    ["a second COPY behind the first one's rows", "copy a from stdin;\n'\n\\.\ncopy b from stdin;\n/*\n\\.\n", true],
+  ])("tells a block comment from a line that is not SQL: %s", (_, before, reported) => {
+    const end = before.includes("\\.\n") ? "" : "\\.\n";
+    expect(read(`${before}create function public.f() returns void security definer as $$ delete from t $$;\n*/\n${end}`).map(([name]) => name)).toEqual(reported ? ["f"] : []);
+  });
+
+  it("reads a function that creates a function: the outer one when it is definer, else the inner", () => {
+    const inner = "create function public.inner_one() returns void security definer as $b$ select 1 $b$ language sql;";
+    const outer = (mode: string) => `create function public.outer_one() returns void language plpgsql ${mode} as $a$ begin ${inner} end $a$;`;
+    expect(read(outer("security definer")).map(([name]) => name)).toEqual(["outer_one"]);
+    expect(read(outer("security invoker")).map(([name]) => name)).toEqual(["inner_one"]);
+  });
+
+  // The bound: whatever a file leaves open, the reader steps over each character a few times at most.
+  it.each([
+    ["headers that never reach a body", (i: number) => `create function f${i}() `],
+    ["headers inside one string that is then left open", (i: number) => (i === 0 ? "create function a() ' " : i === 1999 ? "' " : "create function a() ")],
+    ["a string left open in every dollar quote", (i: number) => `$t${i}$ ' $t${i}$ `],
+    ["bodies that close only at the end of the file", (i: number) => `create function f() security definer as $t${i}$ `],
+    ["nested comment openers", () => "/* "],
+    ["plain functions written inside each other", (i: number) => `create function f${i}() as $t${i}$ `],
+    ["functions written inside each other with no `as`", (i: number) => `create function f${i}() $t${i}$ `],
+    ["escape strings that end in an escaped quote", () => "create function a() E'\\' "],
+    ["COPY statements with no end-of-data line, each with a comment opener", () => "copy t from stdin;\nimage/*\n"],
+    ["COPY blocks that each hold a comment opener", () => "copy t from stdin;\nimage/*\n\\.\n"],
+    ["psql lines that each hold a comment opener", () => "\\! ls /*\n"],
+    ["a comment left open in every dollar quote", (i: number) => `$t${i}$ /* `],
+    ["a comment that closes only behind the dollar quote it stands in", (i: number) => `/* $u${i}$ /* $u${i}$ */ `],
+  ])("steps over a file in proportion to its size: %s", (_, part) => {
+    const parts = Array.from({ length: 2000 }, (_, i) => part(i));
+    const sql = parts.join("") + Array.from({ length: 2000 }, (_, i) => `$t${1999 - i}$ `).join("") + "x".repeat(20_000);
+    const work = { characters: 0 };
+    parseDefinerFunctions(sql, work);
+    expect(work.characters).toBeGreaterThan(0);
+    expect(work.characters).toBeLessThan(4 * sql.length);
+  });
+
+  // A list that is not read cleanly is read a second time, on to the next few declarations and never to the end of the file.
+  it.each([
+    ["lists with a quote left open, each body closing at the end of the file", (i: number) => `create function f(p text default 'x) returns void as $t${i}$ `],
+    ["lists with a dollar quote in a quote left open", (i: number) => `create function f('$t${i}$x) `],
+    ["escape strings that each go on into the next declaration", () => "create function f(p text default E'--'\n') "],
+  ])("steps over a file in proportion to its size where no list ends: %s", (_, part) => {
+    const sql = Array.from({ length: 2000 }, (_, i) => part(i)).join("") + Array.from({ length: 2000 }, (_, i) => `$t${1999 - i}$ `).join("") + "x".repeat(20_000);
+    const work = { characters: 0 };
+    parseDefinerFunctions(sql, work);
+    expect(work.characters).toBeGreaterThan(sql.length);
+    expect(work.characters).toBeLessThan(10 * sql.length);
+  });
 });

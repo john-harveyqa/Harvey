@@ -80,6 +80,46 @@ describe("the revoke and grant patterns read a function's statement linearly (Gi
     expect(closed.ms).toBeLessThan(BOUND_MS);
   });
 
+  // GitLab #3860: statements with no `;`, and one statement that lists many functions and many roles.
+  it.each([
+    ["heads with no end", `${"revoke all on function f(".repeat(Math.ceil(M / 25))}`],
+    ["one grant naming many functions to a long role list", `grant execute on function ${"f(), ".repeat(M / 50)}f() to ${"anon, ".repeat(M / 50)}anon;`],
+    ["a long word before no bracket", `grant execute on function ${"f".repeat(M / 2)}${" ".repeat(M / 2)}f() to anon;`],
+  ])("checkMigrationDefinerAuthz reads %s once", (_, statements) => {
+    const sql = `create function public.f() returns void language sql security definer as $$ delete from t $$;\n${statements}`;
+    const { value, ms } = timed(() => checkMigrationDefinerAuthz(migrations(sql)));
+    expect(value).toHaveLength(1);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  // GitLab #3860: lists whose quote is left open are read again without it, and no list is read to the end of the file.
+  it.each([
+    ["a quote left open in every list", "p text default 'x,y"],
+    ["an escape string continued on the next line in every list", "p text default E'a'\n 'it\\'s, v'"],
+    ["an escape string that each list leaves open behind a comment sign", "p text default E'--'\n'"],
+    ["a block comment left open in every list", "p text /*"],
+  ])("checkMigrationDefinerAuthz reads a file with %s once", (_, list) => {
+    const heads = Math.ceil(M / 110);
+    const sql = Array.from({ length: heads }, (_, i) => `create function f${i}(${list}) returns void language sql security definer as $$ select 1 $$;\n`).join("") + definer("promote", "update public.profiles set role = 'admin';");
+    const { value, ms } = timed(() => checkMigrationDefinerAuthz(migrations(sql)));
+    expect(value.map((f) => f.location.split("(")[1])).toEqual(["public.promote"]);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  // GitLab #3860: what is not SQL is passed over once, and a comment left open is not looked for again from each opener.
+  it.each([
+    ["COPY statements with no end-of-data line", "copy t from stdin;\nimage/*\n"],
+    ["COPY blocks", "copy t from stdin;\nimage/*\n\\.\n"],
+    ["psql lines", "\\! ls a/*\n"],
+    ["comment openers", "/* "],
+    ["COPY heads with no end", "copy t from "],
+  ])("checkMigrationDefinerAuthz reads a file of %s once", (_, part) => {
+    const sql = `${part.repeat(Math.ceil(M / part.length))}\n${definer("promote", "update public.profiles set role = 'admin';")}`;
+    const { value, ms } = timed(() => checkMigrationDefinerAuthz(migrations(sql)));
+    expect(value).toHaveLength(1);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
   it("repeated heads, with no `)` and then with a shared `)`, are read once each", () => {
     const heads = "revoke execute on function f(".repeat(Math.ceil(M / 29));
     const noClose = timed(() => executeGrantLookup(heads, "revoke", "from")("f"));
