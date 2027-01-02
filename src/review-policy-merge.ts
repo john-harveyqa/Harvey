@@ -48,12 +48,49 @@ function crossedMerges(reviewed: string, head: string, main: string, git: Git): 
   });
 }
 
-/** The policy a commit or a tree holds, read from git's objects; a path that is a link, or lies under one, reads as no file. */
+type ReadText = (path: string) => string | undefined;
+/** The files of a commit or a tree, read from git's objects; a path that is a link, or lies under one, reads as no file. */
+function textOf(git: Git, tree: string): ReadText {
+  const reader = commitReader(git, tree);
+  return (path) => (reader.linked(path) ? undefined : reader.read(path));
+}
+
+/** The policy a commit or a tree holds, read as textOf reads it. */
 export function storedPolicyTree(git: Git, tree: string): PolicyTree {
   const listing = git(["ls-tree", "-r", "-z", "--name-only", "--full-tree", tree, "--", `${SPAWN_POLICY_FOLDER}/`]);
   if (listing === undefined) throw new Error(`git ls-tree of ${SPAWN_POLICY_FOLDER}/ at ${tree} failed`);
-  const reader = commitReader(git, tree);
-  return { folder: listing.split("\0").filter(Boolean), read: (path) => (reader.linked(path) ? undefined : reader.read(path)) };
+  return { folder: listing.split("\0").filter(Boolean), read: textOf(git, tree) };
+}
+
+// What decides the stored format: which fields and versions are read, what a stamp holds, and the printer behind a stamp.
+const FORMAT_CODE = ["src/spawn-policy-store.ts", "src/spawn-policy-fingerprint.ts"] as const;
+const LOCKFILE = "pnpm-lock.yaml";
+
+/** The TypeScript version the root package resolves to in `lockfile`. */
+function lockedTypeScript(lockfile: string | undefined): string | undefined {
+  const root = /^ {2}\.:\n((?: {4,}.*\n|[ \t]*\n)*)/m.exec(lockfile ?? "")?.[1];
+  return /^ {6}typescript:\n {8}specifier: .*\n {8}version: (.*)$/m.exec(root ?? "")?.[1];
+}
+
+/** What `merged` changes, against `main`, in what decides the stored format. A comment, which no stamp covers, is no change. */
+function formatChanges(main: ReadText, merged: ReadText): string[] {
+  const stamp = (path: string, text: string | undefined): string | undefined => (text === undefined ? undefined : sourceStamp(path, text));
+  const [was, now] = [lockedTypeScript(main(LOCKFILE)), lockedTypeScript(merged(LOCKFILE))];
+  return [
+    ...FORMAT_CODE.filter((path) => stamp(path, main(path)) !== stamp(path, merged(path))),
+    ...(was === now ? [] : [`the TypeScript version in ${LOCKFILE} (${was ?? "none"} to ${now ?? "none"}), whose printer stamps are made with`]),
+  ];
+}
+
+/**
+ * The errors of a merged policy, led by the cause when the merge changes what decides the stored format: this gate judges
+ * with main's rules and never runs the head's code, so a policy written by the head's rules is refused here however right
+ * it is, and the errors alone would send its author to re-stamp. Which way through such a change has is undecided
+ * (GitLab #4368).
+ */
+function mergedErrors(errors: readonly string[], changes: readonly string[]): string[] {
+  if (errors.length === 0 || changes.length === 0) return [...errors];
+  return [`the merge with main changes what decides the spawn policy's format: ${changes.join("; ")}. This gate judges the merged policy by main's format and cannot judge another (GitLab #4368), so each error after this one can come from that change alone; where it does, no new stamp, review or merge of main clears it. The head's own spawn guard, on the merged tree, tells such an error from a stamp that is wrong under the new format too`, ...errors];
 }
 
 /**
@@ -64,17 +101,16 @@ export function mergedPolicyErrors(repos: readonly string[], main: string, head:
   const errors = automaticMerge(repos, main, head, ({ conflicts, tree, git }) =>
     conflicts.length > 0
       ? [`the head does not merge cleanly with main's ${main} (${named(conflicts)}), so the merged spawn policy was not judged; merge main into the branch first`]
-      : batched(() => readSpawnPolicy(storedPolicyTree(git, tree))).errors.map(({ message }) => message));
+      : batched(() => mergedErrors(readSpawnPolicy(storedPolicyTree(git, tree)).errors.map(({ message }) => message), formatChanges(textOf(git, main), textOf(git, tree)))));
   return typeof errors === "string" ? [`the head was not merged with main's ${main}, so the merged spawn policy was not judged: ${errors}`] : errors;
 }
 
 /** Refuses unless each of `paths`, which the merge commit holds otherwise than git's own merge does, is its source's stamp (condition 3). */
 function proveStamps(merge: string, paths: readonly string[], git: Git): void {
-  const tree = commitReader(git, merge);
-  const textOf = (path: string): string | undefined => (tree.linked(path) ? undefined : tree.read(path));
+  const read = textOf(git, merge);
   const stamps = paths.map((path) => ({ path, source: stampedSource(path)! }));
-  const read = batched(() => stamps.map(({ path, source }) => ({ path, source, stamp: textOf(path), text: textOf(source) })));
-  for (const { path, source, stamp, text } of read) {
+  const found = batched(() => stamps.map(({ path, source }) => ({ path, source, stamp: read(path), text: read(source) })));
+  for (const { path, source, stamp, text } of found) {
     if (stamp === undefined || !git(["ls-tree", "-z", "--full-tree", merge, "--", path])?.startsWith("100644 blob ")) refuse(`${path} is not an ordinary file at ${merge}`);
     if (text === undefined) return refuse(`${JSON.stringify(source)}, which ${path} stamps, is not an ordinary file at ${merge}`);
     if (stamp !== sourceStamp(source, text)) refuse(`${path} at ${merge} is not the stamp the spawn guard computes from the merged ${source}`);

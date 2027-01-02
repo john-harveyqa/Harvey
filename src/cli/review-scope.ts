@@ -9,8 +9,7 @@ import { fetchOriginMain, storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { mergedPolicyErrors, policyMergeBinding } from "../review-policy-merge.js";
 import { batched, commitAnswer, commitReader, owedReviews, trustedBaseGit, type Checkout } from "../review-scope-rating.js";
-import { importClosure, launchConfigChain, parseUnifiedDiff, reviewBinding, securityDecidingPaths, securityGuardPaths, securityInstalledDirectories, securityNamedFiles, securityRedactionInputs, SPAWN_POLICY_FOLDER_REASON, type Binding, type Git, type Review, type Tier } from "../review-scope.js";
-import { SPAWN_POLICY_FOLDER } from "../spawn-policy-store.js";
+import { importClosure, launchConfigChain, parseUnifiedDiff, reviewBinding, securityDecidingPaths, securityGuardPaths, securityInstalledDirectories, securityNamedFiles, securityRedactionInputs, securitySpawnPolicyPaths, type Binding, type Git, type Review, type Tier } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -72,7 +71,8 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     head and each merge crossed. The merged commits must be on the first-parent history of --main-sha.
 //     The gate also merges --head with --main-sha in memory (GitLab #3780) and lists in `mergedSpawnPolicy` every stamp of
 //     the spawn policy that is not its source's in the result, and anything else wrong in how the policy is stored there; a
-//     non-empty list, a merge with conflicts included, exits 1.
+//     non-empty list, a merge with conflicts included, exits 1. When the merge also changes the code or the printer the stored
+//     format depends on, the list starts with that as the likely cause (GitLab #4368).
 //     --main (default origin/main) is the base a rebase moved, and the base whose rule code the running code is
 //     compared with, as in tier mode: with --main-sha, a gate run whose two rule sets agree says so in `ruleCode`, and one whose rule sets differ exits 1 naming what each adds (GitLab #2833).
 //
@@ -87,7 +87,7 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 // launch loads or which tests an MR runs (GitLab #2613, #2662, #2674), and the file names matched at any depth: pnpm's
 // workspace settings, a package manifest changed beyond its dependencies and versions (GitLab #2673, #2674), a pnpm lockfile
 // whose added or changed entries are not all registry resolutions, and an .npmrc (GitLab #2717); and, ending in `/`, the
-// folder of the spawn policy's notes and stamps (GitLab #3780) and the directories under targets/ and the test fixtures whose lockfile Harvey's own tooling installs from (GitLab #2757). Exit 1 when the MR's diff is empty (a base equal to the head) or
+// folder of the spawn policy's notes and stamps (GitLab #3780; the code that reads and writes the policy is named too) and the directories under targets/ and the test fixtures whose lockfile Harvey's own tooling installs from (GitLab #2757). Exit 1 when the MR's diff is empty (a base equal to the head) or
 // a changed file in this checkout is not the diff's head version: neither may read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
 const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list", "--repo", "--main", "--main-sha"], gate: ["--head", "--main", "--main-sha", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
@@ -693,7 +693,7 @@ function history() {
 }
 
 try {
-  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries([...securityGuardPaths(), ...securityDecidingPaths(), ...securityRedactionInputs(), ...securityNamedFiles(), [`${SPAWN_POLICY_FOLDER}/`, SPAWN_POLICY_FOLDER_REASON], ...[...securityInstalledDirectories()].map(([dir, why]) => [`${dir}/`, why] as const)]), null, 2));
+  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries([...securityGuardPaths(), ...securityDecidingPaths(), ...securityRedactionInputs(), ...securityNamedFiles(), ...securitySpawnPolicyPaths(), ...[...securityInstalledDirectories()].map(([dir, why]) => [`${dir}/`, why] as const)]), null, 2));
   else if (mode === "gate") await gate();
   else if (mode === "history") history();
   else console.log(JSON.stringify(await checkoutAnswer(process.stdin.isTTY ? "" : readFileSync(0, "utf8")), null, 2));

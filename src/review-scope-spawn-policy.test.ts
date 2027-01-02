@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
-import { parseUnifiedDiff, policyPaths, riskTier, securityScope } from "./review-scope.js";
+import { parseUnifiedDiff, policyPaths, riskTier, securityScope, securitySpawnPolicyPaths } from "./review-scope.js";
 import { notesFolder, SPAWN_POLICY, SPAWN_POLICY_FOLDER, stampPath } from "./spawn-policy-store.js";
 
 // GitLab #3780, criterion 3 (operator ruling 2026-12-28): every change to the audited spawn policy is High with the
@@ -32,6 +32,17 @@ describe("the rating of a spawn-policy change (GitLab #3780)", () => {
     ["the rows, by one reason", SPAWN_POLICY, diffOf(SPAWN_POLICY, '-      "reason": "old",', '+      "reason": "new",')],
   ])("is High with the security pass for %s", (_label, path, diff) => {
     expect(rated(diff)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(/^security pass: /) }], security: [path] });
+  });
+
+  // 626-S1-2: the code that writes and compares the policy was rated by whatever happened to import it, so Medium.
+  it.each(["src/spawn-policy-layout.ts", "src/cli/spawn-policy-layout.ts", "src/spawn-policy-store.ts", "src/spawn-policy-fingerprint.ts", "src/Spawn-Policy-Layout.ts"])("is High with the security pass for the policy's own code, %s, whatever names it", (path) => {
+    const files = parseUnifiedDiff(diffOf(path, "+x"));
+    expect(riskTier(files, { ...INPUTS, spawnPolicyPaths: new Set() }, () => undefined, isFocusedLocalVerificationPath)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required", paths: [{ path, tier: "high", reason: expect.stringMatching(/^security pass: .*audited child-process policy/) }] });
+    expect(securityScope(files, new Set(), () => undefined).map((match) => match.path)).toEqual([path]);
+  });
+
+  it("names the folder and files that exist in what --list prints", () => {
+    for (const path of securitySpawnPolicyPaths().keys()) expect(existsSync(join(ROOT, path)), path).toBe(true);
   });
 
   it("is High for a stamp moved out of the folder, and for one beside an ordinary file", () => {

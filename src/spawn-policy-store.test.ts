@@ -94,6 +94,19 @@ describe("the stored spawn policy (GitLab #3780)", () => {
   });
 });
 
+// 626-S1-1: the git launcher's row names operands that are constants of the store, which was no input of the row.
+it("the real policy's git launcher row goes stale when the store's folder or stamp path changes", () => {
+  const disk = diskPolicyTree(ROOT);
+  const store = "src/spawn-policy-store.ts";
+  const text = disk.read(store)!;
+  for (const constant of ['SPAWN_POLICY_FOLDER = "src/secret-spawn-policy"', "STAMPS = `${SPAWN_POLICY_FOLDER}/stamps/`"]) {
+    expect(text).toContain(constant);
+    const edited = text.replace(constant, constant.replace("/s", "/other-s"));
+    const errors = readSpawnPolicy({ ...disk, read: (path) => (path === store ? edited : disk.read(path)) }).errors.map(({ message }) => message);
+    expect(errors).toEqual([expect.stringMatching(/^stale stamp src\/secret-spawn-policy\/stamps\/src\/spawn-policy-store\.ts\.stamp: .*Rows: src\/client-git\.ts#run:execFileSync:/)]);
+  }
+});
+
 describe("a source's stamp (GitLab #3780)", () => {
   // The list of digests is as strict as one digest of the whole file only because the parts are the whole file.
   it("holds one part for each statement, and the parts are exactly the text the whole-file fingerprint covered", () => {

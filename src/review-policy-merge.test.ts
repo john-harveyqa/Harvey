@@ -231,6 +231,45 @@ describe("the gate judges the spawn policy of the head merged with main (GitLab 
     expect({ status: right.status, merged: right.json.mergedSpawnPolicy, ok: right.json.ok }).toEqual({ status: 0, merged: [], ok: true });
   });
 
+  // 626-R1-1: a head that changes the format and its stamps together is right by its own rules and wrong by main's, and the
+  // refusal told its author to re-stamp. Which way through it has is undecided (GitLab #4368): it is still refused.
+  describe("when the head changes what decides the stored format", () => {
+    const STORE = "src/spawn-policy-store.ts";
+    const FINGERPRINT = "src/spawn-policy-fingerprint.ts";
+    // The gate case runs the fixture's own copy of the tool, so the format code it commits is the real one.
+    const lock = (version: string, other = "1.0.0"): string => `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      semver:\n        specifier: ^1.0.0\n        version: ${other}\n      typescript:\n        specifier: ^5.8.0\n        version: ${version}\n\n  site:\n    dependencies:\n      typescript:\n        specifier: ^5.8.0\n        version: 5.0.0\n`;
+    const code: Files = { [STORE]: read(STORE), [FINGERPRINT]: read(FINGERPRINT), "pnpm-lock.yaml": lock("5.9.3") };
+    const mainOf = (): string => commitOn(main0, code, "the format code");
+    const restamped = (): Files => Object.fromEntries(Object.entries(stampsOf(files0, [SHARED])).map(([path, text]) => [path, text.replace("version 3", "version 4")]));
+    const CAUSE = /^the merge with main changes what decides the spawn policy's format: (.*)\. This gate judges the merged policy by main's format and cannot judge another \(GitLab #4368\)/;
+    const causeOf = (main: string, files: Files): { cause: string | undefined; rest: string[] } => {
+      const [first = "", ...rest] = mergedPolicyErrors([repo], main, commitOn(main, files));
+      const cause = CAUSE.exec(first)?.[1];
+      return { cause, rest: cause === undefined ? [first, ...rest] : rest };
+    };
+
+    it("names that as the cause, before the errors it can explain, and still refuses", () => {
+      const main = mainOf();
+      const version = { [FINGERPRINT]: read(FINGERPRINT).replace('STAMP_HEADER = "version 3"', 'STAMP_HEADER = "version 4"'), ...restamped() };
+      const through = judged(commitOn(main, version), main);
+      expect({ status: through.status, ok: through.json.ok }).toEqual({ status: 1, ok: false });
+      expect(through.json.mergedSpawnPolicy).toEqual([expect.stringMatching(CAUSE), expect.stringContaining(`${SHARED_STAMP} is not a stamp of this version`)]);
+      expect(causeOf(main, version).cause).toBe(FINGERPRINT);
+      const field = JSON.parse(rowsWith("A new reason.")) as { entries: Record<string, unknown>[] };
+      field.entries[0]!.approvedBy = "someone";
+      expect(causeOf(main, { [STORE]: `${read(STORE)}export const approvedBy = "text";\n`, [SPAWN_POLICY]: `${JSON.stringify(field, null, 2)}\n` })).toEqual({ cause: STORE, rest: [expect.stringContaining("entries[0].approvedBy")] });
+      const printer = causeOf(main, { "pnpm-lock.yaml": lock("6.0.0"), [SHARED_STAMP]: "version 3\nanother print\n" });
+      expect(printer).toEqual({ cause: "the TypeScript version in pnpm-lock.yaml (5.9.3 to 6.0.0), whose printer stamps are made with", rest: [expect.stringContaining(`stale stamp ${SHARED_STAMP}`)] });
+    });
+
+    it("does not claim it for a wrong stamp beside a comment or another package, nor refuse a format change with no error", () => {
+      const main = mainOf();
+      const wrong = { [SHARED_STAMP]: "version 3\nwrong\n" };
+      for (const beside of [{}, { [STORE]: `// a comment\n${read(STORE)}` }, { "pnpm-lock.yaml": lock("5.9.3", "2.0.0") }] as Files[]) expect(causeOf(main, { ...wrong, ...beside })).toEqual({ cause: undefined, rest: [expect.stringContaining(`stale stamp ${SHARED_STAMP}`)] });
+      expect(mergedPolicyErrors([repo], main, commitOn(main, { [STORE]: `${read(STORE)}export const more = "text";\n` }))).toEqual([]);
+    });
+  });
+
   it("refuses a head that does not merge cleanly, naming the file, whatever its verdicts say", () => {
     const { status, json } = judged(merged1, mainTip);
     expect({ status, missing: json.missing, ok: json.ok }).toEqual({ status: 1, missing: [], ok: false });

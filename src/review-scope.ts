@@ -32,7 +32,21 @@ const GUARD_PATHS: ReadonlyMap<string, string> = new Map([
 
 // GitLab #3780 (operator ruling 2026-12-28): every change to the policy is High with the security pass, its notes and its
 // stamps as much as its rows, so the folder is matched whole, in any letter case.
-export const SPAWN_POLICY_FOLDER_REASON = "a review note or a source stamp of the audited child-process policy";
+const SPAWN_POLICY_FOLDER_REASON = "a review note or a source stamp of the audited child-process policy";
+
+// The code that reads, stamps, writes and compares the policy decides what the guard is shown, so a change to it takes the
+// security pass too, by path: whether a policy row or the review CLI happens to import a module does not decide it.
+const SPAWN_POLICY_CODE: ReadonlyMap<string, string> = new Map([
+  ["src/spawn-policy-store.ts", "the one reader of the audited child-process policy, and the format it accepts"],
+  ["src/spawn-policy-fingerprint.ts", "what a source stamp of the audited child-process policy is made from"],
+  ["src/spawn-policy-layout.ts", "the code that writes the audited child-process policy in its layout and compares it row by row"],
+  ["src/cli/spawn-policy-layout.ts", "the CLI that writes the audited child-process policy in its layout and compares it row by row"],
+]);
+
+/** The files and the folder of the audited spawn policy's own storage (GitLab #3780), with why; `--list` prints them too. */
+export function securitySpawnPolicyPaths(): ReadonlyMap<string, string> {
+  return new Map([[`${SPAWN_POLICY_FOLDER}/`, SPAWN_POLICY_FOLDER_REASON], ...SPAWN_POLICY_CODE]);
+}
 
 // GitLab #2613, #2662: files that are not guards themselves but decide what a guarded launch loads before the CLI's own
 // code runs, or which tests a merge request runs. A change to one takes the security pass by path (operator ruling on
@@ -1464,6 +1478,8 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   if (guard) reasons.push({ kind: "guard", path: guard.path, reason: `${GUARD_PATHS.get(guard.key)!}${variantOf(guard.path, guard.key)}` });
   const stored = paths.find((p) => fold(p).startsWith(`${fold(SPAWN_POLICY_FOLDER)}/`));
   if (stored) reasons.push({ kind: "guard", path: stored, reason: SPAWN_POLICY_FOLDER_REASON });
+  const policyCode = ruleMatch(SPAWN_POLICY_CODE, paths);
+  if (policyCode) reasons.push({ kind: "guard", path: policyCode.path, reason: `${SPAWN_POLICY_CODE.get(policyCode.key)!}${variantOf(policyCode.path, policyCode.key)}` });
   const deciding = ruleMatch(LAUNCH_CONFIG_SET, paths) ??ruleMatch(launchConfig, paths) ?? ruleMatch(testSelection, paths);
   if (deciding) {
     const key = deciding.key;
