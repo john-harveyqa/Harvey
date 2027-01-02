@@ -25,7 +25,7 @@ afterEach(() => {
 });
 function install(status: number, end: RunGroupEnd): ReturnType<typeof installAppDependencies> {
   run.ownedRunSync.mockReturnValue({ status, output: "npm said this", end });
-  const result = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, [], { target: dir, checkoutRoot: undefined });
+  const result = installAppDependencies(createStandUpCommands("live-standup").sh, dir, undefined, [], { target: dir, checkoutRoot: undefined }, { url: "postgresql://postgres:postgres@127.0.0.1:55999/postgres" });
   if (result.copy !== undefined) rmSync(result.copy, { recursive: true, force: true });
   return result;
 }

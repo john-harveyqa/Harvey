@@ -446,7 +446,7 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
  * error is thrown. GitLab #2450 (the stand-ups' build and start under the sandbox) runs in this copy. The folder's name
  * carries this process's id (its owner record), and copies an earlier run left are swept first (sweepDeadOwnerCopies).
  */
-export function stageInstallCopy(dir: string, prefix: string, bound: InstallBound): { copy: string; appDir: string; reach: InstallCopyReach } {
+export function stageInstallCopy(dir: string, prefix: string, bound: InstallBound): { copy: string; root: string; appDir: string; reach: InstallCopyReach } {
   sweepDeadOwnerCopies(tmpdir(), prefix, [""]);
   const copy = registerCopy(makeRunFolder(join(tmpdir(), ownedPrefix(prefix))));
   try {
