@@ -1852,8 +1852,1173 @@ function forwardSearch(text: string): (needle: string, from: number) => number {
 const DOTTED_HIDDEN = /[./][\w-]{0,64}(?:passwd|pwd)["'`\\\]]{0,20}[^\S\n]{0,8}[:=]{1,2}\s{0,8}[\\"']{0,20}\[REDACTED\]/gi;
 const holdsMarker = (value: string): boolean => value.includes("[REDACTED") && (!dottedPass.read || value.replace(DOTTED_HIDDEN, "").includes("[REDACTED"));
 
+// GitLab #4206: a literal that code ties to a credential-named value without assigning it directly. The passes
+// above read a name, an operator and the value that follows, so they left these readable: a fallback
+// (`process.env.JWT_SECRET || "..."`), an arm of a conditional, a default (`.default("...")`, `{ apiKey: k = "..." }`,
+// `${DB_PASSWORD:-...}`), either side of a comparison, an argument of a compare call, a switch's case label, and a constant
+// of an ordinary name that is compared with a credential.
+//
+// The rule is read from the expression, not from a list of spellings. The text is split into tokens and grouped by its
+// brackets and by operator precedence; each expression then says whether it IS a credential (by its name, by the quoted name
+// a lookup is given, or by a variable assigned from one) and which literals it can evaluate to. A literal is hidden when its
+// expression and a credential are alternatives of one another or are compared. What only stands near a credential (another
+// operand of `&&`, a label, an argument of an unrelated call) is not touched, and neither is a literal that no reader could
+// take for a value (`ordinaryLiteral`). The reader is tolerant: it follows no one language's grammar, and text with an
+// unclosed bracket or a cut line is read as far as it goes.
+//
+// It only returns ranges to hide, on top of every other rule, and none of them covers a line break. Work grows with
+// the length of the text, which the growth shapes measure: tokens are read once per level of quoting (at most DEPTH_MAX), each
+// group is summarised when it closes, the literals of a summary are shared, not copied (`Literals`), and walked at most once
+// per level and kind of reading, and a look back over a statement stops after TYPE_ITEMS items.
+
+/** How sure a name is: 3 for a password, secret or key, 2 for `token`, which a parser uses too, 1 for an ordinary word (`pass`, `sessionKey`). */
+type NameLevel = 0 | 1 | 2 | 3;
+type NameStrength = (name: string) => "strong" | "weak" | undefined;
+
+/** `seen`: the readings (`readingBit`) that have walked it, so none walks it twice; one reading's limits say nothing of another's. */
+interface CodeLiteral { from: number; to: number; kind: "text" | "number" | "regex"; seen: number; listed?: boolean }
+/** `partial`: the text of an expression that also holds something else (`"NTLM " + message`). */
+interface JoinedLiterals { left: Literals; right: Literals; seen: number; listed?: boolean; partial?: boolean }
+type Literals = CodeLiteral | JoinedLiterals | undefined;
+
+interface CodeValue {
+  /** Whether the expression is a credential. */
+  level: NameLevel;
+  /** The literals it can evaluate to. */
+  literals?: Literals;
+  /** The literals a list, a set or an object holds. */
+  items?: Literals;
+  /** The literals a function expression returns. */
+  returns?: Literals;
+  /** The literals under a `default:` key of an options object it was given. */
+  defaults?: Literals;
+  /** One literal and nothing around it. */
+  direct?: boolean;
+  /** An identifier on its own, or the identifier that was indexed. */
+  name?: string;
+  /** The last name of a path, for a call. */
+  last?: string;
+  receiver?: CodeValue;
+  /** The credential level of a literal's own text, where it is a name (`get("x-cron-secret")`). */
+  named?: NameLevel;
+  /** The level of the first operand of an `&&`: what follows a fallback operator is used when that is not set. */
+  guard?: NameLevel;
+  /** The names of what a text is joined from (`"Bearer " + EXPECTED`). */
+  joinedNames?: string[];
+  paren?: boolean;
+  /** What a pair of braces holds. */
+  block?: boolean;
+  array?: boolean;
+  /** A list of four or more numbers, which can be the codes of a text. */
+  codes?: CodeLiteral;
+  /** Names an object pattern binds to a credential key (`{ password: p }`). */
+  renames?: [string, NameLevel][];
+}
+interface CodeOperator { op: string; lineEnds: boolean }
+interface CodeKeyword { word: string }
+type CodeItem = CodeValue | CodeOperator | CodeKeyword;
+const isOperator = (item: CodeItem | undefined): item is CodeOperator => item !== undefined && "op" in item;
+const isKeyword = (item: CodeItem | undefined): item is CodeKeyword => item !== undefined && "word" in item;
+const isValue = (item: CodeItem | undefined): item is CodeValue => item !== undefined && "level" in item;
+
+interface CodeBinding { level: NameLevel; literals: Literals; items: Literals; wanted: NameLevel; owner: CodeFrame }
+interface CodeFrame {
+  open: string;
+  items: CodeItem[];
+  args: CodeValue[];
+  held: Literals;
+  /** The value of the last statement, unless it was an entry with a key. */
+  last?: CodeValue;
+  openedAt: number;
+  closedAt: number;
+  /** For `[`: whether it stands against a value, and the one thing it holds. */
+  glued: boolean;
+  index?: CodeValue;
+  /** How many numbers it holds, and whether it holds anything else. */
+  numbers: number;
+  mixed: boolean;
+  defaults: Literals;
+  renames: [string, NameLevel][];
+  switchOn: NameLevel;
+  inCase: boolean;
+  broke: boolean;
+  statements: boolean;
+  bound: string[];
+  /** A template literal's text so far, the level of what it substitutes, and whether it substitutes anything. */
+  pieces: Literals;
+  substituted: NameLevel;
+  holed: boolean;
+  /** The names a template substitutes. */
+  names: string[];
+}
+
+const DEPTH_MAX = 4;
+const TEMPLATE_SPAN = 16_384;
+const TYPE_ITEMS = 16;
+const NAME_HINT = /pass|pwd|secret|token|key|bearer|credential|auth/i;
+const VALUE_HINT = /["'`]|\d[\d_]{3}|\$\{|\/\^?[\w\\]|\d\s*,\s*\d/;
+const RELATION_HINT = /[|?=(<:]|\b(?:or|eq|ne)\b/;
+const HARD_BREAK = "\u0001";
+
+const CODE_IDENTIFIER = /[A-Za-z_$\u00aa-\uffff][\w$\u00aa-\uffff]*/y;
+const CODE_NUMBER = /\d[\w.]*/y;
+const CODE_OPERATOR = /\.\.\.|===|!==|<=>|\*\*=|<<=|>>>=|>>=|&&=|\|\|=|\?\?=|\?->|==|!=|<>|<=|>=|=>|->|<-|:=|&&|\|\||\?\?|\?\.|&\.|\?:|::|\+\+|--|\+=|-=|\*=|\/=|\.=|%=|\|=|&=|=~|!~|\.\.|<<|>>|[-+*/%&|^~!<>=?:.@\\#]/y;
+const CODE_REGEX = /\/(?![*/\s])(?:[^\\/\n[]|\\[^\n]|\[(?:[^\]\\\n]|\\[^\n]){0,64}\]){1,256}\/[a-z]*/y;
+const CODE_BLANKS = /[^\S\n]+/y;
+const SHELL_DEFAULT = /\$\{([A-Za-z_]\w*):?[-=]/g;
+const SHELL_NAME = /^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*)|\(\s*([A-Za-z_]\w*)\s*\))$/;
+const DIFF_HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+const MEMBER_OPERATORS = new Set([".", "?.", "?->", "&.", "::", "->"]);
+const FALLBACK_OPERATORS = new Set(["||", "??", "or", "?:"]);
+const EQUALITY_OPERATORS = new Set(["==", "===", "!=", "!==", "<>", "=~", "!~", "eq", "ne", "in", "is", "<=>"]);
+const JOINING_OPERATORS = new Set(["+", ".", "..", "~", "&", "<<"]);
+const ASSIGNING_OPERATORS = new Set(["=", ":=", "||=", "??=", "+=", ".=", "<-"]);
+const ARROW_OPERATORS = new Set(["=>", "->"]);
+// An operator that continues a statement when it starts the next line.
+const CONTINUING_OPERATORS = new Set(["||", "??", "?", ":", "?:", "+", ".", "?.", "&.", "->", "::", "&&", "==", "===", "!=", "!==", "<>", "=", "=>", "|", "?->"]);
+const WORD_OPERATORS = new Set(["or", "and", "eq", "ne", "in", "if", "unless", "else", "as", "satisfies"]);
+// `password is "..."`: an operator in front of a literal, a word of prose elsewhere.
+const QUOTE_AHEAD = /^[^\S\n]+(?:not[^\S\n]+)?["']/;
+const CODE_KEYWORDS = new Set([
+  "await", "new", "return", "yield", "throw", "const", "let", "var", "val", "final", "static", "public", "private", "protected", "readonly", "export",
+  "async", "def", "fn", "func", "function", "mut", "local", "my", "our", "global", "elif", "elsif", "while", "when", "case", "switch", "match", "do",
+  "void", "delete", "lambda", "not", "typeof", "if", "unless", "else", "for", "assert", "class", "then", "move", "declare", "abstract", "override",
+]);
+
+const EQUAL_CALL = /^(?:\w*equals?|equalsignorecase|eql\??|\w*compare\w*|str\w*cmp|consteq\w*|timingsafe\w*|constanttime\w*|ct_?eq|tobe|matches|checkpw)$/;
+const VERIFY_CALL = /^(?:verify\w*|\w*_verify|validate)$/;
+const MEMBER_CALL = /^(?:includes?\??|contains\w*|has|indexof|in_array|test|match|member\??|some)$/;
+const FALLBACK_CALL = /^(?:orelse\w*|or|or_else|getorelse|getordefault|unwrap_or(?:_else)?|defaultto|default|defaultvalue|defaultifempty|firstnonempty|coalesce|nvl|ifnull|withdefault|fetch|getenv|env|or_insert|getattr)$/;
+// The ones whose first argument names what is looked up, and a lookup that may be given what to use instead.
+const NAMED_FALLBACK_CALL = /^(?:fetch|getenv|env|getordefault|getattr|get)$/;
+const LOOKUP_CALL = /^(?:get\w*|\w*(?:env|config|setting))$/;
+// Calls whose result is the value they are given, or stands for it (a digest of it).
+const SAME_VALUE_CALL = /^(?:trim\w*|to_?string|tostr|to_owned|to_?lower\w*|to_?upper\w*|lower|upper|strip|slice|substr\w*|normalize|as_str|as_bytes|into|unwrap|expect|string|str|bytes?|bytearray|runes?|char|from|encode|decode|b64\w*|atob|btoa|number|parseint|int|bigint|textencoder|ofnullable|option|some|digest|hexdigest|sha\d*\w*|md5|hash\w*|update|set|frozenset|of|listof|setof|arrayof|aslist|freeze|valueof|raw|secret\w*|password|cstr|c_str|getbytes|tochararray|toarray|concat|repeat|escape\w*|unescape\w*|encodeuri\w*|decodeuri\w*)$/;
+// Methods that give back the text they are called on, in part or changed (`authorization.split(" ")[1]`), and functions that do so
+// for one of their arguments (`re.sub("^Bearer ", "", header)`).
+const TEXT_METHOD = /^(?:replace\w*|split\w*|at|pad\w*|[lr]?strip|trim\w*|match|matchall|g?sub|removeprefix|removesuffix|delete_\w+|chomp|chop|squish|presence|partition|rpartition|group|first|last|pop|shift|ok|concat|repeat|join)$/;
+const TEXT_CALL = /^(?:g?sub|preg_replace|str_i?replace|explode|preg_split|ltrim|rtrim|substr|mb_substr)$/;
+// The same as functions of a library (`strings.Split(header, " ")[1]`, `Regex.Replace(header, "^Bearer ", "")`).
+const LIBRARY_TEXT_CALL = /^(?:split\w*|fields|replace\w*|remove(?:start|end)\w*)$/;
+// A method of a password, secret or key that gives back something else: a count, a state, a position, or what it did.
+const OTHER_RESULT = /^(?:length|len|size|count|bytelength|is\w*|has\w*|can\w*|should\w*|(?:starts|ends)_?with|index\w*|lastindexof|search|test|charcodeat|codepointat|get\w+|set\w*|add\w*|remove|delete|clear|push|append|insert\w*|update\w*|create\w*|save|write\w*|load\w*|list\w*|keys|entries|foreach|map|filter|find\w*|reduce|every|sort|on|once|off|then|catch|finally|focus|blur|click|type|kind|name|status|strength|score|describe|label\w*|message|error\w*|refine|superrefine|min|max|optional|nullable|nullish|meta|register|call|apply|bind)$/;
+// A quoted credential name given to one of these is about the name, not a read of its value.
+const NAME_ONLY_CALL = /^(?:has|is|set|add|t|i18n|translate|error|seterror|haserror|geterror|log|warn|info|debug|on|once|register|describe|it|expect|require|import|delete|remove|append|focus|setfocus|trigger|includes|contains|indexof|startswith|endswith|typeof|keyof|omit|pick|split|join|replace|test|label|placeholder|title|getbylabeltext|getbyplaceholdertext|getbytext|fill|type|click|locator)$/;
+const VALUE_LIBRARY = /^(?:[A-Z]\w*|base64|binascii|encoding|crypto|hashlib|hex|utf8|strings|std|hmac|createhash|textencoder)$/;
+const VALUE_MEMBER = /^(?:value|current|val|data|text|content|raw|plaintext|plain|presence|[lr]?strip|chomp|squish|first|last|to_s|freeze)$/i;
+// A statement word some languages write in front of an expression with no brackets.
+const LEADING_WORD = /^(?:echo|puts|print|pp?|say)$/;
+// What an entry of a credentials object says about the credential, not the credential.
+const ABOUT_KEY = /^(?:user(?:_?name)?|login|e?mail|name|label|type|placeholder|id|role|scope|origin|url|uri|host|port|domain|region|provider|description|title|kind|path|method|issuer|audience|algorithms?|auto_?complete|message|why|reason)$/i;
+const DEFAULT_KEY = /^(?:default|fallback|defaultvalue|default_value)$/i;
+const COLLECTION_NAME = /(?:credentials?|passwords|passwds|passphrases|secrets|apikeys|(?:api|access|auth|valid|allowed|admin|service|bearer|static)tokens)$/;
+const STATE_NAME = /^(?:is|has|show|hide|should|needs|requires|can|toggle|forgot|missing|invalid|no)$/;
+const OTHER_KEY = /(?:admin|cron|internal|root|app|bot)key$/;
+const OTHER_NAME = /(?:passcode|^(?:proxy|http)?authorization|credential|secretkeybase)$/;
+const HEADER_NAME = /^x-[\w-]*(?:key|auth|signature|secret|token|code|password)$/i;
+const RAW_STRING_PREFIX = /^(?:[bBrRuUfFLN]|[bB][rR]|[rR][bB]|[fF][rR]|[rR][fF]|u8)$/;
+
+// An interface label under a compound key (`newPassword: isNew ? "Choose a password" : "..."`) stays as the assignment rules leave it.
+const PLAIN_LABEL = /^[A-Za-z][A-Za-z.,?!'’-]*(?: [A-Za-z.,?!'’-]+)+$/;
+// A literal no reader could take for a credential: no letter or digit, one character repeated, a type or null name, a scheme or
+// an encoding, a variable, or, beside a name that is also an ordinary word, a short word or a sign.
+const ORDINARY_WORD = /^(?:true|false|null|undefined|none|nil|string|number|boolean|object|function|symbol|bigint|any|unknown|bearer|basic|digest|utf-?8|utf-?16le|hex|base64|base64url|ascii|latin1|binary|sha-?\d+|md5|hs\d+|rs\d+|es\d+)$/i;
+function ordinaryLiteral(value: string, level: NameLevel, { pwd = false, indirect = false, entry = false }: LiteralReading = {}): boolean {
+  const text = value.trim();
+  if (!/[A-Za-z0-9\u00aa-\uffff]/.test(text) || /^(.)\1*$/.test(text) || text.includes("[REDACTED") || ORDINARY_WORD.test(text) || SHELL_NAME.test(text)) return true;
+  if (level < 3 && indirect && !codePasswordLike(text)) return true;
+  if (entry && (/\s/.test(text) || /^[A-Za-z._-]{1,7}$/.test(text))) return true;
+  if (level < 3 && /^[A-Za-z_-]+$/.test(text) && (level === 1 || text.length < 8)) return true;
+  return pwd && /^[/~.]/.test(text);
+}
+const codePasswordLike = (text: string): boolean => text.length >= 8 && /[A-Za-z]/.test(text) && /\d/.test(text) && !/\s/.test(text);
+/**
+ * `pwd`: a path is a working directory. `labels`: an interface label is no value. `assigned`: the whole of what a credential is
+ * set to. `indirect`: known only by a use elsewhere; `entry`: one of a list that is, where a word or a sentence is vocabulary.
+ */
+interface LiteralReading { pwd?: boolean; labels?: boolean; assigned?: boolean; indirect?: boolean; entry?: boolean }
+const readingBit = (level: NameLevel, { pwd, labels, assigned, indirect, entry }: LiteralReading): number =>
+  1 << ((entry ? 2 : indirect ? 1 : assigned ? 3 + (pwd ? 1 : 0) + (labels ? 2 : 0) : 0) * 3 + level - 1);
+
+/** The ranges of `text` that hold a literal tied to a credential, in no order. `strengthOf` is the redactor's reading of a name. */
+function codeLiteralRanges(text: string, strengthOf: NameStrength): [number, number][] {
+  if (!VALUE_HINT.test(text) || !NAME_HINT.test(text) || !RELATION_HINT.test(text)) return [];
+  const ranges: [number, number][] = [];
+  const reader = createReader(strengthOf, ranges);
+  for (const view of diffSides(text)) {
+    reader.read(view, 0, 0);
+    shellDefaults(view, reader.levelOf, ranges);
+  }
+  return ranges;
+}
+
+// `${DB_PASSWORD:-value}` in a shell, a compose file or a Dockerfile.
+function shellDefaults(text: string, levelOf: (name: string) => NameLevel, ranges: [number, number][]): void {
+  const next = forwardSearch(text);
+  SHELL_DEFAULT.lastIndex = 0;
+  for (let match = SHELL_DEFAULT.exec(text); match !== null; match = SHELL_DEFAULT.exec(text)) {
+    const level = levelOf(match[1]!);
+    const start = SHELL_DEFAULT.lastIndex;
+    if (level === 0 || text[start] === "$") continue;
+    const end = Math.min(next("}", start), next("\n", start));
+    const value = text.slice(start, end);
+    const quote = /^(["']).*\1$/.test(value) ? 1 : 0;
+    if (/^\d{1,3}$/.test(value) || ordinaryLiteral(value, level)) continue;
+    ranges.push([start + quote, end - quote]);
+    SHELL_DEFAULT.lastIndex = end;
+  }
+}
+
+// A unified diff is read once per side, each side a text of the same length in which the other side's lines, the column of
+// signs and the file headers are blanks: a value can stand on the line after its operator, with a line of the other side
+// between them. File headers are told by position (outside a hunk's line counts), since a removed line can look like one. A
+// hunk's heading is read with the lines below it.
+function diffSides(text: string): string[] {
+  if (!/^@@ -\d/m.test(text)) return [text];
+  const sides = ["", ""];
+  let old = 0;
+  let fresh = 0;
+  const blank = (line: string): string => " ".repeat(line.length);
+  let changed = false;
+  for (const line of text.split("\n")) {
+    const hunk = DIFF_HUNK.exec(line);
+    let pair: [string, string];
+    if (hunk !== null) {
+      old = Number(hunk[1] ?? 1);
+      fresh = Number(hunk[2] ?? 1);
+      const heading = HARD_BREAK + " ".repeat(hunk[0].length - 1) + line.slice(hunk[0].length);
+      pair = [heading, heading];
+    } else if (old <= 0 && fresh <= 0 && /^(?:diff |index |--- |\+\+\+ )/.test(line)) {
+      const edge = HARD_BREAK + blank(line.slice(1));
+      pair = [edge, edge];
+    } else if (line.startsWith("-")) {
+      old--;
+      changed = true;
+      pair = [` ${line.slice(1)}`, blank(line)];
+    } else if (line.startsWith("+")) {
+      fresh--;
+      changed = true;
+      pair = [blank(line), ` ${line.slice(1)}`];
+    } else {
+      if (!line.startsWith("\\")) {
+        old--;
+        fresh--;
+      }
+      pair = [line, line];
+    }
+    sides[0] += `${pair[0]}\n`;
+    sides[1] += `${pair[1]}\n`;
+  }
+  const whole = sides.map((side) => side.slice(0, text.length));
+  return changed ? whole : [whole[0]!];
+}
+
+const joinLiterals = (left: Literals, right: Literals): Literals => (left === undefined ? right : right === undefined ? left : { left, right, seen: 0 });
+const partialLiterals = (rope: Literals): Literals => (rope === undefined ? undefined : { left: rope, right: undefined, seen: 0, partial: true });
+const strongest = (values: readonly CodeValue[]): NameLevel => values.reduce<NameLevel>((most, { level }) => (level > most ? level : most), 0);
+const NO_VALUE: CodeValue = { level: 0 };
+
+function createReader(strengthOf: NameStrength, ranges: [number, number][]): { read: (text: string, base: number, depth: number, comment?: boolean) => void; levelOf: (name: string) => NameLevel } {
+  const levels = new Map<string, NameLevel>();
+  const levelOf = (name: string): NameLevel => {
+    const known = levels.get(name);
+    if (known !== undefined) return known;
+    const short = name.slice(-128);
+    const flat = short.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const words = short.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const strength = strengthOf(short);
+    let level: NameLevel = 0;
+    if (words.length > 1 && STATE_NAME.test(words[0]!)) level = 0;
+    else if (strength === "strong") level = flat === "token" || flat === "bearer" ? 2 : 3;
+    else if (strength === "weak") level = 1;
+    else if (OTHER_KEY.test(flat) || OTHER_NAME.test(flat)) level = 3;
+    levels.set(name, level);
+    return level;
+  };
+
+  // `text` starts at `base` of the whole text. Code quoted inside a string or a comment is handed in as a text of its own, so
+  // no search of it runs on past its end.
+  const read = (text: string, base: number, depth: number, comment = false): void => {
+    if (readOnce(text, base, depth, comment, false)) readOnce(text, base, depth, comment, true);
+  };
+
+  // One reading. `lineTemplates` reads a template literal only where it closes on its line: a text cut inside one (a hunk, an
+  // excerpt) pairs every later backtick wrongly, so a text whose templates cross lines is read both ways. Returns whether
+  // one did.
+  const readOnce = (text: string, base: number, depth: number, comment: boolean, lineTemplates: boolean): boolean => {
+    let crossed = false;
+    const to = text.length;
+    const next = forwardSearch(text);
+
+    const hide = (rope: Literals, level: NameLevel, how: LiteralReading = {}): void => {
+      if (level === 0) return;
+      const bit = readingBit(level, how);
+      const open: [Literals, boolean][] = [[rope, false]];
+      while (open.length > 0) {
+        const [node, within] = open.pop()!;
+        if (node === undefined || (node.seen & bit) !== 0) continue;
+        node.seen |= bit;
+        if ("left" in node) {
+          const inPart = within || node.partial === true;
+          open.push([node.left, inPart], [node.right, inPart]);
+          continue;
+        }
+        const value = text.slice(node.from, node.to);
+        if (node.kind === "number") {
+          if (value.replace(/\D/g, "").length < 4) continue;
+        } else if (node.kind === "regex") {
+          const body = value.replace(/^\/\^?|\$?\/[a-z]*$/g, "").replace(/\\([^A-Za-z0-9])/g, "$1");
+          if (/[[\](){}*+?|]|\\[A-Za-z]/.test(body) || body.length < 6 || ordinaryLiteral(body, level, how)) continue;
+        } else if (ordinaryLiteral(value, level, how) || how.labels === true && PLAIN_LABEL.test(value) || how.assigned === true && within && !codePasswordLike(value)) continue;
+        const scheme = /^\s*(?:bearer|basic|token)\s+/i.exec(value)?.[0].length ?? 0;
+        let at = node.from + scheme;
+        for (const line of value.slice(scheme).split("\n")) {
+          const lead = line.length - line.trimStart().length;
+          const held = line.trim();
+          if (held !== "") ranges.push([base + at + lead, base + at + lead + held.length]);
+          at += line.length + 1;
+        }
+      }
+    };
+
+    const bindings = new Map<string, CodeBinding[]>();
+    const unresolved: [string, NameLevel][] = [];
+    const wantBinding = (binding: CodeValue | CodeBinding, level: NameLevel): void => {
+      if ("wanted" in binding && level > binding.wanted) binding.wanted = level;
+      hide(binding.literals, level, { indirect: true });
+      hide(binding.items, level, { indirect: true, entry: true });
+    };
+    // A declaration makes a name of its own in its block; an assignment to a name already known adds to it.
+    const bind = (owner: CodeFrame, name: string, value: CodeValue, declared: boolean): void => {
+      const known = bindings.get(name);
+      const binding = known?.at(-1);
+      if (binding !== undefined && (!declared || binding.owner === owner)) {
+        binding.literals = joinLiterals(binding.literals, value.literals);
+        binding.items = joinLiterals(binding.items, value.items);
+        if (value.level > binding.level) binding.level = value.level;
+        if (binding.wanted > 0) wantBinding(value, binding.wanted);
+        return;
+      }
+      const made: CodeBinding = { level: value.level, literals: value.literals, items: value.items, wanted: 0, owner };
+      if (known === undefined) bindings.set(name, [made]);
+      else known.push(made);
+      owner.bound.push(name);
+    };
+    // `value` stands where a credential could stand: what it can be is hidden, and a constant it names with it.
+    const want = (value: CodeValue, level: NameLevel, withItems = false): void => {
+      if (value.level > 0 && value.literals === undefined) return;
+      hide(value.literals, level);
+      if (withItems) hide(value.items, level, { indirect: true, entry: true });
+      if (value.level > 0) return;
+      for (const name of value.joinedNames ?? (value.name === undefined ? [] : [value.name])) {
+        const binding = bindings.get(name)?.at(-1);
+        if (binding !== undefined) wantBinding(binding, level);
+        else unresolved.push([name, level]);
+      }
+    };
+    const related = (left: CodeValue, right: CodeValue, operator: string): void => {
+      // `password in ("...", "...")` compares it with each entry.
+      if (left.level > 0 && (operator !== "in" || !right.direct)) want(right, left.level, true);
+      // `"name" in credential` asks for a key of it.
+      if (right.level > 0 && operator !== "in") want(left, right.level, true);
+    };
+
+    const newFrame = (open: string): CodeFrame => ({
+      open, items: [], args: [], held: undefined, openedAt: 0, closedAt: 0, glued: false, numbers: 0, mixed: false, defaults: undefined, renames: [], switchOn: 0, inCase: false, broke: false,
+      statements: false, bound: [], pieces: undefined, substituted: 0, holed: false, names: [],
+    });
+    const top = newFrame("");
+    const frames: CodeFrame[] = [top];
+    let frame = top;
+    const openCount: Record<string, number> = { "(": 0, "[": 0, "{": 0, "`": 0 };
+
+    const primary = (items: readonly CodeItem[], lo: number, hi: number): CodeValue => {
+      const values: CodeValue[] = [];
+      let typed = false;
+      for (let i = lo; i < hi; i++) {
+        const item = items[i]!;
+        if (isOperator(item)) {
+          if (item.op === "as" || item.op === "satisfies") break;
+          if (item.op === "!") typed = true;
+          continue;
+        }
+        if (isKeyword(item)) {
+          if (item.word === "typeof" || item.word === "not") typed = true;
+          // `if (ready) return secret`: what comes before is another expression.
+          else if (/^(?:return|throw|yield|then|do|else)$/.test(item.word)) {
+            values.length = 0;
+            typed = false;
+          }
+          continue;
+        }
+        values.push(item);
+      }
+      // `(string) $secret`, `[]byte(secret)`: a cast in front of the value.
+      let first = 0;
+      while (first < values.length - 1 && (values[first]!.paren || values[first]!.array) && values[first]!.level === 0 && values[first]!.literals === undefined && values[first]!.items === undefined) first++;
+      if (typed || values.length === first) return NO_VALUE;
+      // `echo $secret`, `puts ENV["SECRET"]`.
+      if (values.length > first + 1 && values[first]!.receiver === undefined && values[first]!.name !== undefined && LEADING_WORD.test(values[first]!.name!)) first++;
+      if (values.length === first + 1) return values[first]!;
+      if (values.every((value) => value.direct)) return { level: 0, literals: values.reduce<Literals>((rope, { literals }) => joinLiterals(rope, literals), undefined) };
+      // `if dev { "..." } else { env }`: the arm is its block.
+      const opening = items[lo];
+      if (isKeyword(opening) && opening.word === "if" && values.at(-1)!.returns !== undefined) return values.at(-1)!;
+      // `ENV.fetch("SECRET") { "..." }`: a block that gives the fallback.
+      const [head, block] = [values[first]!, values[first + 1]!];
+      if (head.level > 0 && head.last !== undefined && FALLBACK_CALL.test(head.last) && block.returns !== undefined) {
+        hide(block.returns, head.level);
+        return head;
+      }
+      // `if password != "..." { return }`: the block of a condition with no brackets around it is no part of its last operand.
+      if (block.block === true && values.length === first + 2) return head;
+      return NO_VALUE;
+    };
+
+    const split = (items: readonly CodeItem[], lo: number, hi: number, at: (op: string) => boolean): [number, number][] => {
+      const parts: [number, number][] = [];
+      let start = lo;
+      for (let i = lo; i < hi; i++) {
+        const item = items[i]!;
+        if (isOperator(item) && at(item.op)) {
+          parts.push([start, i]);
+          start = i + 1;
+        }
+      }
+      parts.push([start, hi]);
+      return parts;
+    };
+    const alternatives = (values: readonly CodeValue[]): CodeValue => {
+      const level = strongest(values);
+      const literals = values.reduce<Literals>((rope, value) => joinLiterals(rope, value.literals), undefined);
+      if (level > 0) for (const value of values) if (value.level === 0) want(value, level);
+      if (level > 0) hide(literals, level);
+      return { level, literals, defaults: values.reduce<Literals>((rope, value) => joinLiterals(rope, value.defaults), undefined) };
+    };
+    // Below the fallback operators: `&&`, comparisons, then joined and other operators.
+    const operand = (items: readonly CodeItem[], lo: number, hi: number): CodeValue => {
+      let result = NO_VALUE;
+      let guard: NameLevel | undefined;
+      for (const [from, end] of split(items, lo, hi, (op) => op === "&&" || op === "and")) {
+        const spans = split(items, from, end, (op) => EQUALITY_OPERATORS.has(op));
+        // Python's `not` negates the whole comparison.
+        if (spans.length > 1) for (let i = from; i < spans[0]![1]; i++) if (isKeyword(items[i]) && (items[i] as CodeKeyword).word === "not") spans[0]![0] = i + 1;
+        const sides = spans.map(([a, b]) => joined(items, a, b));
+        for (let i = 1; i < sides.length; i++) related(sides[i - 1]!, sides[i]!, (items[spans[i - 1]![1]] as CodeOperator).op);
+        result = sides.length > 1 ? NO_VALUE : sides[0]!;
+        guard ??= result.level;
+      }
+      return result.level === 0 && guard !== undefined && guard > 0 ? { ...result, guard } : result;
+    };
+    const joined = (items: readonly CodeItem[], lo: number, hi: number): CodeValue => {
+      let start = lo;
+      // A closure's parameters: `|_| "..."`.
+      const opening = items[start];
+      if (isOperator(opening) && opening.op === "|") {
+        const body = split(items, start + 1, hi, (op) => op === "|");
+        if (body.length > 1) return { level: 0, returns: primary(items, body[1]![0], hi).literals };
+      }
+      while (start < hi && isOperator(items[start]) && /^[-+&*@]$/.test((items[start] as CodeOperator).op)) start++;
+      let others = false;
+      let named = true;
+      for (let i = start; i < hi; i++) {
+        const item = items[i]!;
+        if (isOperator(item) && !JOINING_OPERATORS.has(item.op) && !/^(?:!|as|satisfies)$/.test(item.op)) {
+          others = true;
+          if (item.op !== "-" && item.op !== "/") named = false;
+        }
+      }
+      // A name with a hyphen or a path before it (`x-secret`, `old/secret`).
+      if (others && named) return { level: primary(items, ...split(items, start, hi, (op) => op === "-" || op === "/").at(-1)!).level };
+      if (others) {
+        // A template filter: `{{ secret | default("...") }}`, `| default "..."`.
+        const filters = split(items, start, hi, (op) => op === "|");
+        const value = primary(items, ...filters[0]!);
+        for (const [a, b] of filters.slice(1)) {
+          const head = items[a];
+          if (value.level === 0 || !isValue(head) || head.last === undefined || !DEFAULT_KEY.test(head.last)) continue;
+          for (let i = a; i < b; i++) if (isValue(items[i])) hide((items[i] as CodeValue).literals, value.level);
+        }
+        return NO_VALUE;
+      }
+      const parts = split(items, start, hi, (op) => JOINING_OPERATORS.has(op));
+      if (parts.length === 1) return primary(items, start, hi);
+      const values = parts.map(([a, b]) => primary(items, a, b));
+      const level = strongest(values);
+      // Text joined to a credential is its prefix or suffix, not another value of it.
+      const literals = level > 0 ? undefined : values.reduce<Literals>((rope, value) => joinLiterals(rope, value.literals), undefined);
+      const joinedNames = values.flatMap(({ name }) => (name === undefined ? [] : [name]));
+      return { level, literals: values.every((value) => value.literals !== undefined) ? literals : partialLiterals(literals), joinedNames };
+    };
+    const fallback = (items: readonly CodeItem[], lo: number, hi: number): CodeValue => {
+      const parts = split(items, lo, hi, (op) => FALLBACK_OPERATORS.has(op));
+      if (parts.length === 1) return operand(items, lo, hi);
+      const values = parts.map(([a, b]) => operand(items, a, b));
+      // A literal before the credential is the one that is used, or text joined to it in SQL: not a fallback for it.
+      const first = values.findIndex(({ level }) => level > 0);
+      if (first > 0) alternatives(values.slice(first));
+      // `(secret && secret.length > 8) || "..."`: the whole is not the credential, and its fallback stands in for one.
+      let guard: NameLevel = 0;
+      for (const value of values) {
+        if (guard > 0 && value.level === 0) want(value, guard);
+        if (value.guard !== undefined && value.guard > guard) guard = value.guard;
+      }
+      return first > 0 ? { level: strongest(values) } : alternatives(values);
+    };
+    const expression = (items: readonly CodeItem[], lo: number, hi: number): CodeValue => {
+      const arms: CodeValue[] = [];
+      let start = lo;
+      let condition = false;
+      let conditional = false;
+      const take = (end: number, isCondition: boolean): void => {
+        if (end > start) {
+          const value = fallback(items, start, end);
+          // `if dev { "..." } else { env }` gives the last value of its block.
+          if (!isCondition) arms.push(value.returns === undefined || value.level > 0 ? value : { ...value, literals: joinLiterals(value.literals, value.returns) });
+        }
+      };
+      for (let i = lo; i < hi; i++) {
+        const item = items[i]!;
+        if (!isOperator(item)) continue;
+        if (item.op === "?") take(i, true);
+        else if (item.op === ":") take(i, false);
+        else if (item.op === "if" || item.op === "unless") {
+          take(i, condition);
+          condition = true;
+          start = i + 1;
+          conditional = true;
+          continue;
+        } else if (item.op === "else") take(i, condition);
+        else continue;
+        conditional = true;
+        condition = false;
+        start = i + 1;
+      }
+      take(hi, condition);
+      if (!conditional) return arms[0] ?? NO_VALUE;
+      return alternatives(arms);
+    };
+
+    const targetOf = (items: readonly CodeItem[], lo: number, hi: number): CodeValue | undefined => {
+      for (let i = hi - 1; i >= lo; i--) {
+        const item = items[i]!;
+        if (isValue(item)) return item;
+        if (isOperator(item) && !/^(?:!|>|\*|&|\?)$/.test(item.op)) return undefined;
+      }
+      return undefined;
+    };
+    const isPwd = (name: string | undefined): boolean => name !== undefined && /pwd$/i.test(name);
+
+    // A finished statement, argument or element: its case labels, its assignments from right to left, and its value.
+    const finish = (ended: string): void => {
+      const { items } = frame;
+      frame.broke = false;
+      const separated = ended === "," || ended === "close";
+      if (!separated) frame.statements = true;
+      if (items.length === 0) {
+        if (frame.open === "(" && ended === ",") frame.args.push(NO_VALUE);
+        return;
+      }
+      frame.items = [];
+      let lo = 0;
+      const head = items[0]!;
+      // Every label of the statement (`case "a": case "b": return`).
+      while (frame.switchOn > 0 && lo < items.length) {
+        const first = items[lo]!;
+        let end = lo;
+        while (end < items.length && !(isOperator(items[end]) && ((items[end] as CodeOperator).op === ":" || ARROW_OPERATORS.has((items[end] as CodeOperator).op)) || isKeyword(items[end]) && (items[end] as CodeKeyword).word === "then")) end++;
+        const arrow = isOperator(items[end]) && ARROW_OPERATORS.has((items[end] as CodeOperator).op);
+        if (!(isKeyword(first) && (first.word === "case" || first.word === "when")) && !frame.inCase && !arrow) break;
+        for (let i = lo; i < end; i++) if (isValue(items[i])) hide((items[i] as CodeValue).literals, frame.switchOn);
+        frame.inCase = end === items.length && ended === ",";
+        lo = end + 1;
+      }
+      if (lo >= items.length) return;
+      // `case secret` / `match secret:` with no braces.
+      if (isKeyword(head) && /^(?:case|match|switch|when)$/.test(head.word) && lo === 0 && frame.switchOn === 0) {
+        const subject = items[1];
+        if (isValue(subject) && subject.level > 0 && (items.length === 2 || items.length === 3 && isOperator(items[2]))) frame.switchOn = subject.level;
+      }
+
+      const cuts: number[] = [];
+      let questions = 0;
+      for (let i = lo; i < items.length; i++) {
+        const item = items[i]!;
+        if (!isOperator(item)) continue;
+        if (item.op === "?") questions++;
+        else if (item.op === ":" && questions > 0) questions--;
+        else if (item.op === ":" || ASSIGNING_OPERATORS.has(item.op) || ARROW_OPERATORS.has(item.op)) {
+          cuts.push(i);
+          questions = 0;
+        }
+      }
+      let value = expression(items, (cuts.at(-1) ?? lo - 1) + 1, items.length);
+      let keyed = false;
+      let about = false;
+      const declared = isKeyword(head) && /^(?:const|let|var|val|final|static|my|local|export)$/.test(head.word);
+      for (let k = cuts.length - 1; k >= 0; k--) {
+        const at = cuts[k]!;
+        const { op } = items[at] as CodeOperator;
+        const from = k > 0 ? cuts[k - 1]! + 1 : lo;
+        if (ARROW_OPERATORS.has(op)) {
+          const subject = targetOf(items, from, at);
+          value = { level: 0, returns: joinLiterals(value.literals, value.returns) };
+          if (subject?.renames !== undefined) for (const [name, level] of subject.renames) bind(frame, name, { level }, true);
+          continue;
+        }
+        // A comparison or a fallback can stand on the left too (`if secret == "...":`).
+        if (at - from > 1) expression(items, from, at);
+        const target = targetOf(items, from, at);
+        if (target === undefined) continue;
+        // A colon that ends a statement's head (`case "token":`, `if secret:`) gives no name a value.
+        const opens = items[from];
+        if (op === ":" && isKeyword(opens) && /^(?:case|when|if|elif|else|while|for|match|switch|class|def|lambda)$/.test(opens.word)) continue;
+        const name = target.last ?? "";
+        let level = target.direct ? target.named ?? 0 : target.level > 0 && target.paren !== true ? target.level : 0;
+        let renamed = false;
+        const before = k > 0 ? items[cuts[k - 1]!] as CodeOperator : undefined;
+        if (level === 0 && op === "=" && before?.op === ":" && !before.lineEnds) {
+          // `{ apiKey: k = "..." }` and `secret: Type = ...`.
+          const key = targetOf(items, k > 1 ? cuts[k - 2]! + 1 : lo, cuts[k - 1]!);
+          level = key === undefined ? 0 : key.direct ? key.named ?? 0 : key.level;
+          renamed = level > 0;
+        }
+        const colon = op === ":";
+        if (DEFAULT_KEY.test(name)) frame.defaults = joinLiterals(frame.defaults, value.literals);
+        if (level > 0) {
+          // A direct literal is the assignment the other rules decide.
+          if (!value.direct || renamed || op === "||=" || op === "??=") {
+            hide(value.literals, level, { pwd: isPwd(name), assigned: true, labels: colon && !/^(?:password|passwd|pwd|secret|token|api_?key)$/i.test(name) });
+          }
+          hide(value.defaults, level);
+          if (op === "=" && value.array && level === 3) hide(value.items, level);
+        }
+        const flat = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (value.items !== undefined && !/\s/.test(name) && COLLECTION_NAME.test(flat)) hideUnnamed(value.items);
+        if (op === "=" || op === ":=") {
+          if (target.renames !== undefined) for (const [alias, was] of target.renames) bind(frame, alias, { level: was }, declared);
+          else if (target.name !== undefined && target.receiver === undefined && level === 0) bind(frame, target.name, value.direct || value.level > 0 || value.literals !== undefined || value.items !== undefined ? value : NO_VALUE, declared);
+        }
+        if (colon) {
+          keyed = true;
+          if (k === 0 && ABOUT_KEY.test(name)) about = true;
+          const key = target.direct ? target.named ?? 0 : target.level;
+          if (key > 0 && value.name !== undefined && k === 0) frame.renames.push([value.name, key]);
+        }
+      }
+      if (cuts.length === 2 && (items[cuts[1]!] as CodeOperator).op === "=" && (items[cuts[0]!] as CodeOperator).op === ":") {
+        const [key, alias] = [targetOf(items, lo, cuts[0]!), targetOf(items, cuts[0]! + 1, cuts[1]!)];
+        const level = key === undefined ? 0 : key.direct ? key.named ?? 0 : key.level;
+        if (level > 0 && alias?.name !== undefined) frame.renames.push([alias.name, level]);
+      }
+      if (frame.open === "(") {
+        frame.args.push(value);
+        // Handed on, not copied, where brackets hold nothing else.
+        if (frame.renames.length === 0 && value.renames !== undefined) frame.renames = value.renames;
+        else for (const rename of value.renames ?? []) frame.renames.push(rename);
+      }
+      if (frame.open === "[" || frame.open === "(" || frame.open === "{" && separated && !about) frame.held = joinLiterals(frame.held, joinLiterals(value.literals, value.items));
+      frame.defaults = joinLiterals(frame.defaults, value.defaults);
+      frame.last = keyed ? undefined : value;
+      if (!value.direct || (value.literals as CodeLiteral).kind !== "number") frame.mixed = true;
+      else frame.numbers++;
+    };
+    // The entries of a list or an object of credentials, less the ones that only name a credential (`secrets: ["DB_PASSWORD"]`).
+    const hideUnnamed = (rope: Literals): void => {
+      const open: Literals[] = [rope];
+      while (open.length > 0) {
+        const node = open.pop();
+        if (node === undefined || node.listed) continue;
+        node.listed = true;
+        if ("left" in node) open.push(node.left, node.right);
+        else if (levelOf(text.slice(node.from, node.to)) === 0) hide(node, 3);
+      }
+    };
+
+    const call = (callee: CodeValue, args: readonly CodeValue[], group: CodeFrame): CodeValue => {
+      const name = (callee.last ?? "").toLowerCase();
+      const { receiver } = callee;
+      const everything = receiver === undefined ? args : [receiver, ...args];
+      const level = strongest(everything);
+      const given: CodeValue = { level: 0, last: name };
+      const defaults = group.defaults;
+      // `(() => "...")()`.
+      if (name === "" && callee.returns !== undefined) return { level: 0, literals: callee.returns };
+      if (EQUAL_CALL.test(name) || name === "is" && receiver?.last === "Object") {
+        if (level > 0) for (const value of everything) if (value.level === 0) want(value, level, true);
+        return given;
+      }
+      if (VERIFY_CALL.test(name)) {
+        if (level > 0) for (const value of args) if (value.level === 0) want(value, level);
+        return given;
+      }
+      if (MEMBER_CALL.test(name)) {
+        const asked = strongest(args);
+        if (asked > 0) for (const value of everything) if (value.level === 0 && (value !== receiver || !value.direct)) want(value, asked, true);
+        const pattern = args[0]?.literals;
+        if (receiver !== undefined && receiver.level > 0 && pattern !== undefined && "kind" in pattern && pattern.kind === "regex") hide(pattern, receiver.level);
+        // `header.match(/Bearer (.*)/)[1]` is a part of it.
+        return name === "match" && receiver !== undefined ? { level: receiver.level, last: name } : given;
+      }
+      const lookup = NAME_ONLY_CALL.test(name) ? 0 : args.reduce<NameLevel>((most, { named }) => ((named ?? 0) > most ? named! : most), 0);
+      if (FALLBACK_CALL.test(name) || name === "get" && args.length === 2) {
+        const base = Math.max(level, lookup) as NameLevel;
+        const offered = (NAMED_FALLBACK_CALL.test(name) && args[0]?.direct ? args.slice(1) : args).reduce<Literals>((rope, value) => (value.named ? rope : joinLiterals(rope, joinLiterals(value.literals, value.returns))), undefined);
+        if (base > 0) hide(joinLiterals(offered, defaults), base);
+        return { level: base, last: name, literals: joinLiterals(receiver?.literals, offered), defaults };
+      }
+      if (lookup > 0) {
+        hide(defaults, lookup);
+        if (LOOKUP_CALL.test(name)) for (const value of args.slice(args.findIndex(({ named }) => (named ?? 0) > 0) + 1)) if (value.direct) hide(value.literals, lookup);
+        return { level: lookup, last: name };
+      }
+      if (name === "fromcharcode") return { level: 0, last: name, literals: codesOf(group) ?? args[0]?.codes };
+      if (SAME_VALUE_CALL.test(name)) {
+        // A method of the value, or a function or a library given it (`Buffer.from("...")`, `String(secret)`).
+        if (receiver !== undefined && (receiver.level > 0 || receiver.literals !== undefined)) return { level: receiver.level, last: name, literals: receiver.literals, items: receiver.items, defaults };
+        const source = args[0];
+        const library = receiver === undefined || VALUE_LIBRARY.test(receiver.last ?? "");
+        // `config.secret()`: a name that is also a wrapper (`Secret("...")`) reads a credential when it is given nothing.
+        return { level: source === undefined ? callee.level : source.level, last: name, literals: library ? source?.codes ?? source?.literals : undefined, items: library ? source?.items : undefined, defaults };
+      }
+      if (receiver !== undefined && receiver.level > 0 && callee.level === 0 && (TEXT_METHOD.test(name) || receiver.level === 3 && !OTHER_RESULT.test(name))) return { level: receiver.level, last: name, defaults };
+      if (TEXT_CALL.test(name) || LIBRARY_TEXT_CALL.test(name) && receiver !== undefined && VALUE_LIBRARY.test(receiver.last ?? "")) return { level: strongest(args), last: name, defaults };
+      // `getSecret()`, `readPassword()`.
+      return { level: callee.level, last: name, defaults };
+    };
+    const codesOf = (group: CodeFrame): CodeLiteral | undefined =>
+      group.numbers >= 4 && !group.mixed ? { from: group.openedAt + 1, to: group.closedAt, kind: "text", seen: 0 } : undefined;
+
+    // Where the `<` of type arguments that end here stands, or -1: looked for in the last TYPE_ITEMS items alone, since a long
+    // statement can hold a `>` before every bracket.
+    const typeArgumentsAt = (items: readonly CodeItem[]): number => {
+      for (let i = items.length - 1; i >= 0 && i >= items.length - TYPE_ITEMS; i--) {
+        const item = items[i];
+        if (isOperator(item) && item.op === "<") return i;
+      }
+      return -1;
+    };
+    const lastItem = (): CodeItem | undefined => frame.items.at(-1);
+    // A line break ends a statement unless an operator stands on either side of it.
+    const settle = (op?: string): void => {
+      if (!frame.broke) return;
+      frame.broke = false;
+      if (op !== undefined && CONTINUING_OPERATORS.has(op)) return;
+      const last = lastItem();
+      if (isOperator(last)) return;
+      if (isKeyword(last) && last.word !== "return") return;
+      finish("line");
+    };
+    const pushValue = (value: CodeValue): void => {
+      settle();
+      frame.items.push(value);
+    };
+    const pushOperator = (op: string): void => {
+      settle(op);
+      frame.items.push({ op, lineEnds: false });
+    };
+    const literal = (start: number, end: number, kind: CodeLiteral["kind"]): CodeValue => {
+      const value: CodeValue = { level: 0, literals: { from: start, to: end, kind, seen: 0 }, direct: true };
+      if (kind === "text" && end - start <= 128 && end > start) {
+        const inside = text.slice(start, end);
+        const variable = SHELL_NAME.exec(inside);
+        if (variable !== null) return { level: levelOf((variable[1] ?? variable[2] ?? variable[3])!), last: inside };
+        // A configuration key is named by its last part (`Jwt:Secret`, `app/db/password`), less an index (`Jwt:Secrets:0`). One
+        // that starts with a slash is left alone: a route (`/reset/password`) is written so.
+        if (/^[\w.$-]+(?:(?:::?|\/)[\w.$-]+)*$/.test(inside)) {
+          const key = inside.replace(/(?::\d+)+$/, "");
+          const part = key.slice(Math.max(key.lastIndexOf(":"), key.lastIndexOf("/")) + 1);
+          value.named = Math.max(levelOf(part), HEADER_NAME.test(part) ? 3 : 0) as NameLevel;
+        }
+        value.last = inside;
+      }
+      return value;
+    };
+    // Code quoted inside a string, a template or a comment is read as a text of its own.
+    const inner = (start: number, end: number, asComment = false, inside = text.slice(start, end)): void => {
+      if (depth + 1 >= DEPTH_MAX || end - start < 12) return;
+      if (VALUE_HINT.test(inside) && NAME_HINT.test(inside) && RELATION_HINT.test(inside)) read(inside, base + start, depth + 1, asComment);
+    };
+
+    const openFrame = (open: string, openedAt: number): void => {
+      const made = newFrame(open);
+      made.openedAt = openedAt;
+      if (open === "{") {
+        // The parameters of the function this brace opens, and the subject of its switch.
+        let at = frame.items.length - 1;
+        while (at >= 0 && isOperator(frame.items[at]) && ARROW_OPERATORS.has((frame.items[at] as CodeOperator).op)) at--;
+        const before = frame.items[at];
+        if (isValue(before) && before.renames !== undefined) for (const [name, level] of before.renames) bind(made, name, { level }, true);
+        const subject = frame.items.at(-1);
+        const verb = frame.items.at(-2);
+        if (isValue(subject) && subject.level > 0 && isKeyword(verb) && /^(?:switch|match|when)$/.test(verb.word)) made.switchOn = subject.level;
+      }
+      frames.push(made);
+      frame = made;
+      openCount[open]!++;
+    };
+    const unbind = (closed: CodeFrame): void => {
+      for (const name of closed.bound) {
+        const known = bindings.get(name)!;
+        known.pop();
+        if (known.length === 0) bindings.delete(name);
+      }
+    };
+    const closeFrame = (at: number): void => {
+      if (frame.open === "[" && frame.held === undefined) {
+        const [first, second] = frame.items;
+        // `params[:password]` reads by a name as `params["password"]` does.
+        if (frame.items.length === 2 && isOperator(first) && first.op === ":" && isValue(second)) frame.index = { level: 0, named: second.level, last: second.last, direct: true };
+        else if (frame.items.length === 1 && isValue(first)) frame.index = first;
+      }
+      finish("close");
+      const closed = frame;
+      closed.closedAt = at;
+      frames.pop();
+      frame = frames.at(-1)!;
+      openCount[closed.open]!--;
+      unbind(closed);
+      if (closed.open === "{" && frame.open === "`") {
+        const level = closed.last?.level ?? 0;
+        if (level > frame.substituted) frame.substituted = level;
+        if (level === 0) frame.pieces = joinLiterals(frame.pieces, closed.last?.literals);
+        if (level === 0 && closed.last?.name !== undefined) frame.names.push(closed.last.name);
+        return;
+      }
+      const last = lastItem();
+      const attached = !frame.broke && isValue(last) && !last.direct;
+      if (closed.open === "(") {
+        if (attached) {
+          frame.items.pop();
+          const value = call(last, closed.args, closed);
+          if (closed.renames.length > 0) value.renames = closed.renames;
+          frame.items.push(value);
+          return;
+        }
+        const only = closed.args.length === 1 ? closed.args[0]! : undefined;
+        const value: CodeValue = only !== undefined ? { ...only, direct: false, paren: true } : { level: 0, items: closed.held, paren: true };
+        if (closed.renames.length > 0) value.renames = closed.renames;
+        pushValue(value);
+        return;
+      }
+      if (closed.open === "[") {
+        if (attached && closed.glued) {
+          frame.items.pop();
+          // A quoted key is the name of what is read; any other index reads an entry of the value.
+          const key = closed.index?.direct === true && (closed.index.literals as CodeLiteral | undefined)?.kind !== "number";
+          frame.items.push(key ? { level: closed.index!.named ?? 0, last: closed.index!.last } : { level: last.level, name: last.name, last: last.last, literals: last.array ? last.items : undefined });
+          return;
+        }
+        pushValue({ level: 0, items: closed.held, array: true, codes: codesOf(closed) });
+        return;
+      }
+      const renames = closed.renames.length > 0 ? closed.renames : undefined;
+      const value: CodeValue = { level: 0, items: closed.statements ? undefined : closed.held, returns: closed.last?.literals, defaults: closed.defaults, renames, block: true };
+      // `<Client apiKey={dev ? "..." : env} />`.
+      const given = isOperator(last) && last.op === "=" ? frame.items.at(-2) : undefined;
+      if (isValue(given) && given.level > 0) hide(value.returns, given.level);
+      // `variable "db_password" { default = "..." }`.
+      if (isValue(last) && last.direct && last.named) hide(value.defaults, last.named);
+      pushValue(value);
+    };
+    const close = (open: string, at: number): void => {
+      if (openCount[open] === 0) {
+        finish("line");
+        return;
+      }
+      while (frame.open !== open) {
+        if (frame.open === "`") {
+          // A bracket in a template's text never gets here; this is the end of a text cut inside one.
+          frames.pop();
+          openCount["`"]!--;
+          frame = frames.at(-1)!;
+          continue;
+        }
+        closeFrame(at);
+      }
+      closeFrame(at);
+    };
+
+    // A template's text from `at`, to a substitution, its end or the end of the reading.
+    const template = (at: number): number => {
+      let p = at;
+      const piece = (end: number): void => {
+        if (end > at) {
+          frame.pieces = joinLiterals(frame.pieces, { from: at, to: end, kind: "text", seen: 0 });
+          inner(at, end);
+        }
+      };
+      for (; p < to; p++) {
+        const c = text[p]!;
+        if (c === "\\") p++;
+        else if (c === "\n") crossed = true;
+        else if (c === "`") {
+          piece(p);
+          const closed = frame;
+          frames.pop();
+          openCount["`"]!--;
+          frame = frames.at(-1)!;
+          const last = lastItem();
+          if (isValue(last) && !last.direct && !frame.broke && /[\w$]/.test(text[closed.openedAt - 1] ?? "")) frame.items.pop();
+          const { pieces } = closed;
+          if (closed.substituted > 0) pushValue({ level: closed.substituted });
+          else if (pieces !== undefined && "kind" in pieces && !closed.holed) pushValue(literal(pieces.from, pieces.to, "text"));
+          else pushValue({ level: 0, literals: closed.holed ? partialLiterals(pieces) : pieces, joinedNames: closed.names });
+          return p + 1;
+        } else if (c === "$" && text[p + 1] === "{") {
+          piece(p);
+          frame.holed = true;
+          openFrame("{", p + 1);
+          return p + 2;
+        }
+      }
+      piece(to);
+      return to;
+    };
+    const quoted = (at: number, slashes: number): number | undefined => {
+      const quote = text[at + slashes]!;
+      const start = at + slashes + 1;
+      if (slashes === 0 && text.startsWith(quote.repeat(2), start)) {
+        const end = next(quote.repeat(3), start + 2);
+        if (end < to) {
+          pushValue(literal(start + 2, end, "text"));
+          inner(start + 2, end);
+          return end + 3;
+        }
+      }
+      const line = next("\n", start);
+      const closer = "\\".repeat(slashes) + quote;
+      let end = next(closer, start);
+      if (slashes === 0) {
+        // A quote behind an odd run of backslashes does not close.
+        for (;;) {
+          let run = 0;
+          while (end < line && text[end - 1 - run] === "\\" && end - 1 - run >= start) run++;
+          if (run % 2 === 0) break;
+          end = next(closer, end + 1);
+        }
+      }
+      if (end >= line) {
+        // No closing quote: the line was cut, where a value is due; anything else is an apostrophe.
+        const last = lastItem();
+        const due = isOperator(last) && (FALLBACK_OPERATORS.has(last.op) || EQUALITY_OPERATORS.has(last.op) || /^[?:=+]$/.test(last.op)) || last === undefined && frame.open === "(";
+        if (!due || line === start) return undefined;
+        pushValue(literal(start, line, "text"));
+        return line;
+      }
+      pushValue(literal(start, end, "text"));
+      inner(start, end);
+      return end + closer.length;
+    };
+
+    const word = (at: number): number => {
+      CODE_IDENTIFIER.lastIndex = at;
+      const name = CODE_IDENTIFIER.exec(text)![0];
+      let end = at + name.length;
+      const after = text[end];
+      if ((after === '"' || after === "'") && RAW_STRING_PREFIX.test(name)) return end;
+      if (after === "'" && /\w/.test(text[end + 1] ?? "")) end++; // an apostrophe inside a word
+      const last = lastItem();
+      const before = frame.items.at(-2);
+      // `a.b` and `a->b`; `a . b` joins two texts in PHP and `x -> b` is an arrow.
+      if (isOperator(last) && MEMBER_OPERATORS.has(last.op) && !/\s/.test(text[at - 1]!)) {
+        frame.broke = false;
+        frame.items.pop();
+        const receiver = isValue(before) ? (frame.items.pop() as CodeValue) : undefined;
+        let level = levelOf(name);
+        // `passwordInput.value`; a parser's `nextToken.value` is an ordinary word more often than a credential.
+        if (level === 0 && receiver !== undefined && receiver.level > 0 && VALUE_MEMBER.test(name)) level = /token$/i.test(receiver.last ?? "") ? 1 : receiver.level;
+        if (level === 0 && receiver?.name === "secrets") level = 2;
+        frame.items.push({ level, last: name, receiver: receiver ?? NO_VALUE });
+        return end;
+      }
+      if (name === "in" && isKeyword(last) && last.word === "not" && isValue(before)) frame.items.pop();
+      if (name === "not" && isOperator(last) && last.op === "is") return end;
+      if (name === "default" && isKeyword(last) && last.word === "export") return end;
+      if ((WORD_OPERATORS.has(name) || name === "is" && QUOTE_AHEAD.test(text.slice(end, end + 12))) && isValue(lastItem()) && !frame.broke) {
+        pushOperator(name);
+        return end;
+      }
+      // Swift's `guard secret == "..." else {`; `guard` is an ordinary name elsewhere.
+      if (CODE_KEYWORDS.has(name) || name === "guard" && /^[^\S\n]+[\w"(!]/.test(text.slice(end, end + 8))) {
+        settle();
+        frame.items.push({ word: name });
+        return end;
+      }
+      let called = name;
+      if (text[end] === "?" && text[end + 1] === "(" && /^(?:include|eql|equal|member)$/.test(name)) {
+        called = `${name}?`;
+        end++;
+      }
+      const alias = bindings.get(name)?.at(-1)?.level ?? 0;
+      pushValue({ level: Math.max(levelOf(name), alias) as NameLevel, name, last: called });
+      return end;
+    };
+
+    let at = 0;
+    while (at < to) {
+      if (frame.open === "`") {
+        at = template(at);
+        continue;
+      }
+      const c = text[at]!;
+      if (c === "\n") {
+        const last = lastItem();
+        if (isOperator(last)) last.lineEnds = true;
+        if (frame.open !== "(" && frame.open !== "[") frame.broke = frame.items.length > 0;
+        at++;
+      } else if (c === " " || c === "\t" || c === "\r") {
+        CODE_BLANKS.lastIndex = at;
+        CODE_BLANKS.test(text);
+        at = Math.max(at + 1, CODE_BLANKS.lastIndex);
+      } else if (c === HARD_BREAK) {
+        // Another file or hunk: no bracket crosses it, and its constants stay known.
+        while (frames.length > 1) {
+          finish("line");
+          frames.pop();
+          frame = frames.at(-1)!;
+        }
+        finish("line");
+        for (const kind of Object.keys(openCount)) openCount[kind] = 0;
+        frame.switchOn = 0;
+        at++;
+      } else if (c === "(" || c === "[" || c === "{") {
+        // A bracket on a new line opens no call or index of the line before.
+        if (frame.broke && c !== "{") settle();
+        const glued = c === "[" && at > 0 && /[\w$)\]?.]/.test(text[at - 1]!);
+        if (c === "[" || c === "(") {
+          const last = lastItem();
+          if (isOperator(last) && last.op === "?.") frame.items.pop();
+          // `get<string>("...")`: the type arguments say nothing of the value.
+          if (c === "(" && isOperator(last) && last.op === ">" && text[at - 1] === ">") {
+            const opened = typeArgumentsAt(frame.items);
+            if (opened > 0 && isValue(frame.items[opened - 1])) frame.items.length = opened;
+          }
+        }
+        openFrame(c, at);
+        frame.glued = glued;
+        at++;
+      } else if (c === ")") {
+        close("(", at);
+        at++;
+      } else if (c === "]") {
+        close("[", at);
+        at++;
+      } else if (c === "}") {
+        close("{", at);
+        at++;
+      } else if (c === "," || c === ";") {
+        finish(c);
+        at++;
+      } else if (c === "`") {
+        const end = next("`", at + 1);
+        const line = next("\n", at + 1);
+        if (end >= to || end - at > TEMPLATE_SPAN || lineTemplates && end > line) {
+          at++;
+          continue;
+        }
+        openFrame("`", at);
+        at++;
+      } else if (c === '"' || c === "'") {
+        at = quoted(at, 0) ?? at + 1;
+      } else if (c === "\\") {
+        let slashes = 1;
+        while (text[at + slashes] === "\\") slashes++;
+        const after = text[at + slashes];
+        if (after === '"' || after === "'") at = quoted(at, slashes) ?? at + slashes + 1;
+        else if (after === "n" || after === "r") {
+          if (frame.open !== "(" && frame.open !== "[") frame.broke = frame.items.length > 0;
+          at += slashes + 1;
+        } else at += slashes + (after === "t" ? 1 : 0);
+      } else if (c === "/" && text[at + 1] === "/" && text[at - 1] !== ":" || c === "#" && /[\s!]/.test(text[at + 1] ?? " ") && (at === 0 || /\s/.test(text[at - 1]!))) {
+        const start = at + (c === "#" ? 1 : 2);
+        // A mark inside a comment only parts its text, so the rest of a line is read however many marks it holds.
+        if (comment) {
+          finish("line");
+          at = start;
+          continue;
+        }
+        // The lines of one comment are one text: code commented out keeps its line breaks.
+        const mark = text.slice(at, start);
+        let end = next("\n", at);
+        let body = text.slice(start, end);
+        while (end < to) {
+          let line = end + 1;
+          while (text[line] === " " || text[line] === "\t") line++;
+          if (!text.startsWith(mark, line)) break;
+          const from = line + mark.length;
+          const close = next("\n", line);
+          // An empty comment line ends a paragraph: what stands on its two sides is not one expression.
+          if (text.slice(from, close).trim() === "") break;
+          end = close;
+          body += `\n${" ".repeat(from - start - body.length - 1)}${text.slice(from, end)}`;
+        }
+        inner(start, end, true, body);
+        at = end;
+      } else if (c === "/" && text[at + 1] === "*") {
+        const end = next("*/", at + 2);
+        if (end >= to) at += 2;
+        else {
+          inner(at + 2, end, true);
+          at = end + 2;
+        }
+      } else if (c === "/" && !isValue(lastItem()) && (CODE_REGEX.lastIndex = at, CODE_REGEX.test(text))) {
+        const end = CODE_REGEX.lastIndex;
+        pushValue({ ...literal(at, end, "regex"), direct: false });
+        at = end;
+      } else if (c >= "0" && c <= "9") {
+        CODE_NUMBER.lastIndex = at;
+        CODE_NUMBER.test(text);
+        const end = CODE_NUMBER.lastIndex;
+        pushValue(literal(at, end, "number"));
+        at = end;
+      } else {
+        CODE_IDENTIFIER.lastIndex = at;
+        if (CODE_IDENTIFIER.test(text)) {
+          at = word(at);
+          continue;
+        }
+        CODE_OPERATOR.lastIndex = at;
+        const op = CODE_OPERATOR.exec(text)?.[0];
+        if (op === undefined) {
+          at++;
+          continue;
+        }
+        // `secret!` in TypeScript, `i++`, and a decorator or a stray backslash say nothing about the value.
+        const postfix = op === "!" && isValue(lastItem()) && /[\w$)\]]/.test(text[at - 1] ?? "");
+        // `<string>process.env.SECRET`: a cast in front of a value, where no value stands before the `<`.
+        if (op === ">" && isValue(lastItem()) && /[\w$(]/.test(text[at + 1] ?? "")) {
+          const opened = typeArgumentsAt(frame.items);
+          if (opened >= 0 && !isValue(frame.items[opened - 1]) && frame.items.slice(opened + 1).every((item) => isValue(item) && !item.direct || isOperator(item) && /^[|.&]$/.test(item.op))) {
+            frame.items.length = opened;
+            at++;
+            continue;
+          }
+        }
+        if (!postfix && op !== "++" && op !== "--" && op !== "\\" && op !== "#" && op !== "...") pushOperator(op === "?:" && !/\s/.test(text[at - 1] ?? "") ? ":" : op);
+        at += op.length;
+      }
+    }
+    while (frames.length > 1) {
+      if (frame.open !== "`") finish("line");
+      frames.pop();
+      frame = frames.at(-1)!;
+    }
+    finish("line");
+    // A constant declared after its use, or in a later file of the same diff.
+    for (const [name, level] of unresolved) {
+      const binding = bindings.get(name)?.[0];
+      if (binding !== undefined) wantBinding(binding, level);
+    }
+    return crossed && !lineTemplates;
+  };
+  return { read, levelOf };
+}
+
 function wideValueRanges(text: string): [number, number][] {
-  if (!/[=:＝：(<>-]/.test(text)) return sqlValueRanges(text);
+  const tied = sqlText.read ? [] : codeLiteralRanges(text, wideNameStrength);
+  if (!/[=:＝：(<>-]/.test(text)) return sqlValueRanges(text).concat(tied);
   const ranges: [number, number][] = [];
   const add = (start: number, end: number): number => {
     if (end > start && !holdsMarker(text.slice(start, end))) ranges.push([start, end]);
@@ -2207,7 +3372,7 @@ function wideValueRanges(text: string): [number, number][] {
     const flag = match.index === 0 || /\s/.test(text[match.index - 1]!);
     if (mysql || (flag && passwordLike(token))) WIDE_SHORT_FLAG_HEAD.lastIndex = Math.max(match.index + 2, add(start, end));
   }
-  return ranges.concat(sqlValueRanges(text), dottedPass.read ? dottedPasswdRanges(text) : [], argumentPass.read ? shellArgumentRanges(text) : []);
+  return ranges.concat(sqlValueRanges(text), dottedPass.read ? dottedPasswdRanges(text) : [], argumentPass.read ? shellArgumentRanges(text) : [], tied);
 }
 
 // GitLab #3849: a credential as SQL spells it: a typed declaration (`v_secret constant text := '...'`), a comparison with a
