@@ -732,9 +732,9 @@ interface NamedEntryWalk {
  * The name of every file, folder and link below `root`, read without following a link. `.git` and `node_modules` are named and not
  * entered. A folder the process may not list is passed over (its own name is still given) and returned in `unreadable`, relative
  * to `root`. Past `limit` entries the walk stops and says so (`stopped`). The caller reports both. `visit` is also given the name
- * of the folder each entry sits in (empty at `root`) and whether the entry is a folder.
+ * path of the folder each entry sits in, relative to `root` (empty at `root`), and whether the entry is a folder.
  */
-export function entryNamesUnder(root: string, limit = NAMED_ENTRY_WALK_LIMIT, visit?: (name: string, parent: string, folder: boolean) => void): { names: Set<string>; stopped: boolean; unreadable: string[] } {
+export function entryNamesUnder(root: string, limit = NAMED_ENTRY_WALK_LIMIT, visit?: (name: string, under: string, folder: boolean) => void): { names: Set<string>; stopped: boolean; unreadable: string[] } {
   const names = new Set<string>();
   const unreadable: string[] = [];
   const pending = [root];
@@ -748,10 +748,11 @@ export function entryNamesUnder(root: string, limit = NAMED_ENTRY_WALK_LIMIT, vi
       else if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       continue;
     }
+    const under = visit ? relative(root, dir) : "";
     for (const entry of entries) {
       if (++visited > limit) return { names, stopped: true, unreadable };
       names.add(entry.name);
-      visit?.(entry.name, dir === root ? "" : basename(dir), entry.isDirectory());
+      visit?.(entry.name, under, entry.isDirectory());
       if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules") pending.push(join(dir, entry.name));
     }
   }

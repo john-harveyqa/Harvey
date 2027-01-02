@@ -71,6 +71,7 @@ import { semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
 import { detectSsrSanitizerFindings } from "./scan/ssr-sanitizer.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedTreeName } from "./client-path-text.js";
 import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, unresolvedLinkFinding } from "./simplify-scan.js";
 
@@ -1872,6 +1873,94 @@ describe("a prior audit's name list, which the client holds", () => {
         const two = audit([], () => after(before, later.root, later.rows));
         expect(two.html).toContain("REDACTED");
         expect(two.html).not.toContain(NAME);
+      });
+
+      const THREE = ["Saffron3", "Bittern6", "Cobalt2"].join("");
+      const none = (html: string, ...values: string[]) => {
+        for (const value of values) expect(html).not.toContain(value);
+      };
+
+      it("keeps two rows about two files that take one form", () => {
+        const names = [`${ONE}-password=${VALUE}`, `${TWO}-password=${VALUE}`];
+        const files = Object.fromEntries(names.map((name) => [`.github/workflows/${name}.yml`, WRITE_ALL]));
+        const one = held([ONE, TWO], files, (root) => checkWorkflowPermissions(root));
+        const two = held([], files, (root) => checkWorkflowPermissions(root), one.document);
+        const rows = two.document.findings.filter((row) => row.id.startsWith("CI-GHA-WRITE-ALL"));
+        expect(rows).toHaveLength(2);
+        expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+        expect(two.document.conservation?.rows.filter((row) => row.disposition === "deduped")).toEqual([]);
+        none(two.html, ONE, TWO);
+      });
+
+      it("records a new name below a folder whose form it replaces", () => {
+        const one = held([ONE], { [`svc/${BOTH}/a.py`]: "x = 1\n" }, LANGUAGES);
+        const files = { [`svc/${BOTH}/${THREE}/b.py`]: "x = 1\n" };
+        const two = held([TWO, THREE], files, LANGUAGES, one.document);
+        expect(two.document.maskedNames?.map((entry) => entry.name)).toContain(THREE);
+        none(two.html, ONE, TWO, THREE);
+        none(held([], files, LANGUAGES, two.document).html, ONE, TWO, THREE);
+      });
+
+      it("records a name below a folder whose mask takes the rest of the path", () => {
+        const files = { [`svc/x-password=${VALUE}/${THREE}/c.py`]: "x = 1\n" };
+        const one = held([THREE], files, LANGUAGES);
+        expect(one.document.findings.map((row) => row.evidence).join(" ")).not.toContain("c.py");
+        const two = audit([], () => after(one.document, tree(files), [mention(THREE)]));
+        none(two.html, THREE);
+        none(audit([], () => after(two.document, tree(files), [mention(THREE)])).html, THREE);
+      });
+
+      it("leaves a setting and a flag that read like a recorded name as written", () => {
+        const name = `password=${VALUE}`;
+        const before: FindingsDocument = { meta: META, findings: [], maskedNames: [{ name, shown: "[REDACTED]" }] };
+        const said = sentenceRow("src", { id: "NEW-12", title: "t", location: "src/a.ts:1", evidence: "The setting password=[REDACTED] is read.", impact: "i", fix: "Run with --set password=[REDACTED]." });
+        const placed = sentenceRow("src", { id: "NEW-13", title: "t", location: "src/a.ts:2", evidence: "Read from svc/password=[REDACTED] at start.", impact: "i", fix: "f" });
+        for (const root of [tree({ "src/a.ts": "" }), tree({ [`svc/${name}`]: "", "src/a.ts": "" })]) {
+          const rows = after(before, root, [said, placed]).findings;
+          expect(rows.find((row) => row.id === "NEW-12")).toMatchObject({ evidence: said.evidence, fix: said.fix });
+        }
+        const inTree = after(before, tree({ [`svc/${name}`]: "" }), [placed]);
+        expect(inTree.findings.find((row) => row.id === "NEW-13")?.evidence).toMatch(/^Read from svc\/\[REDACTED\](~\d+)? at start\.$/);
+      });
+
+      // Each field is spelled as a run holding the second value alone prints it.
+      it("writes the decided form over every printed field, and compares the two audits' scopes alike", () => {
+        const context = (values: string[], engagementId: string, revision: string) => {
+          const app = holding(values, () => printedTreeName(BOTH, values));
+          return {
+            engagementId, kind: "client-audit" as const, target: { id: `target:${"a".repeat(64)}`, revision }, schemaVersion: "finding-dispositions/1",
+            producerVersions: { engine: "e" }, assessedScope: [JSON.stringify(["M1", app, "examined", "files"])], scopeComplete: true,
+            limitations: [`M1 (${app}): one file was not read.`],
+          };
+        };
+        const captured = (values: string[], engagementId: string, revision: string) => holding(values, () => {
+          const app = printedTreeName(BOTH, values);
+          const note = linksNotMirroredNote([`node_modules/${BOTH}`]);
+          return {
+            // Every module ran, or the assembly calls the scope incomplete and the comparison stops there.
+            recorded: AUDIT_MODULES.map((module) => ({ module, status: "ran", ...(module === "M1" ? { instance: BOTH } : {}) })) as unknown as ModuleCoverage[],
+            auditContext: context(values, engagementId, revision),
+            testQuality: { mutationScore: 50, coveredScope: ["src"], wholeRepo: false, scopeNote: note, rows: [], survivorTotal: 0, survivors: [] },
+            journeyCoverage: { schemaVersion: 1 as const, kind: "harvey-journey-grade" as const, state: "not-assessed" as const, reasonCode: "special-file", reason: `Discovery did not read ${app}.`, provenance: "MEASURED" as const, falsifier: "test -f" },
+          };
+        });
+        const root = tree({ [`${BOTH}/keep`]: "" });
+        const [early, late] = [captured([ONE], "first", "r1"), captured([TWO], "second", "r2")] as unknown as Parameters<typeof assembled>[2][];
+        const one = holding([ONE], () => assembled(root, [mention("public")], early).document);
+        const two = audit([TWO], () => assembled(root, [mention("public")], late, { baseline: stored(one) }).document);
+        expect(two.document.testQuality?.scopeNote).toContain("REDACTED");
+        none(two.html, ONE, TWO);
+        none(JSON.stringify(two.document.auditContext) + JSON.stringify(two.document.coverage) + JSON.stringify(two.document.journeyCoverage) + two.document.testQuality?.scopeNote, ONE, TWO);
+        expect(two.document.baseline?.comparison?.kind).toBe("source-change");
+      });
+
+      it.each([["the same form is decided", [] as string[], [] as string[]], ["a stronger form is decided", [ONE], [TWO]]])("keeps an encoded name encoded where %s", (_which, first, second) => {
+        const name = `${first.length ? BOTH : `password=${VALUE}`}\u001b\u202e`;
+        const files = { [`svc/${name}/a.ts`]: "" };
+        const unread = () => checkUnreadablePaths([`svc/${name}/a.ts`]);
+        const one = held(first, files, unread);
+        const two = held(second, files, unread, one.document);
+        for (const out of [JSON.stringify(two.document.findings.map((row) => row.evidence)), two.html]) none(out, "\u001b", "\u202e", "\\u001b", "\\u202e", ONE, TWO, VALUE);
       });
 
       // The places searched for one name grow with the distinct folder names above it, not with how often it occurs.
