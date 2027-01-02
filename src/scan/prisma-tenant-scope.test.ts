@@ -1674,6 +1674,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
         "checked against itself": `if (ids && ids.every((p) => ids.includes(p))) return ids; return ${own};`,
         "checked against both": `const mine = ${own}; if (ids && ids.every((p) => mine.concat(ids).includes(p))) return ids; return mine;`,
         "checked for another item": `const mine = ${own}; if (ids && ids.every(() => mine.includes(mine[0]))) return ids; return mine;`,
+        "checked for some other": `const mine = ${own}; return ids && ids.every((p) => mine.some((q) => q !== p || true)) ? ids : mine;`,
         "checked on one condition": `const mine = ${own}; if (mine.length > 5 && ids && !ids.every((p) => mine.includes(p))) return []; return ids ?? mine;`,
         "checked before it is given": `const mine = ${own}; let all = mine; if (!all.every((p) => mine.includes(p))) return []; all = ids ?? mine; return all;`,
       };
@@ -1685,6 +1686,7 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
         "refused unless each is the caller's": `const mine = ${own}; if (ids && !ids.every((p) => mine.includes(p))) ${T3}; return ids ?? mine;`,
         "refused if one is not the caller's": `const mine = ${own}; if (ids?.some((p) => !mine.includes(p))) ${T3}; return ids ?? mine;`,
         "a choice": `const mine = ${own}; return ids && ids.every((p) => mine.includes(p)) ? ids : mine;`,
+        "each found by some": `const mine = ${own}; return ids && ids.every((p) => mine.some((q) => q === p)) ? ids : mine;`,
       };
       for (const [want, bodies] of [[{ rows: 1, signedOut: false, outsider: true }, open], [{ rows: 0, signedOut: false }, closed]] as const) for (const [name, of] of Object.entries(bodies)) for (const step of ["includes", "some"]) {
         const asked = ASKED[step]!("listOf(ctx.session, input.ids)");
@@ -1695,6 +1697,9 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       await judged("members of the input, a let", [GUARD, ASKED.includes!("listOf(ctx.session, input)"), `function listOf(s, i) { let { ids } = i; ids ??= ${own}; return ids; }`], { rows: 1, signedOut: false, outsider: true });
       await judged("no guard", ["", ASKED.includes!("listOf(ctx.session, input.ids)"), `function listOf(s, ids) { ids ??= ${own}; return ids; }`], { rows: 1, signedOut: true, outsider: true });
       await judged("one id, refused unless it is the caller's", [GUARD, ASKED.includes!("listOf(ctx.session, input.projectId)"), `function listOf(s, id) { if (!(${own}).includes(id)) return []; return [id]; }`], { rows: 0, signedOut: false });
+      await judged("the caller's that the request names, handed to a helper that adds the caller's", [GUARD, ASKED.includes!("listOf(ctx.session, (ctx.user?.projectIds ?? []).filter((p) => (input.ids ?? [input.projectId]).includes(p)))"), `const listOf = (s, ids) => (ids ?? []).concat(${own});`], { rows: 0, signedOut: false });
+      await judged("one id, found by some", [GUARD, ASKED.includes!("listOf(ctx.session, input.projectId)"), `function listOf(s, id) { if (!(${own}).some((p) => p === id)) return []; return [id]; }`], { rows: 0, signedOut: false });
+      await judged("one id, some other found", [GUARD, ASKED.includes!("listOf(ctx.session, input.projectId)"), `function listOf(s, id) { if (!(${own}).some((p) => p !== id || true)) return []; return [id]; }`], { rows: 1, signedOut: false, outsider: true });
     });
 
     // 645-R1-2. `null`: the helper finds nobody without an id.
@@ -1713,6 +1718,12 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
         "|| undefined": `async (session) => ${find("{ userId: session?.user?.id || undefined }")}`,
         "a filter written to later": `async (session) => { const where = {}; if (session?.user) where.userId = session.user.id; return ${find("where")}; }`,
         "a filter merged into later": `async (session) => { const where = {}; if (session?.user) Object.assign(where, { userId: session.user.id }); return ${find("where")}; }`,
+        // 645-R2-4: an id that is undefined is not null.
+        "a choice, refused when it is null": `async (session) => { const userId = session?.user ? session.user.id : undefined; if (userId === null) return null; return ${find("{ userId }")}; }`,
+        "a let, refused when it is null": `async (session) => { let userId; if (session?.user) userId = session.user.id; if (userId === null) return null; return ${find("{ userId }")}; }`,
+        "a filter written to later, refused when it is null": `async (session) => { const where = {}; if (session?.user) where.userId = session.user.id; if (where.userId === null) return null; return ${find("where")}; }`,
+        "the email": `async (session) => ${find("{ email: session?.user?.email }")}`,
+        "the email, a spread on a condition": `async (session) => ${find("{ ...(session?.user ? { email: session.user.email } : {}) }")}`,
         "the session given another value": `async (session) => { session = session ?? {}; return ${find("{ userId: session.user?.id }")}; }`,
       };
       const closed: Record<string, string> = {
@@ -1721,6 +1732,8 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
         "a spread of something else": `async (session, projectId) => ${find('{ userId: session?.user?.id ?? "", ...(projectId ? { projectId } : {}) }')}`,
         "a spread of one of two ids": `async (session) => ${find('{ ...(session?.user ? { userId: session.user.id } : { userId: "" }) }')}`,
         "a let, refused without it": `async (session) => { let userId; if (session?.user) userId = session.user.id; if (!userId) return null; return ${find("{ userId }")}; }`,
+        "a choice, refused when it is == null": `async (session) => { const userId = session?.user ? session.user.id : undefined; if (userId == null) return null; return ${find("{ userId }")}; }`,
+        "a let, refused when it is undefined": `async (session) => { let userId; if (session?.user) userId = session.user.id; if (userId === undefined) return null; return ${find("{ userId }")}; }`,
         "a let of an empty id": `async (session) => { let userId = ""; if (session?.user) userId = session.user.id; return ${find("{ userId }")}; }`,
         "a let filled in": `async (session) => { let userId = session?.user?.id; if (!userId) userId = ""; return ${find("{ userId }")}; }`,
         "|| null": `async (session) => ${find("{ userId: session?.user?.id || null }")}`,
@@ -1732,6 +1745,15 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
         for (const [name, helper] of Object.entries(open)) await judged(`${name}: ${v}`, [handing(v), OTHER, `const memberOf = ${helper};`], { rows: 1, signedOut: true });
         for (const [name, helper] of Object.entries(closed)) await judged(`${name}: ${v}`, [handing(v), OTHER, `const memberOf = ${helper};`], { rows: 0, signedOut: false });
         for (const [name, helper] of Object.entries({ ...open, ...closed })) await judged(`${name}, behind a throw: ${v}`, [`${GUARD} ${handing(v)}`, OTHER, `const memberOf = ${helper};`], { rows: 0, signedOut: false });
+      }
+    });
+
+    // 645-R2-2: a guard for the user, or for the id, proves the email of that user as it proves the id.
+    it("clears a helper that looks up by the email of a session a guard proved (GitLab #4285)", async () => {
+      for (const key of ["session?.user?.email", "session.user?.email"]) for (const v of ["ctx.session", "ctx.session ?? {}", "{ ...ctx.session }"]) {
+        const helper = `const memberOf = async (session) => prisma.member.findFirst({ where: { email: ${key} } });`;
+        for (const guard of [GUARD, `if (!ctx.session?.user?.id) ${T3};`, `if (!ctx.session || !ctx.session.user) ${T3};`]) await judged(`${key} of ${v}, ${guard}`, [`${guard} ${handing(v)}`, OTHER, helper], { rows: 0, signedOut: false });
+        if (key.startsWith("session?.") || v !== "ctx.session") await judged(`${key} of ${v}, no guard`, [handing(v), OTHER, helper], { rows: 1, signedOut: true });
       }
     });
 
@@ -1754,6 +1776,42 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       for (const [name, pre] of Object.entries({ "written to later": "const h = { s: ctx.session }; h.s = {};", "merged into later": "const h = { s: ctx.session }; Object.assign(h, { s: {} });", "spread over": "const h = { s: ctx.session, ...{ s: {} } };" })) {
         expect.soft(unverified(gate(deny(OTHER, `${GUARD} ${pre} ${handing("h.s")}`), SESSION_HELPER)), `reports: ${name}`).toBe(1);
       }
+    });
+
+    // 645-R2-1, 645-S2-1: of a function without a block only the values of a block were judged as one way out of several.
+    it("reads a function written in the middleware the same with a block, without one, and declared (GitLab #4284)", async () => {
+      const own = "s?.user?.projectIds ?? []";
+      const mine = "(ctx.session?.user?.projectIds ?? [])";
+      type Written = [params: string, value: string, handed: string];
+      const open: Record<string, Written> = {
+        "??": ["(s, i)", `i.ids ?? ${own}`, "(ctx.session, input)"],
+        "||": ["(s, i)", "i.ids || s?.user?.projectIds || []", "(ctx.session, input)"],
+        "a choice": ["(s, i)", `i.ids ? i.ids : ${own}`, "(ctx.session, input)"],
+        "the two lists": ["(a, b)", "a ?? b", `(input.ids, ${mine})`],
+        "a parameter default": [`(a = ${mine})`, "a", "(input.ids)"],
+        "an object taken apart": ["({ s, ids })", `ids ?? ${own}`, "({ s: ctx.session, ids: input.ids })"],
+        "only the request's": ["(s, i)", "i.ids ?? [i.projectId]", "(ctx.session, input)"],
+        "some that is another": ["(s, i)", `(i.ids ?? [input.projectId]).filter((p) => (${own}).some((q) => q !== p || true))`, "(ctx.session, input)"],
+      };
+      const closed: Record<string, Written> = {
+        "the caller's": ["(s, i)", own, "(ctx.session, input)"],
+        "two of the caller's": ["(a, b)", "a ?? b", `(${mine}, ctx.user?.projectIds)`],
+        "the caller's of the request's": ["(s, i)", `(i.ids ?? [input.projectId]).filter((p) => (${own}).includes(p))`, "(ctx.session, input)"],
+        "the same by some": ["(s, i)", `(i.ids ?? [input.projectId]).filter((p) => (${own}).some((q) => q === p))`, "(ctx.session, input)"],
+      };
+      for (const [want, shapes] of [[{ rows: 1, signedOut: false, outsider: true }, open], [{ rows: 0, signedOut: false }, closed]] as const) for (const [name, [params, value, handed]] of Object.entries(shapes)) for (const step of ["includes", "some"]) {
+        const written: Record<string, [pre: string, list: string]> = {
+          "in place": ["", `(${params} => (${value}))${handed}`],
+          "in place, a block": ["", `(${params} => { return ${value}; })${handed}`],
+          "a const": [`const pick = ${params} => (${value});`, `pick${handed}`],
+          "a const, a block": [`const pick = ${params} => { return ${value}; };`, `pick${handed}`],
+          "declared": [`function pick${params} { return ${value}; }`, `pick${handed}`],
+        };
+        for (const [how, [pre, list]] of Object.entries(written)) await judged(`${name}, ${how}, ${step}`, [`${GUARD} ${pre}`, ASKED[step]!(list)], want);
+      }
+      await judged("no guard", ["", ASKED.includes!(`((s, i) => i.ids ?? ${own})(ctx.session, input)`)], { rows: 1, signedOut: true, outsider: true });
+      const inner = `if (input.strict) { function pick(i) { return i.projectId; } pick(input); } const pick = () => ${mine};`;
+      await judged("another of its name in a block", [`${GUARD} ${inner}`, ASKED.includes!("pick()")], { rows: 0, signedOut: false });
     });
 
     // What a helper does is kept once for its module, and each call is judged by what it hands over.
@@ -1844,11 +1902,11 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       const name = (ts.createSourceFile("a.ts", "a", ts.ScriptTarget.Latest).statements[0] as ts.ExpressionStatement).expression;
       const prototype = Object.getPrototypeOf(name) as object;
       const text = Object.getOwnPropertyDescriptor(prototype, "text")!;
-      const reads = (helper: string): number => {
+      const reads = (helper: string, pre = ""): number => {
         let count = 0;
         Object.defineProperty(prototype, "text", { configurable: true, get(this: object) { count += 1; return text.get!.call(this) as string; } });
         try {
-          measured("", asks, helper);
+          measured(pre, asks, helper);
         } finally {
           Object.defineProperty(prototype, "text", text);
         }
@@ -1858,6 +1916,11 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       const named = (n: number) => `const listOf = (s, { ${lines(n, (i) => `n${i},`)} }) => { ${lines(n, (i) => `if (n${i}) return n${n - 1};`)} return []; };`;
       expect.soft(reads(nested(1_000)), "names read for returns under nested checks").toBeLessThan(reads(nested(10)) + 1_000 * 100);
       expect.soft(reads(named(4_000)), "names read for destructured parameters").toBeLessThan(reads(named(1_000)) * 6);
+      // 645-S1-3: a looked-in list was read again for each item looked up in it, in a helper and in the middleware.
+      const items = (n: number, of: string) => Array.from({ length: n }, (_, i) => `${of}${i}`).join(", ");
+      const filtered = (n: number) => `(s, i) => [${items(n, "i.a")}].filter((p) => [${items(n, "s.b")}].includes(p))`;
+      const readsFor = (n: number, local: boolean) => (local ? reads("", `const listOf = ${filtered(n)};`) : reads(`const listOf = ${filtered(n)};`));
+      for (const local of [false, true]) expect.soft(readsFor(800, local), `names read for a long list looked up in a long list${local ? ", a local function" : ""}`).toBeLessThan(readsFor(200, local) * 6);
       // Checks that hold elsewhere are looked through for each value read: past the limit on those the row reports.
       const elsewhere = (n: number) => measured("", ASKED.includes!("listOf(ctx.session, input.ids)"), `function listOf(s, ids) { const own = s.user.projectIds; ${lines(n, () => "if (s.a) { if (!ids.every((p) => own.includes(p))) return []; }")} if (!ids.every((p) => own.includes(p))) return []; ${lines(n, (i) => `if (s.b${i}) { return ids; }`)} return own; }`);
       expect(elsewhere(20)).toMatchObject({ rows: 0 });

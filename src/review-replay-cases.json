@@ -302,6 +302,11 @@
       "issue": 4401,
       "reason": "MEASURED 2027-01-02: GitLab #4401 (Introduced-by: !199, Should-have-caught: none) is the same defect as GitLab #4392 seen in another helper: the detector as merged before !199 reports it, and !199 takes the procedure for a membership gate by its name. The case 4392-membership-gate-credited-by-its-name replays that change at those lines, so a second case would score one finding twice.",
       "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 4401 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
+      "issue": 4415,
+      "reason": "MEASURED 2027-01-02: GitLab #4415 (Introduced-by: !199, Should-have-caught: none) is the same defect as GitLab #4392 seen in other spellings: the detector as merged before !199 reports it, and !199 takes the procedure for a membership gate by its name. The case 4392-membership-gate-credited-by-its-name replays that change at those lines, so a second case would score one finding twice.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 4415 && c.kind === \"positive\") ? 0 : 1)'"
     }
   ],
   "notReplayable": [
