@@ -1,9 +1,12 @@
 // GitLab #4339: the removal of a folder another process may still write in ends at a deadline.
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removalDeadlineMs, removalFailure } from "./bounded-removal.js";
+import type { OwnedRunRequest } from "./client-run-sync.js";
 
 const folder = (): string => {
   const made = mkdtempSync(join(tmpdir(), "harvey-4339-"));
@@ -26,6 +29,19 @@ describe("a bounded removal", () => {
     const made = folder();
     try {
       expect(removalFailure(made, 1)).toBe("ETIMEDOUT");
+      expect(existsSync(made)).toBe(true);
+    } finally {
+      rmSync(made, { recursive: true, force: true });
+    }
+  });
+
+  // The runner removes the folder before Harvey reads the report, so a deadline only Harvey kept would not free the scan.
+  it("is what the runner of a client run removes the run's folder with, under the deadline Harvey sends it", () => {
+    const made = folder();
+    const request: OwnedRunRequest = { parent: process.pid, file: process.execPath, args: ["-e", "0"], cwd: tmpdir(), env: {}, streamBytes: 1024, removeAfter: made, removeWithinMs: 1 };
+    try {
+      const runner = spawnSync(process.execPath, ["--import", "tsx", "src/client-run-sync-runner.ts"], { cwd: fileURLToPath(new URL("..", import.meta.url)), input: JSON.stringify(request), encoding: "utf8", timeout: 30_000 });
+      expect(runner.status).toBe(0);
       expect(existsSync(made)).toBe(true);
     } finally {
       rmSync(made, { recursive: true, force: true });
