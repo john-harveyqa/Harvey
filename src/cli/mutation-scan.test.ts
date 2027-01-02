@@ -12,7 +12,7 @@ import "../__tests__/mutation-runner-validity.js";
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -1033,11 +1033,11 @@ describe("mutation-scan leaves a checkout as it was whatever its Stryker configu
   // Every path outside node_modules and .git with its bytes, modification time and inode: a file rewritten and put back
   // keeps its bytes and changes the other two.
   function treeState(root: string, folder = ""): string[] {
-    return readdirSync(join(root, folder), { withFileTypes: true }).flatMap((entry) => {
-      const path = folder ? `${folder}/${entry.name}` : entry.name;
-      if (entry.name === "node_modules" || entry.name === ".git") return [];
-      const { mtimeMs, ino } = lstatSync(join(root, path));
-      const row = `${path} ${mtimeMs} ${ino} ${entry.isFile() ? readFileSync(join(root, path), "base64") : ""}`;
+    return readNamesSafe(join(root, folder)).flatMap((name) => {
+      const path = folder ? `${folder}/${name}` : name;
+      if (name === "node_modules" || name === ".git") return [];
+      const entry = lstatSync(join(root, path));
+      const row = `${path} ${entry.mtimeMs} ${entry.ino} ${entry.isFile() ? readFileSync(join(root, path), "base64") : ""}`;
       return entry.isDirectory() ? [row, ...treeState(root, path)] : [row];
     }).sort();
   }

@@ -1053,7 +1053,7 @@ let strykerWorkFolder: string | undefined;
 // #1285: patch a COPY of whichever config is about to run so Stryker's output locations point
 // outside the target, and hand back where the report will land. `label` keeps a root-scoped run's
 // scratch from colliding with the per-app one in the same process.
-function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string, dir: string): { cfgPath: string; scratchRoot: string } | { blocked: string } {
+function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string, dir: string): { cfgPath: string; scratchRoot: string; config: Record<string, unknown> } | { blocked: string } {
   const cannotRedirect = (why: string): { blocked: string } => ({
     blocked: `M8 must never write into the target's own checkout (#1285), and ${why} — so Stryker's sandbox parent (tempDirName) and JSON report path cannot be redirected out of ${machinePath(dir)}. Re-run with --config pointing at a JSON copy of that config.`,
   });
@@ -1092,8 +1092,9 @@ function redirectStrykerWritesOffTree(cfgPath: string | undefined, label: string
   const command = usesCommandRunner(cfg);
   if (command) replaceChildFile(root, join(root, STRYKER_COMMAND_FILE), STRYKER_COMMAND_PROGRAM);
   if (command && (incremental || cfg.incremental === true)) console.error("⚠ M8: incremental mode is off for this run. Stryker's command test runner reports no coverage, so an incremental run would repeat old results whatever changed in the tests; every mutant runs again (GitLab #3312)");
-  replaceChildFile(root, redirectedPath, JSON.stringify(command ? strykerCommandInGroup(redirected) : redirected, null, 2) + "\n");
-  return { cfgPath: redirectedPath, scratchRoot: root };
+  const written = command ? strykerCommandInGroup(redirected) : redirected;
+  replaceChildFile(root, redirectedPath, JSON.stringify(written, null, 2) + "\n");
+  return { cfgPath: redirectedPath, scratchRoot: root, config: written };
 }
 
 // A path the census could not read may hold tests when it is a folder (tests may lie beneath it) or a file the census
@@ -2678,10 +2679,9 @@ if (reportPath) {
     console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
     let confirmation: StrykerRunResult;
     const cachesBefore = viteCaches(targetDir);
-    const staging = JSON.parse(readChildFile(redirect.scratchRoot, redirect.cfgPath)) as Record<string, unknown>;
     const confirmationConfig = join(redirect.scratchRoot, "stryker.checkout-confirmation.config.json");
-    replaceChildFile(redirect.scratchRoot, confirmationConfig, JSON.stringify(withCheckoutAsCwd(staging), null, 2) + "\n");
-    const inPlaceOff = staging.inPlace === true
+    replaceChildFile(redirect.scratchRoot, confirmationConfig, JSON.stringify(withCheckoutAsCwd(redirect.config), null, 2) + "\n");
+    const inPlaceOff = redirect.config.inPlace === true
       ? " Your Stryker configuration sets inPlace. Harvey turned it off for the rerun in the checkout, so that Stryker would not write into your files; it ran the suite from its own copy outside the checkout, and a suite that passes only in place would fail that rerun too."
       : "";
     try {
