@@ -117,6 +117,7 @@ export const DOCUMENT_BOUNDARY: readonly BoundaryRow[] = [
   row("meta", "structured", "META_STRING_FIELDS + confidential + overallHealth", ["admission", "assembly", "renderer", "json-export"]),
   row("populations", "structured", "reconciles with populationSummary", ["admission", "json-export"]),
   row("maskedNames", "structured", "entries of an entry name and a shown form that only hides parts of it (GitLab#4095)", ["admission", "renderer", "json-export"]),
+  row("carriedNames", "structured", "the entries of maskedNames this document does not print (GitLab#4216)", ["admission", "json-export"]),
   row("machinePathPass", "closed", "RUN_PATH_PASS (GitLab #3536)", ["admission", "json-export"]),
   row("readiness", "structured", "validateReadinessDeliveryV1", ["admission", "renderer", "json-export"]),
   row("readinessDiff", "structured", "validateReadinessDiffV1", ["admission", "renderer", "json-export"]),

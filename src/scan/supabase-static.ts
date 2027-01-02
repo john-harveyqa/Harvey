@@ -30,7 +30,7 @@ import { classifySqlPlacement } from "../residual-scope.js";
 import { isUsingTrueGated, policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
 import { reviewFinding } from "../review-tier.js";
 import { mechanicalFinding } from "./common.js";
-import { redactedSqlText } from "./evidence-label.js";
+import { redactedSqlBlanked, redactedSqlText } from "./evidence-label.js";
 import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
 import type { AdmittedFiles, LeftOutEntries } from "./mechanical-context.js";
 import { countLeftOut, LEFT_OUT_ROWS } from "./path-identity-coverage.js";
@@ -538,7 +538,7 @@ export function checkMigrationStorageBuckets(target: SqlTarget): Finding[] {
         category: "Multi-tenant security",
         taxonomy: "storage.objects read policy open to anon (static)",
         location: `${p.file}:${p.line} (storage.objects.${p.name})`,
-        evidence: `Policy ${p.name} is FOR ${p.cmd} TO ${p.roles.join(", ")} with USING (${redactedSqlText(p.qual.trim())}) — the clause narrows the bucket but never references the caller (auth.uid()/auth.jwt()/owner), so every object it covers is readable by an unauthenticated holder of the anon key.`,
+        evidence: `Policy ${p.name} is FOR ${p.cmd} TO ${p.roles.join(", ")} with USING (${redactedSqlBlanked(p.qualSource ?? p.qual, p.qual)}) — the clause narrows the bucket but never references the caller (auth.uid()/auth.jwt()/owner), so every object it covers is readable by an unauthenticated holder of the anon key.`,
         impact: "Storage is a separate door onto tenant data. A private bucket whose SELECT policy is open to anon leaks every object in it — the PostgREST/RLS results say nothing about this surface.",
         fix: `Scope the policy to the object's owner or tenant (e.g. USING (bucket_id = '…' and (storage.foldername(name))[1] = auth.uid()::text)), or grant it TO authenticated only if every signed-in user is genuinely entitled to every object.`,
         precisionTier: "review",

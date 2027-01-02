@@ -184,6 +184,37 @@ describe("Server Action missing auth", () => {
   });
 });
 
+// GitLab #4325: `'use strict'` opens many compiled and hand-written modules, and the directive after it still holds.
+describe("a directive after another directive in the prologue (GitLab #4325)", () => {
+  const AUTH = "M1 — Server Action missing authorization check";
+  const MUTATE = `await supabase.from("accounts").delete().eq("id", input.id);`;
+  const located = (text: string) => detectAppRouterFindings([{ path: "app/actions.ts", text }]).filter((f) => f.taxonomy === AUTH);
+
+  it.each([
+    ["a module's 'use server'", `"use strict";\n"use server";\nexport async function drop(input: { id: string }) {\n  ${MUTATE}\n}\n`],
+    ["a module's 'use server' below comments", `"use strict";\n// a\n/* b */\n"use server";\nexport async function drop(input: { id: string }) {\n  ${MUTATE}\n}\n`],
+    ["a function declaration's 'use server'", `export async function drop(input: { id: string }) {\n  "use strict";\n  /* a */\n  "use server";\n  ${MUTATE}\n}\n`],
+    ["an arrow function's 'use server'", `export const drop = async (input: { id: string }) => {\n  "use strict";\n  "use server";\n  ${MUTATE}\n};\n`],
+  ])("reads %s", (_name, text) => {
+    expect(located(text)).toHaveLength(1);
+  });
+
+  it("reads a 'use cache' that follows 'use strict' inside a function", () => {
+    const files = loadFixtureDir("cache-bleed-use-cache/positive").map((f) => ({ ...f, text: f.text.replace(`"use cache";`, `"use strict";\n  "use cache";`) }));
+    expect(detectAppRouterFindings(files).filter((f) => f.taxonomy === "M9 — Cross-user cache bleed")).toHaveLength(1);
+  });
+
+  it("stops the client walk at a module whose 'use server' follows 'use strict'", () => {
+    const guard = "M9 — Missing server-only guard";
+    const secrets = { path: "lib/secrets.ts", text: "export const key = process.env.SUPABASE_SERVICE_ROLE_KEY;\n" };
+    const page = { path: "app/page.tsx", text: `"use strict";\n"use client";\nimport { save } from "../lib/actions";\nexport default function P() { return <button onClick={() => save()}>go</button>; }\n` };
+    const actions = `import { key } from "./secrets";\nexport async function save() { return key; }\n`;
+    const walk = (head: string) => detectAppRouterFindings([page, { path: "lib/actions.ts", text: head + actions }, secrets]).map((f) => f.taxonomy);
+    expect(walk("")).toContain(guard);
+    expect(walk(`"use strict";\n"use server";\n`)).not.toContain(guard);
+  });
+});
+
 const CLIENT_OWNER_ID = "M1 — Client-supplied owner id trusted by authenticated action";
 
 // #221. The gap this closes: the missing-auth check above is satisfied by the mere PRESENCE

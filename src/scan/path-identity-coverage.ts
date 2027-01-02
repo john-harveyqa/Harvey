@@ -87,8 +87,8 @@ export function nameListingDisclosure({ stopped, unreadable }: { stopped: boolea
 const PRIOR_NAMES_ID = "M1-NAMES-01";
 const UNJUDGED_REASON = "the name is under 4 characters or reads as ordinary words or numbers and this run does not hold a value that makes it secret";
 
-// Whether a document's own row says such an entry was not used. The document does not record the names, so text added to it
-// after assembly has not been checked against them.
+// Whether a document's own row says such an entry was not used. Text added to the document after assembly has not been
+// checked against those names.
 export function holdsUnjudgedPriorNames(findings: readonly Partial<Finding>[]): boolean {
   return findings.some((row) => row?.id === PRIOR_NAMES_ID && typeof row.evidence === "string" && row.evidence.includes(UNJUDGED_REASON));
 }
@@ -116,9 +116,9 @@ export function priorNamesDisclosure({ refused, onPriorWord }: { refused: PriorN
     coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Reason: ${reasons}. Provenance: the name list of the prior findings document given to this run. Falsifier: run again in a process holding the engagement credentials the prior run held, with the prior document unedited; this row is then absent.`,
+    evidence: `Reason: ${reasons}. Provenance: the name list of the prior findings document given to this run. Falsifier: run again in a process holding the engagement credentials the earlier runs held, with the prior document unedited; this row is then absent.`,
     impact: "A name the prior audit masked may print readable here, or a name may be hidden that this run would have printed.",
-    fix: "Check that the prior findings document is the one Harvey delivered, and run again in a process holding the engagement credentials the prior run held.",
+    fix: "Check that the prior findings document is the one Harvey delivered, and run again in a process holding the engagement credentials the earlier runs held.",
     value: 1,
     ease: 4,
     safety: 5,

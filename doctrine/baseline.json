@@ -1,7 +1,7 @@
 {
   "CLAUDE.md": {
     "sha": "f33ba32c4c04592f4da7580b21f7c71dff1639525313d95e03332cb64df07cad",
-    "entryId": "DD-0422",
+    "entryId": "DD-0429",
     "at": "2027-01-02"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
@@ -15,9 +15,9 @@
     "at": "2026-12-28"
   },
   "docs/runbooks/azure-devops-smoke.md": {
-    "sha": "d690ee9e560f5e4f4f9fd6e53cced9a34e02b0edff058c3a0003bfe16f96d1cf",
-    "entryId": "DD-0247",
-    "at": "2026-12-10"
+    "sha": "91bfe425c095844ed3f1d7e9a3fee104c6f99168cfbb3d647dce60f8cb783f31",
+    "entryId": "DD-0420",
+    "at": "2027-01-02"
   },
   "docs/runbooks/connected-access-hardening.md": {
     "sha": "fb949aaa97ee39acab0042579bde4f36726a714fd7feb8ac4a464813f027da1c",
@@ -25,9 +25,9 @@
     "at": "2026-11-29"
   },
   "docs/runbooks/corpus-advisory-refresh.md": {
-    "sha": "f7464d16345039457fa80f3b79716cc29a11ac22aebd8a2db8d21578db678900",
-    "entryId": "DD-0313",
-    "at": "2026-12-16"
+    "sha": "0e5cede615334c93b21dbb2a9b31ba51a4980f2317777ec20177ddf37e8881aa",
+    "entryId": "DD-0422",
+    "at": "2027-01-02"
   },
   "docs/runbooks/dry-run-calibration.md": {
     "sha": "7b619b70d8d968f00e82a55a1745da95d3af10f47a9f248643ca6f247d1cc112",
@@ -51,7 +51,7 @@
   },
   "docs/runbooks/flaky-test-policy.md": {
     "sha": "df5d13f4ee0b4f65e48a45b75496af591cb45dc3ad4ecbe3c511a2a91ef75168",
-    "entryId": "DD-0425",
+    "entryId": "DD-0432",
     "at": "2027-01-02"
   },
   "docs/runbooks/full-engagement-run.md": {
@@ -65,18 +65,18 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/jira-smoke.md": {
-    "sha": "e524b7a4c46f03a24058ae92053f01e35b14f6ebd3cafaf111a6e683c3774bae",
-    "entryId": "DD-0248",
-    "at": "2026-12-10"
+    "sha": "bb363fb6042ca91dac1910c8cb6511bb2593ad398651a61efacf5e85a2b08e36",
+    "entryId": "DD-0421",
+    "at": "2027-01-02"
   },
   "docs/runbooks/m2-pentest-ops.md": {
-    "sha": "69b9461c300006c939049752c02b5fb5f541ff65630d5406d3770b758bd694ed",
-    "entryId": "DD-0404",
-    "at": "2027-01-01"
+    "sha": "eeeb9040f69d32b18be0a7fba1b8da64e00aea0e449964849d4ea5d37675592b",
+    "entryId": "DD-0426",
+    "at": "2027-01-02"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "aae560fec59548ceacf9626ca49e46541c01edb549562a1f4f2e0ccc3dc8ab33",
-    "entryId": "DD-0424",
+    "sha": "203f9878edf09f0bae63c063f7e17704f9bb5d8a103f5a578db35ccf521dbea2",
+    "entryId": "DD-0431",
     "at": "2027-01-02"
   },
   "docs/runbooks/README.md": {
