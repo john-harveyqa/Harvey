@@ -2,6 +2,7 @@
 // rows hold what the reads must still answer, mostly with several comments or declarations in one file.
 import { describe, expect, it, vi } from "vitest";
 import { cpuMsPerPass } from "../cli/thread-cpu-test-support.js";
+import { prologueDirective, parse } from "../detectors/common.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
 
 vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
@@ -31,6 +32,45 @@ describe("a directive is read past leading comments only (GitLab #4272)", () => 
   it("keeps 'use client' over a server-only path, and reads none from after code", () => {
     expect(taxonomies("app/x/route.ts", `/* a */\n// b\n'use client';\n${GATE}`)).toEqual(REPORTED);
     expect(taxonomies("app/x/route.ts", `/* a */\nconst x = 1;\n/* b */\n'use client';\n${GATE}`)).toEqual([]);
+  });
+});
+
+describe("a directive holds anywhere in the directive prologue (GitLab #4325)", () => {
+  it.each([
+    ["bare", "'use strict';\n'use server';\n"],
+    ["without semicolons", "'use strict'\n'use server'\n"],
+    ["with comments between", "/* a */\n'use strict';\n// b\n/* c */\n'use server';\n"],
+    ["after an unknown directive too", "'use asm';\n'use strict';\n'use server';\n"],
+  ])("treats a file as server code with 'use server' after another directive, %s", (_name, head) => {
+    expect(taxonomies("src/panel.tsx", head + GATE)).toEqual([]);
+  });
+
+  it.each([
+    ["bare", "'use strict';\n'use client';\n"],
+    ["with comments between", "/* a */\n'use strict'; /* b */\n// c\n'use client';\n"],
+  ])("keeps a 'use client' after 'use strict' over a server-only path, %s", (_name, head) => {
+    expect(taxonomies("app/x/route.ts", head + GATE)).toEqual(REPORTED);
+  });
+
+  it.each([
+    ["a statement that is no directive", "'use strict';\nconst x = 1;\n'use server';\n"],
+    ["a parenthesized string", "('use strict');\n'use server';\n"],
+    ["a string that is part of a longer expression", "'use strict'.length;\n'use server';\n"],
+  ])("ends the prologue at %s", (_name, head) => {
+    expect(taxonomies("src/panel.tsx", head + GATE)).toEqual(REPORTED);
+  });
+
+  it("reads no statement past the first one that is not a directive", () => {
+    const { statements } = parse("a.ts", `'use strict';\nconst x = 1;\n${"'use server';\n".repeat(1_000)}`);
+    let reads = 0;
+    const counted = new Proxy([...statements], {
+      get: (target, property) => {
+        if (typeof property === "string" && /^\d+$/.test(property)) reads += 1;
+        return Reflect.get(target, property) as unknown;
+      },
+    });
+    expect(prologueDirective(counted, "use server")).toBeUndefined();
+    expect(reads).toBe(2);
   });
 });
 
@@ -65,5 +105,28 @@ describe("a module-scope store is found among several declarations (GitLab #4272
     let found: string[] = [""];
     expect(cpuMsPerPass(() => (found = taxonomies("src/a.ts", content)))).toBeLessThan(1_000);
     expect(found).toEqual([]);
+  });
+});
+
+const LIMITED_STORE = "const m = new Map();\nconst hits = 1;\n";
+
+describe("the admission gate reads a digit run once (GitLab #4326)", () => {
+  // A clock and not a work count, for the same reason as src/blank-run-patterns.test.ts: the cost is inside one
+  // regular-expression execution. MEASURED 2027-01-02 on Linux: 80,000 digits took 7.8 s with `\d+`.
+  it("reads 80,000 digits with no comparison under 1000 ms of CPU", () => {
+    let found: string[] = [""];
+    expect(cpuMsPerPass(() => (found = taxonomies("src/a.ts", `${LIMITED_STORE}const big = ${"1".repeat(80_000)};\n`)))).toBeLessThan(1_000);
+    expect(found).toEqual([]);
+  });
+
+  // Every string of up to four of these characters, against the pattern as it was.
+  it("reports the same generated texts as the pattern that read whole digit runs", () => {
+    const before = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/i;
+    let texts = [""];
+    for (let length = 1; length <= 4; length++) texts = ["", ...texts.flatMap((text) => ["1", " ", "\n", "<", ">", "=", "x"].map((c) => text + c))];
+    texts.push("a >= 10", "10\n\n<= a", "1234 > b", "b < \r\n 1234");
+    const differing = texts.filter((text) => (taxonomies("src/a.ts", LIMITED_STORE + text).length > 0) !== before.test(LIMITED_STORE + text));
+    expect(differing).toEqual([]);
+    expect(texts.filter((text) => before.test(text)).length).toBeGreaterThan(100);
   });
 });

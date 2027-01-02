@@ -6,7 +6,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { resolveImport, resultIsConsumed, type PathAlias } from "../detectors/app-router.js";
-import { parse, parseFresh, type SourceInput } from "../detectors/common.js";
+import { parse, parseFresh, prologueDirective, type SourceInput } from "../detectors/common.js";
 import { hasCleanTree, sourceComments } from "../detectors/source-comments.js";
 import type { UnverifiedSessionReads } from "../detectors/unverified-session.js";
 import type { PathScopedClass } from "./path-scope.js";
@@ -2862,7 +2862,8 @@ export function leftoverAuthRateLimitFiles(files: readonly SourceInput[]): Sourc
 // (2) and (3) are read from CODE ONLY: this is a grep layer, and targets/calibration/lib/memo.js is
 // a memo cache whose own comment says "not a rate limiter", which un-stripped content reads as intent.
 const RATE_LIMIT_IDENTIFIER = /(rate.?limit|ratelimit|throttle|attempts?\b|quota|token.?bucket|\bhits\b)/i;
-const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d+|\d+\s*[<>]=?)/i;
+// GitLab #4326: one digit answers the same as a run of them, and `\d+` rescans an unanchored run from each of its digits.
+const ADMISSION_GATE = /(\b429\b|too.?many.?requests|[<>]=?\s*\d|\d\s*[<>]=?)/i;
 // #1197: `new Map<string, number>()` — a generic type argument between the class name and the
 // call parens — did not match here, so a module-scope counter declared with an explicit value
 // type (the idiomatic TS form the fixture and most real code use) silently missed this detector
@@ -2989,31 +2990,13 @@ const CLIENT_GATE = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replac
 const SERVER_ONLY_PATH = /^(?:(?:src|app)\/|(?:apps|packages)\/[^/]+\/(?:src\/)?)?(?:middleware|proxy)\.[cm]?[jt]s$|(?:^|\/)app\/(?!routes\/)(?:.+\/)?route\.[cm]?[jt]s$|(?:^|\/)pages\/api\/.+\.[cm]?[jt]s$/;
 const BROWSER_ONLY_SIGNAL = /\b(?:useNavigate|navigate\s*\(|router\s*\.\s*(?:push|replace)|useState|useEffect|localStorage|sessionStorage)\b|window\.location|<Navigate\b/;
 
-// Whether the file's first statement, past leading comments, is this directive. GitLab #4272: the pattern that skipped
-// the comments let a block comment run past its own `*/`, and tried every split of a run of them. Each comment is read once.
-const DIRECTIVES = { client: /['"]use client['"]/y, server: /['"]use server['"]/y };
-
-function hasDirective(content: string, kind: keyof typeof DIRECTIVES): boolean {
-  let at = 0;
-  for (;;) {
-    LEADING_SPACE.lastIndex = at;
-    LEADING_SPACE.test(content);
-    at = LEADING_SPACE.lastIndex;
-    const block = content.startsWith("/*", at);
-    if (!block && !content.startsWith("//", at)) break;
-    const close = block ? content.indexOf("*/", at + 2) : content.indexOf("\n", at + 2);
-    if (close < 0) return false;
-    at = close + (block ? 2 : 1);
-  }
-  DIRECTIVES[kind].lastIndex = at;
-  return DIRECTIVES[kind].test(content);
-}
 const SERVER_ONLY_IMPORT = /^[^\S\n\r\u2028\u2029]*import\s+['"]server-only['"]/m;
 
 function runsOnlyOnServer(file: SourceFile): boolean {
   const { path, content } = file;
-  if (hasDirective(content, "client") || BROWSER_ONLY_SIGNAL.test(stripComments(file))) return false;
-  return SERVER_ONLY_PATH.test(path) || hasDirective(content, "server") || SERVER_ONLY_IMPORT.test(content);
+  const { statements } = parse(path, content);
+  if (prologueDirective(statements, "use client") || BROWSER_ONLY_SIGNAL.test(stripComments(file))) return false;
+  return SERVER_ONLY_PATH.test(path) || prologueDirective(statements, "use server") !== undefined || SERVER_ONLY_IMPORT.test(content);
 }
 
 // The server-only question parses the file, so it is asked only of a file that would otherwise report.

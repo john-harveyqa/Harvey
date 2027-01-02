@@ -846,41 +846,64 @@ process.stdout.write(JSON.stringify({
 
   // GitLab #4271: the same PATH folders under the real profile. Each is the only PATH folder holding npm, so npm is found
   // through it, by name from a Node child and as the program Harvey looked up on PATH.
-  it("finds npm through a PATH folder that leads to the toolchain over several links, and reads only the first of them", () => {
-    const base = fresh("harvey-client-sandbox-4271-");
-    const { checkout, links, entries } = plantToolchainLinks(base);
-    const probe = `const { execFileSync } = require("node:child_process"); const fs = require("node:fs");
+  // GitLab #4369: one entry under one request starts two sandboxed children, and one row held 28. MEASURED: that row took
+  // 40680 ms of the 30000 ms on the macOS runner (job 19467028892) and 7819 ms on the shared Mac, 250 to 420 ms a child.
+  // Each row below has its own fixture and starts four.
+  describe("finds npm through a PATH folder that leads to the toolchain over several links, and reads only the first of them", () => {
+    const closed = { program: "0", npm: "ok", other: "EPERM", version: "EPERM", current: "EPERM" };
+
+    function toolchainLinks() {
+      const base = fresh("harvey-client-sandbox-4271-");
+      const { checkout, links, entries } = plantToolchainLinks(base);
+      const probe = `const { execFileSync } = require("node:child_process"); const fs = require("node:fs");
 const attempt = (f) => { try { f(); return "ok"; } catch (e) { return e.code ?? "error"; } };
 const read = (path) => attempt(() => fs.readlinkSync(path));
 process.stdout.write(JSON.stringify({
   npm: attempt(() => execFileSync("npm", ["--version"], { stdio: "ignore" })),
   ...Object.fromEntries(Object.entries(${JSON.stringify({ other: links.other, version: links.version, current: links.current })}).map(([name, path]) => [name, read(path)])),
 }));`;
-    const outcome = (sandbox: ClientSandbox, entry: string, checkoutIsRunCopy = false): Record<string, string> => {
-      const PATH = `${entry}:/usr/bin:/bin`;
-      const start = (file: string, args: string[]): ReturnType<typeof spawnSync> => {
-        const run = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy, network: "none", parent: { ...process.env, PATH } }, file, args);
-        try {
-          return spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv({ ...process.env, PATH }, run.env), encoding: "utf8" });
-        } finally {
-          run.cleanup();
-        }
+      const outcome = (sandbox: ClientSandbox, entry: string, checkoutIsRunCopy = false): Record<string, string> => {
+        const PATH = `${entry}:/usr/bin:/bin`;
+        const start = (file: string, args: string[]): ReturnType<typeof spawnSync> => {
+          const run = sandboxedClientRun(sandbox, { checkout, checkoutIsRunCopy, network: "none", parent: { ...process.env, PATH } }, file, args);
+          try {
+            return spawnSync(run.file, run.args, { cwd: checkout, env: clientChildEnv({ ...process.env, PATH }, run.env), encoding: "utf8" });
+          } finally {
+            run.cleanup();
+          }
+        };
+        const child = start(process.execPath, ["-e", probe]);
+        if (child.status !== 0 || !child.stdout) throw new Error(`the probe failed (${child.status}): ${child.stderr}`);
+        return { program: String(start(`${entry}/npm`, ["--version"]).status), ...JSON.parse(String(child.stdout)) as Record<string, string> };
       };
-      const child = start(process.execPath, ["-e", probe]);
-      if (child.status !== 0 || !child.stdout) throw new Error(`the probe failed (${child.status}): ${child.stderr}`);
-      return { program: String(start(`${entry}/npm`, ["--version"]).status), ...JSON.parse(String(child.stdout)) as Record<string, string> };
-    };
-    const closed = { program: "0", npm: "ok", other: "EPERM", version: "EPERM", current: "EPERM" };
-    const inTmpdir = (path: string): string => join(tmpdir(), basename(base), relative(base, path));
-    for (const entry of [entries.parentStep, entries.parentStepInEntry, entries.clientPair, inTmpdir(entries.parentStep), inTmpdir(entries.clientPair)]) {
-      for (const checkoutIsRunCopy of [false, true]) expect(outcome(clientSandbox(), entry, checkoutIsRunCopy), entry).toEqual(closed);
+      return { base, checkout, entries, outcome };
     }
-    // The entry in another letter case, where the volume takes it for the same folder.
-    const recased = entries.clientPair.replace(`${checkout}/`, `${join(base, "CLIENT")}/`);
-    if (existsSync(recased)) expect(outcome(clientSandbox(), recased)).toEqual(closed);
-    for (const checkoutIsRunCopy of [false, true]) expect(outcome(clientSandbox(), entries.operatorPair, checkoutIsRunCopy)).toEqual({ ...closed, current: "ok" });
-    // The same probe with no sandbox reads every link: each refusal above is the profile's.
-    expect(outcome(NONE, entries.clientPair)).toEqual({ program: "0", npm: "ok", other: "ok", version: "ok", current: "ok" });
+
+    it.each([
+      ["a step through a parent in a link's target", "parentStep", false],
+      ["a step through a parent in the entry itself", "parentStepInEntry", false],
+      ["a link pair in the client's tree", "clientPair", false],
+      ["a step through a parent in a link's target, under the temporary folder's own spelling", "parentStep", true],
+      ["a link pair in the client's tree, under the temporary folder's own spelling", "clientPair", true],
+    ] as const)("with %s, for a checkout and a run copy", (_shape, name, underTmpdir) => {
+      const { base, entries, outcome } = toolchainLinks();
+      const entry = underTmpdir ? join(tmpdir(), basename(base), relative(base, entries[name])) : entries[name];
+      for (const checkoutIsRunCopy of [false, true]) expect(outcome(clientSandbox(), entry, checkoutIsRunCopy), entry).toEqual(closed);
+    });
+
+    it("with a link pair of the operator's, and reads the first link of that pair", () => {
+      const { entries, outcome } = toolchainLinks();
+      for (const checkoutIsRunCopy of [false, true]) expect(outcome(clientSandbox(), entries.operatorPair, checkoutIsRunCopy)).toEqual({ ...closed, current: "ok" });
+    });
+
+    it("with the entry in another letter case, and reads every link with no sandbox", () => {
+      const { base, checkout, entries, outcome } = toolchainLinks();
+      // Where the volume takes the other case for the same folder.
+      const recased = entries.clientPair.replace(`${checkout}/`, `${join(base, "CLIENT")}/`);
+      if (existsSync(recased)) expect(outcome(clientSandbox(), recased)).toEqual(closed);
+      // The same probe with no sandbox reads every link: each refusal in these rows is the profile's.
+      expect(outcome(NONE, entries.clientPair)).toEqual({ program: "0", npm: "ok", other: "ok", version: "ok", current: "ok" });
+    });
   });
 
   // The next-auth mint's seam: the target's own next-auth module is the client's code. This stand-in reports what it
