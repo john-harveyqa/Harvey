@@ -15,13 +15,13 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Finding, ReportMeta } from "../findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, verifyCommandExecutionReceiptArtifacts, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import { plantLinkPair, withOverlongPath } from "../__tests__/client-links.js";
-import { readNamesSafe, statSafe } from "../fs-walk.js";
+import { readNamesSafe, statSafe, readEntriesLstatSafe } from "../fs-walk.js";
 import { clientSandbox } from "../client-sandbox.js";
 import { sandboxNotAssessedModuleRecord, testQualityFromArtifact, TS7_TSCONFIG_BYPASS_FILENAME } from "../mutation-scan.js";
 import { RUN_FOLDER_MOVED, setRunFolderMovedHandler, STRYKER_PORT_REFUSAL } from "../mutation-sandbox.js";
@@ -765,7 +765,7 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
         writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ extends: `${relative(repo, receiptsDir)}/base.json`, files: ["outside.ts"] }));
         mkdirSync(join(repo, "node_modules/typescript"));
         writeFileSync(join(repo, "node_modules/typescript/package.json"), JSON.stringify({ name: "typescript", version: "7.0.2" }));
-        writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["active-alias/one.ts"] }));
+        writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["active-alias/one.ts"], inPlace: true }));
         const binary = join(binDir, "stryker");
         writeFileSync(binary, `#!/usr/bin/env node\n${record}const cfg=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));fs.mkdirSync(path.dirname(cfg.jsonReporter.fileName),{recursive:true});fs.copyFileSync(${JSON.stringify(reportPath)},cfg.jsonReporter.fileName);\n`);
         chmodSync(binary, 0o755);
@@ -1005,6 +1005,312 @@ describe("mutation-scan on a tree holding a folder link (GitLab #4259, child pro
     const { status, out } = await runCli(realStrykerTree({ "package.json": SINGLE, "src/a.js": GRADE, "test/a.test.js": spec("../src/a.js") }, {}), []);
     expect(status).toBe(0);
     expect((JSON.parse(out) as Output).summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+});
+
+// GitLab #4289, #4294: what the copy made for Stryker does not hold. Each of these ended with a score and false findings,
+// or with an uncaught ENOENT and no record. Through the real command, vitest and Stryker.
+describe("mutation-scan on a tree its copy for Stryker does not fully hold (GitLab #4289, #4294, child process)", () => {
+  type Output = { summary?: { overall: { mutationScore: number } }; moduleRecord?: { status: string; note: string }; finding?: unknown; findings?: { id: string }[]; unreadablePaths?: string[] };
+  const GRADE = "export const grade = (n) => (n > 2 ? 'high' : 'low');\n";
+  const smoke = "import { it, expect } from 'vitest';\nimport { grade } from '../src/a.js';\nit('high', () => { expect(grade(5)).toBe('high'); });\n";
+  const full = (also?: string) => `import { it, expect } from 'vitest';\nimport { grade } from '../src/a.js';\n${also ? `import { x } from '${also}';\n` : ""}it('grades', () => { expect([grade(1), grade(3)${also ? ", x" : ""}]).toEqual(['low', 'high'${also ? ", 1" : ""}]); });\n`;
+
+  function tree(files: Record<string, string>): string {
+    const repo = fixtureRepo({ "package.json": JSON.stringify({ name: "one", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }), "src/a.js": GRADE, "test/smoke.test.js": smoke, ...files });
+    mkdirSync(join(repo, "node_modules", "@stryker-mutator"), { recursive: true });
+    mkdirSync(join(repo, "node_modules", ".bin"));
+    for (const name of ["vitest", "typescript", "@stryker-mutator/core", "@stryker-mutator/vitest-runner"]) symlinkSync(realpathSync(join(REPO_ROOT, "node_modules", name)), join(repo, "node_modules", name), "dir");
+    symlinkSync("../@stryker-mutator/core/bin/stryker.js", join(repo, "node_modules", ".bin", "stryker"));
+    return repo;
+  }
+  const ignoring = (name: string) => JSON.stringify({ testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], mutate: ["src/a.js"], ignorePatterns: [name] });
+
+  async function notScored(repo: string, reason: string): Promise<void> {
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain(reason);
+    expect([parsed.summary, parsed.finding, parsed.findings]).toEqual([undefined, undefined, undefined]);
+    const row = await m8RowAndReport(repo, repo, parsed as Record<string, unknown>);
+    expect(row.status).toBe("partial");
+    for (const text of [row.reason, row.html]) expect(text).toContain(reason);
+  }
+
+  it.each<{ shape: string; folder: string; config: Record<string, string> }>([
+    { shape: "a node_modules folder", folder: "node_modules/dep", config: {} },
+    { shape: "a folder the ignorePatterns name", folder: "helpers", config: { "stryker.config.json": ignoring("helpers") } },
+  ])("gives no score and names a link into $shape", async ({ folder, config }) => {
+    const repo = tree({ [`${folder}/index.js`]: "export const x = 1;\n", "test/a.test.js": full("../vendor/index.js"), ...config });
+    symlinkSync(folder, join(repo, "vendor"));
+    await notScored(repo, "would leave out 1 link(s) it lists, because what they name is not in that copy");
+  }, 240_000);
+
+  // No link at all: only the comparison with the test files the checkout loads can see this one.
+  it("gives no score where Stryker dropped a test file the checkout loads", async () => {
+    const repo = tree({ "helpers/index.js": "export const x = 1;\n", "test/a.test.js": full("../helpers/index.js"), "stryker.config.json": ignoring("helpers") });
+    await notScored(repo, "names no test from 1 test file(s)");
+  }, 240_000);
+
+  it("scores a tree whose other test files hold only skipped and todo tests", async () => {
+    const only = (body: string) => `import { it, describe } from 'vitest';\nimport '../src/a.js';\n${body}\n`;
+    const { status, out } = await runCli(tree({ "test/a.test.js": full(), "test/s.test.js": only("it.skip('s', () => {});"), "test/t.test.js": only("it.todo('t');") }), []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+
+  /** A stand-in Stryker that writes `report`, and a stand-in `vitest list` that runs `body`, with `out` naming its list. */
+  function standIns(repo: string, report: unknown, body: string, version = "3.2.7"): void {
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/a.js"] }));
+    for (const path of ["node_modules/vitest", "node_modules/.bin/stryker"]) rmSync(join(repo, path));
+    mkdirSync(join(repo, "node_modules", "vitest"));
+    writeFileSync(join(repo, "node_modules", "vitest", "package.json"), JSON.stringify({ name: "vitest", version }));
+    writeFileSync(join(repo, "node_modules", "vitest", "vitest.mjs"), `import fs from "node:fs";\nconst out = process.argv.find((arg) => arg.startsWith("--json="))?.slice(7);\n${body}\n`);
+    writeFileSync(join(repo, "node_modules", ".bin", "stryker"), `#!/usr/bin/env node
+const fs = require("node:fs"), path = require("node:path");
+const file = path.resolve(JSON.parse(fs.readFileSync(process.argv[3], "utf8")).jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, ${JSON.stringify(JSON.stringify(report))});
+`);
+    chmodSync(join(repo, "node_modules", ".bin", "stryker"), 0o755);
+  }
+
+  // A listing that gives nothing to compare with is said in the record, and the run still ends with one.
+  it.each<{ shape: string; body: string; why: string }>([
+    { shape: "writes no list", body: "", why: "Vitest wrote no list" },
+    { shape: "writes text that is not JSON", body: "fs.writeFileSync(out, 'no');", why: "the list Vitest wrote is not valid JSON" },
+    { shape: "writes JSON that is not a list", body: "fs.writeFileSync(out, '{}');", why: "what Vitest wrote is not a list" },
+    { shape: "lists nothing", body: "fs.writeFileSync(out, '[]');", why: "`vitest list` named none of the test files Stryker reports" },
+  ])("records that no test files were compared where Vitest $shape", async ({ body, why }) => {
+    const repo = tree({ "test/a.test.js": full() });
+    const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+    const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "test/a.test.js": { tests: [{ id: "t1", name: "grades" }] } }, files: { "src/a.js": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+    standIns(repo, report, body);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain(why);
+  }, 240_000);
+
+  // Linux keeps any byte but `/` and NUL in a name; APFS takes only UTF-8, so this fixture is made on Linux.
+  it.skipIf(process.platform !== "linux").each<{ shape: string; path: string; named: string }>([
+    { shape: "a file", path: "docs/n\xff", named: "docs/n%FF" },
+    { shape: "a source file", path: "src/n\xff.js", named: "src/n%FF.js" },
+    { shape: "a folder", path: "src/d\xff/y.js", named: "src/d%FF/" },
+  ])("ends with a record that names $shape whose name is not UTF-8", async ({ path, named }) => {
+    const repo = tree({ "test/a.test.js": full(), "docs/keep.md": "x\n" });
+    const bytes = Buffer.concat([Buffer.from(`${repo}/`), Buffer.from(path, "latin1")]);
+    const slash = bytes.lastIndexOf("/");
+    mkdirSync(bytes.subarray(0, slash), { recursive: true });
+    writeFileSync(bytes, "export const y = 2;\n");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.unreadablePaths).toEqual([named]);
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain("A name that is not valid UTF-8 text is shown with each byte that does not decode as %XX");
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+    const row = await m8RowAndReport(repo, repo, parsed as Record<string, unknown>);
+    for (const text of [row.reason, row.html]) expect(text).toContain(named);
+  }, 240_000);
+
+  // 633-R1-5: two names that differ only in the byte that does not decode read as one text, and so does a readable
+  // sibling holding a real U+FFFD.
+  it.skipIf(process.platform !== "linux").each<{ shape: string; latin1: string[]; readable: string[]; named: string[] }>([
+    { shape: "two names that differ only in the bad byte", latin1: ["src/n\xe8.js", "src/n\xe9.js"], readable: [], named: ["src/n%E8.js", "src/n%E9.js"] },
+    { shape: "one beside a sibling holding a real U+FFFD", latin1: ["src/n\xff.js"], readable: ["src/n\ufffd.js"], named: ["src/n%FF.js"] },
+  ])("names and counts $shape", async ({ latin1, readable, named }) => {
+    const repo = tree({ "test/a.test.js": full(), ...Object.fromEntries(readable.map((path) => [path, "export const z = 1;\n"])) });
+    for (const path of latin1) writeFileSync(Buffer.concat([Buffer.from(`${repo}/`), Buffer.from(path, "latin1")]), "export const y = 2;\n");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.unreadablePaths).toEqual(named);
+    expect(parsed.moduleRecord?.note).toContain(`${named.length} file${named.length === 1 ? "" : "s"} the audit could not read`);
+    for (const name of named) expect(parsed.moduleRecord?.note).toContain(name);
+    expect(parsed.moduleRecord?.note).toContain(`left out ${named.length} file(s), folder(s) or link(s)`);
+  }, 240_000);
+
+  /** Every path of `repo` but node_modules, with what each file holds. */
+  function holds(repo: string): Record<string, string> {
+    const under = (folder: string): [string, string][] => readEntriesLstatSafe(folder).flatMap((entry): [string, string][] => {
+      if (entry.name === "node_modules" || entry.name === "m8-out.json") return [];
+      return [[relative(repo, entry.path), entry.isFile ? readFileSync(entry.path, "utf8") : ""], ...(entry.isDirectory ? under(entry.path) : [])];
+    });
+    return Object.fromEntries(under(repo).sort(([a], [b]) => a.localeCompare(b)));
+  }
+  // Writes both where it is run from and beside itself, which is what a route or type generator does on load.
+  const GENERATOR = `import { writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+export default { plugins: [{ name: 'gen', configResolved() { writeFileSync('generated.d.ts', 'x'); writeFileSync(fileURLToPath(new URL('./beside.d.ts', import.meta.url)), 'x'); } }] };
+`;
+  const writingTest = (from: string) => `import { mkdirSync, writeFileSync } from 'node:fs';
+import { it, expect } from 'vitest';
+import { grade } from '${from}';
+mkdirSync('test/output', { recursive: true });
+writeFileSync('test/output/o.txt', 'x');
+it('grades', () => { expect([grade(1), grade(3)]).toEqual(['low', 'high']); });
+`;
+
+  async function scoredAndUnchanged(repo: string, target: string): Promise<Output> {
+    const before = holds(repo);
+    const { status, out } = await runCli(target, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(holds(repo)).toEqual(before);
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+    return parsed;
+  }
+
+  // 633-S1-1, 633-R1-1: the listing loads the client's configuration and test files, which may write.
+  it("leaves the checkout as it was where a test file and a config plugin write on load", async () => {
+    const repo = tree({ "test/a.test.js": writingTest("../src/a.js"), "vitest.config.mjs": GENERATOR });
+    const parsed = await scoredAndUnchanged(repo, repo);
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+  }, 240_000);
+
+  it("leaves a workspace root as it was where its suite writes on load, on the root-scoped route", async () => {
+    const repo = tree({ "package.json": JSON.stringify({ name: "ws", private: true, type: "module", workspaces: ["apps/*"], scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }), "apps/web/package.json": JSON.stringify({ name: "web", type: "module" }), "apps/web/src/a.js": GRADE, "test/a.test.js": writingTest("../apps/web/src/a.js"), "vitest.config.mjs": GENERATOR });
+    rmSync(join(repo, "test", "smoke.test.js"));
+    rmSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, ".git"));
+    const parsed = await scoredAndUnchanged(repo, join(repo, "apps", "web"));
+    expect(parsed.moduleRecord?.note ?? "").not.toContain("could not compare");
+  }, 240_000);
+
+  // 633-R1-3: Vite resolves an import to its real path, so a source spelled through a link is related to no test.
+  it("gives no score where Stryker dropped a test file of a target reached through a link", async () => {
+    const repo = tree({ "helpers/index.js": "export const x = 1;\n", "test/a.test.js": full("../helpers/index.js"), "stryker.config.json": ignoring("helpers") });
+    const linked = join(repo, "..", `${basename(repo)}-link`);
+    symlinkSync(repo, linked);
+    dirs.push(linked);
+    await notScored(linked, "names no test from 1 test file(s)");
+  }, 240_000);
+
+  // 633-R1-2: the client's workspace file is what its suite loads, and Vitest looks for it beside the configuration.
+  it("scores a tree whose vitest.workspace file leaves a spec out", async () => {
+    const repo = tree({ "test/a.test.js": full(), "e2e/login.spec.js": "import '../src/a.js';\nimport { it } from 'vitest';\nit('logs in', () => {});\n", "vitest.workspace.js": "export default [{ test: { name: 'unit', include: ['test/**/*.test.js'] } }];\n" });
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+
+  const CONFIGURED = { testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], mutate: ["src/a.js"] };
+  it.each<{ shape: string; files: Record<string, string>; why: string }>([
+    { shape: "ignorePatterns names its folder", files: { "integration/slow.test.js": smoke, "stryker.config.json": ignoring("integration") }, why: "The client's own configuration leaves out integration/slow.test.js: Stryker's `ignorePatterns` option" },
+    { shape: "testFiles does not name it", files: { "stryker.config.json": JSON.stringify({ ...CONFIGURED, testFiles: ["test/a.test.js"] }) }, why: "The client's own configuration leaves out test/smoke.test.js: Stryker's `testFiles` option" },
+    { shape: "the Vitest configuration excludes it in a Stryker worker", files: { "test/slow.test.js": smoke, "vitest.config.mjs": "export default { test: { exclude: ['node_modules/**', ...(process.env.STRYKER_MUTATOR_WORKER ? ['test/slow.test.js'] : [])] } };\n" }, why: "The client's own configuration leaves out test/slow.test.js: the Vitest configuration does not list it when `STRYKER_MUTATOR_WORKER` is set" },
+  ])("withholds the score and says the client's configuration left a test file out where $shape", async ({ files, why }) => {
+    const repo = tree({ "test/a.test.js": full(), ...files });
+    await notScored(repo, why);
+  }, 240_000);
+
+  // 633-R2-1: a tsconfig chain that leaves the target is rewritten in the listing's copy as in Stryker's. Stryker works on
+  // such a tree where `tsconfigFile` names no file (Harvey's own TypeScript 7 bypass sets it so).
+  const TYPED = "export const grade = (n: number): string => (n > 2 ? 'high' : 'low');\n";
+  it.each<{ shape: string; dropped: boolean }>([
+    { shape: "Stryker drops a test file", dropped: true },
+    { shape: "nothing is dropped", dropped: false },
+  ])("compares a target whose tsconfig extends a file above it, where $shape", async ({ dropped }) => {
+    const typed = (also?: string) => full(also).replace("../src/a.js", "../src/a");
+    const repo = tree({ "src/a.ts": TYPED, "helpers/index.ts": "export const x: number = 1;\n", "test/a.test.ts": typed(dropped ? "../helpers/index" : undefined), "test/smoke.test.ts": smoke.replace("../src/a.js", "../src/a"), "stryker.config.json": JSON.stringify({ ...CONFIGURED, mutate: ["src/a.ts"], tsconfigFile: "no-such.json", ...(dropped ? { ignorePatterns: ["helpers"] } : {}) }) });
+    for (const path of ["src/a.js", "test/smoke.test.js"]) rmSync(join(repo, path));
+    const above = join(repo, "..", `${basename(repo)}-base.json`);
+    dirs.push(above);
+    writeFileSync(above, JSON.stringify({ compilerOptions: { strict: true } }));
+    writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ extends: `../${basename(above)}` }));
+    if (dropped) return notScored(repo, "names no test from 1 test file(s)");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+
+  // 633-R2-1: Vitest 4 is not installed here, so its refusal of `test.workspace` is the stand-in's.
+  it.each<{ shape: string; listed: string[] }>([
+    { shape: "Stryker drops a test file", listed: ["test/a.test.js", "test/b.test.js"] },
+    { shape: "nothing is dropped", listed: ["test/a.test.js"] },
+  ])("names no workspace file to Vitest 4, where $shape", async ({ listed }) => {
+    const repo = tree({ "test/a.test.js": full(), "vitest.workspace.js": "export default ['.'];\n" });
+    const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+    const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "test/a.test.js": { tests: [{ id: "t1", name: "grades" }] } }, files: { "src/a.js": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+    standIns(repo, report, `const wrapper = await import(process.argv[process.argv.indexOf("--config") + 1]);
+if ((await wrapper.default({})).test.workspace) { process.stderr.write("Error: test.workspace is not supported\\n"); process.exit(1); }
+fs.writeFileSync(out, JSON.stringify(${JSON.stringify(listed)}.map((file) => ({ file: process.cwd() + "/" + file }))));`, "4.1.0");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    if (listed.length > 1) expect(parsed.moduleRecord?.note).toContain("names no test from 1 test file(s)");
+    else expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary === undefined).toBe(listed.length > 1);
+  }, 240_000);
+
+  // 633-R2-2: the system's message of a full disk holds this machine's paths, and the score is Stryker's already.
+  it("keeps the score and reads partial where the copy for the listing cannot be written", async () => {
+    const repo = tree({ "test/a.test.js": full() });
+    const hooks = mkdtempSync(join(tmpdir(), "harvey-m8-full-disk-"));
+    dirs.push(hooks);
+    writeFileSync(join(hooks, "full.cjs"), `const fs = require("node:fs");
+const copy = fs.copyFileSync;
+fs.copyFileSync = (from, to, ...rest) => {
+  if (String(to).includes("harvey-test-list-")) throw Object.assign(new Error("ENOSPC: no space left on device, copyfile '" + from + "' -> '" + to + "'"), { code: "ENOSPC" });
+  return copy(from, to, ...rest);
+};
+require("node:module").syncBuiltinESMExports();
+`);
+    const { status, out } = await runCli(repo, [], { NODE_OPTIONS: `--require ${join(hooks, "full.cjs")}` });
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain("Harvey could not prepare a copy of the checkout to list its test files in (ENOSPC)");
+    expect(parsed.moduleRecord?.note).not.toContain(basename(repo));
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+
+  // 633-S2-1: a test file that throws at load from an installed package. Vitest prints that frame as parent steps from the
+  // copy down to where the package really is.
+  it.each<{ shape: string; linked: boolean; message: string; said: string }>([
+    { shape: "a package of the checkout", linked: false, message: "'b: setup needed'", said: "Error: b: setup needed" },
+    { shape: "a package linked from outside it", linked: true, message: "'b: setup needed'", said: "Error: b: setup needed" },
+    { shape: "a message that holds the package's own path", linked: true, message: "'b: cannot read ' + import.meta.url", said: "its output is not quoted" },
+  ])("quotes no path above the checkout where the listing fails in $shape", async ({ linked, message, said }) => {
+    const repo = tree({ "test/a.test.js": full(), "test/b.test.js": "import { it } from 'vitest';\nimport '../src/a.js';\nimport 'thrower';\nit('b', () => {});\n" });
+    // Outside every folder Harvey rewrites, the temporary ones included.
+    const store = mkdtempSync(join("/var/tmp", "harvey-m8-package-store-"));
+    dirs.push(store);
+    const installed = join(repo, "node_modules", "thrower");
+    const held = linked ? join(store, "thrower") : installed;
+    mkdirSync(held);
+    writeFileSync(join(held, "package.json"), JSON.stringify({ name: "thrower", type: "module", main: "i.js" }));
+    writeFileSync(join(held, "i.js"), `throw new Error(${message});\n`);
+    if (linked) symlinkSync(held, installed);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as Output).moduleRecord?.note ?? "";
+    expect(note).toContain(said);
+    expect(note).not.toMatch(/\.\.\//);
+    for (const folder of [basename(repo), basename(store)]) expect(note).not.toContain(folder);
+  }, 240_000);
+
+  // 633-S1-2: a path the client's code wrote into the list, outside the checkout, is counted and never printed.
+  it("counts a listed test file outside the checkout without naming it, and keeps the score", async () => {
+    const repo = tree({ "test/a.test.js": full() });
+    const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+    const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "test/a.test.js": { tests: [{ id: "t1", name: "grades" }] } }, files: { "src/a.js": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+    standIns(repo, report, "fs.writeFileSync(out, JSON.stringify([{ file: process.cwd() + '/test/a.test.js' }, { file: '/etc/hostname' }, { file: process.cwd() + '/../secret-folder/x.test.js' }]));");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toContain("2 test file(s) Vitest lists lie outside the checkout and were not compared");
+    expect(out).not.toMatch(/etc\/hostname|secret-folder/);
+    expect(parsed.summary?.overall.mutationScore).toBe(100);
   }, 240_000);
 });
 
@@ -3715,6 +4021,35 @@ probe().then((out) => {
     reached(open.stryker);
     reached(open.native);
     expect(open.coverage).toBe(0);
+  });
+
+  // GitLab #4289: the listing that says which test files Stryker dropped loads the client's configuration and tests. The
+  // stand-in ends with the probe's result, which the record quotes as why no comparison was made.
+  it("lists the checkout's tests with the client's vitest in the sandbox", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } }, files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, JSON.stringify(report));
+process.exit(0);
+`);
+    const vitest = join(target, "node_modules", "vitest");
+    mkdirSync(vitest);
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.7" }));
+    writeFileSync(join(vitest, "vitest.mjs"), `import fs from "node:fs";\nimport net from "node:net";\n${probeSource(base, target)}\nprobe().then((out) => { process.stderr.write("Error: PROBE " + JSON.stringify(out) + "\\n"); process.exit(1); });\n`);
+    const probed = async (env: Record<string, string>): Promise<Probe> => {
+      const { status, out } = await runCli(target, [], env);
+      expect(status).toBe(0);
+      const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+      return JSON.parse(/PROBE (\{[^}]*\})/.exec(note)![1]!) as Probe;
+    };
+    expect(await probed({})).toEqual(DENIED);
+    expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+    resetPlants(base, target);
+    reached(await probed({ HARVEY_CLIENT_SANDBOX: "unavailable" }));
   });
 
   // GitLab #2449 (operator ruling 2026-12-03, option B): --install adds Stryker into the copy Harvey stages for Stryker,

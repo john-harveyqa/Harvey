@@ -314,8 +314,8 @@ export function checkoutRootCopyNote(reach: InstallCopyReach): string | undefine
  * lockfile the copy did not get (an install there would resolve an unlocked tree). A root outside what the operator named
  * (M8's root-scoped run, GitLab #2532) has its paths left out of that cause, since they spell folders above the target.
  */
-export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true, onAppFolderLink?: (relativePath: string) => boolean): { root: string; appDir: string; reach: InstallCopyReach } {
-  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install", onAppFolderLink);
+export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true, onAppFolderLink?: (relativePath: string) => boolean, onAppLeftOutLink?: (relativePath: string) => void): { root: string; appDir: string; reach: InstallCopyReach } {
+  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install", onAppFolderLink, onAppLeftOutLink);
 }
 
 /**
@@ -401,7 +401,7 @@ export function isWorkspacePackage(root: string, dir: string): boolean {
   }
 }
 
-function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string, onAppFolderLink?: (relativePath: string) => boolean): { root: string; appDir: string; reach: InstallCopyReach } {
+function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string, onAppFolderLink?: (relativePath: string) => boolean, onAppLeftOutLink?: (relativePath: string) => void): { root: string; appDir: string; reach: InstallCopyReach } {
   const names = operatorNames(bound);
   const quotable = names.named(root);
   const target = realOrSelf(bound.target);
@@ -412,6 +412,8 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
   };
   const app = relative(root, realOrSelf(dir)).split(sep).join("/");
   const unreadable: string[] = [];
+  // GitLab #4294: one of them was listed and then not found by its name.
+  let byName = false;
   const include = (path: string): boolean => {
     if (NOT_COPIED.has(path.split("/").pop() ?? "")) return false;
     if (app === "") return appInclude(path);
@@ -421,8 +423,9 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
   // GitLab #4259: only a link inside `dir`, which Stryker walks, is its caller's, named from `dir`.
   const prefix = app === "" ? "" : `${app}/`;
   const appLink = onAppFolderLink && ((path: string): boolean => path.startsWith(prefix) && onAppFolderLink(path.slice(prefix.length)));
+  const appLeftOut = onAppLeftOutLink && ((path: string): void => { if (path.startsWith(prefix)) onAppLeftOutLink(path.slice(prefix.length)); });
   try {
-    copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path), undefined, undefined, undefined, undefined, appLink);
+    copyFilteredSourceTree(root, destination, include, undefined, (path, unreachable) => { unreadable.push(path); byName ||= unreachable !== undefined; }, undefined, undefined, undefined, appLeftOut, appLink);
   } catch (error) {
     if (error instanceof SourceCopyError) throw new InstallCopyError(`the checkout's files could not be copied for the sandboxed ${step}: ${quotable ? error.message : "a link in the workspace root above the target leads out of it, or out of what Harvey copies"}`);
     const code = (error as NodeJS.ErrnoException).code;
@@ -430,7 +433,7 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
     throw error;
   }
   if (unreadable.length > 0) {
-    throw new InstallCopyError(`the checkout holds ${unreadable.length} file(s) Harvey may not read${quotable ? ` (the first: ${unreadable[0]})` : ""}, so the copy the sandboxed ${step} needs is incomplete and the ${step} was not run`);
+    throw new InstallCopyError(`the checkout holds ${unreadable.length} file(s) Harvey may not read${byName ? " or cannot reach by name" : ""}${quotable ? ` (the first: ${unreadable[0]})` : ""}, so the copy the sandboxed ${step} needs is incomplete and the ${step} was not run`);
   }
   const lost = step === "install" ? LOCKFILES.filter((name) => existsSync(join(root, name)) && !existsSync(join(destination, name))) : [];
   if (lost.length > 0) {

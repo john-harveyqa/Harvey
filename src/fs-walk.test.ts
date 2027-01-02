@@ -9,7 +9,7 @@ import { Dir, lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesLstatSafe, readEntriesSafe, readNamesBounded, readNamesSafe, readNamesVolatile, readRecursiveSafe, statSafe, WalkedFolders } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, omitUndecodableNames, readEntriesLstatSafe, readEntriesSafe, readNamesBounded, readNamesSafe, readNamesVolatile, readRecursiveSafe, statSafe, WalkedFolders } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
 import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSites, findNonNativeRealpathSites, populationDrift, readSourceFiles, unbannedPopulations } from "./fs-walk-guard.js";
@@ -132,7 +132,7 @@ describe("a lister handed a list for names that are not valid UTF-8 keeps them o
     if (!dir) return;
     const list: NonNullable<Parameters<typeof readEntriesSafe>[1]> = [];
     expect(names(dir, list).sort()).toEqual(["plain.js", "real\ufffd.js"]);
-    expect([...list].sort((a, b) => a.name.localeCompare(b.name))).toEqual([{ name: "d\ufffd", isDirectory: true }, { name: "real\ufffd.js", isDirectory: false }]);
+    expect(list.map(({ name, isDirectory }) => ({ name, isDirectory })).sort((a, b) => a.name.localeCompare(b.name))).toEqual([{ name: "d\ufffd", isDirectory: true }, { name: "real\ufffd.js", isDirectory: false }]);
   });
 
   it("without the list, a lister that does not stat returns each name as it reads, as it did before", () => {
@@ -552,5 +552,21 @@ describe("the gate (#1451)", () => {
     const native = [{ path: "src/x.ts", text: "realpathSync.native(p); await realpath(p); await statfs(p);\n" }];
     expect(populationDrift(native)).toEqual([]);
     expect(unbannedPopulations(native).map((row) => [row.token, row.measured])).toEqual(UNBANNED.map((row) => [row.token, row.token.startsWith("realpath") || row.token === "statfs" ? 1 : 0]));
+  });
+});
+
+// GitLab #4294: Linux keeps any byte but `/` and NUL in a name; APFS takes only UTF-8 names.
+describe.skipIf(process.platform !== "linux")("omitUndecodableNames (GitLab #4294)", () => {
+  it("leaves such an entry out of every listing below the folder and hands it over, and lists it again nowhere else", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-fs-walk-name-"));
+    mkdirSync(join(root, "in"));
+    mkdirSync(join(root, "beside"));
+    for (const folder of ["in", "beside"]) writeFileSync(Buffer.concat([Buffer.from(`${join(root, folder)}/n`), Buffer.from([0xff])]), "x");
+    const seen: string[] = [];
+    omitUndecodableNames(join(root, "in"), (path) => seen.push(path));
+    expect(readEntriesSafe(join(root, "in")).entries).toEqual([]);
+    expect(readEntriesSafe(join(root, "beside")).entries.map((entry) => entry.name)).toEqual(["n\ufffd"]);
+    expect(seen).toEqual([join(root, "in", "n\ufffd")]);
+    rmSync(root, { recursive: true, force: true });
   });
 });

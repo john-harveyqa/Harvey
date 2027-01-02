@@ -2028,6 +2028,16 @@ describe("unreadableFolderName and unreadableDisclosure (467-R1-3, 467-R2-1)", (
 
   const rendered = unreadableDisclosure(["locked/"], ["apps/admin/secret/"])!;
 
+  // 633-S1-3: with nothing unread inside the target, the row's own lead must still give the cause.
+  it.each<{ shape: string; causes: Set<"name" | "gone">; why: string }>([
+    { shape: "access was refused", causes: new Set(), why: "access was refused, or a path is longer than the system allows" },
+    { shape: "a name is not UTF-8", causes: new Set(["name"]), why: "access was refused; a path is longer than the system allows; or a name is not valid UTF-8 text, shown with each byte that does not decode as %XX" },
+  ])("words the cause where only a folder beside the target is unread and $shape", ({ causes, why }) => {
+    expect(unreadableDisclosure([], ["apps/admin/secret/"], causes)!.row.evidence).toMatch(
+      new RegExp(`^mutation-scan reads the target in place, and the checkout holds folders or files beside the target that it could not list or read \\(${why}\\) \\(the paths below are relative to the workspace root, not to the target\\), so it did not read the source files or tests beneath them or the files named: apps/admin/secret/`),
+    );
+  });
+
   it("renders the sibling folder in plain words with only its path encoded: no %5B, the label once, in the evidence and the note", () => {
     for (const text of [rendered.row.evidence, rendered.note]) {
       expect(text).not.toContain("%5B");

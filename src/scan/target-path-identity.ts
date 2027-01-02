@@ -31,6 +31,32 @@ export function encodedTargetPath(path: string): string {
   return path.split("/").map(encodeURIComponent).join("/");
 }
 
+// GitLab #4294: a name that is not UTF-8 has no text of its own, and two that differ only in a bad byte read alike. It is
+// carried as its bytes, percent-encoded as it will be printed, behind a NUL, which no file name holds, so that it is
+// neither encoded twice nor taken for a file really named that way.
+const SPELLED = "\0";
+
+/** `path` with its last name spelled from `bytes`, that name's own bytes. A trailing `/` is kept. */
+export function spelledPath(path: string, bytes: Uint8Array): string {
+  const directory = path.endsWith("/");
+  const segments = (directory ? path.slice(0, -1) : path).split("/");
+  let last = "";
+  for (let at = 0; at < bytes.length;) {
+    const lead = bytes[at]!;
+    const length = lead < 0x80 ? 1 : lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+    const part = Buffer.from(bytes.subarray(at, at + length));
+    const text = part.toString("utf8");
+    const decodes = Buffer.from(text, "utf8").equals(part);
+    last += decodes ? encodeURIComponent(text) : `%${lead.toString(16).toUpperCase().padStart(2, "0")}`;
+    at += decodes ? length : 1;
+  }
+  return `${SPELLED}${[...segments.slice(0, -1).map(encodeURIComponent), last].join("/")}${directory ? "/" : ""}`;
+}
+
+export const isSpelledPath = (path: string): boolean => path.startsWith(SPELLED);
+/** What an artifact or a message holds for `path`: a spelled name without its marker, any other path as it is. */
+export const bareSpelling = (path: string): string => (isSpelledPath(path) ? path.slice(SPELLED.length) : path);
+
 // GitLab#4095: what a findings document's maskedNames entry may say. `name` is one entry name of a tree, and `shown` is a
 // form masking can make of it: at least one placeholder, and every other piece taken from `name` in the same order, each
 // placeholder standing for at least one character. So an entry can hide part of a name and can never word anything else.

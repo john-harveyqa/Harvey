@@ -94,6 +94,8 @@ const CLIENT_CODE: Record<string, { runs: string; grants: string; sandbox: Sandb
   "src/mutation-sandbox.ts#template:STRYKER_COMMAND_PROGRAM": { runs: "the test command of Stryker's command runner, started by Stryker", grants: "nothing beyond what runStryker's child was given", sandbox: "seatbelt" },
   "src/cli/mutation-scan.ts#runLineCoverage": { runs: "the client's test runner under coverage", grants: "the target-declared test values", sandbox: "seatbelt" },
   "src/cli/mutation-scan.ts#compareMutantWithNativeVitest": { runs: "the client's vitest", grants: "the target-declared test values", sandbox: "seatbelt" },
+  // GitLab #4289: its marker test is in the same describe of src/cli/mutation-scan.test.ts.
+  "src/cli/mutation-scan.ts#testFilesStrykerOmitted": { runs: "the client's vitest listing its tests, which loads its configuration and test files", grants: "the target-declared test values", sandbox: "seatbelt" },
   "src/mutation-workspace-runner.ts#command": { runs: "a workspace's vitest discovery and baseline, and Harvey's mutation CLI that runs its tests", grants: "the workspace-declared test values, CI=true, and TSX_TSCONFIG_PATH for Harvey's own CLI", sandbox: "seatbelt" },
   "src/journey-run-exec.ts#spawnBoundedJourneyTask.<callback:Promise:0>": { runs: "the client's end-to-end suite", grants: "the environment admission built (src/journey-run-admission.ts): toolchain PATH, a task TMPDIR, fixed CI/colour/locale values, HOME and browser caches, operator-approved names, the report path", sandbox: { issue: 2451, why: "not wired in: the headless shell starts under the profile with its own rendezvous mach name opened (MEASURED on GitLab #2451), but that browser mode is not in the profile yet, an admitted non-loopback origin needs an operator decision, and the suite's output folder is not yet redirected out of the checkout" } },
   "src/pentest/next-auth-session.ts#mintNextAuthSession": { runs: "node -e resolving the target's own next-auth", grants: "HARVEY_MINT_NEXTAUTH_SECRET, the signing secret", sandbox: "seatbelt" },
@@ -468,7 +470,7 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
       if (problem) problems.push(`${key}: ${problem}`);
     }
     expect(problems).toEqual([]);
-    expect(sandboxed, "the rows marked sandboxed; a new one needs its marker test").toBe(12);
+    expect(sandboxed, "the rows marked sandboxed; a new one needs its marker test").toBe(13);
   });
 
   it("builds the environment of every wrapper call that starts a client program", () => {

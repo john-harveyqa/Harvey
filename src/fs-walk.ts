@@ -63,7 +63,8 @@ export const DIRECTORY_ENTRY_LIMIT = 100_000;
  * applied BEFORE the listing exists, where `readdirSync(dir).length > limit` applies it after. Nothing is
  * statted, so a dangling link is still a name here (no-follow, and visible to the caller). Returned
  * in UTF-8 byte order, the order libuv's `readdirSync` returns: `opendir` yields filesystem order
- * (hash order on APFS, MEASURED 2026-10-20) and an admitted population must not depend on it.
+ * (hash order on APFS, MEASURED 2026-10-20) and an admitted population must not depend on it. A name that is not UTF-8
+ * is returned as it reads; a caller that must tell uses readNameBytesBounded.
  */
 export function readNamesBounded(dir: string, limit: number, exceeded: () => Error): string[] {
   const handle = opendirSync(dir);
@@ -79,9 +80,25 @@ export function readNamesBounded(dir: string, limit: number, exceeded: () => Err
   return names.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
 
+/** readNamesBounded with each name as its bytes (GitLab #4294), in the same order. */
+export function readNameBytesBounded(dir: string, limit: number, exceeded: () => Error): { bytes: Buffer; isDirectory: boolean }[] {
+  const handle = opendirSync(dir, { encoding: "buffer" as BufferEncoding });
+  const entries: { bytes: Buffer; isDirectory: boolean }[] = [];
+  try {
+    for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+      if (entries.length >= limit) throw exceeded();
+      entries.push({ bytes: entry.name as unknown as Buffer, isDirectory: entry.isDirectory() });
+    }
+  } finally {
+    handle.closeSync();
+  }
+  return entries.sort((a, b) => Buffer.compare(a.bytes, b.bytes));
+}
+
 /** A directory entry whose name is not valid UTF-8, with the name as it reads (U+FFFD for each byte that does not decode). */
 export interface UndecodableEntry {
   name: string;
+  bytes: Buffer;
   isDirectory: boolean;
 }
 
@@ -96,15 +113,30 @@ interface ListedEntry {
  * NUL) reads as a string that names no entry, or names a sibling whose name holds a real U+FFFD. Without the list such an entry
  * is returned as it reads, as before. With it, the entry goes to the list and not to the result, for the caller to disclose.
  */
-function listEntries(dir: string, undecodable?: UndecodableEntry[]): ListedEntry[] {
+function listEntries(dir: string, collect?: UndecodableEntry[]): ListedEntry[] {
+  const omitted = collect === undefined ? undecodableOmittedUnder.find(({ root }) => dir === root || dir.startsWith(`${root}${sep}`)) : undefined;
+  const undecodable = collect ?? (omitted && []);
   if (undecodable === undefined) return readdirSync(dir, { withFileTypes: true });
   const listed: ListedEntry[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true, encoding: "buffer" })) {
     const name = entry.name.toString("utf8");
     if (Buffer.from(name, "utf8").equals(entry.name)) listed.push({ name, isDirectory: () => entry.isDirectory(), isSymbolicLink: () => entry.isSymbolicLink() });
-    else undecodable.push({ name, isDirectory: entry.isDirectory() });
+    else undecodable.push({ name, bytes: entry.name, isDirectory: entry.isDirectory() });
   }
+  if (omitted) for (const entry of undecodable) omitted.named(join(dir, entry.name), entry.isDirectory, entry.bytes);
   return listed;
+}
+
+const undecodableOmittedUnder: { root: string; named: (path: string, isDirectory: boolean, bytes: Buffer) => void }[] = [];
+
+/**
+ * GitLab #4294: leave out of every later listing at or below `root` each entry whose name is not valid UTF-8, which no
+ * read by that name reaches, and hand it to `named` (as it reads, with U+FFFD), so no walk of the process ends on it or
+ * reads a sibling in its place. Only for a caller that discloses what `named` is handed. A listing given its own
+ * `undecodable` list is not affected.
+ */
+export function omitUndecodableNames(root: string, named: (path: string, isDirectory: boolean, bytes: Buffer) => void): void {
+  for (const spelling of new Set([root, realOrSelfPath(root)])) undecodableOmittedUnder.push({ root: spelling, named });
 }
 
 /** Read directory entries without following links, for transport/shape validation. `undecodable`: see listEntries. */

@@ -34,7 +34,7 @@ import ts from "typescript";
 export const GUARD_MODULE = "src/fs-walk.ts";
 export const DISCOVERY_ROOTS = ["src", "tools"];
 export const BANNED = ["statSync", "stat", "readdirSync", "readdir", "opendirSync", "opendir"] as const;
-export const SAFE_API = ["readEntriesSafe", "readEntriesLstatSafe", "readNamesSafe", "readNamesBounded", "readRecursiveSafe", "isDirectorySafe", "statSafe"];
+export const SAFE_API = ["readEntriesSafe", "readEntriesLstatSafe", "readNamesSafe", "readNamesBounded", "readNameBytesBounded", "readRecursiveSafe", "isDirectorySafe", "statSafe"];
 
 interface UnbannedToken {
   token: string;
