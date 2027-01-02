@@ -58,7 +58,7 @@ describe("a bounded removal", () => {
     } finally {
       rmSync(made, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 
   // 1 ms is less than the removing process takes to start, so the deadline is what ends it.
   it("is stopped at its deadline and says so", () => {

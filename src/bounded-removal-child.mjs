@@ -7,7 +7,7 @@ import { URL } from "node:url";
 import { isMainThread, Worker, workerData } from "node:worker_threads";
 
 if (isMainThread) {
-  new Worker(new URL(import.meta.url), { workerData: Number(process.argv[3]) }).unref();
+  new Worker(new URL("./bounded-removal-child.mjs", import.meta.url), { workerData: Number(process.argv[3]) }).unref();
   try {
     rmSync(process.argv[2], { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch (error) {

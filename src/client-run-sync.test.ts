@@ -305,7 +305,7 @@ ownedRunSync(process.execPath, ["-e", "0"], { cwd: ${JSON.stringify(folder)}, en
     const left = (): number => readNamesSafe(scratch).length;
     try {
       // The removal has begun once a part is gone.
-      for (const by = Date.now() + 30_000; left() === parts && !exited && Date.now() < by;) await sleep(1);
+      for (const by = Date.now() + 10_000; left() === parts && !exited && Date.now() < by;) await sleep(1);
       const pid = harvey.pid;
       if (exited || pid === undefined || !Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) throw new Error("the test refuses to signal: no driver of its own");
       const pgid = Number(spawnSync("/bin/ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } }).stdout.trim());
@@ -315,10 +315,10 @@ ownedRunSync(process.execPath, ["-e", "0"], { cwd: ${JSON.stringify(folder)}, en
       expect(atSignal, "the signal arrived during the removal").toBeGreaterThan(0);
       expect(atSignal).toBeLessThan(parts);
       await ended;
-      for (const by = Date.now() + 30_000; existsSync(scratch) && Date.now() < by;) await sleep(50);
+      for (const by = Date.now() + 15_000; existsSync(scratch) && Date.now() < by;) await sleep(50);
       expect(existsSync(scratch)).toBe(false);
     } finally {
       if (!exited) harvey.kill("SIGKILL");
     }
-  }, 90_000);
+  });
 });
