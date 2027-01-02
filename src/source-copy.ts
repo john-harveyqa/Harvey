@@ -147,6 +147,11 @@ export function copyFilteredSourceTree(
    * itself is named. Without it these links are still left out, unreported.
    */
   onLeftOutLink?: (path: string, reason: string) => void,
+  /**
+   * GitLab #4259: called for each folder link the selection holds, with the folder it names; true keeps the link, and any
+   * copy of that folder, out of the destination. Only links that stay inside the tree reach it.
+   */
+  onFolderLink?: (path: string, target: string) => boolean,
 ): void {
   // GitLab #2656: native, as the inventory and the folder walker resolve a path, so a link spelled in another letter case
   // on a case-insensitive disk resolves to the folder it names and the cycle check below sees the loop.
@@ -319,6 +324,7 @@ export function copyFilteredSourceTree(
       if (aliases) aliases.push(link.path);
       else directoryLinks.set(link.target, [link.path]);
     }
+    if (link.directory && onFolderLink?.(link.path, link.target)) continue;
     if (link.directory && populations.get(link.target)!.some((path) => !included(posix(join(link.path, relative(link.target, path)))))) {
       // Different exclusions at the alias path need their own filtered directory population.
       materialize(join(root, link.target), link.path, new Set());

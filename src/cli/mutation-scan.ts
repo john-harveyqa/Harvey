@@ -118,7 +118,7 @@ import { clientChildEnv } from "../client-child-env.js";
 import { checkoutRootCopyNote, checkoutRootProblem, copyInstallRoot, INSTALL_SANDBOX_NOTE, type InstallBound, InstallCopyError, installInRunCopy, installRoot, ownedPrefix, registerCopy, sweepDeadOwnerCopies, workspaceListsFolder } from "../client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realOrSelf, realPathOf, sandboxedClientRun, type ClientNetwork } from "../client-sandbox.js";
 import { relativizeRunPaths } from "../terminal-text.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, encodedNames, findOnPath, folderLinkReason, installCopyModules, linksNotMirroredNote, makeRunFolder, mirrorEveryNodeModules, strykerPortNotHeld, strykerProjectInclude, openStrykerLoggingSocket, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, SANDBOXED_SUITE_NOTE, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerRulesVersion, suiteNetwork, suiteReadAccess } from "../mutation-sandbox.js";
 import { collectAncestorSignals, planMutationWorkspaces, readPackageJsonAt } from "../mutation-workspace.js";
 import { allocateMutationWorkspaceStorage, runMutationWorkspaces } from "../mutation-workspace-runner.js";
 import { specialFileRow } from "../special-file-row.js";
@@ -225,6 +225,8 @@ import {
   wideDirectoryDisclosure,
 } from "../mutation-scan.js";
 import { parseJsonObject } from "../workspaces.js";
+
+class FolderLinkError extends SourceCopyError {}
 
 const args = process.argv.slice(2);
 
@@ -757,6 +759,13 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   const copy = join(workFolder, "source");
   mkdirSync(copy);
   const config = cfgPath?.endsWith(".json") && existsSync(cfgPath) ? parseJsonObject(readRegularFileText(cfgPath)) : undefined;
+  // GitLab #4259: a copy that would hold a folder link is never given to Stryker; the callers record the reason. With
+  // `inPlace` Stryker mutates in this copy and makes no sandbox of it, so the link stays and the run scores (597-R2-1).
+  const folderLinks: string[] = [];
+  const noteFolderLink = (path: string): boolean => config?.inPlace !== true && folderLinks.push(path) > 0;
+  const refuseFolderLinks = (): void => {
+    if (folderLinks.length) throw new FolderLinkError(folderLinkReason(folderLinks.sort()));
+  };
   if (copyInstall) {
     // GitLab #2449 (438-R1-1): the copy the Stryker packages are installed into is of the install's project root (the
     // workspace root and its lockfile, sibling packages), with `dir`'s own files filtered as Stryker reads them; Stryker
@@ -769,7 +778,8 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
     // `dir` it holds.
     sweepDeadOwnerCopies(dirname(dirname(workFolder)), CAPTURE_PREFIX, ["target/source", "target/stryker-tmp", "root-scoped/source", "root-scoped/stryker-tmp"]);
     registerCopy(copy, workFolder);
-    const staged = copyInstallRoot(dir, copy, bound, strykerProjectInclude(dir, config));
+    const staged = copyInstallRoot(dir, copy, bound, strykerProjectInclude(dir, config), noteFolderLink);
+    refuseFolderLinks();
     tsconfigChainRewrites(dir);
     copyInstall.copy = copy;
     copyInstall.root = staged.root;
@@ -783,7 +793,8 @@ function stageStrykerSource(dir: string, workFolder: string, cfgPath: string | u
   // the run with SourceCopyError's reason, as before. Skipping it would run the suite on a copy missing a file it reads in
   // place, and following it would copy a file from outside the checkout; main ran Stryker in place, where the link led out.
   copyFilteredSourceTree(dir, copy, strykerProjectInclude(dir, config), undefined, (path) => { recordUnreadable(dir, join(dir, path), path.endsWith("/")); },
-    undefined, (path, reason) => recordWide(dir, path, reason));
+    undefined, (path, reason) => recordWide(dir, path, reason), undefined, undefined, noteFolderLink);
+  refuseFolderLinks();
   // The same disclosure every disposable copy makes (refuseUnstagedLinks): a workspace package whose source the
   // copy left out would be tested as the original, so the run stops and says so.
   refuseUnstagedLinks(mirrorInstalledPackages(dir, copy));
@@ -2491,9 +2502,11 @@ function sandboxExit(note: string): never {
   emitAndExit({ moduleRecord: sandboxNotAssessedModuleRecord(note) }, `✗ M8 mutation tier was not assessed: ${note}`);
 }
 
-function degradeExit(reason: string): never {
+// `folderLink` is what a workspace run reads from its nested command: the parent matches no client pattern itself.
+// A flag, not the names: a tree can hold more link names than a record, or the parent's report, can carry.
+function degradeExit(reason: string, folderLink = false): never {
   emitAndExit(
-    { moduleRecord: mutationNotRunModuleRecord(reason) },
+    { moduleRecord: { ...mutationNotRunModuleRecord(reason), ...(folderLink ? { folderLink } : {}) } },
     `✗ M8 mutation tier did not run: ${reason}\nM8 coverage: partial (degraded ladder rung, #513) — emitting the machine-readable verdict instead.`,
   );
 }
@@ -2618,7 +2631,7 @@ if (reportPath) {
     runCwd = stageStrykerSource(targetDir, redirect.scratchRoot, strykerConfigPath, { target: targetDir, checkoutRoot });
   } catch (error) {
     if (error instanceof InstallCopyError) sandboxExit(`Mutation testing was not assessed: ${error.message}. ${INSTALL_SANDBOX_NOTE}`);
-    if (error instanceof SourceCopyError) degradeExit(error.message);
+    if (error instanceof SourceCopyError) degradeExit(error.message, error instanceof FolderLinkError);
     throw error;
   }
   mutationInvocationRoot = runCwd;

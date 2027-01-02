@@ -122,7 +122,7 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     }
     return target;
   };
-  type Row = { id: string; state: string; reason: string; receipts: unknown[] };
+  type Row = { id: string; state: string; reason: string; receipts: unknown[]; artifact?: { moduleRecord?: Record<string, unknown> } };
   const scan = (target: string, cliPath = join(target, "unused.mjs"), selection?: string[]) => {
     const artifact = runMutationWorkspaces(planMutationWorkspaces(target, { selection }), { storage: folder(), cliPath });
     const findings = artifact.findings as { id: string; location: string; evidence: string }[];
@@ -287,6 +287,64 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     expect([result.row(name).state, result.noSuite(name)]).toEqual(["complete", false]);
     expect(result.score!.valid).toBeGreaterThan(0);
     expect(result.score!.mutationScore).toBeGreaterThan(0);
+  });
+
+  // GitLab #4259: a copy without the link ran the suite with the test file that imports through it silently missing.
+  it("gives no score, and names the link, for a member of a tree holding a folder link", () => {
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const target = install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE } } }));
+    mkdirSync(join(target, "shared"));
+    writeFileSync(join(target, "shared/notes.md"), "notes\n");
+    mkdirSync(join(target, "docs"));
+    symlinkSync("../shared", join(target, "docs/s"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]);
+    logged.mockRestore();
+    expect(result.row("a").state, result.row("a").reason).toBe("folder-link");
+    expect(result.row("a").reason).toContain("cannot stage a folder link, and the files it would copy hold 1: docs/s.");
+    // Discovery, the baseline and the nested command, whose typed record is what makes the row.
+    expect([result.score, result.row("a").receipts.length]).toEqual([undefined, 3]);
+  });
+
+  // 597-S3-1: every name crossing from the nested run made the report too large to write.
+  it("carries a flag and at most five names, each encoded once, from the nested run into the row", () => {
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const target = install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE } } }));
+    for (const dir of ["shared", "docs"]) mkdirSync(join(target, dir));
+    writeFileSync(join(target, "shared/notes.md"), "notes\n");
+    for (const name of ["a b", "l1", "l2", "l3", "l4", "l5", "l6"]) symlinkSync("../shared", join(target, "docs", name));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const row = scan(target, join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]).row("a");
+    logged.mockRestore();
+    expect(row.state, row.reason).toBe("folder-link");
+    expect(row.reason).toContain("hold 7: docs/a%20b, docs/l1, docs/l2, docs/l3, docs/l4, and 2 more.");
+    const record = row.artifact!.moduleRecord!;
+    expect([record.folderLink, record.folderLinks]).toEqual([true, undefined]);
+    expect(JSON.stringify(record)).not.toContain("docs/l5");
+  });
+
+  // A stand-in nested command: only what the parent does with its record is under test.
+  it.each([true, "yes", ["a"]])("reads the nested record's folder link flag only as a boolean: %j", (folderLink) => {
+    const target = install(monorepo({ a: { manifest: jest(), files: { "jest.config.js": "module.exports = {};\n", "src/pay.test.js": CASE } } }));
+    const stub = join(folder(), "nested.mjs");
+    writeFileSync(stub, `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[process.argv.indexOf('--out') + 1], ${JSON.stringify(JSON.stringify({ moduleRecord: { status: "partial", note: "NESTED NOTE", folderLink } }))});\n`);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const row = scan(target, stub).row("a");
+    logged.mockRestore();
+    if (folderLink === true) expect([row.state, row.reason]).toEqual(["folder-link", "Link names start at the folder this workspace runs in, not the repository root. NESTED NOTE"]);
+    else expect(row.state, row.reason).toBe("missing-report");
+  });
+
+  // 597-S2-1: minimatch throws on a pattern over 64 KiB, so a parent that compiles it stops before its nested command.
+  // Compiling a client's patterns there is what let them exhaust the memory of the process that writes every row.
+  it("matches none of the client's Stryker patterns in the parent process", () => {
+    const { manifest, files } = module_("{ include: ['test/**/*.test.js'] }");
+    const stryker = JSON.stringify({ testRunner: "vitest", mutate: ["src/pay.js"], ignorePatterns: ["a".repeat(70_000)] });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const result = scan(install(monorepo({ a: { manifest, files: { ...files, "test/pay.test.js": CASE, "stryker.config.json": stryker } } })), join(ROOT, "src/cli/mutation-scan.ts"), ["packages/a/src/pay.js"]);
+    logged.mockRestore();
+    expect(result.row("a").receipts.length, result.row("a").reason).toBe(3);
+    expect(result.row("a").reason).not.toMatch(/^pattern is too long/);
   });
 
   it("asks native discovery first, then reads not assessed for a member with a gap and no suite for a plain one", () => {

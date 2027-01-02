@@ -314,8 +314,8 @@ export function checkoutRootCopyNote(reach: InstallCopyReach): string | undefine
  * lockfile the copy did not get (an install there would resolve an unlocked tree). A root outside what the operator named
  * (M8's root-scoped run, GitLab #2532) has its paths left out of that cause, since they spell folders above the target.
  */
-export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true): { root: string; appDir: string; reach: InstallCopyReach } {
-  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install");
+export function copyInstallRoot(dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean = () => true, onAppFolderLink?: (relativePath: string) => boolean): { root: string; appDir: string; reach: InstallCopyReach } {
+  return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install", onAppFolderLink);
 }
 
 /**
@@ -401,7 +401,7 @@ export function isWorkspacePackage(root: string, dir: string): boolean {
   }
 }
 
-function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string): { root: string; appDir: string; reach: InstallCopyReach } {
+function copyRootInto(root: string, dir: string, destination: string, bound: InstallBound, appInclude: (relativePath: string) => boolean, step: string, onAppFolderLink?: (relativePath: string) => boolean): { root: string; appDir: string; reach: InstallCopyReach } {
   const names = operatorNames(bound);
   const quotable = names.named(root);
   const target = realOrSelf(bound.target);
@@ -418,8 +418,11 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
     if (path === app || path.startsWith(`${app}/`)) return appInclude(path === app ? "" : path.slice(app.length + 1));
     return true;
   };
+  // GitLab #4259: only a link inside `dir`, which Stryker walks, is its caller's, named from `dir`.
+  const prefix = app === "" ? "" : `${app}/`;
+  const appLink = onAppFolderLink && ((path: string): boolean => path.startsWith(prefix) && onAppFolderLink(path.slice(prefix.length)));
   try {
-    copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path));
+    copyFilteredSourceTree(root, destination, include, undefined, (path) => unreadable.push(path), undefined, undefined, undefined, undefined, appLink);
   } catch (error) {
     if (error instanceof SourceCopyError) throw new InstallCopyError(`the checkout's files could not be copied for the sandboxed ${step}: ${quotable ? error.message : "a link in the workspace root above the target leads out of it, or out of what Harvey copies"}`);
     const code = (error as NodeJS.ErrnoException).code;

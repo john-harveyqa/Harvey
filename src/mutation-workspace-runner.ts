@@ -18,7 +18,7 @@ import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorksp
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
-type State = "complete" | "bounded" | "no-production" | "no-tests" | "tests-not-assessed" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed";
+type State = "complete" | "bounded" | "no-production" | "no-tests" | "tests-not-assessed" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed" | "folder-link";
 interface WorkspaceResult {
   id: string;
   state: State;
@@ -445,10 +445,14 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     if (childFailure) return stop("runner-invalid", `Mutation child: ${childFailure}`);
     // 431-R2-3: a nested record the client-code sandbox caused is its own state, with its note (the reason and its
     // falsifier) as the reason, never runner-invalid with the failed receipt's text.
-    const nested = artifact?.moduleRecord as { sandboxed?: unknown; leadsRow?: unknown; note?: unknown } | undefined;
+    const nested = artifact?.moduleRecord as { sandboxed?: unknown; leadsRow?: unknown; folderLink?: unknown; note?: unknown } | undefined;
     if (nested?.sandboxed === true && typeof nested.note === "string") return stop("sandbox-not-assessed", nested.note);
     // 431-R3-1: a dry run that failed in the nested CLI's staged copy and was not confirmed in place.
     if (nested?.leadsRow === true && typeof nested.note === "string") return stop("dry-run-unconfirmed", nested.note);
+    // GitLab #4259: the nested command reads the client's Stryker rules and finds the links. Matching those patterns
+    // here would put a client's pattern cost in the process that writes every workspace's row. Its note already prints
+    // the names once, so it is carried as it is; they start at the folder it ran in.
+    if (nested?.folderLink === true && typeof nested.note === "string") return stop("folder-link", workspace.invocationDirectory === "." ? nested.note : `Link names start at the folder this workspace runs in, not the repository root. ${nested.note}`);
     const executionFailure = mutationExecutionFailureReason(artifact);
     if (executionFailure) {
       const specific = specificStrykerState(artifact, `${run.stdout}\n${run.stderr}`);
