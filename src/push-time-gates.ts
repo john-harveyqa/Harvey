@@ -32,13 +32,14 @@ export const PUSH_TIME_GATES_FILE = "ci/gitlab/push-time-gates.json";
 
 /**
  * The gate files `pnpm prepush` and the pre-push hook run by default (operator choice 2026-12-26,
- * GitLab #3779): the three that failed in the most hosted runs. A subset of the list in
+ * GitLab #3779): two of the three that failed in the most hosted runs. The third,
+ * src/evidence-source-text.test.ts, took about half of the hook's time and is left to the hosted push-gates
+ * job and `--full` (operator decision 2027-01-01, GitLab #4327). A subset of the list in
  * PUSH_TIME_GATES_FILE, never a second list of gates: src/prepush.test.ts holds each name to that file,
  * and planChecks fails on one that is not in it.
  */
 export const FAST_GATE_FILES: readonly string[] = [
   "src/secret-spawn-guard.test.ts",
-  "src/evidence-source-text.test.ts",
   "src/recorded-reasons.test.ts",
 ];
 

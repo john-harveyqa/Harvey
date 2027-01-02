@@ -55,17 +55,16 @@ function runner(failing: Record<string, string>): { run: Run; calls: { command: 
 }
 
 describe("pnpm prepush", () => {
-  it("runs the fast set by default: its three files, the census and knip, and no digest", () => {
+  it("runs the fast set by default: its two files, the census and knip, and no digest", () => {
     const { checks, problems, leftOut } = planChecks(REPO, "abc123");
     expect(problems).toEqual([]);
-    expect(checks.map((check) => check.name)).toEqual(["withheld replay-case text", "src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "src/evidence-source-text.test.ts", "environment census", "knip"]);
-    expect(checks[3]!.env).toEqual({ HARVEY_HEAVY_CLI_TESTS: "1" });
+    expect(checks.map((check) => check.name)).toEqual(["withheld replay-case text", "src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "environment census", "knip"]);
     expect(leftOut.join()).toContain("the effectiveness digest");
   });
 
-  it("gives the source-text file a 60 s test budget and no other file one (GitLab #4033)", () => {
-    const vitestRuns = planChecks(REPO, "abc123").checks.filter((check) => check.argv.includes("vitest"));
-    expect(vitestRuns.map((check) => check.argv.slice(4))).toEqual([["src/secret-spawn-guard.test.ts"], ["src/recorded-reasons.test.ts"], ["src/evidence-source-text.test.ts", "--testTimeout=60000"]]);
+  it("runs the source-text file under --full, in heavy mode with a 60 s test budget no other file gets (GitLab #4033, #4327)", () => {
+    const vitestRuns = planChecks(REPO, "abc123", { full: true }).checks.filter((check) => check.argv.includes("vitest"));
+    expect(vitestRuns.filter((check) => check.argv.length > 5).map((check) => [check.argv.slice(4), check.env])).toEqual([[["src/evidence-source-text.test.ts", "--testTimeout=60000"], { HARVEY_HEAVY_CLI_TESTS: "1" }]]);
   });
 
   it("names only fast files that ci/gitlab/push-time-gates.json lists as required", () => {
