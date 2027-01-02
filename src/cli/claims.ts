@@ -14,7 +14,6 @@ import "./sync-stdio.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 import { CLAIMS_PATHS, claimIssue, expireClaims, formatClaim, readClaims, releaseClaim, type Hosts } from "../claims.js";
 import { GITHUB_REPO, githubApi } from "../github-read.js";
-import { HOST_ANSWER_TIMEOUT_SECONDS } from "../rate-limit-retry.js";
 import { createGlabApi } from "../review-threads.js";
 import { parseRepo } from "../review-threads-github.js";
 import { createCommentsApi } from "../review-verdicts.js";
@@ -39,7 +38,7 @@ if (extra.length) bad(`${cmd} takes no ${extra.join(", ")}`);
 
 try {
   const hosts: Hosts = {
-    gitlab: createGlabApi("glab", HOST_ANSWER_TIMEOUT_SECONDS, { allowed: CLAIMS_PATHS, tool: "claims", settle: "Read the issue's labels and notes before running the command again." }),
+    gitlab: createGlabApi(undefined, undefined, { allowed: CLAIMS_PATHS, tool: "claims", settle: "Read the issue's labels and notes before running the command again." }),
     github: githubApi,
     comments: createCommentsApi(),
     repo: parseRepo(GITHUB_REPO),

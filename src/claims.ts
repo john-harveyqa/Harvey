@@ -25,7 +25,7 @@ const PAGE = 100;
 /** The most pages of one GitLab or GitHub list this reads; a list that long ends the run. */
 export const MAX_PAGES = 20;
 
-// The project by path, not `:id`: a checkout with no GitLab remote cannot expand `:id`.
+// The project by path, not `:id`, which glab fills in from a GitLab remote that not every checkout has.
 const ISSUES = "projects/harvieux-enterprises-group%2FHarvey/issues";
 export const CLAIMS_PATHS = /^projects\/harvieux-enterprises-group%2FHarvey\/issues(\/\d+(\/notes)?)?(\?[\w=&.:%-]*)?$/;
 
@@ -263,7 +263,7 @@ function writeRelease(hosts: Hosts, claim: { issue: number; note?: ClaimNote }, 
   return undefined;
 }
 
-export interface ExpireResult { expired: JudgedClaim[]; released: number[]; kept: JudgedClaim[]; failed: string[] }
+interface ExpireResult { expired: JudgedClaim[]; released: number[]; kept: JudgedClaim[]; failed: string[] }
 
 const notReleased = (c: JudgedClaim): string => `GitLab#${c.issue} was not released: it ${c.reason}`;
 
