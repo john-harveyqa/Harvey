@@ -216,3 +216,35 @@ if [ "$not_run" -gt 0 ]; then
 else
   printf 'macOS sandbox tests passed: sandbox kind %s, %s light and %s heavy files each ran clean, %s marked test(s) ran, quality-scan describes all ran\n' "$sandbox_kind" "$light_count" "$heavy_count" "$marked_total"
 fi
+
+# GitLab #4252: every other test file with a Mac-only row (the platform, or a disk that folds letter case or Unicode
+# form), read from the test files by ci/gitlab/macos-gated-tests.mjs, so a new one needs no edit here. Of each, the
+# Mac-only rows run: `vitest list` collects them, `-t` selects them, and the same module judges the report: a Mac-only row
+# must pass, except one whose entry in src/macos-test-gates.json names a tool or variable that is missing here, which is
+# printed NOT RUN with the reason.
+candidates=$(find src tools site -type f -name '*.test.ts' -not -path '*/node_modules/*')
+mac_files=$(clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs list $candidates)
+test -n "$mac_files"
+mac_shape='^(src|tools|site)/[A-Za-z0-9._/-]+\.test\.ts$'
+mac_shape_status=0
+mac_misshapen=$(printf '%s\n' "$mac_files" | grep -vE "$mac_shape") || mac_shape_status=$?
+test "$mac_shape_status" -eq 1 || { printf 'a Mac-only test path outside %s, or grep failed: %s\n' "$mac_shape" "$mac_misshapen" >&2; exit 1; }
+platform_light=""
+platform_heavy=""
+for path in $mac_files; do
+  case " $excluded $quality_scan $light_files $heavy_files " in *" $path "*) continue ;; esac
+  if printf '%s\n' "$heavy" | grep -qxF "$path"; then platform_heavy="$platform_heavy $path"; else platform_light="$platform_light $path"; fi
+done
+printf 'Mac-only rows also run from:%s%s\n' "$platform_light" "$platform_heavy"
+if [ -n "$platform_light" ]; then
+  clean pnpm exec vitest list $platform_light --includeTaskLocation --json="$out/platform-light-list.json"
+  light_rows=$(clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs pattern "$out/platform-light-list.json" $platform_light)
+  clean pnpm exec vitest run $platform_light -t "$light_rows" --minWorkers=1 --maxWorkers=2 --includeTaskLocation --reporter=verbose --reporter=json --outputFile.json="$out/platform-light.json"
+  clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs check "$out/platform-light.json" $platform_light
+fi
+if [ -n "$platform_heavy" ]; then
+  clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest list $platform_heavy --includeTaskLocation --json="$out/platform-heavy-list.json"
+  heavy_rows=$(clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs pattern "$out/platform-heavy-list.json" $platform_heavy)
+  clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $platform_heavy -t "$heavy_rows" --includeTaskLocation --reporter=verbose --reporter=json --outputFile.json="$out/platform-heavy.json"
+  clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs check "$out/platform-heavy.json" $platform_heavy
+fi

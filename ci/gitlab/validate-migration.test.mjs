@@ -35,7 +35,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 8 partial, 7 blocked\)/);
-  assert.match(result.stdout, /259 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /264 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event scenarios checked/);
   // GitLab #2922: the disclosure names every moved job, so an absent light or delivery job reads as moved and not as skipped.
   assert.match(result.stdout, /Jobs moved to GitHub \(GitLab #2922\), created by no GitLab pipeline of any source: ci:migration-contract, ci:ready, light:verify, light:delivery, light:site-build, light:runtime-freshness, policy:disclosure-and-conditional-scans, light:push-gates, light:push-digest\./);

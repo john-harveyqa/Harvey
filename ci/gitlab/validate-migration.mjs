@@ -67,13 +67,15 @@ function checkMacosSandboxScript(text) {
 //   G2 each raw non-comment line: bun or bunx outside a clean call.
 //   G3 each raw non-comment line that holds a clean call: `;`, `&&` or a single `|` after quote-stripping.
 //   G4 clean() defined more than once in the raw non-comment text.
-//   G5 the eleven pinned lines that hold the word `clean` (the definition, seven calls, three messages), each exactly once as a
+//   G5 the twenty pinned lines that hold the word `clean` (the definition, sixteen calls, three messages), each exactly once as a
 //      whole raw line, and any other raw non-comment line that holds the word `clean`.
 //   G6 each raw non-comment line: the words eval, alias, source, function, unset, enable and trap; a dot (the source builtin)
 //      after whitespace or an operator whose next word does not start with `|`, `&`, `;`, `)`, `#` or `>`; a definition of a name
 //      other than the script's five (a name or /path/name, `()`, then a body that starts with `{`, `(`, `#`, a keyword or the
 //      end of the line) at a command position: the line start, after `;` `&` `|` `{` `)` `!`, after a `(` that does not follow
 //      a word character or `$`, and after if, elif, while, until, then, do, else, time and time -p.
+//   G8 read from the raw non-comment lines joined (GitLab #4252): the Mac-only files are taken from every test file under
+//      src/, tools/ and site/; an empty answer fails; and each answered path is held to mac_shape.
 //   G7 the three pinned continuation lines, read from all raw lines: each exactly once, each followed immediately by its pinned
 //      next line (so a comment, a moved or a deleted line after it is refused); and any other raw non-comment line that ends in a
 //      backslash.
@@ -94,6 +96,15 @@ const macosCleanLines = [
   'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run "$quality_scan" -t "$pattern" --reporter=verbose --reporter=json --outputFile.json="$out/quality-scan.json"',
   'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $paths -t "$marked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/marked-$kind.json" > "$out/marked-$kind.txt" 2>&1 || marked_status=$?',
   'clean pnpm exec vitest run $paths -t "$marked_pattern" --reporter=verbose --reporter=json --outputFile.json="$out/marked-$kind.json" > "$out/marked-$kind.txt" 2>&1 || marked_status=$?',
+  'mac_files=$(clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs list $candidates)',
+  'clean pnpm exec vitest list $platform_light --includeTaskLocation --json="$out/platform-light-list.json"',
+  'light_rows=$(clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs pattern "$out/platform-light-list.json" $platform_light)',
+  'clean pnpm exec vitest run $platform_light -t "$light_rows" --minWorkers=1 --maxWorkers=2 --includeTaskLocation --reporter=verbose --reporter=json --outputFile.json="$out/platform-light.json"',
+  'clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs check "$out/platform-light.json" $platform_light',
+  'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest list $platform_heavy --includeTaskLocation --json="$out/platform-heavy-list.json"',
+  'heavy_rows=$(clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs pattern "$out/platform-heavy-list.json" $platform_heavy)',
+  'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $platform_heavy -t "$heavy_rows" --includeTaskLocation --reporter=verbose --reporter=json --outputFile.json="$out/platform-heavy.json"',
+  'clean ./node_modules/.bin/tsx ci/gitlab/macos-gated-tests.mjs check "$out/platform-heavy.json" $platform_heavy',
   String.raw`|| { printf 'no clean run of %s in %s: it was dropped, skipped, todo or failed\n' "$2" "$1" >&2; exit 1; }`,
   String.raw`|| { printf 'the marked tests did not run clean in %s: one was skipped, missing or failed for another reason, or a file or suite failed\n' "$1" >&2; exit 1; }`,
   String.raw`printf 'macOS sandbox tests passed: sandbox kind %s, %s light and %s heavy files each ran clean, %s marked test(s) ran, quality-scan describes all ran\n' "$sandbox_kind" "$light_count" "$heavy_count" "$marked_total"`,
@@ -102,7 +113,7 @@ const macosCleanLines = [
 const macosContinuationPairs = [
   [
     String.raw`and ([$f[0].assertionResults[] | select(.status != "passed") | select(.fullName | contains($marker) | not)] | length) == 0' "$1" >/dev/null ` + "\\",
-    macosCleanLines[8],
+    macosCleanLines[17],
   ],
   [
     String.raw`jq -e '[.testResults[].assertionResults[] | select(.title | startswith("gives a configuration that lists processes")) | select(.status == "passed")] | length == 1' "$out/quality-scan.json" >/dev/null ` + "\\",
@@ -110,7 +121,7 @@ const macosContinuationPairs = [
   ],
   [
     String.raw`and ([.testResults[] | select(.status != "passed") | select((.message // "") != "" or ([.assertionResults[] | select(marked) | select(.status == "failed")] | length) == 0)] | length) == 0' "$1" >/dev/null ` + "\\",
-    macosCleanLines[9],
+    macosCleanLines[18],
   ],
 ];
 const macosFunctionNames = ["clean", "check_file", "marked_names", "marked_paths", "check_marked"];
@@ -134,10 +145,14 @@ function checkMacosSandboxScriptExtras(text) {
     // G2
     if (/\b(bun|bunx)\b/.test(line) && !macosCleanCall.test(line)) fail(`macos sandbox script: a bun step outside clean(): ${line.trim()}`);
     // G3
-    if (macosCleanLines.slice(8).includes(line.trimStart())) continue;
+    if (macosCleanLines.slice(17).includes(line.trimStart())) continue;
     const unquoted = line.replace(/'[^']*'|"[^"]*"/g, '""');
     if (/(^|[\s(])clean\s/.test(unquoted) && /;|&&|(?<!\|)\|(?!\|)/.test(unquoted)) fail(`macos sandbox script: a second command on a clean() line: ${line.trim()}`);
   }
+  // G8
+  if (!body.includes("candidates=$(find src tools site -type f -name '*.test.ts' -not -path '*/node_modules/*')\n")) fail("macos sandbox script no longer looks for Mac-only rows in every test file");
+  if (!body.includes('\ntest -n "$mac_files"\n')) fail("macos sandbox script no longer fails when no file with a Mac-only row is found");
+  if (!body.includes('test "$mac_shape_status" -eq 1')) fail("macos sandbox script no longer holds every Mac-only path to mac_shape");
   // G4
   if ((body.match(/(^|[\s;&|])(function\s+clean\b|clean\s*\(\s*\))/gm) ?? []).length !== 1) fail("macos sandbox script: clean() must be defined exactly once");
   // G5
@@ -791,6 +806,11 @@ const scriptMutations = [
   ["a bare node_modules bin step", (t) => `${t}\n./node_modules/.bin/vitest run\n`, "a Node step outside clean()"],
   ["a bare bun step", (t) => `${t}\nbun test\n`, "a bun step outside clean()"],
   ["a bare bunx step", (t) => `${t}\nbunx cowsay hi\n`, "a bun step outside clean()"],
+  ["Mac-only rows looked for in fewer files", sub("find src tools site -type f", "find src -type f"), "Mac-only rows in every test file"],
+  ["no Mac-only file allowed", sub('test -n "$mac_files"', "true"), "no file with a Mac-only row is found"],
+  ["Mac-only path shape check removed", sub('test "$mac_shape_status" -eq 1', 'test "$mac_shape_status" -le 1'), "Mac-only path to mac_shape"],
+  ["a Mac-only judgement ignored", sub('check "$out/platform-light.json" $platform_light\n', 'check "$out/platform-light.json" $platform_light || true\n'), "the pinned line must appear exactly once"],
+  ["a Mac-only run dropped", sub('clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest run $platform_heavy', 'clean HARVEY_HEAVY_CLI_TESTS=1 pnpm exec vitest list $platform_heavy'), "the pinned line must appear exactly once"],
   ["a second command after a clean call (;)", afterQualityScan("; node x.js"), "a second command on a clean() line"],
   ["a second command after a clean call (&&)", afterQualityScan(" && node x.js"), "a second command on a clean() line"],
   ["a second command after a clean call (|)", afterQualityScan(" | node x.js"), "a second command on a clean() line"],

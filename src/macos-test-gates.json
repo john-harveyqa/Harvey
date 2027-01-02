@@ -1,0 +1,183 @@
+{
+  "purpose": "GitLab #4252: what ci/gitlab/macos-gated-tests.mjs is told about a skip condition it cannot read itself. `mac`/`linux` give the value on the shared Mac and on hosted Linux; leave one out when the host does not decide it. `mayBeAbsent` is the only way a Mac-only row may go NOT RUN in the macOS job, and only while one of its tools or variables is missing there.",
+  "gates": {
+    "Boolean(NO_BYTE_NAMES)": {
+      "why": "probe: whether the disk takes a file name that is not UTF-8"
+    },
+    "Boolean(NO_PROC)": {
+      "why": "Linux /proc: a reason string off Linux; the rows run on hosted Linux"
+    },
+    "Boolean(skipped)": {
+      "why": "a table row's own reason"
+    },
+    "CASE_INSENSITIVE_DISK": {
+      "why": "probe: a disk that folds letter case (the Mac default; not the Linux runners)",
+      "mac": true,
+      "linux": false
+    },
+    "DRIVER_ALGORITHM_HONOURED": {
+      "why": "probe: what the installed git honours"
+    },
+    "MECHANICAL_BINARIES_PRESENT": {
+      "why": "which scanner binaries a host has",
+      "mayBeAbsent": {
+        "tools": [
+          "semgrep",
+          "trufflehog",
+          "gitleaks"
+        ],
+        "reason": "the macOS runner account has no such scanner binary until an administrator installs it (GitLab #4252)"
+      }
+    },
+    "PREFIX_KEYS_HONOURED": {
+      "why": "probe: what the installed git honours"
+    },
+    "REFUSED": {
+      "why": "whether the launcher refuses this tree"
+    },
+    "SEMGREP": {
+      "why": "whether semgrep is installed"
+    },
+    "SEMGREP_PRESENT": {
+      "why": "whether semgrep is installed"
+    },
+    "VITALS_PRESENT": {
+      "why": "whether the vitals plugin is installed"
+    },
+    "available(\"pnpm\")": {
+      "why": "whether pnpm starts"
+    },
+    "await containerRootOpens(p.target.root)": {
+      "why": "what this host's container may open"
+    },
+    "callerHardCore": {
+      "why": "the shell's core-file limit"
+    },
+    "canListMode000": {
+      "why": "probe: whether this account lists a mode-000 folder"
+    },
+    "canReadMode000": {
+      "why": "probe: whether this account reads a mode-000 folder"
+    },
+    "caseInsensitive": {
+      "why": "probe: a disk that folds letter case",
+      "mac": true,
+      "linux": false
+    },
+    "caseInsensitiveDisk": {
+      "why": "probe: a disk that folds letter case",
+      "mac": true,
+      "linux": false
+    },
+    "caseSensitive": {
+      "why": "probe: a disk that keeps letter case apart",
+      "mac": false,
+      "linux": true
+    },
+    "config?.socketPath.includes(\"/.colima/\")": {
+      "why": "a Colima runtime the caller points the test at",
+      "mayBeAbsent": {
+        "env": [
+          "HARVEY_READINESS_DOCKER_SOCKET",
+          "HARVEY_READINESS_DOCKER_IMAGE"
+        ],
+        "reason": "the macOS runner account has no Colima and the job passes no container settings (GitLab #1591)"
+      }
+    },
+    "corePattern": {
+      "why": "the Linux kernel core pattern"
+    },
+    "existsSync(\"/opt/homebrew/bin/node\")": {
+      "why": "a Homebrew Node, a path only a Mac has",
+      "linux": false
+    },
+    "existsSync(join(REPO_ROOT, \"SRC\"))": {
+      "why": "probe: this checkout's disk folds letter case",
+      "mac": true,
+      "linux": false
+    },
+    "existsSync(join(ROOT, M2_DYNAMIC_CAPTURE))": {
+      "why": "whether a recorded capture is in the tree"
+    },
+    "existsSync(join(dir, \"src/lib/OWN.ts\"))": {
+      "why": "probe of the test's own fixture"
+    },
+    "existsSync(script)": {
+      "why": "whether the vitals plugin is installed"
+    },
+    "folds": {
+      "why": "probe: a disk that folds the letter case of a skip directory",
+      "mac": true,
+      "linux": false
+    },
+    "gitleaks": {
+      "why": "whether gitleaks is installed"
+    },
+    "hasLsof": {
+      "why": "whether lsof is installed"
+    },
+    "hasPython": {
+      "why": "whether python3 is installed"
+    },
+    "hasRustfmt": {
+      "why": "whether rustfmt is installed"
+    },
+    "isMainThread": {
+      "why": "which vitest pool runs the file"
+    },
+    "normalizationInsensitiveDisk": {
+      "why": "probe: a disk that folds Unicode normalization form",
+      "mac": true,
+      "linux": false
+    },
+    "pinnedInstalled": {
+      "why": "whether the pinned trufflehog is installed"
+    },
+    "proxy": {
+      "why": "whether the test's local proxy started"
+    },
+    "psqlOnPath": {
+      "why": "whether psql is installed"
+    },
+    "psqlPreflightWarning()": {
+      "why": "whether psql and a local server answer"
+    },
+    "readsModeZero": {
+      "why": "probe: whether this account reads a mode-000 file"
+    },
+    "realVitals": {
+      "why": "whether the vitals plugin is installed"
+    },
+    "said.includes(\"permitted\")": {
+      "why": "what the account was told"
+    },
+    "shape.needs": {
+      "why": "a table row's own tool requirement"
+    },
+    "skip": {
+      "why": "a table row's own flag; a `skip:` value that differs by host is refused where it is written"
+    },
+    "skipUnrefused": {
+      "why": "whether the launcher refuses this tree"
+    },
+    "spawnSync(\"lsof\", [\"-v\"], { stdio: \"ignore\" }).error": {
+      "why": "whether lsof is installed"
+    },
+    "undecodableNamesRefused": {
+      "why": "probe: APFS refuses a file name that is not UTF-8",
+      "mac": true,
+      "linux": false
+    },
+    "url?.includes(\"@127.0.0.1:54322/\")": {
+      "why": "which database the environment names"
+    },
+    "vitalsInstalled": {
+      "why": "whether the vitals plugin is installed"
+    },
+    "volumeResolves(\"NODE_MODULES/probe\", \"node_modules/probe\")": {
+      "why": "probe: a disk that folds letter case",
+      "mac": true,
+      "linux": false
+    }
+  }
+}
