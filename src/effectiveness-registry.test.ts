@@ -119,7 +119,8 @@ async function terminateAndReap(run: ManagedChild): Promise<void> {
   run.child.kill("SIGTERM");
   if (await waitForClose(run, 2_000)) return;
   // The group, not only the leader: a detached descendant would otherwise outlive it (#1831).
-  await signalOwnedGroup(run.child.pid ?? 0, "SIGKILL").catch(() => undefined);
+  // GitLab#4346: no pid means no group to signal; the fallback to 0 would have handed a broadcast pid to the real kill.
+  if (run.child.pid !== undefined) await signalOwnedGroup(run.child.pid, "SIGKILL").catch(() => undefined);
   if (!await waitForClose(run, 5_000)) {
     throw new Error(`failed to reap child process ${run.child.pid ?? "without-pid"}`);
   }
