@@ -2701,11 +2701,8 @@ if (reportPath) {
       // timeout. Accepted: only the second run tells a failure Harvey's copy caused from the suite's own, and M8-03 is
       // reported against the suite only on that evidence. The record says so.
       const twice = " Harvey ran that dry run twice, in its staged copy and then in the checkout itself, to tell a failure its copy caused from one the suite has; each run is bounded by Stryker's own dry-run timeout, so a suite that fails this way costs up to two of them.";
-      const finding = dryRunFailureFinding(confirmed, detectedEnv);
-      // GitLab #4290: M8's row leads with the failed receipt on this path, so what the rerun changed or wrote is said in
-      // the finding, which the report carries.
       emitAndExit(
-        { finding: { ...finding, evidence: `${finding.evidence}${inPlaceOff}${cacheWrites}` }, moduleRecord: { ...record, note: `${record.note}${twice}${inPlaceOff}${cacheWrites}` } },
+        { finding: dryRunFailureFinding(confirmed, detectedEnv, `${inPlaceOff}${cacheWrites}`), moduleRecord: { ...record, note: `${record.note}${twice}${inPlaceOff}${cacheWrites}` } },
         `✗ Stryker's initial dry run failed in Harvey's staged copy and again in the target itself — the target suite does not pass under the invoked env: ${confirmation.dryRunFailure}\nM8 coverage: partial (dry-run failure, #503) — emitting the env-fragile-suite finding instead.`,
       );
     }

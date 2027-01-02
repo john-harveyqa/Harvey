@@ -2164,7 +2164,8 @@ export const envSourceLabel = (source: string): string => (source === "package.j
 const describeEnv = (env: readonly DetectedEnvVar[]): string =>
   env.length ? env.map((e) => `${e.key}=${projectText(e.value)} (from ${envSourceLabel(e.source)})`).join(", ") : "no target-declared test env detected; ambient process env only";
 
-export function dryRunFailureFinding(detail: string, env: readonly DetectedEnvVar[]): Finding {
+/** `rerun` is what Harvey changed or wrote in the confirming run (GitLab #4290): M8's row leads with the failed receipt, so the finding carries it to the report. */
+export function dryRunFailureFinding(detail: string, env: readonly DetectedEnvVar[], rerun = ""): Finding {
   return {
     id: "M8-03",
     status: "Open",
@@ -2174,7 +2175,7 @@ export function dryRunFailureFinding(detail: string, env: readonly DetectedEnvVa
     confidence: "Confirmed",
     taxonomy: "M8 — Suite fails unmutated dry run (env-fragile tests)",
     location: "package.json (test suite)",
-    evidence: `Stryker's initial dry run — the target's own suite, unmutated — failed under the invoked environment (${describeEnv(env)}). First failure: ${detail}.`,
+    evidence: `Stryker's initial dry run — the target's own suite, unmutated — failed under the invoked environment (${describeEnv(env)}). First failure: ${detail}.${rerun}`,
     impact: "The suite only passes under an environment it does not declare (or not at all) — CI green is unreproducible elsewhere, and mutation testing (M8's headline metric) cannot run until the suite passes a clean dry run.",
     fix: "Make the suite pass in a declared environment: pin required env (TZ, locale) in the test-runner config rather than relying on ambient machine state or runtime process.env reassignment (which does not re-init Node's timezone), then re-run the mutation scan.",
     value: 3,
