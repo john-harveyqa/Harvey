@@ -168,8 +168,8 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
   // before a `?` is a leak even though the whole value is not). A part is released only when it lies inside text a
   // release predicate allows for that input.
   const windows = (value: string): string[] => Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4));
-  // Each text is redacted once by each redactor and read by the tests below, which
-  // share that work out: over 20,000 texts redacted again in every test ran past the test timeout on a slow hosted runner.
+  // Each text is redacted once by each redactor and read by the tests below, which share that
+  // work out: over 20,000 texts redacted again in every test ran past the test timeout on a slow hosted runner.
   const once = (redact: (text: string) => string): ((text: string) => string) => {
     const known = new Map<string, string>();
     return (text) => {
@@ -265,7 +265,7 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
   // only adds hiding: around and between generated blocks (an END line with text after it, a block cut short, a label
   // before the BEGIN line and its value after the END), every planted value main's line redactor hid stays hidden, at
   // varied chunk sizes, except where a GitLab #1853 release predicate allows it.
-  it("the bounded line redactor hides every planted value main's hid around private-key blocks", () => {
+  describe("the bounded line redactor hides every planted value main's hid around private-key blocks", () => {
     const linesOf = (make: typeof createBoundedLineRedactor, text: string, sizes: readonly number[]): string => {
       let out = "";
       const redactor = make({ write: (chunk) => { out += chunk; } });
@@ -284,22 +284,37 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
       (row: Input) => `${row.text}\ntoken: -----BEGIN EC PRIVATE KEY-----\nMHcMadeUpBody\n${row.text}\n`,
       (row: Input) => `-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY----- ${row.text}\n-----BEGIN OPENSSH PRIVATE KEY-----x\n${row.text}`,
     ];
-    let compared = 0;
-    let mainHid = 0;
-    const leaked: string[] = [];
-    for (const row of rows) for (const [index, make] of blocks.entries()) {
-      const text = make(row);
-      const sizes = [1 + ((compared * 7 + index) % 37), 3, 64];
-      const main = linesOf(mainLines, text, sizes), head = linesOf(createBoundedLineRedactor, text, sizes);
-      compared++;
-      if (main.includes(row.canary)) continue;
-      mainHid++;
-      const released = releasable(row.text).some((region) => region.includes(row.canary));
-      if (head.includes(row.canary) && !released) leaked.push(`${JSON.stringify(text)} -> ${JSON.stringify(head)}`);
-    }
-    expect(compared).toBeGreaterThan(3_000);
-    expect(mainHid).toBeGreaterThan(2_000);
-    expect(leaked.length, leaked.slice(0, 5).join("\n")).toBe(0);
+    // One test a block shape, each text read once: all of them in one test came within two seconds of the test timeout on a
+    // hosted runner.
+    interface Read { compared: number; mainHid: number; leaked: string[] }
+    const known = new Map<number, Read>();
+    const readBlock = (index: number): Read => {
+      const before = known.get(index);
+      if (before !== undefined) return before;
+      const read: Read = { compared: 0, mainHid: 0, leaked: [] };
+      for (const [at, row] of rows.entries()) {
+        const text = blocks[index]!(row);
+        // The chunk sizes vary with the text's place among all of them.
+        const sizes = [1 + (((at * blocks.length + index) * 7 + index) % 37), 3, 64];
+        const main = linesOf(mainLines, text, sizes), head = linesOf(createBoundedLineRedactor, text, sizes);
+        read.compared++;
+        if (main.includes(row.canary)) continue;
+        read.mainHid++;
+        const released = releasable(row.text).some((region) => region.includes(row.canary));
+        if (head.includes(row.canary) && !released) read.leaked.push(`${JSON.stringify(text)} -> ${JSON.stringify(head)}`);
+      }
+      known.set(index, read);
+      return read;
+    };
+    it.each(blocks.map((_make, index) => index))("block shape %i", (index) => {
+      const { leaked } = readBlock(index);
+      expect(leaked.length, leaked.slice(0, 5).join("\n")).toBe(0);
+    });
+    it("compares enough texts, most of which main hides", () => {
+      const reads = blocks.map((_make, index) => readBlock(index));
+      expect(reads.reduce((sum, { compared }) => sum + compared, 0)).toBeGreaterThan(3_000);
+      expect(reads.reduce((sum, { mainHid }) => sum + mainHid, 0)).toBeGreaterThan(2_000);
+    });
   });
 
   // With no @ in the text the userinfo rule fires on neither side, so every other rule this change keeps, and

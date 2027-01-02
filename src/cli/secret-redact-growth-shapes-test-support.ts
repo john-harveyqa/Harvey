@@ -54,5 +54,7 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["one statement of greater-than signs and empty brackets", (n) => "secret || 'a1b2c3d4' " + fillTo("a>() ", n)],
   ["one statement of comparisons joined by plus", (n) => "secret || 'a1b2c3d4' + " + fillTo("a >(b) + ", n)],
   ["one statement of greater-than signs and names", (n) => "secret || 'a1b2c3d4' " + fillTo("a >b ", n)],
+  ["conditions with no brackets, each with its block", (n) => fillTo("if secret != 'a1b2c3d4' { a() } else if 'b2c3d4e5' == token { b() }\n", n)],
+  ["one statement of values and blocks", (n) => "secret != 'a1b2c3d4' " + fillTo("{ a } ", n)],
   ["constants joined into texts compared with a credential", (n) => "secret === 'Bearer ' + a + b === ".repeat(Math.floor(n / 33))], // whole units: a cut inside the quote is read twice
 ];

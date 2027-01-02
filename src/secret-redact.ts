@@ -1906,6 +1906,8 @@ interface CodeValue {
   /** The names of what a text is joined from (`"Bearer " + EXPECTED`). */
   joinedNames?: string[];
   paren?: boolean;
+  /** What a pair of braces holds. */
+  block?: boolean;
   array?: boolean;
   /** A list of four or more numbers, which can be the codes of a text. */
   codes?: CodeLiteral;
@@ -1997,12 +1999,14 @@ const SAME_VALUE_CALL = /^(?:trim\w*|to_?string|tostr|to_owned|to_?lower\w*|to_?
 // for one of their arguments (`re.sub("^Bearer ", "", header)`).
 const TEXT_METHOD = /^(?:replace\w*|split\w*|at|pad\w*|[lr]?strip|trim\w*|match|matchall|g?sub|removeprefix|removesuffix|delete_\w+|chomp|chop|squish|presence|partition|rpartition|group|first|last|pop|shift|ok|concat|repeat|join)$/;
 const TEXT_CALL = /^(?:g?sub|preg_replace|str_i?replace|explode|preg_split|ltrim|rtrim|substr|mb_substr)$/;
+// The same as functions of a library (`strings.Split(header, " ")[1]`, `Regex.Replace(header, "^Bearer ", "")`).
+const LIBRARY_TEXT_CALL = /^(?:split\w*|fields|replace\w*|remove(?:start|end)\w*)$/;
 // A method of a password, secret or key that gives back something else: a count, a state, a position, or what it did.
 const OTHER_RESULT = /^(?:length|len|size|count|bytelength|is\w*|has\w*|can\w*|should\w*|(?:starts|ends)_?with|index\w*|lastindexof|search|test|charcodeat|codepointat|get\w+|set\w*|add\w*|remove|delete|clear|push|append|insert\w*|update\w*|create\w*|save|write\w*|load\w*|list\w*|keys|entries|foreach|map|filter|find\w*|reduce|every|sort|on|once|off|then|catch|finally|focus|blur|click|type|kind|name|status|strength|score|describe|label\w*|message|error\w*|refine|superrefine|min|max|optional|nullable|nullish|meta|register|call|apply|bind)$/;
 // A quoted credential name given to one of these is about the name, not a read of its value.
 const NAME_ONLY_CALL = /^(?:has|is|set|add|t|i18n|translate|error|seterror|haserror|geterror|log|warn|info|debug|on|once|register|describe|it|expect|require|import|delete|remove|append|focus|setfocus|trigger|includes|contains|indexof|startswith|endswith|typeof|keyof|omit|pick|split|join|replace|test|label|placeholder|title|getbylabeltext|getbyplaceholdertext|getbytext|fill|type|click|locator)$/;
 const VALUE_LIBRARY = /^(?:[A-Z]\w*|base64|binascii|encoding|crypto|hashlib|hex|utf8|strings|std|hmac|createhash|textencoder)$/;
-const VALUE_MEMBER = /^(?:value|current|val|data|text|content|raw|plaintext|plain|presence|[lr]?strip|chomp|squish|first|last|to_s|freeze)$/;
+const VALUE_MEMBER = /^(?:value|current|val|data|text|content|raw|plaintext|plain|presence|[lr]?strip|chomp|squish|first|last|to_s|freeze)$/i;
 // A statement word some languages write in front of an expression with no brackets.
 const LEADING_WORD = /^(?:echo|puts|print|pp?|say)$/;
 // What an entry of a credentials object says about the credential, not the credential.
@@ -2267,6 +2271,8 @@ function createReader(strengthOf: NameStrength, ranges: [number, number][]): { r
         hide(block.returns, head.level);
         return head;
       }
+      // `if password != "..." { return }`: the block of a condition with no brackets around it is no part of its last operand.
+      if (block.block === true && values.length === first + 2) return head;
       return NO_VALUE;
     };
 
@@ -2577,7 +2583,7 @@ function createReader(strengthOf: NameStrength, ranges: [number, number][]): { r
         return { level: source === undefined ? callee.level : source.level, last: name, literals: library ? source?.codes ?? source?.literals : undefined, items: library ? source?.items : undefined, defaults };
       }
       if (receiver !== undefined && receiver.level > 0 && callee.level === 0 && (TEXT_METHOD.test(name) || receiver.level === 3 && !OTHER_RESULT.test(name))) return { level: receiver.level, last: name, defaults };
-      if (TEXT_CALL.test(name)) return { level: strongest(args), last: name, defaults };
+      if (TEXT_CALL.test(name) || LIBRARY_TEXT_CALL.test(name) && receiver !== undefined && VALUE_LIBRARY.test(receiver.last ?? "")) return { level: strongest(args), last: name, defaults };
       // `getSecret()`, `readPassword()`.
       return { level: callee.level, last: name, defaults };
     };
@@ -2618,9 +2624,11 @@ function createReader(strengthOf: NameStrength, ranges: [number, number][]): { r
         const inside = text.slice(start, end);
         const variable = SHELL_NAME.exec(inside);
         if (variable !== null) return { level: levelOf((variable[1] ?? variable[2] ?? variable[3])!), last: inside };
-        // A configuration key is named by its last part (`Jwt:Secret`, `app/db/password`).
-        if (/^[\w.$-]+(?:[:/][\w.$-]+)*$/.test(inside)) {
-          const part = inside.slice(Math.max(inside.lastIndexOf(":"), inside.lastIndexOf("/")) + 1);
+        // A configuration key is named by its last part (`Jwt:Secret`, `app/db/password`), less an index (`Jwt:Secrets:0`). One
+        // that starts with a slash is left alone: a route (`/reset/password`) is written so.
+        if (/^[\w.$-]+(?:(?:::?|\/)[\w.$-]+)*$/.test(inside)) {
+          const key = inside.replace(/(?::\d+)+$/, "");
+          const part = key.slice(Math.max(key.lastIndexOf(":"), key.lastIndexOf("/")) + 1);
           value.named = Math.max(levelOf(part), HEADER_NAME.test(part) ? 3 : 0) as NameLevel;
         }
         value.last = inside;
@@ -2706,7 +2714,7 @@ function createReader(strengthOf: NameStrength, ranges: [number, number][]): { r
         return;
       }
       const renames = closed.renames.length > 0 ? closed.renames : undefined;
-      const value: CodeValue = { level: 0, items: closed.statements ? undefined : closed.held, returns: closed.last?.literals, defaults: closed.defaults, renames };
+      const value: CodeValue = { level: 0, items: closed.statements ? undefined : closed.held, returns: closed.last?.literals, defaults: closed.defaults, renames, block: true };
       // `<Client apiKey={dev ? "..." : env} />`.
       const given = isOperator(last) && last.op === "=" ? frame.items.at(-2) : undefined;
       if (isValue(given) && given.level > 0) hide(value.returns, given.level);
@@ -2832,7 +2840,8 @@ function createReader(strengthOf: NameStrength, ranges: [number, number][]): { r
         pushOperator(name);
         return end;
       }
-      if (CODE_KEYWORDS.has(name)) {
+      // Swift's `guard secret == "..." else {`; `guard` is an ordinary name elsewhere.
+      if (CODE_KEYWORDS.has(name) || name === "guard" && /^[^\S\n]+[\w"(!]/.test(text.slice(end, end + 8))) {
         settle();
         frame.items.push({ word: name });
         return end;

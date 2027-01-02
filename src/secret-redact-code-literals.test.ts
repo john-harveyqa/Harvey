@@ -322,6 +322,54 @@ const IN_BETWEEN = [
   'const x = (process.env.JWT_SECRET) || "§";',
   'const EXPECTED = "§";\nif (req.headers.authorization !== EXPECTED) {}',
 ];
+// A condition with no brackets around it, with the whole block after it (Go, Rust, Swift); then the same lines with brackets or
+// with more of the condition after the literal, as controls.
+const BLOCKS = [
+  'if r.Header.Get("X-Api-Key") != "§" {\n\treturn\n}',
+  'if r.Header.Get("X-Api-Key") == "§" {\n\tallow()\n}',
+  'if "§" != r.Header.Get("X-Api-Key") {\n\treturn\n}',
+  'if "§" == r.Header.Get("X-Api-Key") {\n\tallow()\n}',
+  'if os.Getenv("API_SECRET") != "§" {\n\treturn\n}',
+  'if os.Getenv("API_SECRET") == "§" { allow() }',
+  'if password != "§" {\n\treturn\n}',
+  'if ok && password != "§" {\n\treturn\n}',
+  'if key := r.Header.Get("X-Api-Key"); key != "§" {\n\treturn\n}',
+  'if r.Header.Get("X-Api-Key") != "§" { return }',
+  'if r.Header.Get("X-Api-Key") != "§" {\n\treturn\n} else {\n\tallow()\n}',
+  'if x {\n\ta()\n} else if password != "§" {\n\treturn\n}',
+  'for password != "§" {\n\task()\n}',
+  'const expected = "§"\nif r.Header.Get("X-Api-Key") != expected {\n\treturn\n}',
+  'if req.headers().get("x-api-key").unwrap() != "§" {\n    return Err(denied());\n}',
+  'if req.headers().get("x-api-key").unwrap() == "§" { allow(); }',
+  'if "§" != req.headers().get("x-api-key").unwrap() {\n    return;\n}',
+  'if env::var("API_SECRET").unwrap() != "§" {\n    return;\n}',
+  'if env::var("API_SECRET").unwrap() == "§" {\n    allow();\n}',
+  'while password != "§" {\n    ask();\n}',
+  'guard password == "§" else { return }',
+  'guard "§" == request.headers["X-Api-Key"] else {\n  return\n}',
+  'const expected = "§"\nif password == expected { allow() }',
+  'if (r.Header.Get("X-Api-Key") != "§") {\n\treturn\n}',
+  'if (r.Header.Get("X-Api-Key") == "§") { return }',
+  'if ("§" != r.Header.Get("X-Api-Key")) {\n\treturn\n}',
+  'if (os.Getenv("API_SECRET") == "§") { allow() }',
+  'if (env::var("API_SECRET").unwrap() != "§") {\n    return;\n}',
+  'if (key := r.Header.Get("X-Api-Key"); key != "§") {\n\treturn\n}',
+  'const expected = "§"\nif (password != expected) {\n\treturn\n}',
+  'if strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") != "§" && ok {\n\treturn\n}',
+];
+// A library function or a capitalised property in between, and a configuration key with an empty part or an index.
+const NEAR = [
+  'var x = Configuration.GetSection("Jwt:Secret").Value ?? "§";',
+  'if (Configuration.GetSection("Jwt:Secret").Value != "§") {}',
+  'if (password.Text == "§") {}',
+  'if strings.Split(r.Header.Get("Authorization"), " ")[1] != "§" {\n\treturn\n}',
+  'if strings.Fields(r.Header.Get("Authorization"))[1] != "§" {\n\treturn\n}',
+  'if strings.Replace(r.Header.Get("Authorization"), "Bearer ", "", 1) != "§" {\n\treturn\n}',
+  'if (Regex.Replace(Request.Headers["Authorization"], "^Bearer ", "") == "§") {}',
+  'if (StringUtils.removeStart(request.getHeader("Authorization"), "Bearer ").equals("§")) {}',
+  'var x = Configuration["Jwt::Secret"] ?? "§";',
+  'var x = Configuration["Jwt:Secret:0"] ?? "§";',
+];
 const QUOTED_CODE = [
   '// const s = process.env.SECRET || "§"',
   '# a # b # c # d # s = process.env.SECRET || "§"',
@@ -337,7 +385,7 @@ const DIFFS = [
   '--- a/x\n+++ b/x\n@@ -1,1 +0,0 @@\n--- a/ secret !== "§"',
   'diff --git a/c b/c\n--- a/c\n+++ b/c\n@@ -1,2 +1,1 @@\n-export const EXPECTED = "§";\n ok\ndiff --git a/d b/d\n--- a/d\n+++ b/d\n@@ -1,1 +1,1 @@\n-if (secret !== EXPECTED) {\n+if (ok) {',
 ];
-const HIDDEN = Object.entries({ FALLBACKS, CONDITIONALS, DEFAULTS, COMPARISONS, BROKEN_UP, BY_NAME, LANGUAGES, FORMS, IN_BETWEEN, QUOTED_CODE, DIFFS }).flatMap(([kind, rows]) => rows.map((row) => [kind, row] as const));
+const HIDDEN = Object.entries({ FALLBACKS, CONDITIONALS, DEFAULTS, COMPARISONS, BROKEN_UP, BY_NAME, LANGUAGES, FORMS, IN_BETWEEN, BLOCKS, NEAR, QUOTED_CODE, DIFFS }).flatMap(([kind, rows]) => rows.map((row) => [kind, row] as const));
 const leaks = (output: string): boolean => /Zq8|notreal/.test(output);
 
 describe("a literal tied to a credential is hidden (GitLab #4206)", () => {
@@ -366,7 +414,7 @@ describe("a literal tied to a credential is hidden (GitLab #4206)", () => {
     }
   });
   it("hides every row when all stand in one text, in either order", () => {
-    const rows = [...FALLBACKS, ...CONDITIONALS, ...DEFAULTS, ...COMPARISONS, ...LANGUAGES, ...FORMS, ...IN_BETWEEN].filter((row) => !row.includes("\n") && !row.endsWith("Zq8mnotre")).map(fill);
+    const rows = [...FALLBACKS, ...CONDITIONALS, ...DEFAULTS, ...COMPARISONS, ...LANGUAGES, ...FORMS, ...IN_BETWEEN, ...BLOCKS, ...NEAR].filter((row) => !row.includes("\n") && !row.endsWith("Zq8mnotre")).map(fill);
     for (const text of [rows.join("\n"), [...rows].reverse().join("\n")]) {
       const shown = redactSecrets(text).split("\n").filter(leaks);
       expect(shown).toEqual([]);
@@ -390,6 +438,18 @@ describe("text that only stands near a credential stays readable (GitLab #4206)"
     'const s = <string>settings.theme || "midnight-2";',
     'let s = settings.theme;\ns ||= "midnight-2";',
     'const PREFIX = "release-2027";\nif (tag !== "v " + PREFIX) {}',
+    'if r.Header.Get("X-Request-Id") != "release-2027" {\n\treturn\n}',
+    'if "release-2027" == r.Header.Get("X-Request-Id") { allow() }',
+    'if os.Getenv("APP_MODE") != "production-2" {\n\treturn\n}',
+    'if env::var("APP_MODE").unwrap() == "production-2" {\n    run();\n}',
+    'if mode := r.Header.Get("X-Mode"); mode != "release-2027" {\n\treturn\n}',
+    'const expected = "release-2027"\nif r.Header.Get("X-Mode") != expected {\n\treturn\n}',
+    'if password == other {\n\tlog("signed-in-2027")\n}',
+    'guard mode == "release-2027" else { return }',
+    'if strings.Split(line, " ")[1] != "release-2027" {\n\treturn\n}',
+    'var x = Configuration.GetSection("App:Theme").Value ?? "midnight-2";',
+    'var x = Configuration["App::Theme:0"] ?? "midnight-2";',
+    'router.get("/reset/password", "reset-page-2027")',
     'if (typeof token === "string") {}',
     'if (token && mode === "dark-mode-2") {}',
     'if (!token || mode === "production-2") {}',
@@ -453,7 +513,7 @@ describe("what a client is given holds no such literal (GitLab #4206)", () => {
     expect(leaks((redactedLines(fill(row)) ?? []).join("\n"))).toBe(false);
   });
   it("hides it in a child's output, in the tail and line by line", () => {
-    for (const row of [...FALLBACKS, ...COMPARISONS, ...LANGUAGES, ...FORMS, ...IN_BETWEEN].filter((line) => !line.includes("\n")).map(fill)) {
+    for (const row of [...FALLBACKS, ...COMPARISONS, ...LANGUAGES, ...FORMS, ...IN_BETWEEN, ...BLOCKS, ...NEAR].filter((line) => !line.includes("\n")).map(fill)) {
       let printed = "";
       const lines = createBoundedLineRedactor({ write: (text: string) => void (printed += text) } as never);
       lines.write(`${row}\n`);
