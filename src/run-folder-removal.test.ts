@@ -2,7 +2,7 @@
 // makes the removal's deadline 1 ms, less than the removing process takes to start, so the folder is still there
 // afterwards. A removal done in Harvey's own process takes no deadline and leaves no folder, and fails the row.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -48,6 +48,42 @@ describe("removing a folder a client's code ran in ends at a deadline and names 
     run.cleanup();
     expect(existsSync(runDir)).toBe(true);
     expect(said()).toContain("a client-code run's folder was not removed yet (ETIMEDOUT)");
+  });
+
+  // GitLab #4362: the registry credential is a file Harvey wrote, and goes even when the folder stays.
+  const installRun = (): ReturnType<typeof sandboxedClientRun> => {
+    vi.stubEnv("TMPDIR", mkdtempSync(join(root, "tmp-")));
+    const credential = join(tree({ "credential": "registry=https://registry.example.invalid/\n//registry.example.invalid/:_authToken=made-up-token-4362-not-real\n" }), "credential");
+    return sandboxedClientRun({ kind: "seatbelt", nodeFiles: [] }, { checkout: tree({ "a.js": "" }), checkoutIsRunCopy: false, network: "registry", parent: { HARVEY_CLIENT_INSTALL_NPMRC: credential } }, "/usr/bin/true", []);
+  };
+
+  it("an install's run folder gives up its registry credential, and is named as possibly holding a copy", () => {
+    const run = installRun();
+    const npmrc = join(run.env.HOME!, ".npmrc");
+    expect(existsSync(npmrc)).toBe(true);
+    const said = hearStderr();
+    deadline.passed = true;
+    vi.useFakeTimers();
+    try {
+      run.cleanup();
+      expect(existsSync(npmrc)).toBe(false);
+      expect(said()).toContain(`${dirname(run.env.HOME!)}; it may still hold a copy of the registry credential`);
+      vi.advanceTimersByTime(10_000);
+      expect(said()).toContain(`was not removed (ETIMEDOUT); delete it once nothing is writing there: ${dirname(run.env.HOME!)}`);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not remove another folder's .npmrc through a home replaced by a link", () => {
+    const run = installRun();
+    const other = tree({ ".npmrc": "kept" });
+    rmSync(run.env.HOME!, { recursive: true });
+    symlinkSync(other, run.env.HOME!);
+    hearStderr();
+    run.cleanup();
+    expect(readFileSync(join(other, ".npmrc"), "utf8")).toBe("kept");
+    expect(existsSync(dirname(run.env.HOME!))).toBe(false);
   });
 
   it("a recorded M8 run folder", () => {
