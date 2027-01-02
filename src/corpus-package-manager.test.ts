@@ -279,7 +279,7 @@ setInterval(() => process.stdout.write('still-running\\n'), 50);
     } finally {
       // External cleanup for the failing direction (no escalation leaves the child alive).
       const leaked = pid ?? (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined);
-      if (leaked) { try { process.kill(leaked, "SIGKILL"); } catch { /* already reaped */ } }
+      if (leaked !== undefined && leaked > 1) { try { process.kill(leaked, "SIGKILL"); } catch { /* already reaped */ } }
     }
   });
 
@@ -309,7 +309,7 @@ process.exit(0);
       // settlement plus disclosure, not containment.
       expect(() => process.kill(Number(readFileSync(grandchildPid, "utf8")), 0)).not.toThrow();
     } finally {
-      if (existsSync(grandchildPid)) { try { process.kill(Number(readFileSync(grandchildPid, "utf8")), "SIGKILL"); } catch { /* already gone */ } }
+      if (existsSync(grandchildPid)) { try { const pid = Number(readFileSync(grandchildPid, "utf8")); if (pid > 1) process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
     }
   });
 

@@ -89,11 +89,18 @@ describe.runIf(process.platform === "linux")("signalOwnedGroup (#1333/#1389) —
 });
 
 describe("signalOwnedGroup (#1333/#1389) — boundaries", () => {
-  it("reports an absent group as gone and refuses the groups kill() treats as broadcasts", async () => {
+  it("reports an absent group as gone", async () => {
     const child = spawn(process.execPath, ["-e", ""], { detached: true, stdio: "ignore" });
     await new Promise((done) => child.once("close", done));
     await expect(signalOwnedGroup(child.pid!, "SIGKILL")).resolves.toBe("gone");
-    for (const pid of [0, 1, -1]) await expect(signalOwnedGroup(pid, "SIGKILL")).rejects.toThrow("refusing to signal");
+  });
+
+  // GitLab#4346: a broadcast pid handed to the real process.kill would signal every process of the account if the refusal ever
+  // broke. The kill here only records, so the refusal is the only thing under test and nothing can be signalled.
+  it("refuses the groups kill() treats as broadcasts without calling kill for them", async () => {
+    const { kill, calls } = scriptedKill(["OK"]);
+    for (const pid of [0, 1, -1]) await expect(signalOwnedGroup(pid, "SIGKILL", 1_000, kill)).rejects.toThrow("refusing to signal");
+    expect(calls).toEqual([]);
   });
 });
 
@@ -123,7 +130,10 @@ describe("waitForGroupGone (GitLab#2850)", () => {
 
   it("does not hide an error other than ESRCH and EPERM, and refuses the broadcast groups", async () => {
     await expect(waitForGroupGone(4242, 1_000, 0, scriptedKill(["EINVAL"]).kill, clock(), noSleep)).rejects.toMatchObject({ code: "EINVAL" });
-    for (const pid of [0, 1, -1]) await expect(waitForGroupGone(pid, 1_000)).rejects.toThrow("refusing to probe");
+    // GitLab#4346: the probe is recording, so a refusal that broke would show up as a recorded call, not as a signal to the account.
+    const { kill, calls } = scriptedKill(["OK"]);
+    for (const pid of [0, 1, -1]) await expect(waitForGroupGone(pid, 1_000, 0, kill, clock(), noSleep)).rejects.toThrow("refusing to probe");
+    expect(calls).toEqual([]);
   });
 });
 

@@ -210,7 +210,7 @@ describe("review-replay --execute when the case loop fails while a child still w
   const writer = join(stray, "writer.cjs");
   afterAll(() => {
     // Only the writer this test started is signalled, by the pid it recorded.
-    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pid = Number(readFileSync(pidFile, "utf8")); if (pid > 1) process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
     try { rmSync(readFileSync(workFile, "utf8"), { recursive: true, force: true }); } catch { /* not recorded */ }
   });
 
@@ -275,12 +275,12 @@ describe("review-replay --execute when a reviewer's descendant is in another pro
   const stopFile = join(dir, "stop");
   afterAll(() => {
     writeFileSync(stopFile, "");
-    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pid = Number(readFileSync(pidFile, "utf8")); if (pid > 1) process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
   });
 
   const endSleeper = (): void => {
     writeFileSync(stopFile, "");
-    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pid = Number(readFileSync(pidFile, "utf8")); if (pid > 1) process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
     rmSync(pidFile, { force: true });
     rmSync(stopFile, { force: true });
   };
@@ -326,7 +326,7 @@ describe("review-replay --execute when a reviewer leaves a fork loop in its own 
   const marker = join(dir, "forking");
   afterAll(() => {
     // Only the group this test's fake reviewer led is signalled, by the pid it recorded.
-    try { process.kill(-Number(readFileSync(pgidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pgid = Number(readFileSync(pgidFile, "utf8")); if (pgid > 1) process.kill(-pgid, "SIGKILL"); } catch { /* already gone */ }
   });
 
   it("leaves no process alive in the reviewer's group when it returns", async () => {
@@ -387,7 +387,7 @@ describe("review-replay --execute when the reviewer's process group still has me
   const parentPidFile = join(dir, "perl.pid");
   afterAll(() => {
     // Only the perl process this test's stand-in started is signalled, by the pid it recorded; its zombie child goes with it.
-    try { process.kill(Number(readFileSync(parentPidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pid = Number(readFileSync(parentPidFile, "utf8")); if (pid > 1) process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
   });
 
   it("prints the still-had-members line and the end-of-run count, and exits 1", async () => {
