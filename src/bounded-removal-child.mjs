@@ -2,6 +2,8 @@
 // It ends itself at the deadline it is given, because the process that started it may be gone. A thread keeps the time:
 // no timer runs on this one while rmSync does.
 import { rmSync } from "node:fs";
+import { setTimeout } from "node:timers";
+import { URL } from "node:url";
 import { isMainThread, Worker, workerData } from "node:worker_threads";
 
 if (isMainThread) {
