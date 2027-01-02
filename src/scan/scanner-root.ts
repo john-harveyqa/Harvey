@@ -59,20 +59,23 @@ function checkoutOf(path: string): string | undefined {
 }
 
 /**
- * The reason Semgrep is not started under the git on PATH (it ignores rule 3's settings, or the check could not be
- * made); undefined when it honours them or no git is installed. Only git's own launch finding no git allows: an ENOENT
+ * The reason Semgrep is not started under the git on PATH (it is shown to ignore rule 3's settings, or whether it does
+ * is not known, GitLab #4126); undefined when it honours them or no git is installed. Only git's own launch finding no git allows: an ENOENT
  * from anything else (a missing TMPDIR, GitLab #2439) is a check that was not made, and refuses.
  */
 function scannerGitRefusal(): string | undefined {
+  const notChecked = (why: string): string => `semgrep was not started: whether the git it would start honours the settings that stop a repository's own configuration from running commands could not be checked (GitLab #2439): ${why}`;
   try {
     const refusal = overrideChannelRefusal();
-    return refusal === undefined ? undefined : `semgrep was not started: the git it would start ignores the settings that stop a repository's own configuration from running commands (GitLab #2422): ${refusal}`;
+    if (refusal === undefined) return undefined;
+    if (!refusal.notHonoured) return notChecked(refusal.reason);
+    return `semgrep was not started: the git it would start ignores the settings that stop a repository's own configuration from running commands (GitLab #2422): ${refusal.reason}`;
   } catch (error) {
     if (gitNotInstalled(error)) return undefined;
     const { code, syscall } = error as { code?: unknown; syscall?: unknown };
     // The error's own message can name a local path, and this reason reaches the client deliverable.
     const named = error instanceof Error && error.message.startsWith("client-git: ") ? error.message : `${String(code ?? "an error")}${typeof syscall === "string" ? ` from ${syscall.split(" ")[0]}` : ""}`;
-    return `semgrep was not started: whether the git it would start honours the settings that stop a repository's own configuration from running commands could not be checked (GitLab #2439): ${named}`;
+    return notChecked(named);
   }
 }
 
@@ -140,14 +143,16 @@ const SCANNER_GIT_CONFIG: readonly (readonly [string, string])[] = [["safe.bareR
  * found (TruffleHog's --only-verified), so a candidate it reports is one a provider answered for, wherever the operator's
  * network sends those requests. `git: false` leaves the git configuration out, for a scanner whose own git must reach a
  * repository over a transport the overrides refuse (TruffleHog's file:// clone; on a git whose upload-pack would lazy-fetch,
- * src/scan/secrets.ts does not start that clone for a partial-clone source, GitLab #2421).
+ * src/scan/secrets.ts does not start that clone for a partial-clone source, GitLab #2421). `tmpdir` replaces the
+ * operator's temporary folder with one Harvey made for the run, so what a stopped scanner leaves there goes with it.
  */
-export function scannerChildEnv(options: { network?: boolean; git?: false } = {}): Record<string, string> {
+export function scannerChildEnv(options: { network?: boolean; git?: false; tmpdir?: string } = {}): Record<string, string> {
   const env = clientChildEnv(process.env, options.network ? Object.fromEntries(PROXIES.map((name) => [name, process.env[name]])) : {});
   // 413-R1-1: a git that honours this variable but whose upload-pack does not default it (2.45.0) would otherwise
   // lazy-fetch through a partial clone's promisor remote in TruffleHog's clone; src/client-git.ts's probe is the check,
   // this is the second wall.
   env.GIT_NO_LAZY_FETCH = "1";
+  if (options.tmpdir !== undefined) env.TMPDIR = options.tmpdir;
   if (options.git === false) return env;
   SCANNER_GIT_CONFIG.forEach(([key, value], index) => {
     env[`GIT_CONFIG_KEY_${index}`] = key;

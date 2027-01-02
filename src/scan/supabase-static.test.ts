@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Finding } from "../findings.js";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { definerReviewFindings } from "../definer-review.js";
+import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
 import { toSarif } from "../sarif.js";
 import {
   checkEdgeFunctionVerifyJwt,
@@ -737,6 +739,201 @@ grant execute on function public.promote_to_admin(uuid) to authenticated;`;
     expect(JSON.stringify(findings)).not.toContain(planted);
   });
 
+  // GitLab #3853: the migration feed blanks `--` runs, and a key's BEGIN line and a connection string can both hold one.
+  // Each row is read through both feeds: the committed migration, and the body as a connected database returns it.
+  const keyLines = ["madeUpKeyLineOne0000AAAAbbbbCCCC", "madeUpKeyLineTwo1111DDDDeeeeFFFF"];
+  const key = ["-----BEGIN PRIVATE", "KEY-----\n"].join(" ") + keyLines.join("\n") + ["\n-----END PRIVATE", "KEY-----"].join(" ");
+  const quotedInBody: [string, string, string[]][] = [
+    ["a dollar-quoted key", `  perform private.sign($k$${key}$k$);\n`, keyLines],
+    ["a quoted key after a block comment holding an apostrophe", `  /* the client's key */\n  perform private.sign('${key}');\n`, keyLines],
+    ["a quoted key after dollar-quoted text holding an apostrophe", `  perform private.note($n$the client's key$n$);\n  perform private.sign('${key}');\n`, keyLines],
+    ["a key inside a block comment", `  /* old key:\n${key}\n  */\n`, keyLines],
+    ["a dollar-quoted connection string whose value holds a double dash", "  perform private.dial($c$postgres://app:madeUpFirst--madeUpSecond@db.example/app$c$);\n", ["madeUpFirst", "madeUpSecond"]],
+    // A comment between a label and its value: hidden only once the comment is blanked, so both readings are needed.
+    ["a value one comment away from its label, beside a key", `  perform private.sign($k$${key}$k$);\n  password := -- set by hand\n    'madeUpValue0000Planted';\n`, [...keyLines, "madeUpValue0000Planted"]],
+  ];
+  const statement = "update public.profiles set role = 'admin' where id = target_user_id;";
+  for (const [name, lines, planted] of quotedInBody) {
+    it(`hides ${name} and keeps the privileged statement (GitLab #3853)`, () => {
+      const findings = checkMigrationDefinerAuthz(writeMigrations({ "0001_secdef.sql": promoteToAdmin.replace("begin\n", `begin\n${lines}`) }));
+      expect(findings).toHaveLength(1);
+      expect(findings[0]!.evidence).toContain(statement);
+      for (const value of planted) expect(JSON.stringify(findings)).not.toContain(value);
+    });
+  }
+  for (const [name, lines, planted] of quotedInBody.slice(0, 5)) {
+    it(`hides ${name} on the live-database feed (GitLab #3853)`, () => {
+      const findings = definerReviewFindings([{ schema: "public", name: "f", argNames: [], exposedTo: ["anon"], body: `\nbegin\n${lines}  ${statement}\nend;\n` }]);
+      expect(findings).toHaveLength(1);
+      expect(findings[0]!.evidence).toContain(statement);
+      for (const value of planted) expect(JSON.stringify(findings)).not.toContain(value);
+    });
+  }
+
+  it("prints no text of a line comment, with or without a credential in the body (GitLab #3853)", () => {
+    for (const lines of ["", `  perform private.sign($k$${key}$k$);\n`]) {
+      const sql = promoteToAdmin.replace("begin\n", `begin\n${lines}  -- api key: madeUpNote0000\n  -- auth.uid() is checked by the caller\n`);
+      const findings = checkMigrationDefinerAuthz(writeMigrations({ "0001_secdef.sql": sql }));
+      expect(findings, "a comment naming auth.uid() does not clear the function").toHaveLength(1);
+      expect(findings[0]!.evidence).not.toContain("madeUpNote0000");
+      expect(findings[0]!.evidence).not.toContain("checked by the caller");
+      expect(findings[0]!.evidence).toContain(statement);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #3854: both checks print the parameter names in the id and the location.
+  const defaults: [string, string][] = [
+    ["compact JSON", `p_cfg jsonb default '{"mode":"x","key":"madeUpValue0000Planted"}', target_user_id uuid default null`],
+    ["a dollar-quoted value", "p_cfg text default $d$x,madeUpValue0000Planted$d$, target_user_id uuid default null"],
+    ["a call holding a comma", "p_cfg jsonb default jsonb_build_object('key', 'madeUpValue0000Planted'), target_user_id uuid default null"],
+    ["a value holding a bracket", "p_cfg text default 'a) b,madeUpValue0000Planted', target_user_id uuid default null"],
+    ["an escape string", String.raw`p_cfg text default E'it\'s,madeUpValue0000Planted', target_user_id uuid default null`],
+  ];
+  for (const [name, parameters] of defaults) {
+    it(`keeps a parameter default out of the id and location: ${name} (GitLab #3854)`, () => {
+      const write = promoteToAdmin.replace("target_user_id uuid", () => parameters);
+      const read = `
+create or replace function public.dump_users(${parameters})
+returns setof public.users language plpgsql security definer as $$
+begin
+  return query select * from public.users;
+end;
+$$;
+grant execute on function public.dump_users(jsonb, uuid) to anon;`;
+      const dir = writeMigrations({ "0001_secdef.sql": write, "0002_dump.sql": read });
+      const authz = checkMigrationDefinerAuthz(dir);
+      const anon = checkMigrationDefinerAnonGrant(dir);
+      expect(authz.map((f) => f.id)).toEqual(["SB-DEFINER-AUTHZ-public.promote_to_admin(p_cfg, target_user_id)@0001_secdef.sql"]);
+      expect(anon.map((f) => f.id)).toEqual(["SB-DEFINER-ANON-GRANT-public.dump_users(p_cfg, target_user_id)"]);
+      expect(authz[0]!.location).toMatch(/0001_secdef\.sql:2 \(public\.promote_to_admin\(p_cfg, target_user_id\)\)$/);
+      expect(anon[0]!.location).toMatch(/0002_dump\.sql:2 \(public\.dump_users\(p_cfg, target_user_id\)\)$/);
+      expect(JSON.stringify([authz, anon])).not.toContain("madeUpValue0000Planted");
+    });
+  }
+
+  // The two checks' rows as the client's document holds them, after repeated rows are dropped.
+  const meta: ReportMeta = {
+    client: "Acme", subtitle: "s", date: "2026-12-28", commit: "abc1234", auditor: "Harvey", confidential: false,
+    overallHealth: 7, tenantIsolation: "Not assessed", authModel: "a", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const delivered = (dir: string): Finding[] => {
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "d", reason: "r" }], { connected: false, dynamic: false, llm: false }, [...checkMigrationDefinerAuthz(dir), ...checkMigrationDefinerAnonGrant(dir)], meta);
+    expect(validateFindings(document).errors.filter((error) => error.includes("duplicate id"))).toEqual([]);
+    return document.findings.filter((f) => f.id.startsWith("SB-DEFINER-"));
+  };
+  const reader = (name: string, list: string): string => `create function public.${name}(${list}) returns setof public.orders language sql security definer as $$ select * from public.orders $$;\n`;
+  const writer = (name: string, list: string): string => `create function public.${name}(${list}) returns void language sql security definer as $$ update public.orders set a = 1 $$;\n`;
+  const anonGrant = "grant execute on function public.list_orders(date, date) to anon;\n";
+
+  // 435-R1-1: a client who revokes one overload has to see the other.
+  const overloads: [string, string, string][] = [
+    ["a default holding brackets", "p_since timestamptz default now(), p_until timestamptz default now()", "p_since date, p_until date"],
+    ["a default holding a comma", `p_cfg jsonb default '{"a":1,"b":2}'`, "p_cfg text"],
+    ["a type holding a comma", "p_n numeric(10,2)", "p_n text"],
+    ["an array bound", "int[3]", "int"],
+    ["a plain type", "p_a uuid", "p_a text"],
+    ["a list that is not read", "p_a text default {1}", "p_a text default {2}"],
+  ];
+  for (const [name, one, two] of overloads) {
+    it(`delivers a row for each of two overloads told apart by ${name} (GitLab #3854)`, () => {
+      for (const gap of ["\n", ""]) {
+        const pair = (make: typeof reader): string => make("list_orders", one).trim() + gap + make("list_orders", two);
+        const read = delivered(writeMigrations({ "0001.sql": `${pair(reader)}${anonGrant}` }));
+        rmSync(root, { recursive: true, force: true });
+        const write = delivered(writeMigrations({ "0001.sql": pair(writer) }));
+        rmSync(root, { recursive: true, force: true });
+        for (const rows of [read, write]) {
+          expect(rows).toHaveLength(2);
+          expect(new Set(rows.map((f) => f.id)).size).toBe(2);
+          expect(rows.map((f) => /:(\d+) /.exec(f.location)![1]).sort()).toEqual(gap ? ["1", "2"] : ["1", "1"]);
+        }
+      }
+    });
+  }
+
+  it("keeps one row for the same declaration written twice in a file, and one per file across files (GitLab #3854)", () => {
+    const twice = reader("list_orders", "p_a uuid") + reader("list_orders", "p_a  UUID default null") + anonGrant;
+    expect(delivered(writeMigrations({ "0001.sql": twice }))).toHaveLength(1);
+    rmSync(root, { recursive: true, force: true });
+    const rows = delivered(writeMigrations({ "0001.sql": reader("list_orders", "p_a uuid") + anonGrant, "0002.sql": reader("list_orders", "p_a uuid") + reader("list_orders", "p_a text") + anonGrant }));
+    expect(rows.map((f) => f.id)).toEqual(["", "#2", "#3"].map((suffix) => `SB-DEFINER-ANON-GRANT-public.list_orders(p_a)${suffix}`));
+  });
+
+  // 435-S1-1, 435-R1-2: each spelling behind a type whose bracket ended the list main read.
+  const spellings: [string, string][] = [
+    ["an empty default before a block comment", "p_a text default ''/* none */, p_b text default 'it''s, plantedValue7788'"],
+    ["an empty default before a line comment", "p_a text default ''-- none\n, p_b text default 'it''s, plantedValue7788'"],
+    ["an empty default before an operator", "p_a boolean default ''='x', p_b text default 'it''s, plantedValue7788'"],
+    ["a continued escape string", "p_a text default 'x', p_b text default E'a'\n 'it\\'s, plantedValue7788'"],
+    ["a continued escape string with a line comment between", "p_a text default 'x', p_b text default E'a' -- more\n 'it\\'s, plantedValue7788'"],
+  ];
+  for (const [name, list] of spellings) {
+    it(`names the parameters and prints no default text for ${name} (GitLab #3854)`, () => {
+      const parameters = `p_n numeric(10,2), ${list}`;
+      const rows = delivered(writeMigrations({ "0001.sql": reader("list_orders", parameters) + writer("set_orders", parameters) + anonGrant }));
+      expect(rows.map((f) => f.id).sort()).toEqual(["SB-DEFINER-ANON-GRANT-public.list_orders(p_n, p_a, p_b)", "SB-DEFINER-AUTHZ-public.set_orders(p_n, p_a, p_b)@0001.sql"]);
+      expect(rows.every((f) => f.location.endsWith("(p_n, p_a, p_b))"))).toBe(true);
+      expect(JSON.stringify(rows)).not.toContain("plantedValue7788");
+    });
+  }
+
+  // 435-S2-1, 435-S3-1, 435-R3-1: where the file does not show for certain what a list holds, the row names no parameter.
+  const executedBy = (open: string, close: string) => (statement: string): string => `do $d$ begin execute ${open}${statement.trim().replace(/;$/, "")}${close}; end $d$;\n`;
+  const uncertain: [string, string, string, (statement: string) => string][] = [
+    ["a string with doubled quotes", "", "p_a text default ''-a,plantedValue7788==''", executedBy("'", "'")],
+    ["a string joined with quote_literal", "", "p_a text default ' || quote_literal('-a,plantedValue7788=') || '", executedBy("'", "'")],
+    ["a string joined with a dollar-quoted piece", "", "p_a text default ' || $q$'-a,plantedValue7788='$q$ || '", executedBy("'", "'")],
+    ["a Unicode string with its own escape sign", "", "p_a text default !0027-a,plantedValue7788=!0027", executedBy("U&'", "' uescape '!'")],
+    ["a file after COPY rows", "copy public.t from stdin;\nit's here\n\\.\n", "p_a text default '', p_b text default ''", (statement) => statement],
+    ["a file after a psql command", "\\echo Don't stop\n", "p_a text default '', p_b text default ''", (statement) => statement],
+  ];
+  for (const [name, before, list, wrap] of uncertain) {
+    for (const first of ["", "p_n numeric(10,2), "]) {
+      it(`prints the placeholder for a list in ${name}${first && ", after a bracketed type"} (GitLab #3854)`, () => {
+        const sql = before + wrap(reader("list_orders", first + list)) + wrap(writer("set_orders", first + list)) + anonGrant;
+        const rows = delivered(writeMigrations({ "0001.sql": sql }));
+        expect(rows.map((f) => f.id).sort()).toEqual(["SB-DEFINER-ANON-GRANT-public.list_orders([…])", "SB-DEFINER-AUTHZ-public.set_orders([…])@0001.sql"]);
+        expect(rows.every((f) => f.location.endsWith("([…]))"))).toBe(true);
+      });
+    }
+  }
+
+  it("names the parameters of a declaration directly behind a byte order mark (GitLab #3854)", () => {
+    const rows = delivered(writeMigrations({ "0001.sql": `\uFEFF${writer("set_note", "p_id uuid, p_note text default ''")}` }));
+    expect(rows.map((f) => f.id)).toEqual(["SB-DEFINER-AUTHZ-public.set_note(p_id, p_note)@0001.sql"]);
+  });
+
+  it("prints no character run of any default over generated parameter lists (GitLab #3854)", () => {
+    let seed = 3854;
+    const pick = <T>(from: readonly T[]): T => { seed = (seed * 1103515245 + 12345) % 2147483648; return from[Math.floor((seed / 2147483648) * from.length)]!; };
+    // `zq` marks default and comment text; no name, type or function holds it.
+    const text = (quote: string): string => Array.from({ length: 1 + pick([0, 1, 2, 3]) }, () => pick(["zqA", ", zqB", ",zqC text", ") zqD", "(zqE", " -- zqF", "/* zqG", "$$zqH", '"zqI', "=zqJ", " default zqK", "[zqL", quote])).join("");
+    const strings = [
+      () => `'${text("''")}'`, () => `E'${text("\\'")}'`, () => `e'${text("''")}'`, () => `U&'${text("''")}'`, () => `$t$${text("'")}$t$`, () => "''",
+      () => `E'${text("\\'")}'\n  '${text("\\'")}'`, () => `E'${text("\\'")}' -- it's zqM, zqN\n '${text("\\'")}'`, () => `'${text("''")}'\n'${text("''")}'`,
+    ];
+    const defaults = [() => pick(strings)(), () => `${pick(strings)()}::text`, () => `${pick(strings)()}||${pick(strings)()}`, () => `coalesce(${pick(strings)()}, ${pick(strings)()})`, () => `(array[${pick(strings)()},${pick(strings)()}])[1]`, () => `${pick(strings)()}=${pick(strings)()}`];
+    const comments = ["", "", " ", "/* it's zqO, zqP */", "-- it's zqQ, zqR\n", "/* /* zqS */, zqT */"];
+    const types = ["text", "numeric(10,2)", "text[]", "character varying(9)", "public.kind"];
+    const names: string[][] = [];
+    let sql = "";
+    for (let i = 0; i < 1500; i++) {
+      const count = pick([1, 2, 3, 4]);
+      const own = Array.from({ length: count }, (_, k) => pick([`p_${k}`, `"p, ${k}"`]));
+      const list = own.map((name) => `${name} ${pick(types)}${pick(comments)}${pick([" default ", " = "])}${pick(comments)}${pick(defaults)()}${pick(comments)}`).join(",");
+      names.push(own);
+      sql += reader(`r_${i}`, list) + writer(`w_${i}`, list) + `grant execute on function public.r_${i}(text) to anon;\n`;
+    }
+    const rows = delivered(writeMigrations({ "0001.sql": sql }));
+    expect(rows.length).toBeGreaterThan(1500);
+    for (const f of rows) {
+      const [, kind, at, list] = /public\.(r|w)_(\d+)\((.*)\)\)$/.exec(f.location)!;
+      expect(`${f.id} ${f.location}`, kind).not.toContain("zq");
+      expect(list).toBe(names[Number(at)]!.join(", "));
+    }
+  });
+
   // #1470: the exact tree proposit ships — one function declared in an initial schema and redefined
   // by a later `create or replace` migration. Both rows are real (each names a file:line a reviewer
   // has to open), and under the old signature-only id they arrived as ONE id twice, which failed the
@@ -1422,7 +1619,7 @@ describe("SECURITY DEFINER functions of one migration file (GitLab #3860)", () =
     expect(rows(checkMigrationDefinerAuthz(migration(body(statements))))).toEqual([row("AUTHZ", "public.f()", 1)]);
   });
 
-  // Comments are blanked from the judged text, so a key or connection string that blanking cuts is withheld with the body.
+  // Comments are blanked from the judged text, and blanking cuts a key or connection string that holds a double dash.
   it.each([
     ["a key whose header holds the dashes of a comment", "update t set k = $k$-----BEGIN PRIVATE KEY-----\nbWFkZVVwVmFsdWUwMDAwUGxhbnRlZA\n-----END PRIVATE KEY-----$k$;"],
     ["a connection string whose password holds those dashes, in a dollar-quoted value", "update t set url = $c$postgres://svc:bWFkZVVwVmFsdWUwMDAwUGxhbnRlZA--x@db.example/app$c$;"],

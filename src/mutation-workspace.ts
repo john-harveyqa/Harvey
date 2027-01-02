@@ -2,9 +2,10 @@ import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isSpecialFile, readAnySizeRegularFileBytes, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
+import { ROW_PATHS_NAMED } from "./quality-scan.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
-import { detectTestRunner, inTestLocation, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, packageTestGapReason, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
+import { detectTestRunner, helperReader, inTestLocation, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, packageTestGapReason, projectPath, projectPaths, projectText, noTestRunnerReason, strykerRunnerOptions, verifyMutationScope, boundedSourceGaps, unnamedEntries, type AncestorTestSignals, type PackageJsonForTestDetection } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
 
 const sourcePattern = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -73,29 +74,36 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   const inventory = discoverWorkspaceInventory(root);
   const sourceInventory = productSourceInventoryForTarget(root);
   const gaps = inventory.observations.filter(row => row.kind !== "excluded").map(row => JSON.stringify(row, (_key, value: unknown) => typeof value === "string" ? projectText(value) : value));
-  gaps.push(...sourceInventory.unresolvedConfigurations.map(row => `${projectPath(row.path)}: ${projectText(row.reason)}`));
+  const sourceGaps = boundedSourceGaps(sourceInventory.unresolvedConfigurations);
+  gaps.push(...sourceGaps.named.map(row => `${projectPath(row.path)}: ${projectText(row.reason)}`), ...sourceGaps.unnamed);
   const files: MutationWorkspacePlan["files"] = [];
   const specialFiles: string[] = [];
   const visited = new Set<string>();
+  // Each kind has its own places and closing sentence: a folder reached by a second name is in the target, not left unassessed.
+  const links = { outside: 0, broken: 0, second: 0 };
+  const linkGap = (kind: keyof typeof links, line: string): void => { if (++links[kind] <= ROW_PATHS_NAMED) gaps.push(line); };
+  // Linked folders are walked after real ones, so a folder in the target keeps its own name and its sources are counted there.
+  const linked: string[] = [];
   const walk = (directory: string): void => {
     let physical: string;
     try { physical = realpathSync.native(directory); } catch { gaps.push(`Unreadable source directory: ${projectPath(posix(relative(root, directory)))}`); return; }
-    if (!within(root, physical) || visited.has(physical)) { gaps.push(`Unresolved source directory alias: ${projectPath(posix(relative(root, directory)))}`); return; }
+    if (!within(root, physical) || visited.has(physical)) { linkGap(within(root, physical) ? "second" : "outside", `Unresolved source directory alias: ${projectPath(posix(relative(root, directory)))}`); return; }
     visited.add(physical);
     let entries: ReturnType<typeof readEntriesSafe>;
     try { entries = readEntriesSafe(directory); } catch { gaps.push(`Unreadable source directory: ${projectPath(posix(relative(root, directory)))}`); return; }
-    gaps.push(...entries.dangling.map(name => `Unresolved source link: ${projectPath(posix(relative(root, join(directory, name))))}`));
+    for (const name of entries.dangling) linkGap("broken", `Unresolved source link: ${projectPath(posix(relative(root, join(directory, name))))}`);
     for (const entry of entries.entries) {
       const path = posix(relative(root, entry.path));
       if (path.split("/").some(part => part === "node_modules" || part === ".git")) continue;
-      if (entry.isDirectory) walk(entry.path);
+      if (entry.isLink) linked.push(entry.path);
+      else if (entry.isDirectory) walk(entry.path);
       else {
         try {
           if (isSpecialFile(entry.path)) {
             specialFiles.push(path);
             continue;
           }
-          if (!within(root, realpathSync.native(entry.path))) { gaps.push(`Source alias escapes target: ${projectPath(path)}`); continue; }
+          if (!within(root, realpathSync.native(entry.path))) { linkGap("outside", `Source alias escapes target: ${projectPath(path)}`); continue; }
           const excluded = sourceInventory.exclusionsFor(path).map(row => row.reason).join("; ");
           files.push({ path, sha256: createHash("sha256").update(readAnySizeRegularFileBytes(entry.path)).digest("hex"), ...(excluded ? { inventoryExcluded: excluded } : {}) });
         } catch { gaps.push(`Unreadable source input: ${projectPath(path)}`); }
@@ -103,6 +111,9 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
     }
   };
   walk(root);
+  for (const directory of linked) walk(directory);
+  gaps.push(...unnamedEntries(links.outside, "link(s) that lead out of the target"), ...unnamedEntries(links.broken, "broken source link(s)"));
+  if (links.second > ROW_PATHS_NAMED) gaps.push(`${links.second - ROW_PATHS_NAMED} more second name(s) for folders in the target are not named here (${links.second} in all); the walk had already reached each of those folders under another name`);
   // One sentence for all of them, with no file name: M8-SPECIAL-00 names them, redacted and capped (GitLab #4000).
   if (specialFiles.length) gaps.push(`Not assessed: ${specialFiles.length} entr${specialFiles.length === 1 ? "y that is not a regular file was" : "ies that are not regular files were"} not read by the workspace planner (M8-SPECIAL-00 names them)`);
   files.sort((a, b) => a.path.localeCompare(b.path));
@@ -120,6 +131,8 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
   });
   const readText = (path: string): string | undefined => { try { return readRegularFileText(join(root, path)); } catch { return undefined; } };
   // GitLab #3642: one definition of a test file for the census and the planner, each file read once.
+  const listed = new Set(files.filter(file => !file.inventoryExcluded).map(file => file.path));
+  const readListed = helperReader(root, listed);
   const testLocated = allSource.filter(file => !file.inventoryExcluded && isSuiteTestFile(file.path)).map(file => ({ path: file.path, text: readText(file.path) ?? "" }));
   const allTests = testLocated.filter(file => isCensusTestFile(file.path, file.text)).map(file => file.path);
   const rootManifest = readManifestObject(join(root, "package.json")).manifest;
@@ -172,7 +185,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       if (candidateTests.length <= 1) {
         const inPackage = (path: string): string => (pkg.dir === "." ? path : path.slice(pkg.dir.length + 1));
         const settings = files.filter(file => (pkg.dir === "." || file.path.startsWith(`${pkg.dir}/`)) && mayHoldTestSettings(inPackage(file.path))).map(file => ({ path: inPackage(file.path), text: readText(file.path) }));
-        testGap = packageTestGapReason(manifest, settings, testLocated.filter(file => candidateTests.includes(file.path)), testLocated.filter(file => owner(file.path) === pkg.id));
+        testGap = packageTestGapReason(manifest, settings, testLocated.filter(file => candidateTests.includes(file.path)), testLocated.filter(file => owner(file.path) === pkg.id), readListed);
       }
       return {
         id: groupIndex === 0 ? pkg.id : `${pkg.id}:configuration-${createHash("sha256").update(ordered[0]!.file.path).digest("hex").slice(0, 12)}`, directory: pkg.dir, manifest: pkg.manifestPath, runner, configurationDirectory: invocationDirectory, invocationDirectory: runner === "vitest" ? "." : invocationDirectory, runnerConfigurations,

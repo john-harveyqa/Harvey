@@ -63,6 +63,11 @@ describe("pnpm prepush", () => {
     expect(leftOut.join()).toContain("the effectiveness digest");
   });
 
+  it("gives the source-text file a 60 s test budget and no other file one (GitLab #4033)", () => {
+    const vitestRuns = planChecks(REPO, "abc123").checks.filter((check) => check.argv.includes("vitest"));
+    expect(vitestRuns.map((check) => check.argv.slice(4))).toEqual([["src/secret-spawn-guard.test.ts"], ["src/recorded-reasons.test.ts"], ["src/evidence-source-text.test.ts", "--testTimeout=60000"]]);
+  });
+
   it("names only fast files that ci/gitlab/push-time-gates.json lists as required", () => {
     const listed = loadPushTimeGates(REPO).wholeTreeTestFiles.map((file) => file.path);
     expect(FAST_GATE_FILES.filter((path) => !listed.includes(path))).toEqual([]);
@@ -132,7 +137,7 @@ describe("the prepush CLI", () => {
     for (const path of listed) put(join(root, path), "");
     const ran = (...flags: string[]): string[] => {
       rmSync(calls, { force: true });
-      spawnSync(join(REPO, "tools/harvey-tsx"), [join(REPO, "src/cli/prepush.ts"), ...flags], { cwd: root, env: { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root }, encoding: "utf8" });
+      spawnSync(join(REPO, "tools/harvey-tsx"), [join(REPO, "src/cli/prepush.ts"), ...flags], { cwd: root, env: { PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: root, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" }, encoding: "utf8" });
       return readFileSync(calls, "utf8").split("\n").filter((line) => line.startsWith("exec vitest"));
     };
     expect(ran()).toHaveLength(FAST_GATE_FILES.length);

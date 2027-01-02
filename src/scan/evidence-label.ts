@@ -7,10 +7,15 @@
 // Truncation policy: none. Every part of a label is an identifier or this placeholder, so its
 // length is bounded by the access chain it names, and a truncated label could merge two different
 // chains into one string.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { DIRECTORY_ENTRY_LIMIT, entryNamesUnder, readNamesBounded } from "../fs-walk.js";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
+import { heldRedactor, redactTerminalText } from "../terminal-controls.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
-import { encodedTargetPath } from "./target-path-identity.js";
+import type { MaskedName } from "../findings.js";
+import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER } from "./target-path-identity.js";
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
 
@@ -113,6 +118,9 @@ export function redactedSourceLine(sf: ts.SourceFile, line: number, max: number)
   return redactedTokens(sf, sf, max, starts[line]!, line + 1 < starts.length ? starts[line + 1]! : sf.end, new Set());
 }
 
+// The held values a path is read for: not one shaped like an ordinary word (redactedPath).
+const pathValues = (): string[] => heldCredentials().filter((value) => !isOrdinaryHeld(value));
+
 // The shared step for a target file's path named in a coverage row: a folder or file name shaped
 // like a credential is masked, and so is one that holds a value the engagement holds (GitLab #4084). A held
 // value shaped like an ordinary word stays (GitLab #2416: `postgres` would blank the client's own file names).
@@ -120,8 +128,15 @@ export function redactedSourceLine(sf: ts.SourceFile, line: number, max: number)
 export function redactedPath(path: string): string {
   // A name a producer already printed stays as it is, its number included: a second pass would take the number for the value.
   const unnumbered = path.includes("[REDACTED]") ? path.replace(/~\d+(?=\/|$)/g, "") : path;
-  const masked = redactSecrets(unnumbered, heldCredentials().filter((value) => !isOrdinaryHeld(value)));
+  const masked = redactSecrets(unnumbered, pathValues());
   return masked === unnumbered ? path : masked;
+}
+
+// GitLab#4210: the shared step for a text a row is about to cut short. run-audit's pass over a coverage reason drops
+// terminal controls, reads more shapes than redactedPath and hides a held word in a long name, and a value split by a cut
+// no longer matches any of them, so this pass comes first.
+export function redactedBeforeCut(text: string): string {
+  return redactTerminalText(text, heldRedactor(heldCredentials(), (value, held) => redactSecrets(value, held)));
 }
 
 // GitLab #2800: the shared step for a path a row prints percent-encoded. Masked before and after encoding: the encoder
@@ -218,13 +233,258 @@ const RUN_IN_TEXT = /[^\s"'`()<>,;]+/g;
 const FILE_AT_END = /\.(?:[cm]?[jt]sx?|json|ya?ml|sql|toml|prisma|py|vue|svelte|s?css|md|env)(?::\d+(?:-\d+)?){0,2}$/;
 const END_PUNCTUATION = /(?<![.:])[.:]+$/;
 
+// GitLab#4095: a sentence does not say where a name in it starts or ends, when the name holds a space or has neither a slash nor
+// a listed extension. The run that can list the client's tree records, once for the document, each credential-shaped or held name
+// of that tree the document holds, with the form it prints in (FindingsDocument.maskedNames). Stored text is not changed. Printing
+// replaces each recorded name wherever its characters occur, inside a longer word too, because they are then readable there; it
+// is not judged again, so a process that does not hold the credential masks it all the same.
+const alternatives = (names: Iterable<string>): string =>
+  [...names].sort((a, b) => b.length - a.length).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+
+// A name as written, as a JSON string holds it, and percent-encoded.
+function spellings(name: string): string[] {
+  const found = [name, JSON.stringify(name).slice(1, -1)];
+  // A name that is not well-formed text has no percent-encoded spelling.
+  if (!/\p{Surrogate}/u.test(name)) found.push(encodeURIComponent(name), encodeURI(name), encodedTargetPath(name));
+  return [...new Set(found)];
+}
+
+// Each spelling of each recorded name, with the text that replaces it. Two names that print alike are numbered, as runPrinted
+// numbers the names of paths.
+function replacements(listed: readonly MaskedName[]): Map<string, string> {
+  const found = new Map<string, string>();
+  const entries = listed.filter((entry) => typeof entry?.name === "string" && entry.name !== "" && typeof entry.shown === "string");
+  for (const { name, shown } of entries) {
+    const printed = runPrinted(name, () => shown);
+    for (const spelling of spellings(name)) found.set(spelling, printed);
+    const inId = idForm(name);
+    if (inId !== name && inId.length >= MIN_ID_FORM && !found.has(inId)) found.set(inId, idForm(printed));
+  }
+  return found;
+}
+
+function replacer(found: ReadonlyMap<string, string>): (text: string) => string {
+  if (found.size === 0) return (text) => text;
+  const names = new RegExp(alternatives(found.keys()), "g");
+  return (text) => text.replace(names, (name) => found.get(name)!);
+}
+
+// How many recorded names a finished HTML page still spells, as written or as the page escapes it. The page is only read:
+// rewriting markup here could turn an escaped quote back into one that ends an attribute. A spelling that is one of
+// Harvey's closed values, stands in a module beside the renderer or in one of `labels` (the src/ tables the page prints
+// without the name step) is Harvey's own word, so it is not counted, whichever run recorded the name: the name step still
+// masks it in client text, but a section that skipped that step is not caught for it here.
+// The anchors Harvey computes from finding ids are left out of what is read, for the same reason.
+export function survivingRecordedNames(html: string, listed: readonly MaskedName[] = [], labels: readonly string[] = []): number {
+  const escaped = (text: string): string => text.replace(/[&<>]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : "&gt;"));
+  const quoted = (text: string): string => escaped(text).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  const owner = new Map<string, string>();
+  const harveys = writtenIn(pageFiles, labels);
+  for (const entry of listed.filter((each) => !each?.priorRowsOnly)) {
+    for (const spelling of replacements([entry]).keys()) {
+      for (const form of [spelling, escaped(spelling), quoted(spelling)]) if (!harveys(form)) owner.set(form, entry.name);
+    }
+  }
+  if (owner.size === 0) return 0;
+  // Only inside a tag: every `<` of client text is escaped, so it opens none.
+  const read = html.replace(/<[^>]*>/g, (tag) => tag.replace(/ (?:id|href)="#?finding-[0-9a-f]+"/g, ""));
+  return new Set([...read.matchAll(new RegExp(alternatives(owner.keys()), "g"))].map(([found]) => owner.get(found)!)).size;
+}
+
+// The credential-shaped or held names of the trees, each with the form it prints in, and what the listing did not reach.
+export function treeSecretNames(roots: readonly string[], limit?: number): { names: Map<string, string>; entries: Set<string>; stopped: boolean; unreadable: string[] } {
+  const names = new Map<string, string>();
+  const judged = new Set<string>();
+  const unreadable = new Set<string>();
+  let stopped = false;
+  // Read once: asking for them again for every name in a large tree takes ten times as long as the rest of the listing.
+  const values = pathValues();
+  const judge = (name: string): void => {
+    if (!name || judged.has(name)) return;
+    judged.add(name);
+    if (redactSecrets(name, values) !== name) names.set(name, redactedPath(name));
+  };
+  for (const root of new Set(roots)) {
+    const found = entryNamesUnder(root, limit);
+    stopped ||= found.stopped;
+    for (const path of found.unreadable) unreadable.add(path);
+    for (const name of found.names) {
+      judge(name);
+      judge(name.replace(EXTENSION, ""));
+    }
+  }
+  return { names, entries: judged, stopped, unreadable: [...unreadable].sort() };
+}
+
+// The keys that hold Harvey's own vocabulary, and that vocabulary. A key alone says nothing about its value: a mutation
+// table's `module` is a client folder. So a name step leaves a text as written only when both match; any other value of
+// such a key is read like every other text.
+const FIXED_FIELDS = new Set(["severity", "status", "confidence", "module", "taxonomy", "class", "coverageClass", "category", "disposition", "evidenceKind", "reviewStatus", "baselineStatus", "tier"]);
+const FIXED_VALUES = new Set([
+  "Critical", "High", "Medium", "Low", "Perf", "Info", "Watch",
+  "Confirmed", "Likely", "Review", "N/A", "Open",
+  "ran", "partial", "requires-live-run", "examined", "not-assessed", "legacy",
+  "new", "persistent", "resolved", "unresolved", "checkpoint", "tool-change", "scope-change", "incompatible",
+  "method-limit", "optional-scope", "core-not-run", "not-applicable",
+  "actionable", "confirmed", "pending-review", "false-positive", "inventory", "superseded",
+  "scanner", "source-review", "runtime", "historical", "scope", "unreviewed", "reviewed",
+  "Security", "Coverage",
+  "M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11",
+]);
+
+// Text Harvey itself writes on a page: every module of the renderer's folder, and the rows about these names.
+const PAGE_FOLDER = "../../report-template/";
+const pageFiles = (): string[] => readNamesBounded(fileURLToPath(new URL(PAGE_FOLDER, import.meta.url)), DIRECTORY_ENTRY_LIMIT, () => new Error("The report renderer's folder holds too many entries to read."))
+  .filter((name) => name.endsWith(".mjs")).map((name) => `${PAGE_FOLDER}${name}`);
+const ownTextFiles = (): string[] => [...pageFiles(), "./path-identity-coverage.ts"];
+
+// Whether a text is one of the closed values, or part of `files` or of `more`. The files are listed and read at the first question.
+function writtenIn(files: () => readonly string[], more: readonly string[] = []): (form: string) => boolean {
+  let text: string | undefined;
+  return (form) => {
+    text ??= [...files().map((file) => readFileSync(new URL(file, import.meta.url), "utf8")), ...more].join("\n");
+    return FIXED_VALUES.has(form) || text.includes(form);
+  };
+}
+
+// Whether `name` is text Harvey writes: a vocabulary value, part of its page or row text, or part of a fixed field of a row
+// this run holds. No name step rewrites those, so a name taken on a prior document's word is not used when it stands there.
+function harveyWrites(rows: readonly object[]): (name: string) => boolean {
+  const writes = writtenIn(ownTextFiles, rows.flatMap((row) => Object.entries(row).flatMap(([key, value]) => (FIXED_FIELDS.has(key) && typeof value === "string" ? [value] : []))));
+  return (name) => FIXED_VALUES.has(name) || [...replacements([{ name, shown: MASK_PLACEHOLDER }]).keys()].some(writes);
+}
+
+// Words and numbers only: a title, a sentence, a severity or a status, never a value the tree's listing would hide.
+const PROSE_TOKEN = /^[("'`[]*(?:\p{Lu}?\p{Ll}*|\p{Lu}+|\p{N}+)(?:['’-]\p{Ll}+)*[)\]"'`.,:;!?]*$/u;
+const readsAsProse = (name: string): boolean => name.trim().split(/\s+/).every((token) => PROSE_TOKEN.test(token));
+// A held value shorter than this is not one a name is judged by.
+const CARRIED_NAME_MIN = 4;
+
+// The names a prior document recorded, read as untrusted input. An entry must be a masked form of an entry name
+// (isMaskedForm). A name this run judges secret prints as this run masks it, or hides more of that. A name it does not judge
+// (a held value this process does not hold) keeps the prior form only when it does not read as prose and is not text Harvey
+// writes, and reaches current rows only when the current tree holds that name. Each kind of refusal is counted apart. `rows`
+// are the finding rows the report will hold. `ownRecord` says `prior` is the list of the document being rewritten, which
+// already prints every entry of it, so a name read as prose stays listed (GitLab#4202). Of a prior audit's list such a name
+// is returned in `unjudgedNames`, for refuseUnmaskedNames.
+export interface PriorNameRefusals { malformed: number; unjudged: number; ownText: number }
+export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSecretNames>, rows: readonly object[] = [], { ownRecord = false } = {}): { names: Map<string, string>; priorRowsOnly: Set<string>; refused: PriorNameRefusals; onPriorWord: number; unjudgedNames: string[] } {
+  const unjudgedNames: string[] = [];
+  const names = new Map(tree.names);
+  const priorRowsOnly = new Set<string>();
+  const refused: PriorNameRefusals = { malformed: prior === undefined || Array.isArray(prior) ? 0 : 1, unjudged: 0, ownText: 0 };
+  const harveys = harveyWrites(rows);
+  let onPriorWord = 0;
+  const values = pathValues();
+  for (const entry of Array.isArray(prior) ? (prior as Partial<MaskedName>[]) : []) {
+    const { name, shown } = entry ?? {};
+    if (!isMaskedForm(name, shown)) {
+      refused.malformed++;
+      continue;
+    }
+    const current = tree.names.get(name!) ?? (redactSecrets(name!, values) !== name ? redactedPath(name!) : undefined);
+    if (current !== undefined) names.set(name!, isMaskedForm(current, shown) ? shown! : current);
+    else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) {
+      if (ownRecord) names.set(name!, shown!);
+      else if (name!.length < CARRIED_NAME_MIN) refused.unjudged++;
+      else unjudgedNames.push(name!);
+    }
+    else if (harveys(name!)) refused.ownText++;
+    else {
+      names.set(name!, shown!);
+      onPriorWord++;
+      if (!tree.entries.has(name!)) priorRowsOnly.add(name!);
+    }
+  }
+  refused.unjudged += unjudgedNames.length;
+  return { names, priorRowsOnly, refused, onPriorWord, unjudgedNames };
+}
+
+// What ends an escape, so the letter or digit there is no part of a word: a backslash with one letter, or with u and four hex
+// digits, and a percent escape, encoded again or not (%2F, %252F). At most 8 repeats of "25" are walked back over, so the work
+// at a position is bounded; behind 8 or more a name counts as a word.
+const AFTER_ESCAPE = String.raw`(?<=\\[A-Za-z]|\\u[0-9A-Fa-f]{4}|%(?:25){0,8}[0-9A-Fa-f]{2}|(?:25){8}[0-9A-Fa-f]{2})`;
+
+// The names among `candidates` (name to printed form) that a text of `document` holds. Only those are recorded: a tree name the
+// document does not mention is not copied into it. One pass over the texts. With `asWord`, a name counts only where no letter
+// or digit touches it (an escape before it aside), and a fixed field holding Harvey's own value is not read.
+function listedNames(document: object, candidates: ReadonlyMap<string, string>, asWord = false): MaskedName[] {
+  if (candidates.size === 0) return [];
+  const owner = new Map<string, string>();
+  for (const name of candidates.keys()) {
+    for (const spelling of spellings(name)) owner.set(spelling, name);
+    const inId = idForm(name);
+    if (inId !== name && inId.length >= MIN_ID_FORM && !owner.has(inId)) owner.set(inId, name);
+  }
+  const any = alternatives(owner.keys());
+  const names = asWord ? new RegExp(`(?:(?<![\\p{L}\\p{N}])|${AFTER_ESCAPE})(?:${any})(?![\\p{L}\\p{N}])`, "gu") : new RegExp(any, "g");
+  const held = new Set<string>();
+  const pending: unknown[] = Object.entries(document).filter(([key]) => key !== "maskedNames").map(([, value]) => value);
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") for (const [found] of value.matchAll(names)) held.add(owner.get(found)!);
+    else if (value !== null && typeof value === "object") {
+      for (const [key, entry] of Object.entries(value)) if (!(asWord && FIXED_FIELDS.has(key) && typeof entry === "string" && FIXED_VALUES.has(entry))) pending.push(entry);
+    }
+  }
+  return [...held].sort().flatMap((name) => {
+    const shown = candidates.get(name)!;
+    // A name past the entry-name limit is none of a tree's; a form masking did not make by hiding parts hides the whole name.
+    const form = isMaskedForm(name, shown) ? shown : MASK_PLACEHOLDER;
+    return isMaskedForm(name, form) ? [{ name, shown: form }] : [];
+  });
+}
+
+// GitLab#4202: a name the prior audit masked, which reads as prose and which this run does not judge secret, is not listed, since a
+// list entry is blanked wherever its characters occur. A document that would print one as a word is therefore not delivered.
+// The text is judged as it prints: the recorded names leave it first, those held for prior evidence only from the two
+// comparisons with the prior audit alone (the baseline and the readiness comparison, which keeps the prior workspaces). The
+// message names none of them.
+export function refuseUnmaskedNames(document: { maskedNames?: MaskedName[]; baseline?: unknown; readinessDiff?: unknown }, unjudgedNames: readonly string[]): void {
+  if (unjudgedNames.length === 0) return;
+  const recorded = document.maskedNames ?? [];
+  const current = overTexts(replacer(replacements(recorded.filter((entry) => !entry.priorRowsOnly))));
+  const prior = overTexts(replacer(replacements(recorded)));
+  const { baseline, readinessDiff, ...rest } = document;
+  const held = listedNames({ ...current(rest), ...prior({ baseline, readinessDiff }) }, new Map(unjudgedNames.map((name) => [name, MASK_PLACEHOLDER])), true).length;
+  if (held > 0) throw new Error(`Delivery refused: ${held} name(s) that the prior audit document masked would print readable. Each reads as ordinary words or numbers, this run does not hold the credential that made it secret, and this report's text holds it. Run again in a process holding the engagement credentials the prior run held, with the prior findings document unedited.`);
+}
+
+// Records on an assembled document the candidate names it holds; a document that holds none has no field.
+export function recordMaskedNames(document: { maskedNames?: MaskedName[] }, candidates: ReadonlyMap<string, string>, priorRowsOnly: ReadonlySet<string> = new Set()): void {
+  const listed = listedNames(document, candidates).map((entry): MaskedName => (priorRowsOnly.has(entry.name) ? { ...entry, priorRowsOnly: true } : entry));
+  if (listed.length > 0) document.maskedNames = listed;
+  else delete document.maskedNames;
+}
+
 // GitLab #4065: the paths a report's rows sit at also reach their titles, sentences and ids. This finds each path, folder and
 // file name among those rows, and among the paths their own sentences name, that prints masked, and returns the step that prints a text, or a value holding texts, with each
 // occurrence of one replaced, as written or as an id spells it. A text that names none of them is returned as it is, so
 // ordinary names print as they did. Ids are masked here, at printing, so the stored row keeps the id other files match it by.
-export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
-  const shown = new Map<string, string>();
-  const seen = new Set<string>();
+// The name step of one document. `listed` is its maskedNames; `step.listed` applies only those, for a text that another rule
+// prints next (a location). `step.prior` applies them and the ones held for prior evidence only. `step.surviving` counts the
+// recorded names a finished page still spells.
+type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string; prior?: <T>(value: T) => T; surviving?: (html: string, labels: readonly string[]) => number };
+
+// `replace` over every text a value holds; a value none of whose texts changes is returned as it is.
+function overTexts(replace: (text: string) => string): <T>(value: T) => T {
+  const print = (value: unknown): unknown => {
+    if (typeof value === "string") return replace(value);
+    if (value === null || typeof value !== "object") return value;
+    const entries = Object.entries(value);
+    const printed = entries.map(([key, entry]) => [key, typeof entry === "string" && FIXED_FIELDS.has(key) && FIXED_VALUES.has(entry) ? entry : print(entry)] as const);
+    if (printed.every(([, entry], i) => entry === entries[i]![1])) return value;
+    return Array.isArray(value) ? printed.map(([, entry]) => entry) : Object.fromEntries(printed);
+  };
+  return <T>(value: T): T => print(value) as T;
+}
+
+export function printedNames(rows: readonly NamedRow[], listed: readonly MaskedName[] = []): NameStep {
+  const recorded = replacements(listed.filter((entry) => !entry?.priorRowsOnly));
+  const listedOnly = replacer(recorded);
+  const prior = overTexts(replacer(replacements(listed)));
+  const shown = new Map<string, string>(recorded);
+  const seen = new Set<string>(recorded.keys());
   const set = (name: string, printed: string): void => {
     shown.set(name, printed);
     const spelled = idForm(name);
@@ -245,7 +505,7 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
   const add = (name: string): string => {
     if (!seen.has(name)) {
       seen.add(name);
-      const printed = runPrinted(name, redactedPath);
+      const printed = runPrinted(name, (path) => redactedPath(listedOnly(path)));
       if (printed !== name) set(name, printed);
     }
     return shown.get(name) ?? name;
@@ -273,28 +533,21 @@ export function printedNames(rows: readonly NamedRow[]): <T>(value: T) => T {
     }
   }
   shown.delete("");
-  if (shown.size === 0) return <T>(value: T): T => value;
+  const surviving = (html: string, labels: readonly string[]): number => survivingRecordedNames(html, listed, labels);
+  if (shown.size === 0) return Object.assign(<T>(value: T): T => value, { listed: listedOnly, prior, surviving });
   // One pass over each text, longest name first, so a masked name is never read again.
-  const names = new RegExp([...shown.keys()].sort((a, b) => b.length - a.length).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  const print = (value: unknown): unknown => {
-    if (typeof value === "string") return value.replace(names, (name) => shown.get(name)!);
-    if (value === null || typeof value !== "object") return value;
-    const entries = Object.entries(value);
-    const printed = entries.map(([key, entry]) => [key, print(entry)] as const);
-    if (printed.every(([, entry], i) => entry === entries[i]![1])) return value;
-    return Array.isArray(value) ? printed.map(([, entry]) => entry) : Object.fromEntries(printed);
-  };
-  return <T>(value: T): T => print(value) as T;
+  const names = new RegExp(alternatives(shown.keys()), "g");
+  return Object.assign(overTexts((text) => text.replace(names, (name) => shown.get(name)!)), { listed: listedOnly, prior, surviving });
 }
 
 // The rows as a person reads them: each location printed, and each id, title and sentence that names one of their paths.
 // A malformed row with no location passes through for the validator to judge.
-export function printedLocations<T extends { location: string }>(rows: readonly T[], print = printedNames(rows)): T[] {
+export function printedLocations<T extends { location: string }>(rows: readonly T[], print: NameStep = printedNames(rows)): T[] {
   return rows.map((row) => {
     const location: unknown = row.location;
     const changed = Object.entries(row).flatMap(([key, value]) => {
       // The accounting section reads `absorbed` as recorded and prints it itself (render.mjs printedLedger).
-      const printed = key === "location" && typeof location === "string" ? printedLocation(location) : key === "location" || key === "absorbed" ? value : print(value);
+      const printed = key === "location" && typeof location === "string" ? printedLocation(print.listed?.(location) ?? location) : key === "location" || key === "absorbed" || (typeof value === "string" && FIXED_FIELDS.has(key) && FIXED_VALUES.has(value)) ? value : print(value);
       return printed === value ? [] : [[key, printed] as const];
     });
     return changed.length === 0 ? row : { ...row, ...Object.fromEntries(changed) };
@@ -305,6 +558,62 @@ export function printedLocations<T extends { location: string }>(rows: readonly 
 // credential patterns are hidden, so the statements and role names a reviewer has to judge print as written.
 export function redactedSqlText(sql: string): string {
   return redactSecrets(sql);
+}
+
+const MARKER = "[REDACTED]";
+
+// Which characters of `text` its redaction certainly shows (1), or undefined when the shown pieces have no place in it.
+// A piece that could lie in more than one place shows only the characters every placement covers. The redaction may write
+// an http query's `#` as `?`, so both read as one.
+function certainlyShown(text: string, redacted: string): Uint8Array | undefined {
+  const plain = text.replaceAll("#", "?");
+  const pieces = redacted.replaceAll("#", "?").split(MARKER);
+  const last = pieces.length - 1;
+  const shown = new Uint8Array(text.length);
+  if (last === 0) return plain === pieces[0] ? shown.fill(1) : undefined;
+  if (!plain.startsWith(pieces[0]!) || !plain.endsWith(pieces[last]!)) return undefined;
+  const tail = plain.length - pieces[last]!.length;
+  const left = [0];
+  let at = pieces[0]!.length;
+  for (let i = 1; i < last; i++) {
+    const from = plain.indexOf(pieces[i]!, at);
+    if (from < 0) return undefined;
+    left.push(from);
+    at = from + pieces[i]!.length;
+  }
+  if (at > tail) return undefined;
+  shown.fill(1, 0, pieces[0]!.length);
+  shown.fill(1, tail);
+  // The forward search placed every piece before `tail`, so the backward one finds each too.
+  for (let i = last - 1, end = tail; i >= 1; i--) {
+    const right = plain.lastIndexOf(pieces[i]!, end - pieces[i]!.length);
+    const leftEnd = left[i]! + pieces[i]!.length;
+    if (right < leftEnd) shown.fill(1, right, leftEnd);
+    end = right;
+  }
+  return shown;
+}
+
+// GitLab #3853: the shared step for SQL whose line comments are blanked before it prints. `blanked` is `source` with
+// spaces in place of what was taken out, position for position. A key's BEGIN line or a connection string can hold the
+// dashes that start a comment, so the credentials are read on the text as written; they are read on the blanked text too,
+// because a comment can stand between a label and its value. What either reading hides is hidden, and what was blanked
+// stays blank. A reading with no placement in its text withholds all of it.
+export function redactedSqlBlanked(source: string, blanked: string): string {
+  const asWritten = redactSecrets(source);
+  if (source === blanked || asWritten === source) return redactedSqlText(blanked.trim());
+  const first = certainlyShown(source, asWritten);
+  const second = certainlyShown(blanked, redactSecrets(blanked));
+  if (source.length !== blanked.length || !first || !second) return MARKER;
+  let out = "";
+  for (let i = 0; i < source.length;) {
+    const from = i;
+    while (i < source.length && !(first[i] && second[i])) i++;
+    const hidden = blanked.slice(from, i);
+    out += hidden.trim() === "" ? hidden : MARKER;
+    if (i < source.length) out += blanked[i++]!;
+  }
+  return out.trim();
 }
 
 // The printable names of a property/element-access chain rooted at an identifier, outermost last,

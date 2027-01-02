@@ -420,6 +420,39 @@ describe("a git on PATH that ignores the scanner git configuration", () => {
   });
 });
 
+// GitLab #4126: a check that was not made was reported to the client as a git that ignores the settings.
+describe("the reason Semgrep was not started says whether git was shown to ignore the settings", () => {
+  const COULD_NOT = /^semgrep was not started: whether the git it would start honours .* could not be checked \(GitLab #2439\): client-git: /;
+  const IGNORES = /^semgrep was not started: the git it would start ignores the settings .*\(GitLab #2422\): client-git: /;
+  const VERSION = 'if [ "$1" = version ]; then echo "git version 2.43.0"; exit 0; fi';
+
+  it.each([
+    ["a version read that exits 128", 'if [ "$1" = version ]; then exit 128; fi', COULD_NOT, "git version: git exited 128"],
+    ["a version read that is killed", 'if [ "$1" = version ]; then kill -9 $$; fi', COULD_NOT, "git version: SIGKILL"],
+    ["a hooks-path probe that fails", `${VERSION}\nif [ "$3" = core.hooksPath ]; then exit 128; fi`, COULD_NOT, "core.hooksPath: git exited 128"],
+    ["a hooks path read back unset", `${VERSION}\nexit 1`, IGNORES, "did not honour the configuration override channel"],
+  ])("%s", async (_name, script, wording, how) => {
+    const root = scratch();
+    const { bin, calls } = standInBin(root);
+    const standIn = join(root, "git-bin");
+    mkdirSync(standIn);
+    writeFileSync(join(standIn, "git"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const copy = scratch();
+    writeFileSync(join(copy, "a.ts"), "export const a = 1;\n");
+    const packs = materializeSemgrepRegistryExecution(dryRunRegistrySnapshot() as never);
+    const { refusal, failure } = await withEnv({ PATH: `${standIn}${delimiter}${bin}${delimiter}${process.env.PATH ?? ""}` }, () => ({
+      refusal: scannerPathRefusal(["--json", copy]),
+      failure: runSemgrep(copy, packs.files).failure,
+    })).finally(packs.cleanup);
+    expect(refusal).toMatch(wording);
+    expect(refusal).toContain(how);
+    expect(failure).toBe(refusal);
+    // The SEM-00 row is what the client reads.
+    expect(semgrepUnavailableFinding(failure!).evidence).toContain(refusal);
+    expect(calls()).toEqual([]);
+  });
+});
+
 describe("singleFileScanRoot", () => {
   it("copies the file at its relative path with every ignore file on the way down, and no .git", () => {
     const client = plantClient();
@@ -506,8 +539,11 @@ const INVENTORY: readonly { scanner: string; site: string; root: string; startsG
 ];
 
 it("the inventory names spawn sites the audited spawn policy still records", () => {
-  const policy = JSON.parse(readFileSync(join(PROJECT_ROOT, "src", "secret-spawn-policy.json"), "utf8")) as { entries: { path: string; symbol: string }[] };
+  const policy = JSON.parse(readFileSync(join(PROJECT_ROOT, "src", "secret-spawn-policy.json"), "utf8")) as { entries: { path: string; symbol: string; argvSource: string }[] };
   const keys = new Set(policy.entries.map((row) => `${row.path}#${row.symbol}`));
+  // GitLab #4258: a site that starts its scanner through ownedRunSync is recorded in the runner's row, by name.
+  const runner = policy.entries.find((row) => row.path === "src/client-run-sync-runner.ts")!.argvSource;
+  if (runner.includes("runTruffleHogJson (src/scan/secrets.ts")) keys.add("src/scan/secrets.ts#runTruffleHogJson");
   const sites = INVENTORY.map((row) => row.site.replace("#execSemgrepAsync", "#execSemgrepAsync.<callback:Promise:0>"));
   expect(sites.filter((site) => !keys.has(site))).toEqual([]);
 });
@@ -521,7 +557,7 @@ it("the inventory names spawn sites the audited spawn policy still records", () 
 // `refuse` sites build the child's environment with scannerChildEnv, and `no-git` sites (gitleaks) pass `--no-git` or
 // name a subcommand that reads no repository, or else hold the `refuse` isolation. Bound, stated so it is explicit: a
 // command assembled from pieces, a binary found through a variable the file does not bind to a literal, a spawn through
-// a runner exported from another file, and a scanner other than these three (the inventory above records those as
+// a runner exported from another file other than ownedRunSync, and a scanner other than these three (the inventory above records those as
 // starting no git) are not seen here.
 type Kind = "refuse" | "client" | "no-git" | "harvey" | "version";
 const REVIEWED: Record<string, { count: number; kind: Kind; reason: string }> = {
@@ -542,7 +578,8 @@ const REVIEWED: Record<string, { count: number; kind: Kind; reason: string }> = 
 const SCANNER = /^(?:.*\/)?(?:semgrep|trufflehog|gitleaks)$/;
 /** gitleaks subcommands that read no repository: a directory, or standard input. */
 const GITLEAKS_NO_REPOSITORY = new Set(["dir", "directory", "stdin", "version"]);
-const PRIMITIVES = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork"]);
+// ownedRunSync is src/client-run-sync.ts's runner, which starts the program it is handed (GitLab #4258).
+const PRIMITIVES = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork", "ownedRunSync"]);
 const unwrap = (node: ts.Expression): ts.Expression => {
   while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) node = node.expression;
   return node;
@@ -630,6 +667,7 @@ describe("every spawn of a scanner that starts git is reviewed and isolated (Git
   const SAMPLES: Record<string, string> = {
     "a direct Semgrep spawn": 'execFileSync("semgrep", ["--json", target]);',
     "a TruffleHog spawn": 'spawnSync("trufflehog", ["git", `file://${dir}`]);',
+    "a TruffleHog run through the runner": 'ownedRunSync("trufflehog", ["git", `file://${dir}`], { env: {} });',
     "a const command": 'const S = "semgrep"; execFile(S, ["--json", target], () => {});',
     "an absolute path": 'execFileSync("/opt/homebrew/bin/trufflehog", ["filesystem", dir]);',
     "a joined path": 'execFileSync(join(venvBin, "semgrep"), ["--json", target]);',

@@ -9,7 +9,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
-import { heldContentChanges, packetDigest, packetPopulation, type PacketContents, type PacketOmissions, unheldByPacket } from "./simplify-scan.js";
+import { heldContentChanges, packetDigest, packetPopulation, type PacketContents, type PacketOmissions, unheldByPacket, declarationDigest, heldManifestChanges } from "./simplify-scan.js";
 
 // GitLab #3018: a paid report whose M6 verdict is recorded also runs M6's indicator layer and lists its rows beside the verdict.
 // The M6 runner is the shipping one; the other nine modules are stand-ins and `pnpm detect-static` is a double.
@@ -43,8 +43,8 @@ const scratchDir = (): string => {
 
 const EXAMINED = ["src/a.ts", "src/b.ts"];
 // Each file's text is its own path, so a test says what changed by giving another digest.
-const population = (files: string[]) => packetPopulation(files, files.map((path) => ({ path, source: path })));
-const unchanged = (files: string[]): PacketContents => ({ files: files.map((path) => [path, packetDigest(path)]), unlisted: [] });
+const population = (files: string[]) => packetPopulation(files, files.map((path) => ({ path, source: path })), []);
+const unchanged = (files: string[]): PacketContents => ({ files: files.map((path) => [path, packetDigest(path)]), unlisted: [], taken: files, declarations: [], unresolved: [] });
 // A packet that held `packaged` of the `total` files it found: `files` first, then made-up names that are gone now.
 const packetOf = (packaged: number, total: number, files: string[] = ["src/a.ts", "src/b.ts"]) => {
   const found = [...files, ...Array.from({ length: Math.max(0, total - files.length) }, (_, i) => `src/filler${i}.ts`)];
@@ -324,7 +324,7 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
   const CHANGED = "held has different content now";
   const UNRECORDED = "does not record the content of the files its review packet held";
   const now = (contents: PacketContents | "failed", passes: PacketOmissions[] = [NOTHING_LEFT_OUT], detectStaticOk = true) => deliver(true, detectStaticOk, undefined, passes, EXAMINED, contents);
-  const rewritten = (...paths: string[]): PacketContents => ({ files: EXAMINED.map((path) => [path, packetDigest(paths.includes(path) ? `${path} rewritten` : path)]), unlisted: [] });
+  const rewritten = (...paths: string[]): PacketContents => ({ files: EXAMINED.map((path) => [path, packetDigest(paths.includes(path) ? `${path} rewritten` : path)]), unlisted: [], taken: EXAMINED, declarations: [], unresolved: [] });
   const status = (document: Awaited<ReturnType<typeof deliver>>["document"]) => document.coverage?.find((row) => row.module === "M6")?.status;
 
   it("a held file with different text leaves the row partial and named in the rendered report", async () => {
@@ -343,8 +343,33 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
   });
 
   it("a file the packet did not hold, or one that is gone, has no different content", async () => {
-    const { document } = await now({ files: [["src/a.ts", packetDigest("src/a.ts")], ["src/other.test.ts", packetDigest("new")]], unlisted: [] });
+    const { document } = await now({ files: [["src/a.ts", packetDigest("src/a.ts")], ["src/other.test.ts", packetDigest("new")]], unlisted: [], taken: ["src/a.ts"], declarations: [], unresolved: [] });
     expect(status(document)).toBe("ran");
+  });
+
+  const UNTAKEN = "that a review packet built now would take";
+
+  it.each([
+    ["the packet that lacks it first", ["src/a.ts"], ["src/a.ts", "src/new.ts"]],
+    ["the packet that lacks it last", ["src/a.ts", "src/new.ts"], ["src/a.ts"]],
+  ])("names once a source file one of several recorded packets does not hold (GitLab#4093): %s", async (_label, first, second) => {
+    const pass = (files: string[]): PacketOmissions => ({ ...NOTHING_LEFT_OUT, ...packetOf(files.length, files.length, files) });
+    const { document, m6 } = await now(unchanged(["src/a.ts", "src/new.ts"]), [pass(first), pass(second)]);
+    expect(status(document)).toBe("partial");
+    expect(m6).toContain(`1 source file (src/new.ts) ${UNTAKEN}`);
+    expect(m6).toContain("over a review packet of part of the target");
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+  });
+
+  it("does not name twice a file the indicator layer also examined (GitLab#4093)", async () => {
+    const { m6 } = await deliver(true, true, undefined, [NOTHING_LEFT_OUT], [...EXAMINED, "src/new.ts"], unchanged([...EXAMINED, "src/new.ts", "src/other.ts"]));
+    expect(m6).toContain("examined 1 source file (src/new.ts)");
+    expect(m6).toContain(`1 source file (src/other.ts) ${UNTAKEN}`);
+  });
+
+  it("looks for an unheld file when the record holds no content digests (GitLab#4093)", async () => {
+    const { m6 } = await now(unchanged([...EXAMINED, "src/new.ts"]), [{ ...NOTHING_LEFT_OUT, population: packetPopulation(EXAMINED) }]);
+    expect(m6).toContain(`1 source file (src/new.ts) ${UNTAKEN}`);
   });
 
   it("is partial for a record that holds no content digests", async () => {
@@ -366,7 +391,7 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
   });
 
   it("is partial for a held file that cannot be read now, or a folder that cannot be listed", async () => {
-    const { document, m6 } = await now({ files: [["src/a.ts", null], ["src/b.ts", packetDigest("src/b.ts")]], unlisted: ["src/shut/"] });
+    const { document, m6 } = await now({ files: [["src/a.ts", null], ["src/b.ts", packetDigest("src/b.ts")]], unlisted: ["src/shut/"], taken: EXAMINED, declarations: [], unresolved: [] });
     expect(status(document)).toBe("partial");
     expect(m6).toContain("1 file (src/a.ts) that the review packet behind a recorded M6 verdict held could not be read now");
     expect(m6).toContain("did not list or follow 1 folder (src/shut/) now");
@@ -386,7 +411,131 @@ describe("a recorded M6 verdict is compared with the text of the files its packe
   it("looks each current file up once, whatever the record holds", () => {
     let reads = 0;
     const files = new Proxy(unchanged(Array.from({ length: 500 }, (_, i) => `src/${i}.ts`)).files, { get: (target, key) => { if (typeof key === "string" && /^\d+$/.test(key)) reads++; return Reflect.get(target, key) as unknown; } });
-    expect(heldContentChanges({ files, unlisted: [] }, population(["src/1.ts"]).contents!)).toEqual({ changed: [], unread: [] });
+    expect(heldContentChanges({ files, unlisted: [], taken: [], unresolved: [], declarations: [] }, population(["src/1.ts"]).contents!)).toEqual({ changed: [], unread: [] });
+    expect(reads).toBe(500);
+  });
+});
+
+describe("a recorded M6 verdict is compared with what the package.json files in its packet declared (GitLab#4086)", () => {
+  const declaring = (...names: string[]): string => JSON.stringify({ dependencies: Object.fromEntries(names.map((name) => [name, "^1.0.0"])) });
+  // A manifest's path and the text it had when the packet was built.
+  const held = (manifests: Record<string, string>): PacketOmissions => ({ ...NOTHING_LEFT_OUT, population: packetPopulation(EXAMINED, EXAMINED.map((path) => ({ path, source: path })), Object.entries(manifests).map(([path, source]) => ({ path, source }))), scope: { packaged: 2, total: 2 } });
+  const there = (manifests: Record<string, string | null>): PacketContents => ({ ...unchanged(EXAMINED), declarations: Object.entries(manifests).map(([path, text]) => [path, text === null ? null : declarationDigest(text)]) });
+  const now = (contents: PacketContents | "failed", passes: PacketOmissions[]) => deliver(true, true, undefined, passes, EXAMINED, contents);
+  const row = (document: Awaited<ReturnType<typeof deliver>>["document"]) => document.coverage?.find((entry) => entry.module === "M6");
+  const ROOT = { "package.json": declaring("zod") };
+  const DIFFERENT = "different dependencies now";
+
+  it("reads the same declarations in another order, layout or beside other fields as unchanged", async () => {
+    const before = JSON.stringify({ version: "1", dependencies: { a: "1", b: "2" } });
+    const after = `\uFEFF${JSON.stringify({ scripts: { t: "x" }, dependencies: { b: "2", a: "1" }, devDependencies: {}, version: "2" }, null, 2)}`;
+    const { document } = await now(there({ "package.json": after }), [held({ "package.json": before })]);
+    expect(row(document)?.reason).toBeUndefined();
+    expect(row(document)?.status).toBe("ran");
+  });
+
+  it.each([
+    ["a version", JSON.stringify({ dependencies: { zod: "^2.0.0" } })],
+    ["a move to devDependencies", JSON.stringify({ devDependencies: { zod: "^1.0.0" } })],
+    ["every dependency removed", "{}"],
+    ["a file emptied", ""],
+  ])("is partial, in the rendered report, for a change of %s", async (_label, after) => {
+    const { document, m6 } = await now(there({ "package.json": after }), [held(ROOT)]);
+    expect(row(document)?.status).toBe("partial");
+    expect(m6).toContain("1 package.json manifest (package.json) that the review packet behind a recorded M6 verdict held declares");
+    expect(m6).toContain(DIFFERENT);
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(validateFindings(document).errors).toEqual([]);
+  });
+
+  it.each([
+    ["first", false],
+    ["last", true],
+  ])("judges each of several manifests and recorded packets, the changed one %s", async (_label, reversed) => {
+    const passes = [held({ "a/package.json": declaring("a") }), held({ "b/package.json": declaring("b"), "a/package.json": declaring("a") })];
+    const manifests = { "a/package.json": declaring("a"), "b/package.json": declaring("b", "c") };
+    const { document } = await now(there(Object.fromEntries(reversed ? Object.entries(manifests).reverse() : Object.entries(manifests))), reversed ? [...passes].reverse() : passes);
+    const reason = row(document)?.reason ?? "";
+    expect(reason).toContain("1 package.json manifest (b/package.json) that the review packet behind a recorded M6 verdict held declares different dependencies now");
+    expect(reason).toContain("1 package.json manifest (b/package.json) that declares dependencies now was neither held");
+    expect(reason).not.toContain("(a/package.json)");
+  });
+
+  it("names a new manifest that declares dependencies, and not one that declares none or was named as left out", async () => {
+    const record = { ...held(ROOT), unreadable: ["locked/"] };
+    const { document } = await now(there({ ...ROOT, "new/package.json": declaring("x"), "empty/package.json": "{}", "locked/package.json": declaring("y") }), [record]);
+    const reason = row(document)?.reason ?? "";
+    expect(reason).toContain("1 package.json manifest (new/package.json) that declares dependencies now");
+    expect(reason).not.toContain("empty/package.json");
+    expect(reason).not.toContain("locked/package.json");
+  });
+
+  it.each([
+    ["the first", false],
+    ["the last", true],
+  ])("counts once each manifest that is gone, over several packets, %s first", async (_label, reversed) => {
+    const passes = [held({ "a/package.json": declaring("a"), "none/package.json": "{}" }), held({ "a/package.json": declaring("a"), "b/package.json": declaring("b") })];
+    const { document, m6 } = await now(there({}), reversed ? [...passes].reverse() : passes);
+    expect(row(document)?.status).toBe("partial");
+    expect(m6).toContain("2 package.json manifests that declared dependencies");
+  });
+
+  it("says a manifest that cannot be read now is not known, whether or not the walk could take it", async () => {
+    const both = held({ "a/package.json": declaring("a"), "b/package.json": declaring("b") });
+    const { document } = await now({ ...there({ "a/package.json": null }), files: [...unchanged(EXAMINED).files, ["b/package.json", null]] }, [both]);
+    const reason = row(document)?.reason ?? "";
+    expect(reason).toContain("2 package.json manifests (a/package.json, b/package.json) could not be read now");
+    expect(reason).not.toContain("are not found where");
+  });
+
+  // 605-R1-1: a text that is not valid JSON declares nothing the audit can read, so no sentence claims it does.
+  const TEMPLATE = '{ "name": "<%= name %>", "scripts": { "a": "<%= a %>" }, <%= more %> }';
+  const CLAIMS = ["declares different dependencies now", "declares dependencies now", "that declared dependencies"];
+  it.each([
+    ["a new empty manifest", ROOT, { ...ROOT, "fx/package.json": "" }, undefined],
+    ["an unchanged unparseable manifest", { "fx/package.json": TEMPLATE }, { "fx/package.json": TEMPLATE }, undefined],
+    ["a deleted empty manifest", { ...ROOT, "fx/package.json": "" }, ROOT, undefined],
+    ["a new broken manifest", ROOT, { ...ROOT, "fx/package.json": "{" }, "1 package.json manifest (fx/package.json) that is not valid JSON was neither held nor listed as left out by the review packet behind a recorded M6 verdict, so whether it declares dependencies is not known."],
+    ["a script-only edit of an unparseable held manifest", { "fx/package.json": TEMPLATE }, { "fx/package.json": TEMPLATE.replace("<%= a %>", "<%= b %>") }, "1 package.json manifest (fx/package.json) that the review packet behind a recorded M6 verdict held has different text now, and the text was not valid JSON then or is not now, so whether the dependencies declared there differ is not known."],
+    ["a parseable manifest that stops parsing", ROOT, { "package.json": "{" }, "1 package.json manifest (package.json) that the review packet behind a recorded M6 verdict held has different text now, and the text was not valid JSON then or is not now"],
+    ["a deleted unparseable manifest", { ...ROOT, "fx/package.json": TEMPLATE }, ROOT, "1 package.json manifest that was not valid JSON in the review packet behind a recorded M6 verdict is not found where it was, so whether dependencies the reviewers judged against are gone is not known."],
+  ])("claims no declaration for %s (605-R1-1)", async (_label, before: Record<string, string>, after: Record<string, string>, said) => {
+    const { document, m6 } = await now(there(after), [held(before)]);
+    const reason = row(document)?.reason ?? "";
+    for (const claim of CLAIMS) expect(reason).not.toContain(claim);
+    if (said === undefined) {
+      expect(reason).toBe("");
+      expect(row(document)?.status).toBe("ran");
+    } else {
+      expect(reason).toContain(said);
+      expect(m6).toContain("not valid JSON");
+      expect(row(document)?.status).toBe("partial");
+    }
+  });
+
+  it("is partial for a record that does not hold what the manifests declared", async () => {
+    const { document, m6 } = await now(there(ROOT), [{ ...NOTHING_LEFT_OUT, population: packetPopulation(EXAMINED, EXAMINED.map((path) => ({ path, source: path }))), scope: { packaged: 2, total: 2 } }]);
+    expect(row(document)?.status).toBe("partial");
+    expect(m6).toContain("does not record what the package.json manifests in its review packet declared");
+  });
+
+  it("is partial for a record whose manifest digests are damaged", async () => {
+    const record = held(ROOT);
+    const { document } = await now(there(ROOT), [{ ...record, population: { ...record.population!, declared: { junk: "junk" } } }]);
+    expect(row(document)?.reason).toContain("does not record what the package.json manifests");
+  });
+
+  it("is partial when the current manifests cannot be read", async () => {
+    const { m6 } = await now("failed", [held(ROOT)]);
+    expect(m6).toContain("package.json manifests declare different dependencies now than a recorded M6 verdict");
+  });
+
+  it("looks each current manifest up once, whatever the record holds", () => {
+    let reads = 0;
+    const paths = Array.from({ length: 500 }, (_, i) => `${i}/package.json`);
+    const declarations = new Proxy(there(Object.fromEntries(paths.map((path) => [path, declaring("z")]))).declarations, { get: (target, key) => { if (typeof key === "string" && /^\d+$/.test(key)) reads++; return Reflect.get(target, key) as unknown; } });
+    const record = held(Object.fromEntries(paths.map((path) => [path, declaring("z")])));
+    expect(heldManifestChanges({ files: [], unlisted: [], taken: [], unresolved: [], declarations }, { ...record, population: record.population! })).toEqual({ changed: [], added: [], gone: [], unparsedChanged: [], unparsedAdded: [], unparsedGone: [], unread: [] });
     expect(reads).toBe(500);
   });
 });

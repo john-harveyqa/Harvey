@@ -32,6 +32,7 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
+import { constants as osConstants } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
@@ -183,9 +184,10 @@ export class RefusedTargetFileError extends Error {
 }
 
 /**
- * Text of `path`, read only if it is a regular file whose real path is inside `root` (GitLab #2174). The check is
- * made where the file is opened: the real path is opened without following a link (O_NOFOLLOW), without blocking
- * (O_NONBLOCK, so the read returns at once on a FIFO), and the open descriptor must be a regular file. A link that
+ * Text of `path`, read only if it is a regular file whose real path is inside `root` (GitLab #2174). The path is checked
+ * before it is opened, so a special file is not opened at all (GitLab #4036), and again on the descriptor: the real path is
+ * opened without following a link (O_NOFOLLOW), without blocking (O_NONBLOCK, so a FIFO swapped in between the two checks
+ * returns at once), and the open descriptor must be a regular file. A link that
  * resolves outside `root`, a FIFO, socket or device, or a file swapped for any of them after an earlier check,
  * throws RefusedTargetFileError; an absent or unreadable file throws its own error, as readFileSync does.
  */
@@ -342,11 +344,11 @@ function isRegularFile(path: string): boolean {
 }
 
 /**
- * A manifest the lookup refused, as a row names it: its path under `root`, held against the real path of `root` too
- * because Node answers with real paths. Outside it, `above` with the path from the package folder on: the folders over
- * the target are this machine's and are not named.
+ * A manifest the lookup for the package `name` refused, as a row names it: its path under `root`, held against the real
+ * path of `root` too because Node answers with real paths. Outside it, `above`, and no folder name read from the disk is
+ * kept (GitLab #4041): `node_modules/<name>/package.json` for the package asked for, else (a scope manifest) `package.json`.
  */
-export function manifestUnder(root: string, manifest: string): { path: string; above: boolean } {
+export function manifestUnder(root: string, manifest: string, name: string): { path: string; above: boolean } {
   const under = (from: string, to: string): string | undefined => {
     const named = relative(from, to).split(sep).join("/");
     return named === ".." || named.startsWith("../") || isAbsolute(named) ? undefined : named;
@@ -360,20 +362,32 @@ export function manifestUnder(root: string, manifest: string): { path: string; a
   };
   const inside = under(root, manifest) ?? under(real(root), manifest) ?? under(real(root), join(real(dirname(manifest)), basename(manifest)));
   if (inside !== undefined) return { path: inside, above: false };
-  const parts = manifest.split(sep);
-  const from = parts.lastIndexOf("node_modules");
-  return { path: from < 0 ? basename(manifest) : parts.slice(from).join("/"), above: true };
+  const asked = join("node_modules", name, "package.json");
+  const installed = [asked, join(asked, "package.json")].some((end) => manifest.endsWith(`${sep}${end}`));
+  return { path: installed ? asked.split(sep).join("/") : "package.json", above: true };
 }
 
 // `maxBytes`: a file larger than this is refused, counted as it is read too, so one that grows while it is read is
 // refused as well (!431 fix round 2: a file a sandboxed child wrote).
 function readOpenedRegularFile(openPath: string, extraFlags: number, maxBytes?: number): Buffer {
+  // GitLab #4036: an open alone can wake a FIFO's writer or start a device, so what is not a regular file is not opened.
+  // A stat that fails is left to the open, which reports it.
+  let before: Stats | undefined;
+  try {
+    before = statSync(openPath, { throwIfNoEntry: false });
+  } catch {
+    before = undefined;
+  }
+  if (before && !before.isFile()) throw new RefusedTargetFileError(NOT_REGULAR);
   let descriptor: number;
   try {
     descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
   } catch (error) {
-    // GitLab #4000: a socket is refused at the open itself (ENXIO on Linux, EOPNOTSUPP on macOS), before fstat can say so.
-    if (["ENXIO", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw new RefusedTargetFileError(NOT_REGULAR);
+    // GitLab #4000: a socket is refused at the open itself, before fstat can say so: ENXIO on Linux, EOPNOTSUPP on macOS.
+    // GitLab #4070: Node has no name for macOS's EOPNOTSUPP, so that one is matched by the code it gives an unnamed error.
+    // The number comes from this platform's table, because macOS's 102 is another error on Linux, also unnamed there.
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENXIO" || code === `Unknown system error ${-osConstants.errno.EOPNOTSUPP}`) throw new RefusedTargetFileError(NOT_REGULAR);
     throw error;
   }
   try {
@@ -406,6 +420,20 @@ export function isDirectorySafe(path: string): boolean {
   return statSafe(path)?.isDirectory() ?? false;
 }
 
+const tooLongFoldersOmittedUnder = new Set<string>();
+
+/**
+ * Leave out of every later listing below `root` each folder whose own path the system refuses for its length, so a walk does
+ * not step into it (GitLab #4106: a scope copy's folder links spell such paths). Files and links stay listed: a check that
+ * judges a name alone still reports them. Only for a caller that has already named every such folder, since the listing no
+ * longer says they are there. Returns the undo.
+ */
+export function omitTooLongFolders(root: string): () => void {
+  const spellings = [root, realOrSelfPath(root)];
+  for (const spelling of spellings) tooLongFoldersOmittedUnder.add(spelling);
+  return () => { for (const spelling of spellings) tooLongFoldersOmittedUnder.delete(spelling); };
+}
+
 // Default-safe by construction: unresolvable links land in `dangling`, not `entries`, so a caller
 // has nothing to remember before `readFileSync`. `dangling` carries those names out rather
 // than dropping them, because a skipped link named `foo.ts` is a source file that went unscanned —
@@ -416,10 +444,15 @@ export function isDirectorySafe(path: string): boolean {
 export function readEntriesSafe(dir: string, undecodable?: UndecodableEntry[]): { entries: SafeDirEntry[]; dangling: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
+  const omitting = [...tooLongFoldersOmittedUnder].some((root) => dir === root || dir.startsWith(`${root}${sep}`));
   for (const e of listEntries(dir, undecodable)) {
     const path = join(dir, e.name);
     if (!e.isSymbolicLink()) {
-      entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
+      const isDirectory = e.isDirectory();
+      // The system is asked for every folder: macOS counts what a link says it leads to with the rest of the name, so it
+      // refuses paths far shorter than its limit.
+      if (omitting && isDirectory && pathIsTooLong(path)) continue;
+      entries.push({ name: e.name, path, isDirectory });
       continue;
     }
     let st: Stats | undefined;
@@ -693,6 +726,34 @@ interface NamedEntryWalk {
   skipped: string[];
   /** Target-relative POSIX paths of the links met that match no name and no skipped folder name. */
   links: string[];
+}
+
+/**
+ * The name of every file, folder and link below `root`, read without following a link. `.git` and `node_modules` are named and not
+ * entered. A folder the process may not list is passed over (its own name is still given) and returned in `unreadable`, relative
+ * to `root`. Past `limit` entries the walk stops and says so (`stopped`). The caller reports both.
+ */
+export function entryNamesUnder(root: string, limit = NAMED_ENTRY_WALK_LIMIT): { names: Set<string>; stopped: boolean; unreadable: string[] } {
+  const names = new Set<string>();
+  const unreadable: string[] = [];
+  const pending = [root];
+  let visited = 0;
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      if (isUnreadablePathError(error)) unreadable.push(relative(root, dir) || ".");
+      else if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      continue;
+    }
+    for (const entry of entries) {
+      if (++visited > limit) return { names, stopped: true, unreadable };
+      names.add(entry.name);
+      if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules") pending.push(join(dir, entry.name));
+    }
+  }
+  return { names, stopped: false, unreadable };
 }
 
 /**

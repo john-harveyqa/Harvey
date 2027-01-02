@@ -4496,6 +4496,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     ".jscpd.json": "duplication tool settings: no redaction, spawn or launch guard",
     "stryker.guards.config.json": "mutation-run settings for the guard shards, which only select what is mutated",
     ".codex/hooks.json": "a Codex tool hook that protects the durable memory history, which the doctrine gate also holds: not a redaction, spawn or launch guard",
+    ".claude/settings.json": "Claude Code session settings: it names the session-start hook that fetches the issue-sweep skill in a cloud session (GitLab #4144), and no redaction, spawn or launch guard reads it",
     ".gitlab/renovate.json": "dependency-update automation settings: a dependency change is reviewed in its own PR",
     "audit-execution-log.json": "a record of audit runs, read by no guard",
     "epic-builder-web/tsconfig.json": "type-check settings of another workspace",
@@ -4558,6 +4559,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     "src/pnpm-lockfile-readers.test.ts": "REVIEWED excuses named YAML parses from the check that a pnpm lockfile is parsed through the shared document splitter: a parsing check, whose rows approve no quote of source text and no child process, git, psql, scanner, package-manager or Python call",
     "src/scan/curated-range-gaps.test.ts": "REVIEWED_EXCEPTIONS names published releases a curated advisory range is excused from matching: a detection check, with no spawn, launch or redaction guard involved",
     "src/scan/install-script-redaction.test.ts": "REVIEWED holds install-script bodies whose secrets the test requires to be masked: cases the redaction must pass, not calls a guard skips",
+    "src/scan/build-folder-skips.test.ts": "REVIEWED lists the places in src that name dist, build or coverage as a folder: a scan-coverage check, with no spawn, launch or redaction guard involved",
     "src/stored-findings-seams.test.ts": "VALIDATES_AS_WRITTEN counts calls that validate stored findings as written: a schema seam, with no spawn, launch or redaction guard involved",
     "src/typecheck-parts.test.ts": "OUTSIDE_ROOT_TYPECHECK lists files the root type-check leaves out: a type-check scope, not a spawn, launch or redaction guard",
   };

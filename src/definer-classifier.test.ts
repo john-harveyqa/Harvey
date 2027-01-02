@@ -60,6 +60,11 @@ describe("classifyDefinerFunction", () => {
     expect(v.verdict).toBe("ambiguous");
   });
 
+  it("reads a quoted parameter name that holds pattern characters without failing (GitLab #3854)", () => {
+    const v = classifyDefinerFunction({ ...paramOnly, argNames: ['"account (id"'] });
+    expect(v.verdict).toBe("ambiguous");
+  });
+
   it("clears functions not granted to anon/authenticated without inspecting the body", () => {
     const v = classifyDefinerFunction({ ...paramOnly, exposedTo: ["service_role"] });
     expect(v.verdict).toBe("ok");

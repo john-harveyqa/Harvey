@@ -28,6 +28,11 @@ interface Check {
   fix: (output: string) => string[];
 }
 
+// The git hook runs at macOS background priority (tools/local-yield.mjs), where this file's slowest tests came near
+// or passed the 30 s per-test budget (GitLab #4033). 60 s is vitest's worker RPC window (vitest.config.ts), so a
+// larger figure would give these synchronous tests nothing more. Hosted runs keep 30 s.
+const TEST_TIMEOUT_MS: Readonly<Record<string, number>> = { "src/evidence-source-text.test.ts": 60_000 };
+
 // A heavy-registered file matches no test unless the variable is set, so the printed command sets it.
 const testFix = (file: string, heavy: boolean) => (): string[] => [`read the failing assertion, fix the change, then re-run: ${heavy ? "HARVEY_HEAVY_CLI_TESTS=1 " : ""}pnpm test:file ${file} (this file guards: see ${PUSH_TIME_GATES_FILE})`];
 
@@ -54,7 +59,7 @@ export function planChecks(root: string, base: string | undefined, { full = fals
   const leftOut = full ? [] : [`${plan.run.length - files.length} other gate file(s)`, "the effectiveness digest"];
   const test = (path: string): Check => ({
     name: path,
-    argv: ["pnpm", "exec", "vitest", "run", path],
+    argv: ["pnpm", "exec", "vitest", "run", path, ...(TEST_TIMEOUT_MS[path] === undefined ? [] : [`--testTimeout=${TEST_TIMEOUT_MS[path]}`])],
     ...(heavy.has(path) ? { env: { HARVEY_HEAVY_CLI_TESTS: "1" } } : {}),
     fix: testFix(path, heavy.has(path)),
   });

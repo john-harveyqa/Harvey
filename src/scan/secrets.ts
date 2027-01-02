@@ -29,14 +29,17 @@
 // dropped here, both COUNTED into SEC-GL-ALLOW-00. `scanSecrets` also emits SEC-SCOPE-00 stating
 // the sweep's actual scope (verified-only, working-tree pattern pass) on every run.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { readWorkspaceYaml } from "../client-workspace-yaml.js";
+import { toolDeadlineMs } from "../child-deadline.js";
 import { lazyFetchRefusal } from "../client-git.js";
+import { ownedRunSync, type SuiteRun } from "../client-run-sync.js";
+import { ownedPrefix, sweepDeadOwnerCopies } from "../dead-owner-sweep.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { readEntriesSafe, readRegularFileText, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
@@ -1120,25 +1123,22 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
 // first: any signal, any non-zero exit, or any spawn error is an incomplete run and degrades to the
 // #950 SEC-TH-00 disclosure, and a parse failure on ACCEPTED output degrades the same way instead
 // of throwing out of the mechanical scan.
-// GitLab #2898: a child that never started has neither an exit status nor a signal, whatever the error code.
-function truffleHogStarted(r: { status: number | null; signal: NodeJS.Signals | null }): boolean {
-  return typeof r.status === "number" || Boolean(r.signal);
+// GitLab #2898: a child that never started has neither an exit status nor a signal, whatever the error code. A run whose
+// runner ended without a report may have started it, so that one counts as started.
+function truffleHogStarted(r: SuiteRun): boolean {
+  return typeof r.status === "number" || Boolean(r.signal) || r.end.state === "not-stopped";
 }
 
-function classifyTruffleHogRun(r: {
-  error?: Error & { code?: string };
-  status: number | null;
-  signal: NodeJS.Signals | null;
-  stdout: string | null;
-}): { results: TruffleHogResult[]; failure?: string } {
-  if (r.error?.code === "ENOENT") return { results: [], failure: "trufflehog not found on PATH" };
-  if (r.signal) return { results: [], failure: `trufflehog run did not complete (killed by signal ${r.signal})` };
-  if (r.status !== 0) {
-    const why = r.error?.code === "ENOBUFS" ? "report exceeded the 64 MiB stdout cap" : `exited with code ${r.status ?? "unknown"}`;
-    return { results: [], failure: `trufflehog run did not complete (${why})` };
-  }
-  if (r.error) return { results: [], failure: `trufflehog run did not complete (${r.error.code ?? r.error.message})` };
-  const lines = (r.stdout ?? "").split("\n").filter((line) => line.trim().length > 0);
+function classifyTruffleHogRun(r: SuiteRun): { results: TruffleHogResult[]; failure?: string } {
+  if (r.errorCode === "ENOENT") return { results: [], failure: "trufflehog not found on PATH" };
+  const late = r.errorCode === "ETIMEDOUT" ? "; it passed its deadline (a named pipe, socket or device where it or its git clone reads a file makes it wait for ever)" : "";
+  const left = r.end.state === "not-stopped" ? `; processes it started may still be running (${r.end.reason})` : "";
+  // The runner stops a run at its stream limit with a signal, so the limit is named ahead of the signal.
+  if (r.errorCode === "ENOBUFS") return { results: [], failure: `trufflehog run did not complete (report exceeded the 64 MiB stdout cap${left})` };
+  if (r.signal) return { results: [], failure: `trufflehog run did not complete (killed by signal ${r.signal}${late}${left})` };
+  if (r.status !== 0) return { results: [], failure: `trufflehog run did not complete (exited with code ${r.status ?? "unknown"}${late}${left})` };
+  if (r.errorCode !== undefined) return { results: [], failure: `trufflehog run did not complete (${r.errorCode}${left})` };
+  const lines = r.stdout.split("\n").filter((line) => line.trim().length > 0);
   try {
     return { results: lines.map((line) => JSON.parse(line) as TruffleHogResult) };
   } catch {
@@ -1146,12 +1146,24 @@ function classifyTruffleHogRun(r: {
   }
 }
 
+const TRUFFLEHOG_SCRATCH = "harvey-trufflehog-";
+
 // GitLab #2422: the git pass clones the client's repository, and the clone's upload-pack runs inside it, so TruffleHog
 // and every git it starts get a built environment with no HARVEY_* or engagement variable; the operator's proxy settings
 // are kept for its verification requests.
+// GitLab #4258: TruffleHog leads a process group of its own, so the git clone it starts ends with it, at the deadline
+// too, and its temporary folder, where that clone goes, is one Harvey made and removes. Harvey killed together with the
+// runner removes nothing, so a run first removes the folders of owners that are gone.
 function runTruffleHogJson(args: string[]): { results: TruffleHogResult[]; failure?: string; started: boolean } {
-  const run = spawnSync("trufflehog", args, { encoding: "utf8", env: scannerChildEnv({ network: true, git: false }), maxBuffer: 1024 * 1024 * 64 });
-  return { ...classifyTruffleHogRun(run), started: truffleHogStarted(run) };
+  sweepDeadOwnerCopies(tmpdir(), TRUFFLEHOG_SCRATCH, [""]);
+  const scratch = mkdtempSync(join(tmpdir(), ownedPrefix(TRUFFLEHOG_SCRATCH)));
+  const run = ownedRunSync("trufflehog", args, { cwd: process.cwd(), env: scannerChildEnv({ network: true, git: false, tmpdir: scratch }), suite: {}, timeoutMs: toolDeadlineMs(60 * 60), removeAfter: scratch });
+  // A completed run keeps its results, and what it left is said to the operator alone.
+  if (run.end.state === "not-stopped") console.error(`harvey: processes trufflehog started may still be running (${run.end.reason})`);
+  if (run.scratchLeft !== undefined) console.error(`harvey: the folder ${basename(scratch)} in the temporary folder was not removed (${run.scratchLeft}); it may hold a copy of the client's history, so delete it`);
+  const classified = classifyTruffleHogRun(run);
+  if (classified.failure !== undefined && run.scratchLeft !== undefined) classified.failure += "; a temporary folder it used could not be removed from the scanning machine and may hold a copy of the repository's history";
+  return { ...classified, started: truffleHogStarted(run) };
 }
 
 // GitLab #2898 (operator ruling 2026-12-24): testing a found credential against a live service needs the client's
@@ -1724,7 +1736,7 @@ function runGitleaks(dir: string): { results: GitleaksResult[]; failure?: string
         "--report-path", reportPath,
         "--exit-code", "0",
       ],
-      { encoding: "utf8", maxBuffer: 1024 * 1024 * 64 },
+      { encoding: "utf8", maxBuffer: 1024 * 1024 * 64, timeout: toolDeadlineMs(60 * 60), killSignal: "SIGKILL" },
     );
     const data = JSON.parse(readFileSync(reportPath, "utf8")) as GitleaksResult[] | null;
     return { results: data ?? [] };
@@ -1732,7 +1744,7 @@ function runGitleaks(dir: string): { results: GitleaksResult[]; failure?: string
     // execFileSync's message is the command line, which names the folder scanned (a supplied build folder among them) and
     // Harvey's own scratch and configuration paths, so the row is built from the exit facts and never from the message.
     const e = err as { code?: string; status?: number | null; signal?: string | null };
-    const why = e.signal ? `killed by signal ${e.signal}` : typeof e.status === "number" ? `exited with code ${e.status}` : (e.code ?? "no readable report");
+    const why = e.code === "ETIMEDOUT" ? "it passed its deadline, so Harvey stopped it" : e.signal ? `killed by signal ${e.signal}` : typeof e.status === "number" ? `exited with code ${e.status}` : (e.code ?? "no readable report");
     return { results: [], failure: e.code === "ENOENT" ? "gitleaks not found on PATH" : `gitleaks run did not complete (${why})` };
   } finally {
     rmSync(scratch, { recursive: true, force: true });

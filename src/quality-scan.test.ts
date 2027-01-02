@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones } from "./clone-evidence.js";
 import { comparedProgrammingLanguage, divergedCloneFindings, NON_CODE_FORMATS, divergedLanguageScopeFinding, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
 import {
@@ -24,6 +24,13 @@ import {
   RESERVED_POSITIONAL_IDS,
   jscpdToFindings,
   jscpdUnavailableFinding,
+  ROW_PATHS_NAMED,
+  sourceGapEntries,
+  gapEntries,
+  rowScopes,
+  rowText,
+  ROW_NAME_CHARS,
+  ROW_TEXT_CHARS,
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
   knipNoJavaScriptSourceFinding,
@@ -46,6 +53,7 @@ import {
 import { buildCoverageMatrix } from "./scan/calibration.js";
 import { cloneSourceIn, literalIgnoreGlobs, runJscpd } from "./scan/duplication.js";
 import { toSarif } from "./sarif.js";
+import { stripTerminalControls } from "./terminal-controls.js";
 import { buildHtml } from "../report-template/render.mjs";
 import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
 
@@ -3359,6 +3367,15 @@ describe("jscpdIgnoreScopeFinding (#1080)", () => {
     expect(finding?.evidence).toContain("pnpm package store");
   });
 
+  it("names the entries covering the most files and counts the rest (GitLab#4091)", () => {
+    const links = Array.from({ length: 1_500 }, (_, n) => ({ glob: `links/l${n}.ts`, count: 1, reason: `Source alias links/l${n}.ts resolves outside the selected source tree` }));
+    const evidence = jscpdIgnoreScopeFinding([...links, { glob: "dist/**", count: 40, reason: "build output declared by package scripts" }])!.evidence;
+    expect(evidence).toContain("`dist/**`: 40 files");
+    expect(evidence.match(/`links\/l\d+\.ts`: 1 file/g)).toHaveLength(ROW_PATHS_NAMED - 1);
+    expect(evidence).toContain(`and ${1_501 - ROW_PATHS_NAMED} more excluded path(s), covering ${1_500 - (ROW_PATHS_NAMED - 1)} file(s), are not named here`);
+    expect(evidence).toContain("(1501 paths in all");
+  });
+
   it("explains installation overlays as evidenced scope without granting directory-name exclusions", () => {
     const finding = jscpdIgnoreScopeFinding([{
       glob: "optional/overlay/**",
@@ -3819,6 +3836,118 @@ describe("jscpdUnavailableFinding", () => {
     expect(finding.taxonomy).toContain("M4");
     expect(finding.evidence).toContain("apps/rag: did not complete within 120s (timed out)");
     expect(finding.impact).toContain("incomplete");
+  });
+});
+
+// GitLab#4091: a tree can hold thousands of links that are not followed, and a row that names each one is too long to carry.
+describe("sourceGapEntries (GitLab#4091)", () => {
+  const alias = (n: number) => ({ kind: "source-alias" as const, path: `links/l${n}.ts`, reason: `Source alias links/l${n}.ts resolves outside the selected source tree` });
+  const unreadable = { kind: "unreadable" as const, path: "locked/", reason: "the audit could not list this directory" };
+  const config = { path: "tsconfig.json", reason: "TypeScript configuration is not statically readable" };
+
+  it("names ROW_PATHS_NAMED source aliases and counts the rest, whatever their number", () => {
+    for (const total of [ROW_PATHS_NAMED + 1, 1_500, 5_000]) {
+      const entries = sourceGapEntries(Array.from({ length: total }, (_, n) => alias(n)));
+      expect(entries).toHaveLength(ROW_PATHS_NAMED + 1);
+      expect(entries.at(-1)).toBe(`${total - ROW_PATHS_NAMED} more source alias(es) are not named here (${total} in all), so that this row stays short enough to read; what they lead to is not assessed either`);
+    }
+  });
+
+  it("keeps every gap that is not a source alias, before and after the bound, and adds no count at or under it", () => {
+    const aliases = Array.from({ length: ROW_PATHS_NAMED }, (_, n) => alias(n));
+    expect(sourceGapEntries(aliases)).toHaveLength(ROW_PATHS_NAMED);
+    expect(sourceGapEntries(aliases).join("; ")).not.toContain("not named here");
+    const mixed = sourceGapEntries([config, ...aliases, alias(ROW_PATHS_NAMED), unreadable]);
+    expect(mixed).toHaveLength(ROW_PATHS_NAMED + 3);
+    expect(mixed[0]).toBe(`${config.path}: ${config.reason}`);
+    expect(mixed.at(-2)).toBe(`${unreadable.path}: ${unreadable.reason}`);
+    expect(mixed.at(-1)).toMatch(/^1 more source alias\(es\)/);
+  });
+});
+
+// GitLab#4210: a bound on how many gaps a row names is not enough while one name, one gap kind or one shared gap per
+// workspace can still make the row pass run-audit's capture limit.
+describe("the gaps a quality-scan row names (GitLab#4210)", () => {
+  const gaps = (total: number) => Array.from({ length: total }, (_, n) => ({ path: `p${n}/tsconfig.json`, reason: "TypeScript configuration is not statically readable" }));
+
+  it.each([undefined, "unreadable", "source-alias"] as const)("names ROW_PATHS_NAMED gaps of kind %s and states how many there are", (kind) => {
+    for (const total of [ROW_PATHS_NAMED + 1, 3_000]) {
+      const entries = sourceGapEntries(gaps(total).map((gap) => ({ ...gap, kind })));
+      expect(entries).toHaveLength(ROW_PATHS_NAMED + 1);
+      expect(entries.at(-1)).toContain(`${total - ROW_PATHS_NAMED} more `);
+      expect(entries.at(-1)).toContain(`(${total} in all)`);
+    }
+  });
+
+  it("writes a gap that many workspaces share once, and counts the workspaces of the gaps it does not name", () => {
+    const scopes = Array.from({ length: 200 }, (_, n) => `packages/w${n}`);
+    const shared = scopes.flatMap((scope) => Array.from({ length: 30 }, (_, n) => ({ scope, kind: "source-alias", key: `l${n}`, reason: `l${n}: not assessed` })));
+    const entries = gapEntries(shared);
+    // The 20 named gaps cover the same workspaces, so their names are written once for all of them.
+    expect(entries).toHaveLength(2);
+    const list = `${scopes.slice(0, ROW_PATHS_NAMED).join(", ")}, and ${200 - ROW_PATHS_NAMED} more (200 workspaces in all)`;
+    expect(entries[0]).toBe(`${list}: ${Array.from({ length: ROW_PATHS_NAMED }, (_, n) => `l${n}: not assessed`).join("; ")}`);
+    expect(entries.at(-1)).toContain("10 more source alias(es) are not named here (30 in all, across 200 workspace(s))");
+    // One gap of each workspace's own stays its own entry, up to the bound.
+    const own = gapEntries(scopes.map((scope) => ({ scope, kind: "knip-failure", reason: `${scope} stopped` })));
+    expect(own).toHaveLength(ROW_PATHS_NAMED + 1);
+    expect(own[0]).toBe("packages/w0: packages/w0 stopped");
+    expect(own.at(-1)).toContain("180 more knip-failure gap(s) are not named here (200 in all, across 200 workspace(s))");
+  });
+
+  it("keeps two gaps that print alike apart, so neither leaves the count", () => {
+    expect(gapEntries([{ kind: "configuration", key: "a", reason: "same" }, { kind: "configuration", key: "b", reason: "same" }])).toEqual(["same", "same"]);
+    expect(rowScopes(["apps/web"])).toBe("apps/web");
+  });
+
+  it("bounds the printed length of a name and says how much is not shown", () => {
+    const long = `${"d".repeat(3_900)}/l0.ts`;
+    const [entry] = sourceGapEntries([{ kind: "source-alias", path: long, reason: `Source alias ${long} resolves outside the selected source tree` }]);
+    expect(entry!.length).toBeLessThan(ROW_NAME_CHARS + ROW_TEXT_CHARS + 100);
+    expect(entry).toContain("characters not shown");
+    expect(entry).toContain("/l0.ts resolves outside the selected source tree");
+    expect(rowScopes([long]).length).toBeLessThan(ROW_NAME_CHARS + 50);
+    const row = jscpdIgnoreScopeFinding([{ glob: long, count: 1, example: long, reason: long }])!;
+    expect(row.evidence.length).toBeLessThan(2 * ROW_NAME_CHARS + ROW_TEXT_CHARS + 500);
+    // A character of two code units at the cut is kept whole or left out.
+    expect(rowText(`a${"\u{1F600}".repeat(200)}`, ROW_NAME_CHARS)).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  it("counts the workspaces of a kind over all of its gaps, the named ones included", () => {
+    const gaps = Array.from({ length: 25 }, (_, n) => ({ scope: `apps/a${n}`, kind: "excluded-workspace", key: `a${n}`, reason: "not assessed" }));
+    expect(gapEntries(gaps).at(-1)).toContain("5 more excluded-workspace gap(s) are not named here (25 in all, across 25 workspace(s))");
+  });
+
+  // Cut first, the half of a credential left at the edge of the cut matches no rule and no held value.
+  it.each(["head", "tail"] as const)("masks a credential-shaped and a held name before the cut at the %s can split them", (edge) => {
+    const held = "Zq8vHeld4Value7Kd2mNx5Rt9Lp3Bw6";
+    const word = "quiet-harbor-meadow-lantern";
+    const shaped = `ghp_${"A1b2C3d4E5f6G7h8I9j0".repeat(2).slice(0, 36)}`;
+    // A terminal control inside a value hides it from a reading that does not drop controls first.
+    const broken = (value: string): string => `${value.slice(0, 6)}\u0001${value.slice(6)}`;
+    const cases = [
+      { written: shaped, value: shaped, env: held, names: 20 },
+      { written: held, value: held, env: held, names: 20 },
+      { written: broken(held), value: held, env: held, names: 20 },
+      { written: broken(shaped), value: shaped, env: held, names: 20 },
+      // A held word stays in a short name; a later pass hides it in one past 512 characters.
+      { written: word, value: word, env: word, names: 200 },
+    ];
+    try {
+      for (const { written, value, env, names } of cases) {
+        vi.stubEnv("ACME_API_KEY", env);
+        const around = "x/".repeat(30);
+        // The secret straddles the cut: 12 of its characters on one side of it.
+        const pad = "y".repeat(ROW_NAME_CHARS / 2 - 12 - 1);
+        const name = edge === "head" ? `${pad}/${written}/${around.repeat(names)}` : `${around.repeat(names)}/${written}/${pad}`;
+        const printed = stripTerminalControls(rowText(name, ROW_NAME_CHARS));
+        expect(printed, written).toContain("characters not shown");
+        expect(printed, written).not.toContain(value.slice(0, 11));
+        expect(printed, written).not.toContain(value.slice(-11));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 

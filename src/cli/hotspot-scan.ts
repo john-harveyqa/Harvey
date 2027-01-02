@@ -234,10 +234,13 @@ function buildReducedReport(): { report: VitalsReport; qualifying: number; unrea
   } catch (err) {
     // GitLab #2494: git echoes a client's configuration value in its refusal, so its text is quoted only as the redacted summary every git probe uses.
     const reason = gitRefusalSummary(gitProbeRefusal(err) ?? "git is missing, or the target is not a git repository", targetDir);
-    // GitLab #3114: a launcher refusal (the repository git finds is not the target's own) ran no `git log`, and says so.
-    const what = reason.startsWith("client-git: ") ? `the target's git history was not read in ${targetDir}` : `\`git log\` failed in ${targetDir} (not a git checkout, or git missing)`;
-    console.error(`✗ M3 reduced tier: vitals plugin unavailable AND ${what}: ${reason}`);
-    console.error(`  M3 cannot produce a hotspot ranking with neither vitals nor git history. Install the vitals plugin, or run against a git checkout.`);
+    // GitLab #3114: a launcher refusal ran no `git log`, and says why itself. The M3 row keeps only the end of this output, so
+    // nothing is printed around it that would cut a sentence.
+    if (reason.startsWith("client-git: ")) console.error(reason);
+    else {
+      console.error(`✗ M3 reduced tier: vitals plugin unavailable AND \`git log\` failed in ${targetDir} (not a git checkout, or git missing): ${reason}`);
+      console.error(`  M3 cannot produce a hotspot ranking with neither vitals nor git history. Install the vitals plugin, or run against a git checkout.`);
+    }
     process.exit(1);
   }
   const churn = new Map<string, number>();
@@ -529,7 +532,12 @@ if (artifactsDirPath && usableCapture) {
   const tier = reduced ? "reduced" : unranked ? "unranked" : "full";
   const passArtifact = buildM3PassArtifact({ targetDir, findings, hotspots: top, rankedCount: ranked.length, tier, generatedAt: new Date().toISOString() });
   const path = writePassArtifact(artifactsDirPath, passArtifact);
-  console.log(`\nM3 pass artifact → ${path} (run-audit --artifacts-dir ${artifactsDirPath} derives M3 ran from it)`);
+  // What the row reads also depends on run-audit's own scan, so the line says only what this pass adds (GitLab #3983).
+  const fallback = "run-audit's own scan fails or prints no ranking table";
+  const reading = tier === "full"
+    ? `run-audit --artifacts-dir ${artifactsDirPath} can read M3 as ran from it when ${fallback}`
+    : `this pass is ${tier}: when ${fallback}, on its own it reads M3 as partial, not ran`;
+  console.log(`\nM3 pass artifact → ${path} (${reading})`);
 } else if (artifactsDirPath) {
   say(`\n⚠ M3 EMPTY CAPTURE: retained any existing M3 pass artifact in ${artifactsDirPath}`);
 }

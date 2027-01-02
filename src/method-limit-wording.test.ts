@@ -34,6 +34,7 @@ import { piiProtectionScope } from "./pii-protection-review.js";
 import { jscpdIgnoreScopeFinding, jscpdSettingsFinding, jscpdToFindings, knipEntryUncertainFinding, knipNoJavaScriptSourceFinding, knipReachFinding, knipReducedTierFinding, knipSettingsFinding } from "./quality-scan.js";
 import { divergedLanguageScopeFinding } from "./diverged-clones.js";
 import { unrankedCveDisclosure } from "./scan/dep-reachability.js";
+import { checkBuildNamedFolders } from "./scan/build-folder-scope.js";
 import { checkComposeFiles } from "./scan/compose-config.js";
 import { checkUnreadWorkflows } from "./scan/gha-permissions.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
@@ -43,6 +44,7 @@ import { checkColumnDrift } from "./scan/supabase-column-drift.js";
 import { detectPrismaTenantScopeFindings } from "./scan/prisma-tenant-scope.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
 import { egressFinding, egressSentences, egressSnapshot, otherStepsFinding } from "./scan/egress.js";
+import { nameListingDisclosure, priorNamesDisclosure } from "./scan/path-identity-coverage.js";
 import { secretScanScopeFinding } from "./scan/secrets.js";
 import { licenseCoverageFinding } from "./scan/supply-chain.js";
 import { vitalsAvailabilityFinding } from "./vitals-history.js";
@@ -356,6 +358,13 @@ const SITES: Record<string, Check> = {
     { path: `src/${i}/trpc.ts`, text: "import { initTRPC } from \"@trpc/server\";\nconst t = initTRPC.create();\nconst mw = t.middleware(({ ctx, input, next }) => { if (!ctx.session.user.projectIds.includes(input.projectId) && !ctx.session.user.isAdmin) throw new TRPCError({ code: \"FORBIDDEN\" }); return next({ ctx }); });\nexport const protectedProjectProcedure = t.procedure.input(schema).use(mw);\n" },
     { path: `src/${i}/router.ts`, text: "import { protectedProjectProcedure } from \"./trpc\";\nexport const r = protectedProjectProcedure.input(schema).mutation(({ ctx, input }) => ctx.prisma.project.delete({ where: { id: input.projectId } }));\n" },
   ]).flat())) },
+  // Thirty files under src/ keep one unread file within both bounds, so the source row is the method note.
+  "src/scan/build-folder-scope.ts#buildFolderRow": {
+    factory: () => {
+      const context = new MechanicalScanContext(scratch({ ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`src/f${i}.ts`, "export const a = 1;\n"])), "dist/pay.ts": "export const pay = 1;\n" }));
+      try { return checkBuildNamedFolders(context); } finally { context.dispose(); }
+    },
+  },
   "src/scan/cache-tenant-scope.ts#cacheScopeDisclosure": { dryRun: /^CACHE-SCOPE-00$/ },
   // Driven too, because the calibration Compose files resolve every include and extends and decide every value: the variable-written port is reached only here. The unresolved include and extends beside it are classed by cause in their own rows (GitLab#3175), so the method note must not speak of them.
   "src/scan/compose-config.ts#checkComposeFiles": {
@@ -385,6 +394,8 @@ const SITES: Record<string, Check> = {
   "src/scan/semgrep.ts#semgrepSuppressionFinding": { factory: () => { const dir = scratch({ "a.ts": "export const a = 1;\n" }); return semgrepSuppressionFinding([{ check_id: "r", path: join(dir, "a.ts"), start: { line: 1 } }] as never, dir); } },
   "src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding": { factory: () => crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["semgrep exited 2"], reported: 1 }) },
   "src/scan/semgrep.ts#semgrepScopeFinding": { factory: () => { const dir = scratch(forty()); return semgrepScopeFinding(dir, { paths: { scanned: Array.from({ length: 39 }, (_, i) => join(dir, `src/f${i + 1}.ts`)) } }); } },
+  "src/scan/path-identity-coverage.ts#nameListingDisclosure": { factory: () => [nameListingDisclosure({ stopped: true, unreadable: ["vendor"] })!] },
+  "src/scan/path-identity-coverage.ts#priorNamesDisclosure": { factory: () => [priorNamesDisclosure({ refused: { malformed: 1, unjudged: 1, ownText: 1 }, onPriorWord: 1 })!] },
   "src/scan/semgrep.ts#semgrepUndecodableNameFinding": { static: "needs a file name that is not valid UTF-8, which macOS refuses to create; its literal text is read, and src/scan/semgrep.test.ts drives it where the name can exist" },
   "src/scan/semgrep.ts#semgrepErrorFinding": { factory: () => { const dir = scratch(forty()); const scanned = Array.from({ length: 40 }, (_, i) => join(dir, `src/f${i}.ts`)); return semgrepErrorFinding(dir, { paths: { scanned }, errors: [{ path: scanned[0], type: "Syntax error", message: "m" }] } as never); } },
   // A family owning no rule of its own (SEM-APPLICABILITY-NA-*) and an unresolved one that ran are method notes; a family that owns

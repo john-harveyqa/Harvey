@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ vi.mock("./source-copy.js", async (original) => {
   return { ...real, copyFilteredSourceTree: (...args: Parameters<typeof real.copyFilteredSourceTree>) => { real.copyFilteredSourceTree(...args); afterCopy.run(args[1]); } };
 });
 
+const ROOT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const dirs: string[] = [];
 const folder = (): string => {
   const made = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m8-3401-")));
@@ -50,6 +51,36 @@ describe("the workspace runner's mirror of installed packages (#3401)", () => {
     logged.mockRestore();
     expect(readNamesSafe(outside)).toEqual([]);
     expect(JSON.stringify(artifact.workspaces)).toContain("Installed packages' folder in the isolated copy is not inside it: packages/a/node_modules");
+  });
+});
+
+// GitLab #4258: the nested command's install is held to the tool deadline, which the client-child allowlist drops.
+describe("the operator's tool deadline in the nested mutation command (#4258)", () => {
+  it("is handed to it", () => {
+    const target = folder();
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["packages/*"] }),
+      "packages/a/package.json": JSON.stringify({ name: "a", scripts: { test: "jest" }, devDependencies: { jest: "^30.0.0" } }),
+      "packages/a/src/pay.js": "module.exports = 1;\n",
+      "packages/a/src/pay.test.js": "it('pays', () => { expect(require('./pay')).toBe(1); });\n",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text);
+    }
+    const tools = folder();
+    const record = join(tools, "deadline");
+    const standIn = join(tools, "nested.mjs");
+    writeFileSync(standIn, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(record)}, String(process.env.HARVEY_TOOL_DEADLINE_SECONDS));\n`);
+    vi.stubEnv("HARVEY_TOOL_DEADLINE_SECONDS", "417");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      runMutationWorkspaces(planMutationWorkspaces(target), { storage: folder(), cliPath: standIn });
+    } finally {
+      logged.mockRestore();
+      vi.unstubAllEnvs();
+    }
+    expect(readFileSync(record, "utf8")).toBe("417");
   });
 });
 
@@ -143,7 +174,33 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
     "npm-run-args": started("npm run unit -- --config cfg/unit.js", "jest", { unit: "jest" }),
     "after-and": started("tsc --noEmit && jest --config cfg/unit.js", "jest"),
     "quoted-list": started('sh -c "cd . && mocha checks/*.js"', "jest"),
+    // GitLab #4010: a wrapper, a script runner and a shell file of the package.
+    "c8": started("c8 jest --config cfg/unit.js", "jest"),
+    "run-s": started("run-s unit", "jest", { unit: "jest --config cfg/unit.js" }),
+    "shell-file": { manifest: { scripts: { test: "sh scripts/test.sh" }, devDependencies: { jest: "*" } }, files: { "checks/payTest.js": TEST, "scripts/test.sh": "exec jest --config cfg/unit.js\n" } },
   };
+
+  // GitLab #3985: the real nested command, which raises M8-00 for a lone placeholder it is sent to.
+  it.each(["jest", "mocha"] as const)("reads not assessed, with no M8-00 or M8-04, for a %s member whose lone test checks through a helper", (runner) => {
+    const member = (files: Record<string, string>) => ({ manifest: { scripts: { test: runner }, devDependencies: { [runner]: "*" } }, files });
+    const target = monorepo({
+      helped: member({ "test/pay.test.js": "const check = require('./check');\nit('adds', () => { check(add(1, 2), 3); });\n", "test/check.js": "const { strictEqual } = require('assert');\nmodule.exports = (a, b) => strictEqual(a, b);\n" }),
+      smoke: member({ "test/pay.test.js": "const { add } = require('../src/pay.js');\nit('adds', () => { add(1, 2); });\n" }),
+      // 538-R1-1: a lone smoke test over an app of many modules, one of which imports assert.
+      big: member({ "test/pay.test.js": "const app = require('../src/app.js');\nit('starts', () => { app.start(); });\n", "src/app.js": `${Array.from({ length: 20 }, (_, i) => `require('./m${i}');`).join("\n")}\nexports.start = () => 1;\n`, ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/m${i}.js`, "require('assert');\n"])) }),
+    }, { devDependencies: {} });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const artifact = runMutationWorkspaces(planMutationWorkspaces(target), { storage: folder(), cliPath: join(ROOT, "src/cli/mutation-scan.ts") });
+    logged.mockRestore();
+    const rows = artifact.workspaces as Row[];
+    const findings = artifact.findings as { id: string; location: string; evidence: string }[];
+    const absent = (name: string) => findings.filter((f) => /^M8-0[04]/.test(f.id) && `${f.location} ${f.evidence}`.includes(name === "smoke" ? "test/pay.test.js" : "packages/helped"));
+    const helped = rows.find((row) => row.id === "workspace:packages/helped")!;
+    expect([helped.state, helped.receipts, absent("helped")]).toEqual(["tests-not-assessed", [], []]);
+    expect(helped.reason).toMatch(/^Not assessed, not absent: the only test file .*uses a local file that may hold its checks/);
+    expect(findings.filter((f) => /^M8-0[04]/.test(f.id)).map((f) => f.evidence)).toEqual([expect.stringContaining("placeholder"), expect.stringContaining("placeholder")]);
+    expect(rows.find((row) => row.id === "workspace:packages/big")!.state).not.toBe("tests-not-assessed");
+  });
 
   it("reads not assessed, with no nested command, for each spelling of a pattern or a runner start (#3995, #3996)", () => {
     for (const order of [Object.entries(SPELLED), Object.entries(SPELLED).reverse()]) {
@@ -270,5 +327,32 @@ describe("a workspace member's own settings and test folders (#3642)", () => {
   it("stops a jest member with a Stryker configuration and nothing to run", () => {
     const result = scan(monorepo({ empty: { manifest: SELECTED.settings.manifest, files: STRYKER("jest") } }));
     expect([result.row("empty").state, result.absent, result.row("empty").receipts]).toEqual(["tests-not-assessed", [], []]);
+  });
+});
+
+// GitHub PR 494: an empty detail read as no dry-run failure, so M8-03 was not emitted.
+describe("a dry run whose failure names nothing but terminal controls", () => {
+  it("is still reported as M8-03, with a detail", () => {
+    const target = folder();
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "fixture", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "stryker.config.json": JSON.stringify({ testRunner: "vitest", coverageAnalysis: "perTest" }),
+      "src/add.ts": "export const add = (a: number, b: number) => a + b;\n",
+      "src/add.test.ts": "import { it, expect } from 'vitest';\nimport { add } from './add';\nit('adds', () => { expect(add(1, 2)).toBe(3); });\n",
+      // A stand-in Stryker whose errored list holds erase line, cursor to column 1 and a stray string terminator.
+      "node_modules/.bin/stryker": `#!/usr/bin/env node\nprocess.stderr.write(${JSON.stringify("ERROR StrykerJS One or more tests resulted in an error:\n\t\x1b[2K\x1b[1G\x1b\\\nERROR StrykerJS Something went wrong in the initial test run\n")});\nprocess.exit(1);\n`,
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text, { mode: 0o755 });
+    }
+    const out = join(folder(), "m8.json");
+    vi.stubEnv("HARVEY_CLIENT_SANDBOX", "unavailable");
+    const run = spawnSync(join(ROOT_DIR, "node_modules/.bin/tsx"), [join(ROOT_DIR, "src/cli/mutation-scan.ts"), target, "--out", out], { cwd: ROOT_DIR, encoding: "utf8" });
+    vi.unstubAllEnvs();
+    expect(run.status, run.stderr).toBe(0);
+    const artifact = JSON.parse(readFileSync(out, "utf8")) as { finding?: { id: string; evidence: string } };
+    expect(artifact.finding?.id, run.stderr).toBe("M8-03");
+    expect(artifact.finding!.evidence).toContain("First failure: initial test run failed.");
   });
 });

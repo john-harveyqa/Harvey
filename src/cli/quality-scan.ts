@@ -38,7 +38,7 @@ import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { renderClientText, reportFrame } from "../client-path-text.js";
-import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
+import { linkedDirectoryGlobs, productInventoryKnipIgnore, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, sourceGapFromRoot, sourceGapIdentity, type ProductSourceInventory, withUnlistedNames } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
@@ -49,7 +49,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { ignoreFilesAboveTarget } from "../scan/ignore-above-target.js";
-import { printedPath, redactedPath } from "../scan/evidence-label.js";
+import { printedPath } from "../scan/evidence-label.js";
 import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { specialFileRow } from "../special-file-row.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
@@ -71,6 +71,13 @@ import {
   jscpdSettingsFinding,
   jscpdToFindings,
   jscpdUnavailableFinding,
+  gapEntries,
+  rowScopes,
+  rowText,
+  ROW_NAME_CHARS,
+  sourceGapEntries,
+  sourceRowGaps,
+  type RowGap,
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
   knipReachFinding,
@@ -218,10 +225,7 @@ const knipWorkspaceDiscoveryFailures: string[] = [];
 const unreadablePaths = new Set<string>();
 const specialPaths = new Set<string>();
 
-interface ScanGap {
-  scope: string;
-  reason: string;
-}
+type ScanGap = RowGap & { scope: string };
 
 function scopeLabel(dir: string): string {
   const rel = relative(targetDir, dir);
@@ -809,14 +813,14 @@ function withProductInventoryIgnore(config: Record<string, unknown>, inventory: 
 
 // GitLab #2499 (457-R1-1): the folders this run found it may not list, as detectTargetFramework's source loader is
 // told them (`root`-relative, a directory with a trailing `/`), so it leaves them out as the other walks do.
-function unlistableFolders(root: string, inventory: ProductSourceInventory): ReadonlySet<string> {
+function unlistableFolders(root: string, inventory: ProductSourceInventory): Pick<ReadonlySet<string>, "has"> {
   const folders = new Set<string>();
   for (const gap of inventory.unresolvedConfigurations) if (gap.kind === "unreadable") folders.add(gap.path);
   for (const folder of unreadablePaths) {
     const inside = relative(root, join(targetDir, folder)).split(sep).join("/");
     if (inside !== "" && inside !== ".." && !inside.startsWith("../")) folders.add(folder.endsWith("/") ? `${inside}/` : inside);
   }
-  return folders;
+  return withUnlistedNames(inventory, root, folders);
 }
 
 function sourceOnlyKnipConfig(dir: string, inventory: ProductSourceInventory, graph?: KnipGraph): Record<string, unknown> {
@@ -1160,10 +1164,11 @@ function isViteResolvable(dir: string): boolean {
 const jscpdReports: JscpdReport[] = [];
 const jscpdGaps: ScanGap[] = [];
 const knipReports: KnipReport[] = [];
-const knipGaps: ScanGap[] = knipWorkspaceDiscoveryFailures.map((reason) => ({ scope: "(repo root)", reason }));
-for (const gap of sourceInventory.unresolvedConfigurations) {
-  const reason = `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`;
-  jscpdGaps.push({ scope: "(whole repo product inventory)", reason });
+// GitLab#4210: a gap's `reason` is held masked and bounded; `key` is its whole text, which tells two of them apart. Each
+// entry is written out here: src/evidence-source-text.test.ts reads a helper around it as printing the raw text.
+const knipGaps: ScanGap[] = knipWorkspaceDiscoveryFailures.map((reason) => ({ scope: "(repo root)", kind: "discovery", key: reason, reason: rowText(reason) }));
+for (const gap of sourceRowGaps(sourceInventory.unresolvedConfigurations)) {
+  jscpdGaps.push({ ...gap, scope: "(whole repo product inventory)" });
 }
 const knipUncertainScopes: ScanGap[] = [];
 // GitLab#3179: the knip failures of runs from a folder with no package.json (see the knip loop).
@@ -1233,7 +1238,7 @@ try {
   jscpdReports.push(run);
 } catch (err) {
   const reason = jscpdGapReason(err);
-  jscpdGaps.push({ scope: "(whole repo)", reason });
+  jscpdGaps.push({ scope: "(whole repo)", kind: "jscpd-failure", key: reason, reason: rowText(reason) });
   console.error(`⚠ jscpd ${isTimeout(err) ? "timed out" : "failed"} on the whole repo — M4 coverage incomplete: ${reason}`);
   // The operator's own log keeps jscpd's raw error output (stderr, or the command line), as before; it never reaches the client.
   console.error(jscpdOperatorLine(err));
@@ -1273,7 +1278,9 @@ function configurationConfirmed(root: string): boolean {
   return confirmed;
 }
 for (const run of knipRuns) {
-  const label = run.covered.map(scopeLabel).join(", ");
+  const label = rowScopes(run.covered.map(scopeLabel));
+  // GitLab#4210: a count in one run's gaps is of that run alone, so the run's folder is part of which gap it is.
+  const runFolder = relative(targetDir, run.dir);
   // Descendants project the already-built target inventory; rediscovering their ancestor would
   // rebuild every TypeScript project once per member. An ancestor Knip graph still needs its own
   // full-root inventory to describe graph exclusions outside the requested subtree.
@@ -1284,10 +1291,14 @@ for (const run of knipRuns) {
   // counted, not named, because its path and reason belong to folders outside the audit target.
   const { named, elsewhere } = gapsInTarget(runInventory, run.stripPrefix);
   for (const gap of named) {
-    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}` });
+    // A gap several runs are handed is one gap, said from the target folder: a run writes paths from its own folder.
+    const identity = sourceGapIdentity(gap);
+    const [row] = sourceRowGaps([run.stripPrefix ? gap : sourceGapFromRoot(gap)]);
+    for (const covered of run.covered) knipGaps.push({ ...row!, key: identity ?? `${runFolder}\0${row!.key}`, scope: scopeLabel(covered) });
   }
   if (elsewhere.length > 0) {
-    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${elsewhere.length} source configuration(s) elsewhere in the repository knip runs from could not be resolved, so the dead-code result for this target may be incomplete` });
+    const reason = `${elsewhere.length} source configuration(s) elsewhere in the repository knip runs from could not be resolved, so the dead-code result for this target may be incomplete`;
+    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "elsewhere", key: `${runFolder}\0${reason}`, reason: rowText(reason) });
   }
   const targetRelativePath = (path: string): string => {
     if (run.stripPrefix) {
@@ -1315,10 +1326,11 @@ for (const run of knipRuns) {
     for (const name of settingsNotApplied) knipSettingsNotAppliedNames.add(name);
     // 396-R1-2, 396-R2-1, GitLab #2490: results dropped (naming no file in the project, outside it or on the audit machine, or past the search limit) make the scope incomplete, never a clean zero; the reason says which.
     if (unverifiedResults.namingNoFile + unverifiedResults.outsideProject + unverifiedResults.overSearchLimit > 0) {
-      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: droppedKnipResultsReason(unverifiedResults) });
+      const reason = droppedKnipResultsReason(unverifiedResults);
+      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "dropped-result", key: `${runFolder}\0${reason}`, reason: rowText(reason) });
     }
     if (populationChange) {
-      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: populationChange });
+      for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), kind: "population-change", key: `${runFolder}\0${populationChange}`, reason: rowText(populationChange) });
     }
     const ownedByRun = (path: string): boolean => {
       if (run.stripPrefix && !path.startsWith(run.stripPrefix)) return false;
@@ -1363,7 +1375,8 @@ for (const run of knipRuns) {
     // entry-uncertain heuristic is skipped for it — its high unused ratio is the EXPECTED cost of a
     // plugins-disabled run, already explained by M5-98, not a separate mis-resolution signal.
     if (pluginsDisabled) {
-      for (const covered of run.covered) knipReducedScopes.push({ scope: scopeLabel(covered), reason: reducedReason ?? "knip could not load the target's config" });
+      const why = reducedReason ?? "knip could not load the target's config";
+      for (const covered of run.covered) knipReducedScopes.push({ scope: scopeLabel(covered), kind: "reduced-mode", key: why, reason: rowText(why) });
       console.error(oneLogLine(
         degradedKnipReason
           ? `⚠ dependency preparation was incomplete for ${label} — ran knip directly with target configs/plugins disabled; M5 file findings for it are source-only review tier (#1871, see M5-98)`
@@ -1380,7 +1393,7 @@ for (const run of knipRuns) {
       const observedDir = run.stripPrefix ? targetDir : run.dir;
       const observedInventory = run.stripPrefix ? sourceInventory : runInventory;
       const uncertainReason = knipEntryUncertainReason(report, countSourceFiles(observedDir, "", observedInventory), hasViteEntryMarkers(observedDir), isViteResolvable(observedDir));
-      if (uncertainReason) knipUncertainScopes.push({ scope: label, reason: uncertainReason });
+      if (uncertainReason) for (const covered of run.covered) knipUncertainScopes.push({ scope: scopeLabel(covered), kind: "uncertain-entry", key: `${runFolder}\0${uncertainReason}`, reason: rowText(uncertainReason) });
     }
     report.files = report.files.map(targetRelativePath);
     for (const issue of report.issues) issue.file = targetRelativePath(issue.file);
@@ -1407,11 +1420,11 @@ for (const run of knipRuns) {
     // TypeScript either it had nothing at all, and M5-00 says so as a method note instead of this failure.
     const manifestless = !existsSync(join(run.dir, "package.json"));
     for (const covered of run.covered) {
-      const gap = { scope: scopeLabel(covered), reason };
+      const gap = { scope: scopeLabel(covered), kind: "knip-failure", key: reason, reason: rowText(reason) };
       knipGaps.push(gap);
       if (manifestless) manifestlessKnipFailures.add(gap);
     }
-    console.error(oneLogLine(`⚠ knip ${isTimeout(err) ? "timed out" : "failed"} on ${label} — M5 dead-code coverage skipped for this scope: ${reason}`));
+    console.error(oneLogLine(`⚠ knip ${isTimeout(err) ? "timed out" : "failed"} on ${label} — M5 dead-code coverage skipped for this scope: ${rowText(reason)}`));
   }
 }
 
@@ -1421,7 +1434,7 @@ for (const run of knipRuns) {
     // The reduced retry executes Harvey's known inferred config, not the unresolved original.
     if (knipReducedScopes.some((reduced) => reduced.scope === scopeLabel(scope))) continue;
     const reason = rootGraphExclusion(run.graph, scope);
-    if (reason) knipGaps.push({ scope: scopeLabel(scope), reason });
+    if (reason) knipGaps.push({ scope: scopeLabel(scope), kind: "graph-exclusion", key: reason, reason: rowText(reason) });
   }
 }
 
@@ -1457,25 +1470,24 @@ for (const path of observedProductSources) {
   if (paths) paths.push(path);
   else sourcePathsByScope.set(label, [path]);
   // Knip skips a file it may not read, so its scope is not complete for the population this receipt counts.
-  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, reason: `${printedPath(path)}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
+  if (unreadablePaths.has(path)) knipGaps.push({ scope: label, kind: "unreadable-file", key: path, reason: `${rowText(printedPath(path), ROW_NAME_CHARS)}: the audit could not read this file, so Knip did not see its imports; every dead-code row of the scopes that knip run covered is shown at review tier and says so, and rows naming this file were left out` });
 }
 for (const [dir, reason] of excludedWorkspaceReasons) {
   const paths = sourcePathsByScope.get(dir) ?? [];
-  if (paths.length > 0) knipGaps.push({ scope: dir, reason: `${paths.length} product source file(s) were not assessed by Knip: ${reason}` });
+  const sentence = `${paths.length} product source file(s) were not assessed by Knip: ${reason}`;
+  if (paths.length > 0) knipGaps.push({ scope: dir, kind: "excluded-workspace", key: `${dir}\0${sentence}`, reason: rowText(sentence) });
 }
 const unexaminedRootPaths = scopes.includes(targetDir) ? [] : sourcePathsByScope.get("(repo root)") ?? [];
 if (unexaminedRootPaths.length > 0) {
-  knipGaps.push({
-    scope: "(repo root)",
-    reason: `${unexaminedRootPaths.length} root or undeclared product source file(s) were not assessed by Knip: this target has member-scoped runs and no root Knip workspace configuration; rerun after adding a root workspace config or a root-only Knip scope.`,
-  });
+  const sentence = `${unexaminedRootPaths.length} root or undeclared product source file(s) were not assessed by Knip: this target has member-scoped runs and no root Knip workspace configuration; rerun after adding a root workspace config or a root-only Knip scope.`;
+  knipGaps.push({ scope: "(repo root)", kind: "unexamined-root", key: sentence, reason: rowText(sentence) });
 }
 const knipReceiptLabels = [...new Set([...scopes.map(scopeLabel), ...knipGaps.map((gap) => gap.scope)])].sort();
 const zeroSourceDisposition = eligibleFileCount === 0 ? {
   status: "not-assessed" as const,
   reason: [
     "quality-scan read no eligible JavaScript/TypeScript product sources; its source passes were not assessed.",
-    ...sourceInventory.unresolvedConfigurations.map((gap) => `${redactedPath(gap.path)}: ${redactedPath(gap.reason)}`),
+    ...sourceGapEntries(sourceInventory.unresolvedConfigurations),
   ].join(" "),
   provenance: "MEASURED: quality-scan completed its in-process product-source walk with 0 admitted files after applying the target source inventory.",
   falsifier: "Rerun quality-scan --scope-out after adding an admitted product source or repairing the disclosed source boundary; a nonempty observed path digest invalidates this zero-source disposition.",
@@ -1497,7 +1509,7 @@ const knipPopulations = knipReceiptLabels.map((scope) => {
     : scopeKnipConfig(scopeDir) ? "local-config" as const : "harvey-inferred" as const;
   return {
     scope, productSources: paths.length, pathsDigest: digestObservedPaths(paths), status, configuration,
-    ...(gaps.length > 0 ? { reason: gaps.map((gap) => gap.reason).join("; ") } : {}),
+    ...(gaps.length > 0 ? { reason: gapEntries(gaps.map((gap) => ({ ...gap, scope: undefined }))).join("; ") } : {}),
   };
 });
 const divergedScopeDisclosure = wholeRepoDiverged || eligibleFileCount === 0
@@ -1628,13 +1640,13 @@ const findings: Finding[] = [
 const noJavaScriptSource = eligibleFileCount === 0 && !sourceLanguageCounts.has("javascript/typescript") && javaScriptFilesInTree === 0
   && unreadablePaths.size === 0 && sourceInventory.unresolvedConfigurations.length === 0;
 const reportedKnipGaps = noJavaScriptSource ? knipGaps.filter((gap) => !manifestlessKnipFailures.has(gap)) : knipGaps;
-if (reportedKnipGaps.length) findings.push(knipUnavailableFinding(reportedKnipGaps.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
+if (reportedKnipGaps.length) findings.push(knipUnavailableFinding(gapEntries(reportedKnipGaps).join("; ")));
 else if (noJavaScriptSource) findings.push(knipNoJavaScriptSourceFinding(Object.fromEntries(sourceLanguageCounts)));
 else if (zeroSourceDisposition) findings.push(knipUnavailableFinding(zeroSourceDisposition.reason));
 // GitLab#3179: M4-99 says the duplication engine did not complete (jscpdGaps: it failed, timed out, was refused, wrote no
 // report despite comparable files, or a source configuration was left unresolved) or that it completed and compared no
 // file. The JavaScript/TypeScript count above decides neither: jscpd compares every format it supports.
-if (jscpdGaps.length) findings.push(jscpdUnavailableFinding(jscpdGaps.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
+if (jscpdGaps.length) findings.push(jscpdUnavailableFinding(gapEntries(jscpdGaps).join("; ")));
 else if (jscpdReport.statistics.total.lines === 0) findings.push(jscpdComparedNothingFinding());
 // GitLab#3199: a report that names its formats and holds no programming language is manifests, configuration, data, markup or prose alone.
 const comparedNoCode = comparedByFormat !== undefined && jscpdReport.statistics.total.lines > 0 && !jscpdGaps.length && !comparedProgrammingLanguage(comparedByFormat);
@@ -1642,10 +1654,10 @@ if (comparedNoCode) findings.push(jscpdComparedNoCodeFinding(comparedByFormat, j
 // #580: a completed-without-error knip run that still looks untrustworthy — disclosed separately
 // from knipGaps (which is "didn't complete at all") so the two failure shapes stay distinguishable
 // in the report.
-if (knipUncertainScopes.length) findings.push(knipEntryUncertainFinding(knipUncertainScopes.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
+if (knipUncertainScopes.length) findings.push(knipEntryUncertainFinding(gapEntries(knipUncertainScopes).join("; ")));
 // #810: scopes that produced findings only via the degraded (no-target-deps) retry — a visible
 // reduced-mode partial, distinct from "didn't complete" (M5-00) and "completed but uncertain" (M5-99).
-if (knipReducedScopes.length) findings.push(knipReducedTierFinding(knipReducedScopes.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
+if (knipReducedScopes.length) findings.push(knipReducedTierFinding(gapEntries(knipReducedScopes).join("; ")));
 
 const dup = duplicationSummary(jscpdReport);
 console.error(

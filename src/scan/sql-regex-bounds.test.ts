@@ -90,6 +90,20 @@ describe("the revoke and grant patterns read a function's statement linearly (Gi
     expect(ms).toBeLessThan(BOUND_MS);
   });
 
+  // GitLab #3860: lists whose quote is left open are read again without it, and no list is read to the end of the file.
+  it.each([
+    ["a quote left open in every list", "p text default 'x,y"],
+    ["an escape string continued on the next line in every list", "p text default E'a'\n 'it\\'s, v'"],
+    ["an escape string that each list leaves open behind a comment sign", "p text default E'--'\n'"],
+    ["a block comment left open in every list", "p text /*"],
+  ])("checkMigrationDefinerAuthz reads a file with %s once", (_, list) => {
+    const heads = Math.ceil(M / 110);
+    const sql = Array.from({ length: heads }, (_, i) => `create function f${i}(${list}) returns void language sql security definer as $$ select 1 $$;\n`).join("") + definer("promote", "update public.profiles set role = 'admin';");
+    const { value, ms } = timed(() => checkMigrationDefinerAuthz(migrations(sql)));
+    expect(value.map((f) => f.location.split("(")[1])).toEqual(["public.promote"]);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
   it("repeated heads, with no `)` and then with a shared `)`, are read once each", () => {
     const heads = "revoke execute on function f(".repeat(Math.ceil(M / 29));
     const noClose = timed(() => executeGrantLookup(heads, "revoke", "from")("f"));

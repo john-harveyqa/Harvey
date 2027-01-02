@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
 import type { Leftover } from "./client-run-group.js";
+import { toolDeadlineMs } from "./child-deadline.js";
 import { ownedRunSync, type SuiteRun } from "./client-run-sync.js";
 import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandboxedClientRun, type ClientSandbox } from "./client-sandbox.js";
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
@@ -13,7 +14,7 @@ import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileE
 import { relativizeRunPaths } from "./terminal-text.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
-import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, isCensusTestFile, isSuiteTestFile, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
+import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, helperCheckGapReason, helperReader, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
@@ -104,11 +105,11 @@ function dependencies(root: string, copy: string, directories: string[]): string
   return outside;
 }
 
-function packageInfo(cwd: string, name: string, specialManifests: Set<string>): { version: string; directory?: string } {
+function packageInfo(cwd: string, name: string, specialManifests: Map<string, string>): { version: string; directory?: string } {
   try {
     const special = specialManifestOnLookup(cwd, name);
     if (special) {
-      specialManifests.add(special);
+      specialManifests.set(special, name);
       return { version: "unavailable" };
     }
     const require = createRequire(join(cwd, "package.json"));
@@ -136,7 +137,7 @@ const HARVEY_OWN_PROGRAM: ClientSandbox = { kind: "none", reason: "Harvey's own 
  * `childTree` is read once, as a regular file there, into `${output}.report.json`, which the receipt binds and the caller
  * reads. GitLab #4049: before that, what the command left in its process group is ended, and `leftovers` says so.
  */
-function command(bin: string, argv: string[], cwd: string, output: string, childTree: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], leftovers: Leftover[], report?: string, harveyProgram = false): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null; report?: string; refused?: string } {
+function command(bin: string, argv: string[], cwd: string, output: string, childTree: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], leftovers: Leftover[], report?: string, harveyProgram = false, timeoutMs?: number): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null; report?: string; refused?: string } {
   const startedAt = new Date().toISOString();
   const declared = detectTestEnv(plan.files.filter(file => /(?:package\.json|(?:vitest|jest)\.(?:config|setup)\.[cm]?[jt]s|\.github\/workflows\/[^/]+\.ya?ml)$/.test(file.path)).map(file => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") })));
   // GitLab #2448: the workspace's vitest runs sandboxed. It writes only in `childTree`, and reads the repository and its
@@ -151,10 +152,11 @@ function command(bin: string, argv: string[], cwd: string, output: string, child
   // mutation CLI cuts its environment again before it starts the suite, so it alone is granted the operator's passthrough
   // list (names only; review 380-R1-1); a command that runs the client's code directly is not. GitLab #2448: it is also
   // granted the operator's two sandbox levers, which the allowlist drops, so its own sandboxed children obey them, and
-  // (GitLab #2521 item 6) the operator's bound on what it reads of a file a child left, HARVEY_M8_CHILD_FILE_BYTE_LIMIT.
+  // (GitLab #2521 item 6) the operator's bound on what it reads of a file a child left, HARVEY_M8_CHILD_FILE_BYTE_LIMIT, and
+  // (GitLab #4258) the operator's tool deadline, which its install is held to.
   let result: SuiteRun;
   try {
-    result = ownedRunSync(launch.file, launch.args, { cwd, suite: {}, env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...launch.env, ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH], HARVEY_CLIENT_SANDBOX: process.env.HARVEY_CLIENT_SANDBOX, HARVEY_CLIENT_SANDBOX_LOOPBACK: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK, HARVEY_M8_CHILD_FILE_BYTE_LIMIT: process.env.HARVEY_M8_CHILD_FILE_BYTE_LIMIT } : {}) }) });
+    result = ownedRunSync(launch.file, launch.args, { cwd, suite: {}, ...(timeoutMs === undefined ? {} : { timeoutMs }), env: clientChildEnv(process.env, { ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...launch.env, ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG, [CLIENT_ENV_PASSTHROUGH]: process.env[CLIENT_ENV_PASSTHROUGH], HARVEY_CLIENT_SANDBOX: process.env.HARVEY_CLIENT_SANDBOX, HARVEY_CLIENT_SANDBOX_LOOPBACK: process.env.HARVEY_CLIENT_SANDBOX_LOOPBACK, HARVEY_M8_CHILD_FILE_BYTE_LIMIT: process.env.HARVEY_M8_CHILD_FILE_BYTE_LIMIT, HARVEY_TOOL_DEADLINE_SECONDS: process.env.HARVEY_TOOL_DEADLINE_SECONDS } : {}) }) });
   } finally {
     launch.cleanup();
   }
@@ -333,7 +335,10 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
   if (!missing) return [];
   // The guard for a suite at the repository root, then the command's check of the runner's own settings.
   if (detectRootWorkspaceTestSuite(collectAncestorSignals(plan.root, repositoryRoot && realpathSync.native(repositoryRoot)))) return [];
-  const rootFiles = plan.files.map((file) => ({ path: file.path, text: file.path.includes("/") && file.path !== "spec/support/jasmine.json" ? undefined : readFileSync(join(plan.root, file.path), "utf8") }));
+  const read = (path: string): string => readFileSync(join(plan.root, path), "utf8");
+  const listed = new Set(plan.files.filter((file) => !file.inventoryExcluded).map((file) => file.path));
+  if (helperCheckGapReason(testFiles, helperReader(plan.root, listed))) return [];
+  const rootFiles = plan.files.map((file) => ({ path: file.path, text: file.path.includes("/") && !mayHoldTestSettings(file.path) ? undefined : read(file.path) }));
   if (testSelectionGapReason(testSelection(manifest, rootFiles), testFiles, candidates)) return [];
   return [noTestSuiteFinding(reason!)];
 }
@@ -360,14 +365,14 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path));
     notMirrored = dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
     const cwd = join(copy, workspace.invocationDirectory);
-    const refused = new Set<string>();
+    const refused = new Map<string, string>();
     const versions = [workspace.runner, "@stryker-mutator/core", `@stryker-mutator/${workspace.runner}-runner`, "typescript"].map(name => {
       const local = packageInfo(join(copy, workspace.directory), name, refused);
       return { name, ...(local.directory ? local : packageInfo(cwd, name, refused)) };
     });
     if (refused.size) {
       // Named as the target holds them; one above the copy has no such name.
-      for (const path of refused) specialManifests.push(manifestUnder(copy, path));
+      for (const [path, name] of refused) specialManifests.push(manifestUnder(copy, path, name));
       return stop("discovery-failed", "A package.json that finding the installed tooling reads is not a regular file, so the tooling was not resolved (M8-SPECIAL-00 says which)");
     }
     versions.push({ name: "node", version: process.version });
@@ -391,7 +396,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       if (!vitest.directory) return stop("discovery-failed", "Vitest is not installed in the workspace or its ancestors; native related-test discovery did not run");
       const bin = join(vitest.directory, "vitest.mjs");
       const discoveryFile = join(reports, "related-tests.json");
-      const discovery = command(process.execPath, [bin, "list", "--config", nativeConfig, `--json=${discoveryFile}`], cwd, join(storage, "discovery"), child, plan, workspace, versions, leftovers, discoveryFile);
+      const discovery = command(process.execPath, [bin, "list", "--config", nativeConfig, `--json=${discoveryFile}`], cwd, join(storage, "discovery"), child, plan, workspace, versions, leftovers, discoveryFile, false, toolDeadlineMs(10 * 60));
       result.receipts.push(discovery.receipt);
       assertCopiedInputs(plan, copy);
       const discoveryFailure = mutationCommandFailureReason(discovery.receipt);
@@ -415,7 +420,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
       if (rows.length === 0 || result.relatedTests.length === 0) return stop(workspace.candidateTests.length === 0 ? "no-tests" : "discovery-failed", `Native runner found zero related tests for ${workspace.selectedSources.length} selected production files; ${workspace.candidateTests.length === 0 ? "no candidate test files exist for this configuration" : "this is incomplete discovery, not proof of a missing suite"}`);
       if (result.relatedTests.some(path => !inside(copy, resolve(copy, path)))) return stop("discovery-failed", "Related tests resolved outside the isolated repository");
       const baselineFile = join(reports, "baseline.json");
-      const baseline = command(process.execPath, [bin, "related", "--run", "--config", nativeConfig, "--reporter=json", "--outputFile", baselineFile, ...workspace.selectedSources.map(path => join(copy, path))], cwd, join(storage, "baseline"), child, plan, workspace, versions, leftovers, baselineFile);
+      const baseline = command(process.execPath, [bin, "related", "--run", "--config", nativeConfig, "--reporter=json", "--outputFile", baselineFile, ...workspace.selectedSources.map(path => join(copy, path))], cwd, join(storage, "baseline"), child, plan, workspace, versions, leftovers, baselineFile, false, toolDeadlineMs(60 * 60));
       result.receipts.push(baseline.receipt);
       assertCopiedInputs(plan, copy);
       const baselineFailure = mutationCommandFailureReason(baseline.receipt);

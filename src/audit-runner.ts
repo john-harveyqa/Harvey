@@ -776,7 +776,8 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       // an instance is set: a single-target run keeps its ids unchanged.
       if (outcome.findings) {
         const produced = outcome.instance ? outcome.findings.map((f) => ({ ...f, id: `${f.id}@${outcome.instance}` })) : outcome.findings;
-        findings.push(...produced);
+        // One at a time: a spread call overflows the stack on a very long list, outside this module's catch.
+        for (const finding of produced) findings.push(finding);
         findingsByModule[module] = [...(findingsByModule[module] ?? []), ...produced];
       }
       if (outcome.status !== "requires-live-run" && outcome.hotspots?.length) hotspots = outcome.hotspots;

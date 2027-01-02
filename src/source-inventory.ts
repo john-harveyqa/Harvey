@@ -35,6 +35,8 @@ export interface SourceInventoryGap {
   kind?: "source-alias" | "unreadable";
   path: string;
   reason: string;
+  /** Set where `path` is not a path: the words that count names too long to open and not listed (GitLab #4165). */
+  unlisted?: true;
 }
 
 // A gap as the inventory holds it: the reason's paths are still values, so one cause is one RawGap whichever
@@ -44,6 +46,28 @@ interface RawGap {
   kind?: SourceInventoryGap["kind"];
   path: string;
   cause: ClientText;
+  /** Stands for names too long to open that have no gap of their own. */
+  unlisted?: true;
+  /** The file the gap is about, absolute, a folder keeping its `/`: writing the gap for another directory leaves it. */
+  file?: string;
+}
+
+const rawGaps = new WeakMap<SourceInventoryGap, RawGap>();
+const saidFromRoot = new WeakMap<SourceInventoryGap, SourceInventoryGap>();
+
+/**
+ * GitLab#4210: which gap this is, whichever directory's inventory wrote it: one file read for many workspaces gives one
+ * identity, though each writes the path and the reason from its own folder. It holds absolute paths, so it is a key and
+ * is never printed.
+ */
+export function sourceGapIdentity(gap: SourceInventoryGap): string | undefined {
+  const raw = rawGaps.get(gap);
+  return raw && JSON.stringify([raw.file, raw.cause]);
+}
+
+/** `gap` of a scoped inventory as a row about the folder that scope was taken from says it: its path and reason from there. */
+export function sourceGapFromRoot(gap: SourceInventoryGap): SourceInventoryGap {
+  return saidFromRoot.get(gap) ?? gap;
 }
 
 /** A link a walk stops at, because it leads out of the tree or back, at one of its names. */
@@ -857,7 +881,7 @@ function withUnapplied(plan: TypeScriptOutputPlan, unapplied: ReadonlySet<Unappl
   ];
   // A configuration that was not read already has TypeScript's own sentence or the link's; it is named here only when
   // nothing else says the plan is incomplete.
-  if (left.length === 0 && !plan.cause) left.push(...unread.map((path): ClientText => ["a configuration file is there and was not read as written: ", { absolutePath: path }]));
+  if (left.length === 0 && !plan.cause) for (const path of unread) left.push(["a configuration file is there and was not read as written: ", { absolutePath: path }]);
   const cause = [...(plan.cause ? [plan.cause] : []), ...left].flatMap((part, index) => [...(index ? ["; "] : []), ...part]);
   return withUnknownInputs({ ...plan, ...(cause.length > 0 ? { cause } : {}) });
 }
@@ -904,12 +928,35 @@ interface InventoryAnswers {
 // How much the search for shorter names does that opens nothing before what is left is taken for a link out of the tree: a
 // chain of links can give a folder more names than can be tried. A folder entered is counted unless something was opened
 // in it or beneath it, a try at an entry unless it opened (504-R4-1), and each name of a folder that the system turns
-// down (GitLab #4092). What is not counted is bounded by the tree: an entry is opened once, a real folder is listed and
+// down (GitLab #4092). The later search for a name that opens a link counts each link it asks a name about (GitLab #4103).
+// What is not counted is bounded by the tree: an entry is opened once, a real folder is listed and
 // reopened at most once, and each of those leaves no more folders uncounted than are on one path.
 // The longest search measured (macOS, 2026-12-31) took 17 s: links that give one folder of 40,000 folders many names,
 // which it reads through once for each name, so a wider folder takes longer. 17 levels of paired links into a folder of
 // 500 folders took 0.3 s, and 61 s while the names turned down were not counted.
 const UNTOLD_NAMES = 50_000;
+
+// GitLab #4104: links that double at each level give folders more too-long names than can each be listed: 8 levels of
+// paired links into 500 folders give 128,000, and each level more doubles them. The first LISTED_NAMES are listed, the
+// rest counted in one row, and the walk that meets them stops after LOOKED_ENTRIES entries.
+const LISTED_NAMES = 1_000;
+const LOOKED_ENTRIES = 200_000;
+
+function unlistedLabel(more: number, all: boolean): string {
+  if (all) return `(${more} more names too long to open, not listed)`;
+  return more > 0 ? `(at least ${more} more names too long to open, not listed; not all looked for)` : "(names too long to open, not all looked for)";
+}
+
+function unlistedGap(path: string, listed: number, more: number, all: boolean): RawGap {
+  return {
+    kind: "unreadable",
+    unlisted: true,
+    path,
+    cause: [`links give folders or files names too long for the system to open. ${listed} of those names are listed, each in its own row, and ${all
+      ? `${more} more were counted and are not listed`
+      : `${more > 0 ? `at least ${more} more were met and are not listed; ` : ""}the audit stopped looking for them after ${LOOKED_ENTRIES} entries, so there may be more, and how many is not known`}. Nothing was read by any name that is not listed, and the inventory used its defaults for whatever it holds`],
+  };
+}
 
 interface StaticCopyStep {
   source: string;
@@ -1387,6 +1434,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       }
       candidateFiles.push(entry.path);
       if (held.link) held.file = target;
+      else (folder.files ??= new Set()).add(name);
       if (TSCONFIG_NAME.test(name)) {
         held.tsconfig = true;
         listedConfigs.set(rel, entry.path);
@@ -1554,7 +1602,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (unlisted.has(folder)) unreadableDirectories.push(`${name}/`);
     for (const held of unheld.get(folder) ?? []) unheldConfigs.push(join(root, childName(name, held)));
   });
-  if (openedByLink.length + closed.size > 0) unreadableDirectories.push(...names.overlong(pathRoom - Math.max(rootBytes, longestLink)).map((name) => `${name}/`));
+  const overlong = openedByLink.length + closed.size > 0 ? names.overlong(pathRoom - Math.max(rootBytes, longestLink), LISTED_NAMES, LOOKED_ENTRIES) : undefined;
+  const unopenedFiles: string[] = [];
+  for (const name of overlong?.names ?? []) (name.endsWith("/") ? unreadableDirectories : unopenedFiles).push(name);
+  const unlistedPath = overlong && (overlong.more > 0 || !overlong.all) ? unlistedLabel(overlong.more, overlong.all) : undefined;
   // What is said of a folder's configuration is said again under each other name of the folder.
   const perName = new Map<TreeFolder, Array<(name: string) => void>>();
   const alsoUnder = (folder: TreeFolder | undefined, path: string, say: (path: string, name: string) => void): void => {
@@ -1587,6 +1638,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const unread = asDeclared ? [] : [...new Set([
     ...inheritedUnread, ...tsPlans.filter((plan) => plan.inputsUnknown).map((plan) => plan.configPath),
     ...unheldConfigs, ...unreadableDirectories.map((directory) => under(root, directory)),
+    ...(unlistedPath ? [under(root, unlistedPath)] : []),
   ])].sort();
   // Said at the end, once it is known that nothing else leaves the folder out.
   const retained: Array<{ path: string; what: string; folder: string }> = [];
@@ -1870,11 +1922,24 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   for (const folder of allFolders) {
     // A folder only links reach can be recorded at a name too long for what it holds, where another name opens it.
     const unseen = folder.home === folder.path ? [] : [...folder.entries.values()].filter((entry) => entry.outside && !entry.at && refused(childName(folder.home, entry.name), 2));
-    if (unseen.length > 0) namesLeft -= names.each(new Set([folder]), (_, name, entry) => {
-      if (entry) return true;
-      for (const each of unseen) if (!each.at && !refused(childName(name, each.name), 2)) each.at = childName(name, each.name);
-      return unseen.some((each) => !each.at);
-    }, Math.max(0, namesLeft));
+    if (unseen.length > 0) {
+      // Each link asked about by a name counts with the folders entered (GitLab #4103): uncounted, 400 links under 2,048
+      // names of one folder were 819,200 asks while the search counted 12,310.
+      let wanted = unseen;
+      let asked = 0;
+      const allowed = Math.max(0, namesLeft);
+      const entered = names.each(new Set([folder]), (_, name, entry) => {
+        if (entry) return true;
+        for (const each of wanted) {
+          if (asked >= allowed) return false;
+          asked++;
+          if (!refused(childName(name, each.name), 2)) each.at = childName(name, each.name);
+        }
+        wanted = wanted.filter((each) => !each.at);
+        return wanted.length > 0;
+      }, allowed);
+      namesLeft -= entered + asked;
+    }
     for (const entry of folder.entries.values()) {
       if (!entry.link && !entry.outside) continue;
       const step = lookup.at(entry.at ?? childName(folder.home, entry.name));
@@ -1885,6 +1950,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   for (const path of unreadableDirectories) {
     gaps.push({ kind: "unreadable", path, cause: ["the audit could not list this directory, so no configuration or source file beneath it was read and the inventory used its defaults for whatever it holds"] });
   }
+  for (const path of unopenedFiles) {
+    gaps.push({ kind: "unreadable", path, cause: ["links give this file a name too long for the system to open, so the audit did not read it"] });
+  }
+  if (unlistedPath) gaps.push(unlistedGap(unlistedPath, overlong!.names.length, overlong!.more, overlong!.all));
   for (const { path, what, folder } of retained) {
     if (exclusionsFor(folder).length > 0) continue;
     gaps.push({
@@ -1908,9 +1977,14 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
         if (targets.has(folder)) appendTo(beneath, folder, exclusion);
       }
     }
+    // The system refuses a path this long before it looks at anything on it, so such a name is asked of nothing
+    // (GitLab #4103: the walk asked 819,200 times where every name was this long).
+    const pathMax = pathRoom === 1000 ? 1024 : 4096;
+    const beforeName = Buffer.byteLength(join(root, "x")) - 1;
     const walk = (step: Step): void => {
       for (const entry of step.folder!.entries.values()) {
         if (entry.tsconfig && !entry.link) continue;
+        if (beforeName + Buffer.byteLength(childName(step.name, entry.name)) >= pathMax) continue;
         const reached = lookup.next(step, entry.name);
         // Each link a followed name passes has added a route to it. A name the system opens nothing by is not listed: knip
         // stops with an error on a pattern that is too long for a path.
@@ -1932,8 +2006,9 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       // No folder has a second name, so the entries are the ones already recorded.
       Object.assign(directories, compact.directories);
       Object.assign(files, compact.files);
-      unfollowed.push(...allFolders.flatMap((folder) => [...folder.entries.values()].flatMap((entry) =>
-        entry.outside === "folder" && lookup.at(childName(folder.home, entry.name)).alias ? [childName(folder.home, entry.name)] : [])));
+      for (const folder of allFolders) for (const entry of folder.entries.values()) {
+        if (entry.outside === "folder" && lookup.at(childName(folder.home, entry.name)).alias) unfollowed.push(childName(folder.home, entry.name));
+      }
     }
     return everyName = { entries: listed(directories, files), unfollowed };
   };
@@ -1982,7 +2057,8 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       for (const file of files) appendTo(held, folderOf(file)!, basename(file));
       const others: string[] = [];
       names.each(new Set(held.keys()), (folder, name, entry) => {
-        if (!entry && name !== folder.home) others.push(...held.get(folder)!.map((file) => childName(name, file)));
+        // One at a time: spread, a folder of 125,000 such files would overflow the call stack (GitLab #4104).
+        if (!entry && name !== folder.home) for (const file of held.get(folder)!) others.push(childName(name, file));
       });
       return others;
     },
@@ -2128,10 +2204,19 @@ function inventoryFrom(
   frame: ReportFrame,
   boundary: string,
   unread: readonly string[],
+  root?: { folder: string; frame: ReportFrame },
 ): ProductSourceInventory {
   // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
   // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
-  const written = gaps.map((gap): SourceInventoryGap => ({ ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame) }));
+  const written = gaps.map((gap): SourceInventoryGap => {
+    const said: SourceInventoryGap = { ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame), ...(gap.unlisted ? { unlisted: true as const } : {}) };
+    rawGaps.set(said, gap);
+    if (root && gap.file && !gap.unlisted) {
+      const path = `${posix(relative(root.folder, gap.file))}${gap.file.endsWith("/") ? "/" : ""}`;
+      saidFromRoot.set(said, { ...said, path, reason: renderClientText(gap.cause, root.frame) });
+    }
+    return said;
+  });
   const unresolvedConfigurations = [...new Map(written.map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
     .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
   const { exclusionsFor, unfollowedFolders, spellingsOf } = answers;
@@ -2149,6 +2234,19 @@ function inventoryFrom(
   };
   inventoryOrigins().set(inventory, { gaps, boundary, unread, unfollowedFolders, spellingsOf });
   return inventory;
+}
+
+/**
+ * The paths a walk of `root` may leave out as disclosed: those `listed` by name and, where the inventory counted too-long
+ * names without listing them (GitLab #4104), each path the system refuses for its length. Without it a walk meets a name
+ * that has no row of its own and ends the scan. A scope on a member asks through this rather than copying what is listed.
+ */
+export function withUnlistedNames(inventory: ProductSourceInventory, root: string, listed: ReadonlySet<string>): Pick<ReadonlySet<string>, "has"> & Iterable<string> {
+  if (!inventoryOrigins().get(inventory)?.gaps.some((gap) => gap.unlisted)) return listed;
+  return {
+    has: (path) => listed.has(path) || pathIsTooLong(join(root, path)),
+    [Symbol.iterator]: () => listed[Symbol.iterator](),
+  };
 }
 
 /** The configurations this inventory did not read in full, as absolute paths. */
@@ -2180,7 +2278,7 @@ function buildProductSourceInventory(root: string, inheritedInputs: readonly str
   // A file read under one name is read under the others, so only one with a gap is tried under each.
   const withGaps = configured.sourceFiles.filter((file) => configurationGaps(root, [file], reads).length > 0);
   const gaps = configurationGaps(root, [...withGaps, ...configured.otherNames(withGaps)], reads);
-  const inventory = inventoryFrom(configured, uniqueGaps([...gaps, ...configured.gaps]), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unread);
+  const inventory = inventoryFrom(configured, uniqueGaps([...gaps, ...configured.gaps].map((gap) => ({ ...gap, file: `${under(root, gap.path)}${gap.path.endsWith("/") ? "/" : ""}` }))), configured.compilerInputs, reportFrame(root, boundary), boundary, configured.unread);
   if (configured.unread.length > 0) {
     inventoryOrigins().get(inventory)!.asDeclared = () => buildProductSourceInventory(root, inheritedInputs, plans, boundary, [], true, untoldNames);
   }
@@ -2194,7 +2292,7 @@ export function productSourceInventoryForScope(
   rootInventory?: ProductSourceInventory,
 ): ProductSourceInventory {
   const plans: TypeScriptOutputPlans = new Map();
-  return inventoryForScope(root, scope, rootInventory ?? buildProductSourceInventory(root, [], plans), plans);
+  return inventoryForScope(root, scope, rootInventory ?? buildProductSourceInventory(root, [], plans), plans, false, true);
 }
 
 function inventoryForScope(
@@ -2203,6 +2301,8 @@ function inventoryForScope(
   rootInventory: ProductSourceInventory,
   plans: TypeScriptOutputPlans,
   asDeclared = false,
+  // The caller asked about `root`, not about `scope` alone, so each gap is also said from there (sourceGapFromRoot).
+  sayFromRoot = false,
 ): ProductSourceInventory {
   const absoluteRoot = resolve(root);
   const absoluteScope = resolve(scope);
@@ -2279,14 +2379,16 @@ function inventoryForScope(
     const scopeRelativeToConfigDir = relative(dirname(absoluteGap), absoluteScope);
     const gapIsInsideScope = gapRelativeToScope === "" || (!gapRelativeToScope.startsWith(`..${sep}`) && gapRelativeToScope !== ".." && !gapRelativeToScope.startsWith("/"));
     const configCanGovernScope = scopeRelativeToConfigDir === "" || (!scopeRelativeToConfigDir.startsWith(`..${sep}`) && scopeRelativeToConfigDir !== ".." && !scopeRelativeToConfigDir.startsWith("/"));
+    // The row for names not listed is not a path, and it can stand for names inside any member.
+    if (gap.unlisted) return [gap];
     if (!gapIsInsideScope && !configCanGovernScope) return [];
     return [{ ...gap, path: posix(gapRelativeToScope) }];
   });
   // The member's own gaps and the root's are merged as causes, then written for the member (GitLab !335 335-R2-1, 335-R3-1).
   const inventory = inventoryFrom(answers, uniqueGaps([...built.gaps, ...rootGaps]), [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])],
-    reportFrame(absoluteScope, origin.boundary), origin.boundary, built.unread);
+    reportFrame(absoluteScope, origin.boundary), origin.boundary, built.unread, sayFromRoot ? { folder: absoluteRoot, frame: reportFrame(absoluteRoot, origin.boundary) } : undefined);
   if (origin.asDeclared || built.asDeclared) {
-    inventoryOrigins().get(inventory)!.asDeclared = () => inventoryForScope(root, scope, origin.asDeclared?.() ?? rootInventory, plans, true);
+    inventoryOrigins().get(inventory)!.asDeclared = () => inventoryForScope(root, scope, origin.asDeclared?.() ?? rootInventory, plans, true, sayFromRoot);
   }
   return inventory;
 }

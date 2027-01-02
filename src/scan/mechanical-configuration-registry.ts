@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import type { Finding } from "../findings.js";
 import { checkComposeFiles, composeFilePaths } from "./compose-config.js";
 import { admittedWorkflowPaths, checkUnreadWorkflows, checkWorkflowPermissions } from "./gha-permissions.js";
@@ -6,10 +8,12 @@ import { checkInfrastructureScope } from "./infra-scope.js";
 import { checkUnanalysedLanguages } from "./language-coverage.js";
 import { architectureFindings } from "./mechanical-architecture.js";
 import {
+  createMechanicalProducerRecord,
   type MechanicalExaminedUnitIdentity,
   type MechanicalProducerRecord,
 } from "./mechanical-phase-cache.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
+import { buildFolderUnreadPaths, checkBuildNamedFolders } from "./build-folder-scope.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories, OVERSIZE_SETTINGS_WORDS } from "./path-identity-coverage.js";
 import { checkRuntimeVersions, runtimePinCandidates } from "./runtime-version.js";
 import { checkUnassessedSfcFiles } from "./sfc-coverage.js";
@@ -30,6 +34,8 @@ import {
   inferAuthMethodsFromSource,
   type TenancyOverride,
 } from "./supabase-static.js";
+import { CI_PIPELINE_CATEGORY } from "./semgrep.js";
+import { detectorOverflowFinding, isStackOverflow } from "./walk-depth.js";
 import { checkWebExtensionManifest } from "./webext-manifest.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
@@ -55,6 +61,8 @@ interface MechanicalEngineDefinition<Input> {
   cadence: MechanicalEngineEvidence;
   enabled?: (input: Input) => boolean;
   invoke: (input: Input) => Finding[];
+  /** GitLab #4138: the row written when this detector's call stack overflows, in place of its findings. */
+  stoppedRow: (selectedFiles: number) => Finding;
 }
 
 interface ConfigurationInput {
@@ -84,6 +92,10 @@ function definition(input: Pick<MechanicalEngineDefinition<ConfigurationInput>, 
     countExaminedUnits: (_full, selected) => selected.length,
     examinedUnitIdentities: (_full: ConfigurationInput, selected: readonly unknown[]) => targetPathExaminedUnits(input.id, selected.map(configurationUnitPath)),
     prerequisites: Object.freeze([]),
+    stoppedRow: (selectedFiles: number) => {
+      const row = detectorOverflowFinding(input.id, selectedFiles, "configuration");
+      return input.module === "M11" ? { ...row, category: CI_PIPELINE_CATEGORY } : row;
+    },
     fallback: "An inapplicable surface emits its architecture/scope disclosure or records zero examined units at the phase level.",
     ...producerAssurance(input.id, input.implementation, fixtureFor(input.implementation.file)),
     ...input,
@@ -130,7 +142,7 @@ export const CONFIGURATION_DETECTORS: readonly MechanicalEngineDefinition<Config
   definition({ id: "sfc-coverage", order: 160, implementation: { file: "src/scan/sfc-coverage.ts", exportName: "checkUnassessedSfcFiles" }, taxonomies: ["Coverage — single-file-component (.svelte/.vue/.astro) source not analysed"], applicableFiles: surface("Svelte, Vue, and Astro single-file components", ({ context }) => context.paths.filter((path) => /\.(svelte|vue|astro)$/.test(path))), invoke: ({ context }) => checkUnassessedSfcFiles(context) }),
   // #1373: files admission declined under the target-path identity contract. Their identities are
   // exactly what target-path evidence refuses, so they are counted in a percent-encoded kind.
-  definition({ id: "path-identity-coverage", order: 165, implementation: { file: "src/scan/path-identity-coverage.ts", exportName: "checkUnadmittedTargetPaths" }, additionalImplementations: [{ file: "src/scan/path-identity-coverage.ts", exportName: "checkUnassessedAliases" }, { file: "src/scan/path-identity-coverage.ts", exportName: "checkUnreadablePaths" }, { file: "src/scan/path-identity-coverage.ts", exportName: "checkWideDirectories" }], taxonomies: ["Coverage — file path outside the target-relative identity contract not assessed", "Coverage — symbolic link outside the scanned tree not assessed", "Coverage — file or directory the audit could not read not assessed", "Coverage — directory wider than the per-directory enumeration bound not assessed"], applicableFiles: surface("regular files whose target-relative path the identity contract refuses, and symbolic links the scan scope could not copy (#1829), and files or directories it was not permitted to read (#1800), and directories wider than the per-directory bound it left out (GitLab #1440), and package-manager settings files over the byte bound (GitLab #3428)", ({ context }) => [...context.unadmittedPaths, ...context.unassessedAliases.map((alias) => alias.path), ...context.unreadablePaths, ...context.wideDirectories.map((directory) => directory.path), ...context.oversizeSettingsFiles]), examinedUnitIdentities: (_input, selected) => selected.map((path) => ({ producer: "path-identity-coverage", kind: "encoded-target-path", identity: encodedTargetPath(configurationUnitPath(path)) })), invoke: ({ context }) => [...checkUnadmittedTargetPaths(context.unadmittedPaths), ...checkUnassessedAliases(context.unassessedAliases), ...checkUnreadablePaths(context.unreadablePaths), ...checkUnreadablePaths(context.oversizeSettingsFiles, "M1-UNREAD-SIZE-00", OVERSIZE_SETTINGS_WORDS), ...checkWideDirectories(context.wideDirectories)] }),
+  definition({ id: "path-identity-coverage", order: 165, implementation: { file: "src/scan/path-identity-coverage.ts", exportName: "checkUnadmittedTargetPaths" }, additionalImplementations: [{ file: "src/scan/path-identity-coverage.ts", exportName: "checkUnassessedAliases" }, { file: "src/scan/path-identity-coverage.ts", exportName: "checkUnreadablePaths" }, { file: "src/scan/path-identity-coverage.ts", exportName: "checkWideDirectories" }, { file: "src/scan/build-folder-scope.ts", exportName: "checkBuildNamedFolders" }, { file: "src/scan/build-folder-scope.ts", exportName: "buildFolderUnreadPaths" }], taxonomies: ["Coverage — source in a folder with a build-output name not read by some M1 checks", "Coverage — configuration in a folder with a build-output name not read by some M1 checks", "Coverage — generated-looking source in a folder with a build-output name not read by some M1 checks", "Coverage — file path outside the target-relative identity contract not assessed", "Coverage — symbolic link outside the scanned tree not assessed", "Coverage — file or directory the audit could not read not assessed", "Coverage — directory wider than the per-directory enumeration bound not assessed"], applicableFiles: surface("regular files whose target-relative path the identity contract refuses, and symbolic links the scan scope could not copy (#1829), and files or directories it was not permitted to read (#1800), and directories wider than the per-directory bound it left out (GitLab #1440), and package-manager settings files over the byte bound (GitLab #3428), and files some M1 check skips because their folder has a build-output name (GitLab #3974)", ({ context }) => [...new Set([...buildFolderUnreadPaths(context), ...context.unadmittedPaths, ...context.unassessedAliases.map((alias) => alias.path), ...context.unreadablePaths, ...context.wideDirectories.map((directory) => directory.path), ...context.oversizeSettingsFiles])]), examinedUnitIdentities: (_input, selected) => selected.map((path) => ({ producer: "path-identity-coverage", kind: "encoded-target-path", identity: encodedTargetPath(configurationUnitPath(path)) })), invoke: ({ context }) => [...checkUnadmittedTargetPaths(context.unadmittedPaths), ...checkUnassessedAliases(context.unassessedAliases), ...checkUnreadablePaths(context.unreadablePaths), ...checkUnreadablePaths(context.oversizeSettingsFiles, "M1-UNREAD-SIZE-00", OVERSIZE_SETTINGS_WORDS), ...checkWideDirectories(context.wideDirectories), ...checkBuildNamedFolders(context)] }),
   definition({ id: "infrastructure-scope", order: 170, implementation: { file: "src/scan/infra-scope.ts", exportName: "checkInfrastructureScope" }, taxonomies: ["Coverage — infrastructure/IaC out of scope", "Coverage — infrastructure as code checked; live infrastructure not probed"], applicableFiles: surface("Docker, Terraform, Kubernetes, Helm, and Compose files", ({ context }) => context.paths.filter((path) => /(^|\/)(Dockerfile|docker-compose[^/]*|compose([.-][^/]*)?\.ya?ml|.*\.(tf|tfvars)|Chart\.yaml|values\.ya?ml)$/.test(path) || /(^|\/)(k8s|kubernetes|helm)\//.test(path))), invoke: ({ context }) => checkInfrastructureScope(context) }),
   // GitLab #3102: Compose files in the audited tree, read through the context's admitted files only.
   definition({ id: "compose-misconfiguration", order: 175, implementation: { file: "src/scan/compose-config.ts", exportName: "checkComposeFiles" }, additionalImplementations: [{ file: "src/scan/compose-config.ts", exportName: "composeFilePaths" }], taxonomies: ["Compose service runs a privileged container", "Compose service adds a dangerous Linux capability", "Compose service disables container confinement", "Compose service shares a host namespace", "Compose service mounts the container engine socket", "Compose service mounts a sensitive host path", "Compose service publishes a data-store or admin port on all interfaces", "Compose service runs as root", "Compose service sets a credential inline in environment", "Compose service image uses a mutable tag", "Coverage — Compose file not parsed", "Coverage — Compose construct not evaluated", "Coverage — Compose include or extends inside the project not read", "Coverage — Compose include or extends outside the project"], applicableFiles: surface("Docker Compose files (compose.yaml, docker-compose*.yml and their overrides) outside build and vendored directories", ({ context }) => composeFilePaths(context)), fallback: "A target with no Compose file selects no unit and records not-applicable at the producer level, with no report row; a Compose file that does not parse is named in COMPOSE-PARSE-00 (core-not-run), a construct the file alone does not decide is counted in COMPOSE-SCOPE-00 (method-limit), and an include or extends target outside the project is COMPOSE-OUTSIDE-00 (optional-scope) while one inside it that was not read is COMPOSE-UNREAD-00 (core-not-run).", invoke: ({ context }) => checkComposeFiles(context) }),
@@ -150,19 +162,44 @@ export function runRegisteredConfigurationDetectors(input: Omit<ConfigurationInp
   const records: MechanicalProducerRecord[] = [];
   for (const detector of CONFIGURATION_DETECTORS) {
     const scoped = <T>(run: () => T): T => full.context.asProducer(detector.id, LEGACY_ROOT_PRODUCERS.has(detector.id), run);
-    if (!scoped(() => detector.enabled?.(full) ?? true)) {
-      records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
-      continue;
-    }
-    const selected = scoped(() => detector.applicableFiles.select(full));
-    const unitsExamined = scoped(() => detector.countExaminedUnits(full, selected));
-    const examinedUnitIdentities = scoped(() => detector.examinedUnitIdentities(full, selected));
-    if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
     const started = performance.now();
-    const emitted = scoped(() => detector.invoke(full));
-    assertProducerTaxonomyOwnership(detector, emitted);
-    findings.push(...emitted);
-    records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities, findings: emitted.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));
+    let selected: readonly unknown[] = [];
+    try {
+      if (!scoped(() => detector.enabled?.(full) ?? true)) {
+        records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
+        continue;
+      }
+      selected = scoped(() => detector.applicableFiles.select(full));
+      const unitsExamined = scoped(() => detector.countExaminedUnits(full, selected));
+      const examinedUnitIdentities = scoped(() => detector.examinedUnitIdentities(full, selected));
+      if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
+      const emitted = scoped(() => detector.invoke(full));
+      assertProducerTaxonomyOwnership(detector, emitted);
+      // One at a time: spreading a very long result into push overflows the stack and would discard a finished detector's rows.
+      for (const finding of emitted) findings.push(finding);
+      records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities, findings: emitted.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));
+    } catch (error) {
+      // GitLab #4138: a call-stack overflow costs this detector only; any other error ends the scan.
+      if (!isStackOverflow(error)) throw error;
+      findings.push(detector.stoppedRow(selected.length));
+      // Built here and not in a helper that takes `selected`: src/evidence-source-text.test.ts follows a call's arguments
+      // into its result, and reads every selector's file access as text reaching the record.
+      const paths = selected.map(configurationUnitPath);
+      records.push(createMechanicalProducerRecord({
+        detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 1, durationMs: performance.now() - started, status: "not-assessed",
+        notAssessed: {
+          reason: `${detector.id} overflowed the call stack, so it delivered no findings on this run.`,
+          provenance: "src/scan/mechanical-configuration-registry.ts, the per-detector stack-overflow backstop of runRegisteredConfigurationDetectors (GitLab #4138).",
+          falsifier: `Rerun the scan; ${detector.id} finishing replaces its MECH-DEEP-NESTING-${detector.id}-00 row with its findings.`,
+          inventory: {
+            broadUnits: paths.length,
+            selectedUnits: 0,
+            pathSetDigest: paths.length === 0 ? createHash("sha256").update("[]").digest("hex") : digestObservedPaths(paths),
+            scope: `the files ${detector.id} selected: ${detector.applicableFiles.description}`,
+          },
+        },
+      }));
+    }
   }
   return { findings, records };
 }

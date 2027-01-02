@@ -121,8 +121,7 @@ schedule:coverage-light job running or preparing, or queued (pending, waiting_fo
 created in a pipeline with no unplayed blocking manual job) where an online, unpaused runner
 carries all of its tags; a queued job that no such runner serves is named in a printed line and
 does not hold the run. It runs local tests at macOS background priority; under CI it runs the
-command unchanged. Since GitLab #2721 no Harvey test runs on this Mac (CLAUDE.md,
-"Verification"), so the wait guards a local run started outside that rule.
+command unchanged. Since GitLab #2721 the hosted `verify` job is the test evidence, and a test runs on this Mac only where a local run adds value (CLAUDE.md, "Verification"); the wait guards those local runs.
 
 Push-time gates (GitLab #2595, operator ruling 2026-12-06). Both jobs below now run as the hosted push-gates
 and push-digest jobs on every pull request, and no GitLab pipeline creates the GitLab jobs (GitLab #2922); what follows
@@ -505,8 +504,7 @@ your own `glab` login. GitLab drops a job's artifacts after 14 days, so fetch fi
      that records another failed file is visible only to compare.
   6. tools/harvey-tsx src/heavy-test-plan.mjs --event schedule --max-shards <the matrix width in .gitlab-ci.yml>, and
      pnpm test:file src/heavy-test-plan.test.ts: the budget guard reads the new weights and the shard limit.
-The 2026-12-06 window reproduces with --since 2026-11-22T00:00:00Z --until 2026-12-06T00:00:00Z
---split src/cli/quick-scan-inventory.test.ts=19, from the copy of its artifacts kept on the shared Mac.
+The committed window reproduces with --since 2026-12-19T00:00:00Z --until 2027-01-01T11:00:00Z --split src/evidence-source-text.test.ts=87, from the copy of its artifacts kept on the shared Mac.
 
 The recovered hosted-provider controls were not observable. Two concrete controlled jobs avoid
 replacing them with checkboxes: security:semgrep-ast runs pinned Semgrep over the product source and

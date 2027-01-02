@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +10,7 @@ import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { validateFindings } from "./findings.js";
 import { PACKET_FILE_RULE, type PacketOmissions, readPacketOmissions } from "./simplify-scan.js";
 
 // GitLab #3876: the review packet holds every source file the free M6 indicator layer examines. Both CLIs are the real ones.
@@ -78,7 +79,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
   const EXAMINED = ["build/z.ts", "coverage/v.ts", "dist/w.mjs", "src/a.ts", "src/b.ts", "src/c.cjs", "src/d.mts", "src/e.cts", "src/user.spec.helpers.ts"];
 
   // Records the sidecar's verdict and runs the real M6 row over `repo` as it stands now, with both CLIs real.
-  async function recordedVerdictRow(repo: string, omissions: PacketOmissions, preload: string[] = []) {
+  async function recordedVerdictRow(repo: string, omissions: PacketOmissions, preload: string[] = [], launcher: string[] = []) {
     const artifactsDir = temporary();
     writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: repo, pass: "verdict", generatedAt: new Date().toISOString(), findings: [], packetOmissions: omissions }));
     let indicatorOutput = "";
@@ -89,7 +90,7 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
       exec: async (_command, argv) => {
         expect(["detect-static", "simplify-scan"]).toContain(argv[0]);
         const cli = argv[0] === "detect-static" ? "src/cli/static-detect.ts" : "src/cli/simplify-scan.ts";
-        const run = await tsx([...preload, cli, ...argv.slice(1)]);
+        const run = await tsx([...preload, cli, ...argv.slice(1)], launcher);
         if (argv[0] === "detect-static") indicatorOutput = run.stdout;
         return { ok: run.status === 0, output: run.stdout + run.stderr };
       },
@@ -109,6 +110,8 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
       client: "C", subtitle: "s", date: "2026-12-31", commit: "abc", auditor: "a", confidential: true,
       overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
     });
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(validateFindings(document).errors).toEqual([]);
     const htmlPath = join(temporary(), "report.html");
     await renderReport(document, { htmlPath });
     return /<tr><td class="b">M6<\/td>[\s\S]*?<\/tr>/.exec(readFileSync(htmlPath, "utf8"))?.[0] ?? "";
@@ -172,6 +175,69 @@ describe("the M6 packet holds the source the indicator layer examines (GitLab #3
     const said = "1 source file (src/a.ts) that the review packet behind a recorded M6 verdict held has different content now";
     expect(changed.row?.reason).toContain(said);
     expect(await renderedM6(changed)).toContain(said);
+  });
+
+  const DECLARES = (name: string): string => JSON.stringify({ name: "p", dependencies: { [name]: "^1.0.0" } });
+  it.each([
+    ["replaced in the held manifest", (repo: string) => writeFileSync(join(repo, "package.json"), DECLARES("lodash")), "1 package.json manifest (package.json) that the review packet behind a recorded M6 verdict held declares different dependencies now"],
+    ["added by a new manifest", (repo: string) => {
+      mkdirSync(join(repo, "web"));
+      writeFileSync(join(repo, "web/package.json"), DECLARES("lodash"));
+    }, "1 package.json manifest (web/package.json) that declares dependencies now was neither held nor listed as left out"],
+    ["removed with its manifest", (repo: string) => rmSync(join(repo, "package.json")), "1 package.json manifest that declared dependencies in the review packet behind a recorded M6 verdict is not found"],
+  ])("M6 is partial, in the rendered report, for a dependency %s after the packet was built (GitLab #4086)", async (_label, change, said) => {
+    const repo = tree({ "package.json": DECLARES("zod"), "src/a.ts": source("a") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const unchanged = await recordedVerdictRow(repo, recorded);
+    expect(unchanged.row?.reason).toBeUndefined();
+    expect(unchanged.row?.status).toBe("ran");
+
+    change(repo);
+    const changed = await recordedVerdictRow(repo, recorded);
+    expect(changed.row?.status).toBe("partial");
+    expect(changed.row?.reason).toContain(said);
+    expect(await renderedM6(changed)).toContain(said.replaceAll('"', "&quot;"));
+  });
+
+  // GitLab #4093: git does not list a file that is not yet added, so the indicator layer does not read it.
+  const PAIR = { "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") };
+  it.each([
+    ["renamed and rewritten without a commit", (repo: string) => {
+      renameSync(join(repo, "src/a.ts"), join(repo, "src/c.ts"));
+      writeFileSync(join(repo, "src/c.ts"), source("rewritten"));
+    }, "src/c.ts", 1],
+    ["added beside the held files without a commit", (repo: string) => {
+      writeFileSync(join(repo, "src/c.ts"), source("c"));
+    }, "src/c.ts", 2],
+  ])("M6 is partial, in the rendered report, for a source file %s in a git target (GitLab #4093)", async (_label, change, added, listed) => {
+    const repo = tree(PAIR);
+    git(repo, ["init", "-q"], ["add", "."], ["commit", "-qm", "r"]);
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const unchanged = await recordedVerdictRow(repo, recorded);
+    expect(unchanged.row?.reason).toBeUndefined();
+    expect(unchanged.row?.status).toBe("ran");
+
+    change(repo);
+    const changed = await recordedVerdictRow(repo, recorded);
+    expect(changed.indicatorOutput).toContain(`(${listed} product source,`);
+    expect(changed.row?.status).toBe("partial");
+    const said = `1 source file (${added}) that a review packet built now would take was neither held nor listed as left out by the review packet behind a recorded M6 verdict`;
+    expect(changed.row?.reason).toContain(said);
+    expect(await renderedM6(changed)).toContain(said);
+  });
+
+  it("does not report a generated file in a build folder, which no packet takes, as one the packet lacks (GitLab #4093)", async () => {
+    const repo = tree(PAIR);
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    mkdirSync(join(repo, "build"));
+    writeFileSync(join(repo, "build/vendor.min.js"), source("min"));
+
+    const { row } = await recordedVerdictRow(repo, recorded);
+    expect(row?.reason).toBeUndefined();
+    expect(row?.status).toBe("ran");
   });
 
   // 523-S1-1: a record that does not hold one digest for each packed file has compared nothing for the others.
@@ -490,6 +556,114 @@ syncBuiltinESMExports();
     } finally {
       chmodSync(join(repo, "build/p"), 0o700);
     }
+  });
+
+  // GitLab #4239: a link out of the target, a named pipe and a file the audit may not read, all added after the packet was
+  // built. A packet built now leaves each of them out, so the row must not say one "would take" it.
+  it.skipIf(skipUnrefused)("words a file the audit cannot read apart from one a packet built now would take (skipped where the process may open everything and setpriv cannot stop it) (GitLab #4239)", async () => {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "src/b.ts": source("b") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    const outside = join(temporary(), "outside.ts");
+    writeFileSync(outside, source("outside"));
+    symlinkSync(outside, join(repo, "src/out.ts"));
+    expect(spawnSync("mkfifo", [join(repo, "src/pipe.ts")]).status).toBe(0);
+    writeFileSync(join(repo, "src/locked.ts"), source("locked"));
+    chmodSync(join(repo, "src/locked.ts"), 0o000);
+    try {
+      const run = await recordedVerdictRow(repo, recorded, [], REFUSED);
+      expect(run.row?.status).toBe("partial");
+      const said = "3 source files (src/locked.ts, src/out.ts, src/pipe.ts) are in the target now";
+      expect(run.row?.reason).toContain(said);
+      expect(run.row?.reason).not.toContain("that a review packet built now would take");
+      expect(await renderedM6(run)).toContain(said);
+    } finally {
+      chmodSync(join(repo, "src/locked.ts"), 0o600);
+    }
+  });
+
+  // GitLab #4262: names that are in the target and in none of the source files a packet built now would take, so the row
+  // missed them: one in a build-named folder (its readability is asked before the packet takes it) and a link to nothing.
+  const HELD = "neither held nor listed as left out by the review packet behind a recorded M6 verdict";
+  type Added = { path: string; make: (path: string) => void };
+  const locked = (path: string): Added => ({ path, make: (at) => { writeFileSync(at, source("locked")); chmodSync(at, 0o000); } });
+  const pipe = (path: string): Added => ({ path, make: (at) => expect(spawnSync("mkfifo", [at]).status).toBe(0) });
+  const broken = (path: string): Added => ({ path, make: (at) => symlinkSync("gone-to-nowhere", at) });
+
+  async function addedAfterThePacket(added: Added[], launcher: string[] = []) {
+    const repo = tree({ "package.json": PACKAGE, "src/a.ts": source("a"), "build/z.ts": source("z"), "pkgs/w/w.ts": source("w") });
+    const { sidecar } = await packetOf(repo);
+    const recorded = readPacketOmissions(sidecar, repo);
+    for (const one of added) one.make(join(repo, one.path));
+    try {
+      const run = await recordedVerdictRow(repo, recorded, [], launcher);
+      const document = await renderedM6(run);
+      expect(run.row?.status).toBe("partial");
+      return { reason: run.row?.reason ?? "", document };
+    } finally {
+      for (const one of added) if (existsSync(join(repo, one.path)) && lstatSync(join(repo, one.path)).isFile()) chmodSync(join(repo, one.path), 0o600);
+    }
+  }
+  const says = (run: { reason: string; document: string }, ...sentences: string[]): void => {
+    for (const sentence of sentences) {
+      expect(run.reason).toContain(sentence);
+      expect(run.document).toContain(sentence);
+    }
+    expect(run.reason).not.toContain("that a review packet built now would take");
+  };
+
+  it.skipIf(skipUnrefused)("names a file in a build folder that the audit may not read, added after the packet was built (skipped where the process may open everything and setpriv cannot stop it) (GitLab #4262)", async () => {
+    says(await addedAfterThePacket([locked("build/locked.ts")], REFUSED), `1 source file (build/locked.ts) is in the target now but was ${HELD}, and it is not readable as a source file`, "would leave it out and the reviewers did not judge it");
+  });
+
+  it("names a named pipe in a build folder added after the packet was built (GitLab #4262)", async () => {
+    says(await addedAfterThePacket([pipe("build/pipe.ts")]), `1 source file (build/pipe.ts) is in the target now but was ${HELD}, and it is not readable as a source file`);
+  });
+
+  it("words one unreadable source file in the singular (GitLab #4262)", async () => {
+    says(await addedAfterThePacket([pipe("src/pipe.ts")]), "and it is not readable as a source file");
+  });
+
+  it("names a link to nothing added after the packet was built, as unresolved (GitLab #4262)", async () => {
+    const run = await addedAfterThePacket([broken("src/broken.ts")]);
+    says(run, "1 symbolic link (src/broken.ts) in the target now could not be resolved and is not listed as left out by the review packet behind a recorded M6 verdict, so a packet built now would not read it");
+    expect(run.reason).not.toContain("source file (src/broken.ts)");
+  });
+
+  it.skipIf(skipUnrefused)("names all of them in one run, and counts a package.json apart from the source files (skipped where the process may open everything and setpriv cannot stop it) (GitLab #4262)", async () => {
+    const run = await addedAfterThePacket([broken("src/broken.ts"), pipe("build/pipe.ts"), locked("pkgs/w/package.json"), broken("build/gone.ts"), locked("build/locked.ts")], REFUSED);
+    says(
+      run,
+      `2 source files (build/locked.ts, build/pipe.ts) are in the target now but were ${HELD}, and they are not readable as source files`,
+      `2 symbolic links (build/gone.ts, src/broken.ts) in the target now could not be resolved and are not listed as left out`,
+      "1 package.json file (pkgs/w/package.json) in the target now cannot be read and is not listed as left out",
+    );
+  });
+
+  it.each([
+    ["one", [pipe("pkgs/w/package.json")], "1 package.json file (pkgs/w/package.json) in the target now cannot be read and is not listed"],
+    ["a link to nothing", [broken("pkgs/w/package.json")], "1 symbolic link (pkgs/w/package.json) in the target now could not be resolved and is not listed"],
+  ])("does not count an unreadable package.json as a source file: %s (GitLab #4262)", async (_label, added, said) => {
+    const run = await addedAfterThePacket(added);
+    says(run, said);
+    expect(run.reason).not.toContain("source file");
+  });
+
+  // GitLab #4086 beside #4262: a manifest the packet held gets the one sentence about it, and a new one the other.
+  it.each([
+    ["a named pipe", pipe("package.json")],
+    ["a link to nothing", broken("package.json")],
+  ])("says once that a held package.json now %s cannot be read, beside a new unreadable one (GitLab #4086)", async (_label, replaced) => {
+    const heldGone: Added = { path: replaced.path, make: (at) => { rmSync(at); replaced.make(at); } };
+    const run = await addedAfterThePacket([heldGone, pipe("pkgs/w/package.json")]);
+    says(
+      run,
+      "1 package.json manifest (package.json) could not be read now, so whether the dependencies declared there differ",
+      "1 package.json file (pkgs/w/package.json) in the target now cannot be read and is not listed as left out",
+    );
+    expect(run.reason).not.toContain("symbolic link");
+    expect(run.reason).not.toContain("are not found");
+    expect(run.reason.split("(package.json)")).toHaveLength(2);
   });
 
   // 472-R3-1: a file git does not list, in a list-only folder of a nested repository, is asked about by itself.

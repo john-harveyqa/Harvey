@@ -47,7 +47,7 @@ const TAXONOMY_UNREAD = "Coverage — Compose include or extends inside the proj
 const TAXONOMY_OUTSIDE = "Coverage — Compose include or extends outside the project";
 
 // The same build and vendored directories src/scan/infra-scope.ts leaves out.
-const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
+export const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
 // compose.yaml / compose.yml / docker-compose.yml and every override or variant of them
 // (compose.override.yaml, docker-compose.prod.yml, docker-compose-dev.yml).
 const COMPOSE_NAME = /^(docker-)?compose([.-][^/]*)?\.ya?ml$/i;

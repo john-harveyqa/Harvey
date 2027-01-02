@@ -24,7 +24,7 @@ import { listingSpeller, readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { scanAssetWeight } from "../detectors/asset-weight.js";
-import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats } from "../detectors/bundle-stats.js";
+import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats, unreadBuildFileRows } from "../detectors/bundle-stats.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { detectHookDepFindings } from "../detectors/hook-deps.js";
 import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSourcesScreened, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT, SOURCE_FILE, unwalkableUnion } from "../detectors/load-sources.js";
@@ -56,6 +56,7 @@ import {
 import { checkUnassessedSfcFiles } from "../scan/sfc-coverage.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { productSourceInventoryForTarget } from "../source-inventory.js";
+import { heldCredentials } from "../secret-redact.js";
 
 const args = process.argv.slice(2);
 const targetArg = args.find((a) => !a.startsWith("--"));
@@ -154,6 +155,7 @@ try {
   // population and the files it leaves out join this run's deep-nesting row.
   const prismaUnwalkable: UnwalkableSource[] = [];
   const prismaFindings = orm === "prisma" ? [...scanPrismaSchemaPerf(scanDir), ...scanPrismaAppPerf(scanDir, prismaUnwalkable)] : [];
+  const unreadBuildFiles = new Set<string>();
   const findings: Finding[] = [
     ...detectAppRouterFindings(sources, framework, nonNextWs, orm),
     ...detectPerfCodeFindings(sources, framework),
@@ -186,8 +188,8 @@ try {
     // scoped copy = committed files only; `allSources` lets it separate an asset a page serves
     // from one nothing references, which is repo bloat and not page weight (#1480).
     ...scanAssetWeight(scanDir, undefined, allSources),
-    ...buildDirs.flatMap((b) => (isVite ? parseViteBundleStats(b) : parseBundleStats(b))),
-    ...statsPaths.flatMap((p) => parseBundleAnalyzerStats(p)),
+    ...buildDirs.flatMap((b) => (isVite ? parseViteBundleStats(b, { unread: unreadBuildFiles }) : parseBundleStats(b, { unread: unreadBuildFiles }))),
+    ...statsPaths.flatMap((p) => parseBundleAnalyzerStats(p, { unread: unreadBuildFiles })),
     // #761 (part of #756): M7's Prisma-schema equivalent of the Supabase connected-tier
     // "unindexed foreign keys" advisor — static schema.prisma parse, no live DB needed.
     // #793 (the #761 remainder): the two app-code cross-referencing heuristics — N+1 query
@@ -203,12 +205,18 @@ try {
     ...checkUnreadSourceExtensions(
       scanDir,
       allSources.map((f) => f.path),
+      // GitLab #3990: a file this run left out for another reason must not be blamed on its extension.
+      {
+        excludedBy: (path) => sourceScope.inventory.excludedDirectoryFor(path)?.reason,
+        tooDeep: new Set(unwalkableUnion(unwalkable, inventoryUnwalkable).map((file) => file.path)),
+      },
     ),
     // #1503 — the same doctrine one level in: the files were read, and the EDGES between them were
     // not resolved. `sources` is the exact set the boundary/perf passes hand to buildImportGraph,
     // so the census counts the edges THIS run's graph is missing.
     ...importGraphNotAssessedRows(sources),
   ];
+  findings.push(...unreadBuildFileRows(targetDir, unreadBuildFiles, heldCredentials()));
   if (buildDirs.length === 0) {
     console.log(
       isVite

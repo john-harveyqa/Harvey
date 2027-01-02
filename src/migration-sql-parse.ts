@@ -46,6 +46,8 @@ interface ParsedDefinerFunction {
   schema: string;
   name: string;
   argNames: string[];
+  /** The parameters as declared, without their defaults: what tells two overloads apart. Never printed. */
+  declared: string;
   /** 1-based line of the declaration. */
   line: number;
   /** The schema the declaration names, in lower case. `schema` reads `public` where it names none. */
@@ -648,15 +650,19 @@ function dollarQuoteAt(sql: string, at: number, tags: ReadonlyMap<string, number
   return tag && close !== undefined ? { tag, close } : undefined;
 }
 
-// Past the string or quoted name that opens at `at`, or `limit` when it does not close before it.
-function quoteEnd(sql: string, at: number, limit: number): number {
+// Past the string or quoted name that opens at `at`, or `limit` when it does not close before it. With `blank`
+// an escape string is read on into its next part, and a comment between the two is blanked.
+function quoteEnd(sql: string, at: number, limit: number, blank?: (from: number, to: number) => void): number {
   const quote = sql[at]!;
   const escapes = quote === "'" && /[eE]/.test(sql[at - 1] ?? "") && !/[\w$]/.test(sql[at - 2] ?? "");
   for (let i = at + 1; i < limit; i++) {
     if (escapes && sql[i] === "\\") i++;
     else if (sql[i] === quote) {
-      if (sql[i + 1] !== quote) return i + 1;
-      i++;
+      if (sql[i + 1] === quote) { i++; continue; }
+      const gap = escapes && blank ? matchAt(SQL_STRING_CONTINUES, sql, i + 1) : undefined;
+      if (gap === undefined || i + gap.length >= limit) return i + 1;
+      blank!(i + 1, i + gap.length);
+      i += gap.length;
     }
   }
   return limit;
@@ -695,7 +701,7 @@ function blankSqlComments(sql: string, tags: ReadonlyMap<string, number[]>, work
     else if (sql[i] === "'" || sql[i] === '"') {
       // A quote ends no later than the dollar quote it stands in.
       const level = levels.at(-1);
-      const end = quoteEnd(sql, i, (level === undefined ? undefined : nextTag(tags, level, i + 1)) ?? sql.length);
+      const end = quoteEnd(sql, i, (level === undefined ? undefined : nextTag(tags, level, i + 1)) ?? sql.length, blank);
       work.characters += end - i;
       i = end - 1;
     } else {
@@ -739,10 +745,12 @@ export function readFunctionSql(sql: string): { code: string; topLevel: string; 
 // A schema and a name may each be quoted, as `supabase db dump` writes them.
 const FUNCTION_HEADER = /create\s+(?:or\s+replace\s+)?function\s+(?:"?(\w+)"?\.)?"?(\w+)"?\s*\(([^)]*)\)/gi;
 
-// One `create function` statement from the `(` of its parameters: to its `;`, and never into the next declaration.
+// One `create function` statement from behind its parameters: to its `;`, and never into the next declaration.
 // `SECURITY DEFINER` can stand before or after the body, so the whole statement is read. A declaration written inside a
-// body ends with that body, at `limit`, so each stretch of text is read for one declaration.
-function readDeclaration(clean: string, from: number, headers: readonly number[], next: number, limit: number, tags: ReadonlyMap<string, number[]>, work: ReadWork): { declaration: string; body?: [number, number]; closes: number[] } {
+// body ends with that body, at `limit`, so each stretch of text is read for one declaration. Where the parameter list is
+// not read cleanly a quote in it may be left open, so `from` is then behind its first `)`, `quotes` is false, no quote is
+// believed and no `;` ends the statement before its body.
+function readDeclaration(clean: string, from: number, quotes: boolean, headers: readonly number[], next: number, limit: number, tags: ReadonlyMap<string, number[]>, work: ReadWork): { declaration: string; body?: [number, number]; closes: number[] } {
   // Where each quote jumped over closes, in order: a header inside one is read no further than that.
   const closes: number[] = [];
   let declaration = "";
@@ -756,17 +764,20 @@ function readDeclaration(clean: string, from: number, headers: readonly number[]
     if (i === headers[next]) break;
     const c = clean[i]!;
     const quoted = c === "$" ? dollarQuoteAt(clean, i, tags) : undefined;
-    if (quoted && quoted.close < limit) {
-      if (!body && /(?:^|[\s)])as ?$/i.test(recent)) body = [i + quoted.tag.length, quoted.close];
+    const opensBody = quoted !== undefined && !body && /(?:^|[\s)])as ?$/i.test(recent);
+    // Any other quote that runs into the next declaration closes one this declaration stands in, or is left open.
+    if (quoted && quoted.close < (opensBody ? limit : headers[next] ?? limit)) {
+      if (opensBody) body = [i + quoted.tag.length, quoted.close];
       closes.push(quoted.close);
       declaration += " ";
       recent = " ";
       i = quoted.close + quoted.tag.length - 1;
       continue;
     }
-    if (c === "'" || c === '"') {
+    if (quotes && (c === "'" || c === '"')) {
       const end = quoteEnd(clean, i, limit);
       work.characters += end - i;
+      if (end > (headers[next] ?? limit - 1)) continue;
       closes.push(end - 1);
       declaration += " ";
       recent = " ";
@@ -775,7 +786,7 @@ function readDeclaration(clean: string, from: number, headers: readonly number[]
     }
     if (c === "(") depth++;
     else if (c === ")") depth--;
-    else if (c === ";" && depth === 0) break;
+    else if (c === ";" && (quotes ? depth === 0 : body)) break;
     declaration += c;
     if (!/\s/.test(c)) recent = (recent + c).slice(-4);
     else if (!recent.endsWith(" ")) recent = (recent + " ").slice(-4);
@@ -783,35 +794,187 @@ function readDeclaration(clean: string, from: number, headers: readonly number[]
   return { declaration, body, closes };
 }
 
-// GitLab #3860: the names go into a finding's id and location, so no part of a default may be taken for one. The list is
-// split at the commas outside quotes. A list written inside a string has its quotes doubled, and an ordinary string can
-// hold the same pairs, so where a list may be either, a name has to be read both ways.
-function parseArgNames(argsRaw: string): string[] {
-  const names = namesOutsideQuotes(argsRaw);
-  if (!/(?:^|[\s=(,])''[^\s,):'|]/.test(argsRaw)) return names;
-  const undoubled = new Set(namesOutsideQuotes(argsRaw.replaceAll("''", "'")));
-  return names.filter((name) => undoubled.has(name));
+// GitLab #3854: the parameter names go into a finding's id and location, so a default's text must never be read as one.
+// The list is read by PostgreSQL's own token rules. A list that is not read cleanly to its closing bracket, or whose
+// declaration is not certainly a statement of the file, names nothing.
+const UNREAD_PARAMETERS = "[…]";
+const SQL_BLANK = /(?:[ \t\n\r\f\v]+|--[^\n\r]*)+/y;
+const SQL_WORD = /[A-Za-z_\u0080-\uffff][\w$\u0080-\uffff]*/y;
+const SQL_NUMBER = /\.?[0-9][\w.]*/y;
+const SQL_DOLLAR_TAG = /\$(?:[A-Za-z_\u0080-\uffff][A-Za-z0-9_\u0080-\uffff]*)?\$/y;
+// A string goes on, under the same escape rule, where only blanks holding a line break (and line comments) part it from
+// the next quote.
+const SQL_STRING_CONTINUES = /[ \t\f\v]*(?:--[^\n\r]*)?[\n\r](?:[ \t\n\r\f\v]|--[^\n\r]*[\n\r])*'/y;
+// The words that can stand right behind a string in an expression, and those that can follow a parameter list. Any other
+// word there means a quote was opened or closed in the wrong place.
+const AFTER_STRING = new Set("and as at between collate day desc else end escape for from hour ilike in is isnull like minute month not notnull operator or overlaps placing second similar then to uescape using when year".split(" "));
+const AFTER_LIST = new Set("as called cost external immutable language leakproof not parallel returns rows security set stable strict support transform volatile window".split(" "));
+
+type SqlToken = { kind: "word" | "name" | "string" | "number" | "sign"; text: string; end: number };
+
+function matchAt(pattern: RegExp, text: string, at: number): string | undefined {
+  pattern.lastIndex = at;
+  return pattern.exec(text)?.[0];
 }
 
-function namesOutsideQuotes(args: string): string[] {
-  const parts: string[] = [];
-  let from = 0;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "'" || args[i] === '"') i = quoteEnd(args, i, args.length) - 1;
-    else if (args[i] === "$") {
-      const tag = dollarTagAt(args, i);
-      if (!tag) continue;
-      const close = args.indexOf(tag, i + tag.length);
-      i = close === -1 ? args.length : close + tag.length - 1;
-    } else if (args[i] === ",") {
-      parts.push(args.slice(from, i));
-      from = i + 1;
+// Where the string whose opening quote is just before `at` ends, or undefined when it does not.
+function stringEnd(text: string, at: number, escapes: boolean): number | undefined {
+  for (let i = at; i < text.length; i++) {
+    if (escapes && text[i] === "\\") i++;
+    else if (text[i] === "'") {
+      if (text[i + 1] === "'") { i++; continue; }
+      const gap = matchAt(SQL_STRING_CONTINUES, text, i + 1);
+      if (gap === undefined) return i + 1;
+      i += gap.length;
     }
   }
-  parts.push(args.slice(from));
-  // A name stops at a default written against it.
-  return parts.flatMap((part) => /^("(?:[^"]|"")*"|[^\s='"$]+)/.exec(part.trim())?.[0] ?? []);
+  return undefined;
 }
+
+// Past the blanks and comments at `at`, or undefined when a block comment does not end.
+function skipBlanks(text: string, at: number): number | undefined {
+  for (;;) {
+    at += matchAt(SQL_BLANK, text, at)?.length ?? 0;
+    if (!text.startsWith("/*", at)) return at;
+    let depth = 0;
+    do {
+      if (at >= text.length) return undefined;
+      if (text.startsWith("/*", at)) { depth++; at += 2; }
+      else if (text.startsWith("*/", at)) { depth--; at += 2; }
+      else at++;
+    } while (depth > 0);
+  }
+}
+
+// The token at `at`, or undefined for a character no parameter list holds and for a quote that does not close.
+function sqlTokenAt(text: string, at: number): SqlToken | undefined {
+  const token = (kind: SqlToken["kind"], end: number | undefined): SqlToken | undefined => (end === undefined ? undefined : { kind, text: text.slice(at, end), end });
+  const quotedName = (from: number): number | undefined => {
+    for (let i = from; i < text.length; i++) {
+      if (text[i] !== '"') continue;
+      if (text[i + 1] !== '"') return i + 1;
+      i++;
+    }
+    return undefined;
+  };
+  const word = matchAt(SQL_WORD, text, at);
+  if (word !== undefined) {
+    // A dollar quote run into the word before it is part of that word, and its text is then not quoted.
+    if (/\$\w*\$/.test(word)) return undefined;
+    const end = at + word.length;
+    if (/^u$/i.test(word) && text[end] === "&" && text[end + 1] === '"') return token("name", quotedName(end + 2));
+    if (/^u$/i.test(word) && text[end] === "&" && text[end + 1] === "'") return token("string", stringEnd(text, end + 2, false));
+    if (/^[ebxn]$/i.test(word) && text[end] === "'") return token("string", stringEnd(text, end + 1, /^e$/i.test(word)));
+    return token("word", end);
+  }
+  const number = matchAt(SQL_NUMBER, text, at);
+  if (number !== undefined) return token("number", at + number.length);
+  if (text[at] === "'") return token("string", stringEnd(text, at + 1, false));
+  if (text[at] === '"') return token("name", quotedName(at + 1));
+  const tag = matchAt(SQL_DOLLAR_TAG, text, at);
+  if (tag !== undefined) {
+    const close = text.indexOf(tag, at + tag.length);
+    return token("string", close < 0 ? undefined : close + tag.length);
+  }
+  return /[-()[\],.:+*/<>=~!@#%^&|`?]/.test(text[at] ?? "") ? token("sign", at + 1) : undefined;
+}
+
+// A parameter's leading identifier (or, for an unnamed one, its type name) from the tokens before its default.
+function parameterName(head: readonly SqlToken[]): string | undefined {
+  const isName = (token: SqlToken | undefined): boolean => token?.kind === "word" || token?.kind === "name";
+  if (!isName(head[0])) return undefined;
+  let name = head[0]!.text;
+  let i = 1;
+  for (; head[i]?.text === "." && isName(head[i + 1]); i += 2) name += `.${head[i + 1]!.text}`;
+  while (head[i]?.text === "[") {
+    const bound = head[i + 1]?.kind === "number" ? head[i + 1]!.text : "";
+    name += `[${bound}]`;
+    i += bound ? 3 : 2;
+  }
+  return name;
+}
+
+interface ParameterList {
+  names: string[];
+  declared: string;
+  /** Where the text behind the closing bracket starts, and where each string of the list closes. */
+  end: number;
+  closes: number[];
+}
+
+// The list `text` starts inside of, or undefined when any part of it is not read cleanly. Each character is read once.
+function readParameterList(text: string, work: ReadWork): ParameterList | undefined {
+  const heads: SqlToken[][] = [[]];
+  const open: string[] = [];
+  const closes: number[] = [];
+  let inDefault = false;
+  let closed = false;
+  let last: SqlToken | undefined;
+  for (let at = skipBlanks(text, 0); at !== undefined; at = skipBlanks(text, last!.end)) {
+    const token = sqlTokenAt(text, at);
+    work.characters += (token?.end ?? text.length) - (last?.end ?? 0);
+    if (!token) return undefined;
+    const word = token.kind === "word" ? token.text.toLowerCase() : undefined;
+    if (closed) {
+      if (word === undefined || !AFTER_LIST.has(word)) return undefined;
+      const names = heads.map(parameterName);
+      const declared = heads.map((head) => head.map((t) => (t.kind === "word" ? t.text.toLowerCase() : t.text)).join(" ")).join(", ");
+      return names.every((name) => name !== undefined) ? { names, declared, end: last!.end, closes } : undefined;
+    }
+    if (last?.kind === "string" && token.kind !== "sign" && (word === undefined || !AFTER_STRING.has(word))) return undefined;
+    last = token;
+    if (token.kind === "string") closes.push(token.end - 1);
+    const sign = token.kind === "sign" ? token.text : undefined;
+    if (sign === ")" && open.length === 0) {
+      closed = true;
+      if (heads.length === 1 && heads[0]!.length === 0 && !inDefault) heads.pop();
+      continue;
+    }
+    if (sign === "(" || sign === "[") open.push(sign === "(" ? ")" : "]");
+    else if ((sign === ")" || sign === "]") && open.pop() !== sign) return undefined;
+    if (open.length === 0 && sign === ",") { heads.push([]); inDefault = false; }
+    else if (open.length === 0 && !inDefault && (word === "default" || sign === "=")) inDefault = true;
+    else if (!inDefault) {
+      if (token.kind === "string" || (sign !== undefined && !"()[],.%".includes(sign))) return undefined;
+      heads[heads.length - 1]!.push(token);
+    }
+  }
+  work.characters += text.length - (last?.end ?? 0);
+  return undefined;
+}
+
+// Where a plain string ends depends on this setting, so a file that may turn it off is not read at all.
+const PLAIN_STRINGS_UNSURE = /standard_conforming_strings(?!\s*(?:=|to)\s*'?on\b)/i;
+
+// Whether the declaration at `at` is certainly a statement of the file itself: everything before it is read as SQL, and it
+// starts the file or follows a ";" or a dollar-quoted body (an exported schema leaves the ";" out). Never so inside a
+// string, a comment or a dollar-quoted block, whose text another statement can still change. Once anything is met that is
+// not SQL (a psql command, a template) or that data rows can follow (COPY ... FROM stdin), nothing later in the file is
+// certain. Ask in rising order; the file is read once.
+function statementReader(sql: string): (at: number) => boolean {
+  let i = sql.startsWith("\uFEFF") ? 1 : 0;
+  let starts = true;
+  let lost = PLAIN_STRINGS_UNSURE.test(sql);
+  return (at) => {
+    while (!lost && i < at) {
+      const next = skipBlanks(sql, i);
+      if (next === undefined) { lost = true; break; }
+      i = next;
+      if (i >= at) break;
+      const token = sqlTokenAt(sql, i);
+      starts = sql[i] === ";" || (token?.kind === "string" && sql[i] === "$");
+      if (token) i = token.end;
+      else if (sql[i] === ";" || /^\$\d/.test(sql.slice(i, i + 2))) i++;
+      else lost = true;
+      if (token?.kind === "word" && /^std(?:in|out)$/i.test(token.text)) lost = true;
+    }
+    return !lost && starts && i === at;
+  };
+}
+
+// How many declarations on a parameter list is read when it does not end before the next one: a default may quote one,
+// and a quote left open may not have every list read to the end of the file.
+const LIST_REACH = 2;
 
 // Each declaration is read on its own, so a finding is named for the function that holds the body (GitLab #3860).
 export function parseDefinerFunctions(sql: string, work: ReadWork = { characters: 0 }): ParsedDefinerFunction[] {
@@ -822,23 +985,35 @@ export function parseDefinerFunctions(sql: string, work: ReadWork = { characters
   let line = 1;
   let counted = 0;
   let reported = 0;
+  const isStatement = statementReader(sql);
   // Where the quotes the current header stands in close, innermost last.
   const enclosing: number[] = [];
   return matches.flatMap((m, n) => {
     while (enclosing.length > 0 && enclosing.at(-1)! <= m.index) enclosing.pop();
     // A declaration written inside a reported body is part of that function, so no two bodies overlap.
     if (m.index < reported) return [];
-    const { declaration, body, closes } = readDeclaration(clean, m.index + m[0].indexOf("("), headers, n + 1, enclosing.at(-1) ?? clean.length, tags, work);
+    const start = m.index + m[0].indexOf("(") + 1;
+    const limit = enclosing.at(-1) ?? clean.length;
+    const read = (reach: number) => {
+      const list = readParameterList(sql.slice(start, Math.min(headers[n + reach] ?? limit, limit)), work);
+      return { list, ...readDeclaration(clean, list ? start + list.end : m.index + m[0].length, list !== undefined, headers, n + 1, limit, tags, work) };
+    };
+    let found = read(1);
+    if (!found.list && !found.body) found = read(LIST_REACH);
+    const { list, declaration, body, closes } = found;
     for (let c = closes.length - 1; c >= 0; c--) enclosing.push(closes[c]!);
+    for (let c = (list?.closes.length ?? 0) - 1; c >= 0; c--) enclosing.push(start + list!.closes[c]!);
     if (!body || !/\bsecurity\s+definer\b/i.test(declaration)) return [];
     reported = body[1];
     const at = m.index + m[0].search(/function/i);
     line += sql.slice(counted, at).split("\n").length - 1;
     counted = at;
+    const named = isStatement(m.index) ? list : undefined;
     return [{
       schema: m[1] ?? "public",
       name: m[2]!,
-      argNames: parseArgNames(m[3]!),
+      argNames: named?.names ?? [UNREAD_PARAMETERS],
+      declared: named?.declared ?? `not read, at ${at}`,
       line,
       declaredSchema: m[1]?.toLowerCase(),
       end: body[1],

@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { cloneClientRepository, lazyFetchRefusal, runClientGit } from "./client-git.js";
+import { cloneClientRepository, gitDeadlinePassed, gitMetadataRefusal, lazyFetchRefusal, runClientGit } from "./client-git.js";
 import type { CoverageClass, Finding } from "./findings.js";
 import { isUnreadablePathError, pathIsTooLong, realPathUnanswered, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
@@ -52,6 +52,8 @@ interface VitalsMeasuredPopulations {
   historyComparableFiles: number;
   knowledgeCandidateFiles: number;
   knowledgeFilesWithAuthorship: number;
+  /** GitLab #4089: why the authorship history was not read, when git passed its deadline on it. */
+  knowledgeUnread?: string;
   aiFilesInWindow: number;
 }
 
@@ -196,7 +198,9 @@ const gitText = (cwd: string, args: string[], input?: string): string | undefine
   try {
     const output = runClientGit(cwd, args, { maxBuffer: GIT_OUTPUT_LIMIT, ...(input === undefined ? {} : { input }) });
     return args.includes("-z") ? output : output.trim();
-  } catch {
+  } catch (error) {
+    // GitLab #4089: a status that passed its deadline is no dirty tree; the run ends with the launcher's own reason.
+    if (gitDeadlinePassed(error)) throw error;
     return undefined;
   }
 };
@@ -216,6 +220,9 @@ function gitRoot(target: string): { root?: string; refusal?: string } {
     return refusal === undefined ? {} : { refusal: gitRefusalSummary(refusal, target) };
   }
   if (root === "") return {};
+  // Vitals needs the history, a clone and the work tree's state together, so any entry that stops one stops all of them.
+  const special = gitMetadataRefusal(root, []);
+  if (special !== undefined) return { refusal: gitRefusalSummary(special, target) };
   let lazyFetch: string | undefined;
   try {
     lazyFetch = lazyFetchRefusal(root);
@@ -302,15 +309,15 @@ function priorHistoryFiles(dbPath: string, scope: string): string[] {
   }
 }
 
-function knowledgePopulations(repoRoot: string, report: VitalsReport): Pick<VitalsMeasuredPopulations, "knowledgeCandidateFiles" | "knowledgeFilesWithAuthorship"> {
+function knowledgePopulations(repoRoot: string, report: VitalsReport): Pick<VitalsMeasuredPopulations, "knowledgeCandidateFiles" | "knowledgeFilesWithAuthorship" | "knowledgeUnread"> {
   const candidates = Object.keys(report.file_health ?? {}).slice(0, 50);
   if (!candidates.length) return { knowledgeCandidateFiles: 0, knowledgeFilesWithAuthorship: 0 };
   try {
     const raw = runClientGit(repoRoot, ["log", "--format=", "--name-only", "--no-merges", "--no-renames", "--since=2.years.ago", "--", ...candidates], { maxBuffer: 64 * 1024 * 1024 });
     const observed = new Set(raw.split("\n").map((line) => line.trim()).filter(Boolean));
     return { knowledgeCandidateFiles: candidates.length, knowledgeFilesWithAuthorship: candidates.filter((path) => observed.has(path)).length };
-  } catch {
-    return { knowledgeCandidateFiles: candidates.length, knowledgeFilesWithAuthorship: 0 };
+  } catch (error) {
+    return { knowledgeCandidateFiles: candidates.length, knowledgeFilesWithAuthorship: 0, ...(gitDeadlinePassed(error) ? { knowledgeUnread: gitRefusalSummary((error as Error).message, repoRoot) } : {}) };
   }
 }
 
@@ -812,9 +819,11 @@ export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistory
         },
     knowledgeRisk: !reduced && report.mode !== "complexity-only" && (measured?.knowledgeFilesWithAuthorship ?? 0) > 0
       ? { status: "examined", unitsExamined: measured!.knowledgeFilesWithAuthorship }
-      : { status: "not-assessed", unitsExamined: 0, reason: measured?.knowledgeCandidateFiles
-        ? `none of ${measured.knowledgeCandidateFiles} knowledge-risk candidate file(s) had authorship inside Vitals' 730-day window`
-        : "full Git history knowledge-risk population was unavailable" },
+      : measured?.knowledgeUnread
+        ? { status: "failed", unitsExamined: 0, reason: measured.knowledgeUnread }
+        : { status: "not-assessed", unitsExamined: 0, reason: measured?.knowledgeCandidateFiles
+          ? `none of ${measured.knowledgeCandidateFiles} knowledge-risk candidate file(s) had authorship inside Vitals' 730-day window`
+          : "full Git history knowledge-risk population was unavailable" },
     aiProvenance: aiProvenanceSignal(measured?.aiFilesInWindow ?? report.provenance?.ai_files?.length ?? 0, aiHistory),
     ...(binding?.filteredPathsNotCompared
       ? { sourceComparison: `${binding.filteredPathsNotCompared} changed tracked path(s) carry a git filter attribute (such as Git LFS) and were not compared with ${binding.sourceRevision ?? "HEAD"}: the comparison runs the filter's own program, which Harvey does not run on client content. Whether the measured files are that revision's was judged on the other paths.` }

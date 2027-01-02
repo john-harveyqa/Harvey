@@ -7,6 +7,7 @@ import { realpathSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { join, posix, relative, sep } from "node:path";
 import ts from "typescript";
+import { resolvePnpmLockfileMerges } from "../client-workspace-yaml.js";
 import { collectPathAliases, resolveImport, type PathAlias } from "../detectors/app-router.js";
 import { parse, type SourceInput } from "../detectors/common.js";
 import { SOURCE_FILE } from "../detectors/load-sources.js";
@@ -147,7 +148,7 @@ function pnpmRecords(text: string, out: Recorded): void {
   let listed: number | undefined;
   let named: { indent: number; name: string } | undefined;
   const record = (name: string, value: string): void => void (isLocal(value) ? out.local : out.registry).add(name);
-  for (const line of text.split("\n")) {
+  for (const line of resolvePnpmLockfileMerges(text).split("\n")) {
     const body = line.trim();
     if (body === "") continue;
     const indent = line.length - line.trimStart().length;

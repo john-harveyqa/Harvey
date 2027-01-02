@@ -1588,7 +1588,7 @@ function boundSections(document: FindingsDocument, ledger: FindingsDocument["con
 let boundValues: { key: string; sections: (readonly [string, Map<string, PrintedValue>])[]; expected: Map<string, number> } | undefined;
 function boundValuesOf(document: FindingsDocument) {
   const recorded = prepareFindings(document.findings);
-  const ledger = printedLedger(document.conservation, recorded, printedNames(documentRows(recorded, document.baseline)));
+  const ledger = printedLedger(document.conservation, recorded, printedNames(documentRows(recorded, document.baseline), document.maskedNames));
   const key = JSON.stringify([document.readiness ?? null, document.builtBundle ?? null, ledger ?? null]);
   if (boundValues?.key !== key) {
     const sections = boundSections(document, ledger).map(([what, html]) => [what, printedValues(html)] as const);
@@ -1620,7 +1620,8 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
   const footer = (digits: number) => new RegExp(`${compact(document.meta.client).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\d{${digits}}`, "g");
   const haystacks = [1, 2, 3].map((digits) => whole.replace(footer(digits), ""));
   const haystack = haystacks[0]!;
-  const findings = printedLocations(document.findings, printedNames(documentRows(document.findings, document.baseline)));
+  const names = printedNames(documentRows(document.findings, document.baseline), document.maskedNames);
+  const findings = printedLocations(document.findings, names);
   const required: [string, string][] = [
     ["the sample's name", document.meta.client],
     ["the synthetic-source notice", document.legalTerms?.text.split("\n")[0] ?? ""],
@@ -1630,7 +1631,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the adjusted-wording mark of finding ${f.id}`, evidenceEnd(f.evidence)]),
     // The sample note ends the evidence of a row in an unused file: the words before it, so the key is the row's own, and the note are in the render.
     ...findings.filter((f) => f.evidence.includes(UNREACHED_NOTE) && !f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the sample note of finding ${f.id}`, evidenceEnd(f.evidence)]),
-    ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note]), ...(row.notices ?? []).map((notice): [string, string] => [`a ${row.module} coverage notice`, notice.text])]),
+    ...names(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note]), ...(row.notices ?? []).map((notice): [string, string] => [`a ${row.module} coverage notice`, notice.text])]),
     ...journeyCoverageText(document.journeyCoverage && printedJourneyCoverage(document.journeyCoverage)),
     ...effectivenessText(document),
     ...measuredBlockText(document),

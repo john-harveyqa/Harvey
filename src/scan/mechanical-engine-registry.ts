@@ -145,6 +145,13 @@ const NON_PRODUCER_REGISTRY_CALLS = new Set([
   // The digest a receipt binds to an examined-unit population (GitLab #2770: the dependency registry
   // binds a not-assessed producer's selected population with it). It emits no finding.
   "src/scan/mechanical-phase-cache.ts#mechanicalExaminedUnitDigest",
+  // GitLab #4138: the configuration runner's record of a detector that overflowed the call stack. The first three
+  // emit no finding. The fourth writes the row that stopped detector's own record counts, so it has no single owner;
+  // in the structural phase the same rows are unwalkable-source-disclosure's.
+  "src/scan/walk-depth.ts#isStackOverflow",
+  "src/scan/mechanical-phase-cache.ts#createMechanicalProducerRecord",
+  "src/corpus-scanner-scope.ts#digestObservedPaths",
+  "src/scan/walk-depth.ts#detectorOverflowFinding",
 ]);
 
 interface DiscoveredMechanicalFindingProducer {
@@ -205,6 +212,14 @@ const EXTERNAL_MECHANICAL_PRODUCER_OWNERS: Readonly<Record<string, ExternalMecha
   }],
   ["src/scan/import-graph-scope.ts#importGraphNotAssessedRows", {
     bridgeFile: "src/scan/import-graph-scope.ts", bridgeExport: "importGraphNotAssessedRows", runnerFile: "src/cli/static-detect.ts", selfBridge: true,
+  }],
+  // GitLab#4095: assembly's account of its own name masking, built from the name listing and the prior document's name list.
+  // Neither reads a file of the target's source for a defect, so neither is a detector of runMechanicalScanDetailed.
+  ["src/scan/path-identity-coverage.ts#nameListingDisclosure", {
+    bridgeFile: "src/scan/path-identity-coverage.ts", bridgeExport: "nameListingDisclosure", runnerFile: "src/audit-replay-delivery.ts", selfBridge: true,
+  }],
+  ["src/scan/path-identity-coverage.ts#priorNamesDisclosure", {
+    bridgeFile: "src/scan/path-identity-coverage.ts", bridgeExport: "priorNamesDisclosure", runnerFile: "src/audit-replay-delivery.ts", selfBridge: true,
   }],
   ["src/scan/corpus-module-classification.ts#m10FindingsFromSchema", {
     bridgeFile: "src/scan/corpus-module-classification.ts", bridgeExport: "m10FindingsFromSchema", runnerFile: "src/cli/corpus-drift.ts", selfBridge: true,
@@ -606,7 +621,7 @@ export function validateMechanicalOrchestrationSource(source: string, registry: 
     "...secrets.findings",
     "...dependencyFindings",
     "...semgrepPhase.findings",
-    "...configuration.findings",
+    "...configuration.findings.slice(at, at + 10_000)",
     "...supplyFindings",
     "...structural.findings",
   ]);

@@ -41,7 +41,7 @@ describe("epic CLI session recovery (#2081)", () => {
       cwd,
       input: "defaults\nq\n",
       encoding: "utf8",
-      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" },
     });
     expect(child.status, child.stderr).toBe(0);
     expect(child.stdout).toContain("Session saved.");

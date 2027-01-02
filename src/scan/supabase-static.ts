@@ -23,7 +23,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join, relative, sep } from "node:path";
 import { readEntriesSafe, readNamesSafe, WalkedFolders } from "../fs-walk.js";
 import { classifyMigrationSql, type TableDataMapEntry } from "../../tools/pii-classify.mjs";
-import { definerReviewFindings, needsAuthzReview } from "../definer-review.js";
+import { definerReviewFindings } from "../definer-review.js";
 import type { Finding } from "../findings.js";
 import { parseDefinerFunctions, parseLivePolicies, readFunctionSql } from "../migration-sql-parse.js";
 import { classifySqlPlacement } from "../residual-scope.js";
@@ -980,19 +980,34 @@ function executeRights(migrations: { file: string; sql: string }[]): (at: number
   };
 }
 
-
 function exposedRoles(held: readonly string[]): string[] {
   return held.includes("public") ? ASSUMED_DEFAULT_FUNCTION_EXPOSURE : [...held];
 }
 
-// Parameter names alone do not tell every function of a name apart, so two rows can come out under one id. The first
-// keeps it and the next is `<id>#2`.
-function ownIds(): (id: string) => string {
-  const given = new Map<string, number>();
-  return (id) => {
-    const n = (given.get(id) ?? 0) + 1;
-    given.set(id, n);
-    return n === 1 ? id : `${id}#${n}`;
+// GitLab #3854: the line a finding about a function points at. Overloads share a name, so each has the line of its own
+// declaration. The same parameters declared again in one file are the same function, at its first declaration.
+function declarationLines(): (fn: ReturnType<typeof parseDefinerFunctions>[number]) => number {
+  const first = new Map<string, number>();
+  return (fn) => {
+    const key = JSON.stringify([fn.schema, fn.name, fn.declared]);
+    const line = first.get(key) ?? fn.line;
+    first.set(key, line);
+    return line;
+  };
+}
+
+// Parameter names alone do not tell every overload apart, so two functions can come out under one id. Each different row
+// gets its own, in the order they are declared: the first keeps the id, the next is `<id>#2`. A row that repeats another
+// for the same declaration keeps its id and is counted as the repeat it is. `text` is what tells two rows of one id
+// apart, compared and never printed.
+function ownIds(): (id: string, text: string) => string {
+  const byId = new Map<string, Map<string, string>>();
+  return (id, text) => {
+    const given = byId.get(id) ?? new Map<string, string>();
+    byId.set(id, given);
+    const own = given.get(text) ?? (given.size === 0 ? id : `${id}#${given.size + 1}`);
+    given.set(text, own);
+    return own;
   };
 }
 
@@ -1016,19 +1031,16 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
 
   for (const { file, sql } of migrations) {
     const at = migrations.findIndex((other) => other.file === file);
-    // One finding for each writer, in order: overloads share a name, and each takes its own signature and line.
     // PUBLIC is every client role; without it the finding names the ones still granted.
     const parsed = parseDefinerFunctions(sql).filter((fn) => rights(at, fn).held.length > 0);
-    const writers = parsed.map((fn) => ({ ...fn, exposedTo: exposedRoles(rights(at, fn).held) })).filter(needsAuthzReview);
+    const lineOf = declarationLines();
 
-    for (const [i, f] of definerReviewFindings(writers).entries()) {
-      const fn = writers[i]!;
+    for (const fn of parsed) {
+      const line = lineOf(fn);
       // Re-key off the function rather than definerReviewFindings' per-call index, and re-locate
       // to file:line: at source tier the migration file is the actionable address. The parameter
       // list stays in the address because Postgres permits overloads — `promote(uuid)` and
       // `promote(uuid, text)` are different functions, and one may be gated where the other isn't.
-      // The names come from the client's SQL, so the shared step reads them before they are printed.
-      const signature = `${f.location}(${fn.argNames.map(redactedSqlText).join(", ")})`;
       // #1470: the id carries the MIGRATION as well as the signature. It used to be the signature
       // alone, which is not unique per finding — this loop runs once per migration file, and
       // `create or replace function` is how a schema evolves, so any function redefined in a later
@@ -1038,7 +1050,12 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
       // validation on the duplicate, and a 589-finding engagement exported nothing. Both rows are
       // real (each names a file:line a reviewer must read), so the fix is a distinguishing id, not
       // a collapse.
-      findings.push({ ...f, id: ownId(`SB-DEFINER-AUTHZ-${signature}@${basename(file)}`), location: `${file}:${fn.line} (${signature})` });
+      for (const f of definerReviewFindings([{ ...fn, exposedTo: exposedRoles(rights(at, fn).held) }])) {
+        // The names come from the client's SQL, so the shared step reads them before they are printed.
+        const signature = `${f.location}(${fn.argNames.map(redactedSqlText).join(", ")})`;
+        const id = ownId(`SB-DEFINER-AUTHZ-${signature}@${basename(file)}`, JSON.stringify([file, line, fn.declared, f]));
+        findings.push({ ...f, id, location: `${file}:${line} (${signature})` });
+      }
     }
   }
   return findings;
@@ -1157,10 +1174,12 @@ export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
   const rights = executeRights(migrations);
   for (const [at, { file, sql }] of migrations.entries()) {
     const granted = grantedToAnon(sql);
+    const lineOf = declarationLines();
     for (const fn of parseDefinerFunctions(sql)) {
       const { held, anonNamed } = rights(at, fn);
       // A `grant execute` in the file counts as it reads; any other grant naming anon has to survive the revokes.
       if (!granted(fn.name) && !(anonNamed && (held.includes("anon") || held.includes("public")))) continue;
+      const line = lineOf(fn);
       // The write case is the authz pass's job; here we surface the READ/dump case it misses.
       if (PRIVILEGED_WRITE_BODY.test(fn.body)) continue;
       // A definer reader that checks its caller (auth.uid()/auth.jwt()) can be legitimately anon-scoped.
@@ -1170,12 +1189,12 @@ export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
       const signature = `${fn.schema}.${fn.name}(${fn.argNames.map(redactedSqlText).join(", ")})`;
       findings.push(
         mechanicalFinding({
-          id: ownId(`SB-DEFINER-ANON-GRANT-${signature}`),
+          id: ownId(`SB-DEFINER-ANON-GRANT-${signature}`, JSON.stringify([file, line, fn.declared])),
           title: `SECURITY DEFINER ${fn.schema}.${fn.name} is granted to anon and reads data with no caller check`,
           severity: "High",
           category: "Multi-tenant security",
           taxonomy: "SECURITY DEFINER granted to anon (static)",
-          location: `${file}:${fn.line} (${signature})`,
+          location: `${file}:${line} (${signature})`,
           evidence: `${fn.schema}.${fn.name} is SECURITY DEFINER (runs as owner, bypasses RLS), returns/reads data, has no auth.uid()/auth.jwt() caller check, and is EXPLICITLY granted execute to the anon/public role. An unauthenticated caller can invoke it to enumerate or dump data across every tenant.`,
           impact: "A SECURITY DEFINER reader reachable by anon runs with the owner's privileges and no RLS — anyone holding the anon key can dump or enumerate the data it returns for any tenant.",
           fix: "REVOKE EXECUTE … FROM anon (and public), or add a caller-authorization check (auth.uid()/role/tenant) inside the function before it returns data. Grant only to the specific authenticated role that needs it, if any.",
@@ -1454,7 +1473,7 @@ export function inferAuthMethodsFromSource(target: AuthTarget): AuthMethods {
 //
 // Disclosure only, by design: the fix is to point the scan at the schema, not for Harvey to guess
 // which of a repo's .sql files is the schema and which is a one-off dump.
-const SQL_SCOPE_EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__|target)$/;
+export const SQL_SCOPE_EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__|target)$/;
 
 function unreadSqlFiles(target: SqlTarget): string[] {
   const readSurfaces = new Set(readRlsSqlSources(target).map((s) => s.file));
