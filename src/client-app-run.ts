@@ -59,7 +59,7 @@ export function describeStepNetwork(ports: LocalPorts): string {
  * app's own.
  */
 export function sandboxStepNote(step: string, reads: StepReads, ports: LocalPorts): string {
-  return `${step} ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: it read only that copy, ${READS[reads]} and named toolchain folders, and wrote only the copy and a folder made for the run. ${describeStepNetwork(ports)} Harvey ends what a build or command-line step leaves running in its process group when that step ends, and says here when it could not; a process that moved to a process group of its own is not found or ended, and keeps that access. A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox, in the checkout itself.`;
+  return `${step} ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout Harvey made for the run: it read only that copy, ${READS[reads]} and named toolchain folders, and wrote only the copy and a folder made for the run. ${describeStepNetwork(ports)} Harvey ends what a build or command-line step leaves running in its process group when that step ends, and says here when it could not; a process that moved to a process group of its own is not found or ended, and keeps that access. A failure the sandbox caused is not told apart from one the app has on its own; HARVEY_CLIENT_SANDBOX=unavailable runs it with no sandbox.`;
 }
 
 /**

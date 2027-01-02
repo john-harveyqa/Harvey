@@ -41,7 +41,7 @@ import { readWorkspaceYaml } from "./client-workspace-yaml.js";
  * the security review of !455 measured a process an install left reading a file written into the copy later and reaching
  * port 443; installInRunCopy ends such a process, unless it moved to a process group of its own.
  */
-export const INSTALL_SANDBOX_NOTE = "The install ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout's install root (the workspace root that governs the target, or the target folder alone), never of anything above the checkout. On the network it could connect to port 443 on any host, on the internet, on the auditing machine itself and on its local network, and could look up any name through the system resolver, which also lists the services the local network advertises; nothing else. It read only the copy and named toolchain folders and wrote only the copy and a folder made for the run. Harvey ends the processes the install leaves in its process group before anything else runs in the copy; a process that moved to a process group of its own is not found or ended, and keeps that network access and its access to the copy. It did not see the auditing machine's own npm configuration, so a private registry is reached only with a credential file the engagement supplies (HARVEY_CLIENT_INSTALL_NPMRC), which the install's own scripts can read; HARVEY_CLIENT_SANDBOX=unavailable runs the install with no sandbox, in the checkout itself.";
+export const INSTALL_SANDBOX_NOTE = "The install ran inside Harvey's client-code sandbox, in a throwaway copy of the checkout's install root (the workspace root that governs the target, or the target folder alone), never of anything above the checkout. On the network it could connect to port 443 on any host, on the internet, on the auditing machine itself and on its local network, and could look up any name through the system resolver, which also lists the services the local network advertises; nothing else. It read only the copy and named toolchain folders and wrote only the copy and a folder made for the run. Harvey ends the processes the install leaves in its process group before anything else runs in the copy; a process that moved to a process group of its own is not found or ended, and keeps that network access and its access to the copy. It did not see the auditing machine's own npm configuration, so a private registry is reached only with a credential file the engagement supplies (HARVEY_CLIENT_INSTALL_NPMRC), which the install's own scripts can read; HARVEY_CLIENT_SANDBOX=unavailable runs the install with no sandbox.";
 
 /** Harvey did not make the copy an install needs; the message, client-facing, names the cause. */
 export class InstallCopyError extends Error {}
@@ -318,6 +318,9 @@ export function copyInstallRoot(dir: string, destination: string, bound: Install
   return copyRootInto(installRoot(dir, bound), dir, destination, bound, appInclude, "install", onAppFolderLink);
 }
 
+/** The step name of the Prisma stand-up's CLI, whose refusal offers one remedy (buildRoot). */
+export const PRISMA_CLI = "Prisma CLI";
+
 /**
  * GitLab #2450 (448-R2-3): the folder a step that installs nothing copies (Lighthouse's build and server, the Prisma
  * stand-up's Prisma CLI), by its own rule, not the install's: such a step resolves whatever packages the checkout already
@@ -332,7 +335,8 @@ export function copyInstallRoot(dir: string, destination: string, bound: Install
  *      package: where Node resolves its packages from;
  *   3. else `dir` alone (nothing it needs is installed in the walk; it builds in the copy as it would in place).
  * A chosen folder above what `bound` names is refused (InstallCopyError), naming it by its `..` segments from the target
- * and both remedies: `--checkout-root` naming it, or HARVEY_CLIENT_SANDBOX=unavailable to run the step in place.
+ * and both remedies: `--checkout-root` naming it, or HARVEY_CLIENT_SANDBOX=unavailable to run the step in place. The Prisma
+ * stand-up's CLI is named the first alone: with no sandbox its app is refused for the same folder (GitLab #4219).
  */
 function buildRoot(dir: string, bound: InstallBound, step: string): string {
   const start = realOrSelf(dir);
@@ -347,7 +351,7 @@ function buildRoot(dir: string, bound: InstallBound, step: string): string {
   const allowed = (at: string): string => {
     if (limit === undefined || holds(limit, at)) return at;
     const fromTarget = place(at).replace(/^the folder (.*) from the target$/, "$1");
-    throw new InstallCopyError(`the ${step} resolves its packages from ${fromTarget} from the folder named as the audit target, above ${byCheckoutRoot ? "the folder named with --checkout-root" : "that folder"}, and Harvey copies nothing above it for a sandboxed ${step}, so the ${step} was not run; rerun with --checkout-root naming that folder (${fromTarget} from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the ${step} with no sandbox, in the checkout itself`);
+    throw new InstallCopyError(`the ${step} resolves its packages from ${fromTarget} from the folder named as the audit target, above ${byCheckoutRoot ? "the folder named with --checkout-root" : "that folder"}, and Harvey copies nothing above it for a sandboxed ${step}, so the ${step} was not run; rerun with --checkout-root naming that folder (${fromTarget} from the target) to copy it${step === PRISMA_CLI ? "" : `, or with HARVEY_CLIENT_SANDBOX=unavailable to run the ${step} with no sandbox`}`);
   };
   for (const at of walk.slice(1)) {
     if (workspaceIncludes(workspacePatterns(at, place(at)), posix(relative(at, start)), place(at), named(at))) return allowed(at);
@@ -446,7 +450,7 @@ function copyRootInto(root: string, dir: string, destination: string, bound: Ins
  * error is thrown. GitLab #2450 (the stand-ups' build and start under the sandbox) runs in this copy. The folder's name
  * carries this process's id (its owner record), and copies an earlier run left are swept first (sweepDeadOwnerCopies).
  */
-export function stageInstallCopy(dir: string, prefix: string, bound: InstallBound): { copy: string; appDir: string; reach: InstallCopyReach } {
+export function stageInstallCopy(dir: string, prefix: string, bound: InstallBound): { copy: string; root: string; appDir: string; reach: InstallCopyReach } {
   sweepDeadOwnerCopies(tmpdir(), prefix, [""]);
   const copy = registerCopy(makeRunFolder(join(tmpdir(), ownedPrefix(prefix))));
   try {

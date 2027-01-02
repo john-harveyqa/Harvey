@@ -579,6 +579,6 @@ describe.runIf(process.platform === "darwin")("lighthouse-scan builds the target
   it("names --checkout-root when a workspace member is named alone", async () => {
     const { member } = workspace();
     await run([CLI, member, "--out", join(workDir, "alone.json")], env());
-    expect(readFileSync(join(workDir, "alone.json"), "utf8")).toContain("rerun with --checkout-root naming that folder (../.. from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the build with no sandbox, in the checkout itself");
+    expect(readFileSync(join(workDir, "alone.json"), "utf8")).toContain("rerun with --checkout-root naming that folder (../.. from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the build with no sandbox");
   });
 });
