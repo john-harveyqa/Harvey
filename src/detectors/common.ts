@@ -187,13 +187,20 @@ export function withSourceParseCache<T>(cache: SourceParseCache, run: () => T): 
   return parseCache.run(cache, run);
 }
 
-export function leadingDirective(sf: ts.SourceFile): "use client" | "use server" | undefined {
-  const first = sf.statements[0];
-  if (first && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression)) {
-    if (first.expression.text === "use client") return "use client";
-    if (first.expression.text === "use server") return "use server";
+// GitLab #4325: a directive holds anywhere in the prologue, the run of string-literal statements a module or a function
+// body opens with, so `'use strict'` before `'use server'` leaves both in force. The read ends at the first other one.
+export function prologueDirective<T extends string>(statements: readonly ts.Statement[], ...wanted: T[]): T | undefined {
+  for (const statement of statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break;
+    const { text } = statement.expression;
+    const found = wanted.find((directive) => directive === text);
+    if (found !== undefined) return found;
   }
   return undefined;
+}
+
+export function leadingDirective(sf: ts.SourceFile): "use client" | "use server" | undefined {
+  return prologueDirective(sf.statements, "use client", "use server");
 }
 
 function lineOf(sf: ts.SourceFile, node: ts.Node): number {

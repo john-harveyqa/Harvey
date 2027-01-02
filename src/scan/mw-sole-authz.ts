@@ -84,7 +84,7 @@
 
 import ts from "typescript";
 import type { Finding } from "../findings.js";
-import { callChainNames, loc, parse, type SourceInput } from "../detectors/common.js";
+import { callChainNames, loc, parse, prologueDirective, type SourceInput } from "../detectors/common.js";
 import { canDeny, collectPathAliases, collectValueImports, GateResolver, resolveImport, resultIsConsumed, type PathAlias } from "../detectors/app-router.js";
 import { collectServiceClientNames, isServiceRooted } from "../detectors/owner-id.js";
 import { mechanicalFinding } from "./common.js";
@@ -1736,8 +1736,7 @@ function privilegedRead(ctx: ReadContext, path: string, sf: ts.SourceFile): { re
 }
 
 function isClientModule(sf: ts.SourceFile): boolean {
-  const first = sf.statements[0];
-  return first !== undefined && ts.isExpressionStatement(first) && ts.isStringLiteral(first.expression) && first.expression.text === "use client";
+  return prologueDirective(sf.statements, "use client") !== undefined;
 }
 
 const isFunctionLike = (n: ts.Node): n is ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n);
