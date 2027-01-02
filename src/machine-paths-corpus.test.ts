@@ -170,8 +170,9 @@ describe("a fresh run's machine facts do not print", () => {
 });
 
 const SIZE = 200_000;
-// MEASURED 2027-01-02 at 200 kB on a cloud machine, CPU milliseconds per pass: at most 9.0 over 30 runs, and 8.4 over runs
-// beside a dozen busy loops on 4 cores. The trailing-punctuation expression put back where the token trim stands read 18,000.
+// MEASURED 2027-01-02 at 200 kB, CPU milliseconds per pass: at most 12.4 on the hosted runner (run 53279873612, 80 times
+// below the ceiling), 9.0 over 30 runs on a cloud machine and 9.7 over 30 beside a dozen busy loops on its 4 cores. The
+// trailing-punctuation expression put back where the token trim stands read 18,000.
 const CEILING_MS = 1_000;
 
 describe("the audited repository cannot stop or stall the export", () => {
