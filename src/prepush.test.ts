@@ -227,12 +227,15 @@ describe("pnpm prepush:install", () => {
 // GitLab#4334: the hook is per clone, and nothing ran its installer in a fresh cloud session, so pushes
 // left with no local check and no message. Installing the dependencies now installs it.
 describe("the prepare script", () => {
-  const prepare = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts.prepare!;
+  const scripts = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts;
+  const prepare = scripts.prepare!;
   /** Runs package.json's own `prepare` line in a scratch clone, where tools/harvey-tsx starts the real CLI. */
   const runPrepare = (env: NodeJS.ProcessEnv) => {
     const made = pushable();
     put(join(made.repo, "tools/harvey-tsx"), `#!/bin/sh\ncli="$1"\nshift\nexec '${join(REPO, "tools/harvey-tsx")}' '${REPO}'"$cli" "$@"\n`);
     chmodSync(join(made.repo, "tools/harvey-tsx"), 0o755);
+    // The `pnpm` stand-in also runs the one script `prepare` hands off to, with package.json's own text.
+    put(join(made.root, "bin/pnpm"), `#!/bin/sh\nif [ "$1" = prepush:install ]; then exec sh -c '${scripts["prepush:install"]}'; fi\necho "$*" >> '${join(made.root, "calls")}'\nexit "$(cat '${join(made.root, "status")}')"\n`);
     const run = (extra: NodeJS.ProcessEnv = {}) => spawnSync("sh", ["-c", prepare], { cwd: made.repo, env: { ...made.env, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "", ...env, ...extra }, encoding: "utf8" });
     const hooksPath = (): string => spawnSync("git", ["config", "--get", "core.hooksPath"], { cwd: made.repo, env: made.env, encoding: "utf8" }).stdout.trim();
     return { ...made, run, hooksPath };
@@ -255,6 +258,14 @@ describe("the prepare script", () => {
     expect(ran.status, ran.stderr).toBe(0);
     expect(ran.stdout).toContain("pre-push hook NOT installed");
     expect(hooksPath()).toBe("my-hooks");
+  });
+
+  it("still fails `pnpm prepush:install`, run by hand, when the installer refuses", () => {
+    const { git, env, repo } = runPrepare({});
+    git("config", "core.hooksPath", "my-hooks");
+    const byHand = spawnSync("pnpm", ["prepush:install"], { cwd: repo, env: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" }, encoding: "utf8" });
+    expect(byHand.stdout).toContain("refused");
+    expect(byHand.status).toBe(1);
   });
 
   it("does nothing on a GitHub or GitLab runner", () => {
