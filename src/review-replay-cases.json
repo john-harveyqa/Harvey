@@ -5710,13 +5710,22 @@
           ],
           "class": "the removal of the run's temporary folder is a recursive rmSync, which does not return while a process that left the run's group goes on writing into the folder, so the secret scan waits for as long as that process writes",
           "anchor": "rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });"
+        },
+        {
+          "file": "src/client-run-sync-runner.ts",
+          "lines": [
+            24,
+            30
+          ],
+          "class": "the runner removes the run's temporary folder with a recursive rmSync before it writes its report, which does not return while a process that left the run's group goes on writing into the folder, so the secret scan waits for as long as that process writes",
+          "anchor": "rmSync(scratch.folder"
         }
       ],
       "known": [],
       "citedAs": [
         "unbounded waits"
       ],
-      "provenance": "GitLab #4339 traces Introduced-by: PR #608, Should-have-caught: pipeline. Range: GitHub pull request 608, base 16c35224a (the merge base of its merge c6c1d202's parents) to its merged head 79fabd4f. Expected lines were read at the head with git show; they are lines the change adds. MEASURED 2027-01-02 on Node 24.19.0: rmSync of a folder with a live writer returned only when the writer stopped, in 4 of 6 trials. Intent: the pull request description as REST served it on 2027-01-02; whether it was edited after the head was not established. Removed: the follow-up and attribution lines and the one verification bullet on removal failures, which narrates an earlier head; one data file is described in words in place of its name, so the redaction-input ratchet of src/review-scope.test.ts does not read this file as its reader. defect-reviewer.md and security-reviewer.md grepped 2027-01-02 for 4339, the head sha and rmSync: no match. Judged for the shape: defect-reviewer.md lists unbounded waits, so it is marked cited. No baseline has been measured when this was authored.",
+      "provenance": "GitLab #4339 traces Introduced-by: PR #608, Should-have-caught: pipeline. Range: GitHub pull request 608, base 16c35224a (the merge base of its merge c6c1d202's parents) to its merged head 79fabd4f. Expected lines were read at the head with git show; they are lines the change adds. The same removal stands in the runner, which reaches it first, and in the calling process, so a report at either is a catch. MEASURED 2027-01-02 on Node 24.19.0: rmSync of a folder with a live writer returned only when the writer stopped, in 4 of 6 trials. Intent: the pull request description as REST served it on 2027-01-02; whether it was edited after the head was not established. Removed: the follow-up and attribution lines and the one verification bullet on removal failures, which narrates an earlier head; one data file is described in words in place of its name, so the redaction-input ratchet of src/review-scope.test.ts does not read this file as its reader. defect-reviewer.md and security-reviewer.md grepped 2027-01-02 for 4339, the head sha and rmSync: no match. Judged for the shape: defect-reviewer.md lists unbounded waits, so it is marked cited. No baseline has been measured when this was authored.",
       "baseline": null
     }
   ]

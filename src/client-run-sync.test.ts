@@ -5,17 +5,18 @@
 // Signals: this file signals only the driver it started itself, or the group that driver leads, after checking that it is
 // a group of its own. It never signals a process of the run: those are read with `ps`, and each ends by itself.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type OwnedPid, ownedNow } from "./cli/process-start-test-support.js";
 import { installInRunCopy } from "./client-install.js";
 import { ownedRunSync } from "./client-run-sync.js";
 import { clientSandbox } from "./client-sandbox.js";
+import { readNamesSafe } from "./fs-walk.js";
 import { makeRunFolder } from "./mutation-sandbox.js";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -247,10 +248,12 @@ installInRunCopy(clientSandbox(), ${JSON.stringify(copy)}, ${JSON.stringify(copy
 
 // GitLab #4258: the folder a run was given for its temporary files goes with its processes, also when Harvey is stopped.
 describe("the temporary folder of a run, when Harvey is stopped during it", () => {
+  // The runner works in Harvey's root, so a folder Harvey names from another working directory must reach it absolute.
   it.each([
-    ["SIGINT", "the whole group"],
-    ["SIGKILL", "Harvey alone"],
-  ] as const)("%s to %s removes it", async (signal, to) => {
+    ["SIGINT", "the whole group", "by its full path"],
+    ["SIGKILL", "Harvey alone", "by its full path"],
+    ["SIGKILL", "Harvey alone", "relative to another working directory"],
+  ] as const)("%s to %s removes it, named %s", async (signal, to, named) => {
     const copy = runCopy();
     const scratch = runCopy();
     const ready = join(copy, "ready");
@@ -259,10 +262,10 @@ describe("the temporary folder of a run, when Harvey is stopped during it", () =
     const driver = join(folder, "driver.mts");
     const program = `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(join(scratch, "partial-clone"))}, "x"); fs.writeFileSync(${JSON.stringify(ready)}, "x"); setTimeout(() => {}, 25_000);`;
     writeFileSync(driver, `import { ownedRunSync } from ${JSON.stringify(join(ROOT, "src", "client-run-sync.ts"))};
-ownedRunSync(process.execPath, ["-e", ${JSON.stringify(program)}], { cwd: ${JSON.stringify(copy)}, env: {}, removeAfter: ${JSON.stringify(scratch)} });
+ownedRunSync(process.execPath, ["-e", ${JSON.stringify(program)}], { cwd: ${JSON.stringify(copy)}, env: {}, removeAfter: ${JSON.stringify(named === "by its full path" ? scratch : relative(folder, scratch))} });
 `);
     const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
-    const harvey = spawn(process.execPath, ["--import", tsx, driver], { cwd: ROOT, stdio: "ignore", detached: true });
+    const harvey = spawn(process.execPath, ["--import", tsx, driver], { cwd: named === "by its full path" ? ROOT : folder, stdio: "ignore", detached: true });
     let exited = false;
     const ended = new Promise<void>((done) => harvey.once("exit", () => { exited = true; done(); }));
     try {
@@ -280,4 +283,42 @@ ownedRunSync(process.execPath, ["-e", ${JSON.stringify(program)}], { cwd: ${JSON
       if (!exited) harvey.kill("SIGKILL");
     }
   });
+
+  // GitLab #4339: the removal is a process of its own, which the interrupt Harvey's group gets must not end.
+  it("SIGINT to the whole group while the folder is being removed still removes it", async () => {
+    const scratch = runCopy();
+    const parts = 80;
+    for (let part = 0; part < parts; part++) {
+      mkdirSync(join(scratch, `part-${part}`));
+      for (let file = 0; file < 500; file++) writeFileSync(join(scratch, `part-${part}`, `${file}`), "");
+    }
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), "harvey-client-run-driver-")));
+    dirs.push(folder);
+    const driver = join(folder, "driver.mts");
+    writeFileSync(driver, `import { ownedRunSync } from ${JSON.stringify(join(ROOT, "src", "client-run-sync.ts"))};
+ownedRunSync(process.execPath, ["-e", "0"], { cwd: ${JSON.stringify(folder)}, env: {}, removeAfter: ${JSON.stringify(scratch)} });
+`);
+    const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    const harvey = spawn(process.execPath, ["--import", tsx, driver], { cwd: ROOT, stdio: "ignore", detached: true });
+    let exited = false;
+    const ended = new Promise<void>((done) => harvey.once("exit", () => { exited = true; done(); }));
+    const left = (): number => readNamesSafe(scratch).length;
+    try {
+      // The removal has begun once a part is gone.
+      for (const by = Date.now() + 30_000; left() === parts && !exited && Date.now() < by;) await sleep(1);
+      const pid = harvey.pid;
+      if (exited || pid === undefined || !Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) throw new Error("the test refuses to signal: no driver of its own");
+      const pgid = Number(spawnSync("/bin/ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } }).stdout.trim());
+      if (pgid !== pid) throw new Error("the test refuses to signal: the driver does not lead a group of its own");
+      const atSignal = left();
+      process.kill(-pid, "SIGINT");
+      expect(atSignal, "the signal arrived during the removal").toBeGreaterThan(0);
+      expect(atSignal).toBeLessThan(parts);
+      await ended;
+      for (const by = Date.now() + 30_000; existsSync(scratch) && Date.now() < by;) await sleep(50);
+      expect(existsSync(scratch)).toBe(false);
+    } finally {
+      if (!exited) harvey.kill("SIGKILL");
+    }
+  }, 90_000);
 });

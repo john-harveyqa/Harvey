@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removalDeadlineMs, removalFailure } from "./bounded-removal.js";
@@ -15,6 +15,16 @@ const folder = (): string => {
   return made;
 };
 
+// Enough that removing it takes far longer than starting the thread that keeps the child's time.
+const largeFolder = (): string => {
+  const made = folder();
+  for (let part = 0; part < 80; part++) {
+    mkdirSync(join(made, `part-${part}`));
+    for (let file = 0; file < 500; file++) writeFileSync(join(made, `part-${part}`, `${file}`), "");
+  }
+  return made;
+};
+
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("a bounded removal", () => {
@@ -23,6 +33,32 @@ describe("a bounded removal", () => {
     expect(removalFailure(made, 60_000)).toBeUndefined();
     expect(existsSync(made)).toBe(false);
   });
+
+  it("removes a folder named relative to a working directory that is not Harvey's root", () => {
+    const made = folder();
+    const from = process.cwd();
+    try {
+      process.chdir(tmpdir());
+      expect(removalFailure(relative(process.cwd(), made), 60_000)).toBeUndefined();
+      expect(existsSync(made)).toBe(false);
+    } finally {
+      process.chdir(from);
+      rmSync(made, { recursive: true, force: true });
+    }
+  });
+
+  // With the process that started it gone, only the child's own deadline is left.
+  it("is ended by the removing child itself at the deadline it is given", () => {
+    const made = largeFolder();
+    try {
+      const child = spawnSync(process.execPath, ["src/bounded-removal-child.mjs", made, "1"], { cwd: fileURLToPath(new URL("..", import.meta.url)), env: {}, timeout: 30_000 });
+      expect(child.signal).toBe("SIGKILL");
+      expect(child.error).toBeUndefined();
+      expect(existsSync(made)).toBe(true);
+    } finally {
+      rmSync(made, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   // 1 ms is less than the removing process takes to start, so the deadline is what ends it.
   it("is stopped at its deadline and says so", () => {

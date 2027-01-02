@@ -7,6 +7,7 @@
 // preload in a folder the client can write would run there. Its environment is the constant below; the run's program,
 // arguments, folder and environment reach it as data on its standard input.
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { removalDeadlineMs, removalFailure } from "./bounded-removal.js";
 import type { RunGroupEnd } from "./run-group-end.js";
@@ -89,7 +90,7 @@ export function ownedRunSync(file: string, args: readonly string[], options: Run
 export function ownedRunSync(file: string, args: readonly string[], options: RunPlace & { suite?: { socketFd?: number; streamBytes?: number } }): object {
   const { suite } = options;
   const streamBytes = suite === undefined ? STREAM_BYTES : suite.streamBytes ?? SUITE_STREAM_BYTES;
-  const request: OwnedRunRequest = { parent: process.pid, file, args: [...args], cwd: options.cwd, env: { ...options.env }, streamBytes, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.passOutput ? { passOutput: true } : {}), ...(options.removeAfter === undefined ? {} : { removeAfter: options.removeAfter, removeWithinMs: removalDeadlineMs() }), ...(suite === undefined ? {} : { suite: { stopSignal: "SIGTERM", socket: suite.socketFd !== undefined } }) };
+  const request: OwnedRunRequest = { parent: process.pid, file, args: [...args], cwd: options.cwd, env: { ...options.env }, streamBytes, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.passOutput ? { passOutput: true } : {}), ...(options.removeAfter === undefined ? {} : { removeAfter: resolve(options.removeAfter), removeWithinMs: removalDeadlineMs() }), ...(suite === undefined ? {} : { suite: { stopSignal: "SIGTERM", socket: suite.socketFd !== undefined } }) };
   // Two streams of `streamBytes` in base64, and room for the rest of the report.
   const runner = spawnSync(process.execPath, ["--import", "tsx", "src/client-run-sync-runner.ts"], { cwd: HARVEY, env: RUNNER_ENV, input: JSON.stringify(request), encoding: "utf8", stdio: ["pipe", "pipe", "inherit", ...(suite?.socketFd === undefined ? [] : [suite.socketFd])], maxBuffer: 3 * streamBytes });
   const left = options.removeAfter === undefined ? undefined : removalFailure(options.removeAfter, removalDeadlineMs());
