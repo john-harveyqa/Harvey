@@ -888,24 +888,25 @@ fs.writeFileSync(cfg.jsonReporter.fileName, ${MINIMAL_REPORT_JSON});
 
 // GitLab #4259: a folder link that stays inside the target made Stryker stop with EISDIR, and a copy made without the link,
 // or with a copy in its place, scored a suite that had silently lost test files. Through the real command, vitest and Stryker.
+// A fixture with this repository's own Stryker and vitest installed, so a run over it is a real one.
+function realStrykerTree(files: Record<string, string>, links: Record<string, string>): string {
+  const repo = fixtureRepo(files);
+  mkdirSync(join(repo, "node_modules", "@stryker-mutator"), { recursive: true });
+  mkdirSync(join(repo, "node_modules", ".bin"));
+  for (const name of ["vitest", "typescript", "@stryker-mutator/core", "@stryker-mutator/vitest-runner"]) symlinkSync(realpathSync(join(REPO_ROOT, "node_modules", name)), join(repo, "node_modules", name), "dir");
+  symlinkSync("../@stryker-mutator/core/bin/stryker.js", join(repo, "node_modules", ".bin", "stryker"));
+  for (const [path, leadsTo] of Object.entries(links)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    symlinkSync(leadsTo, join(repo, path));
+  }
+  return repo;
+}
+
 describe("mutation-scan on a tree holding a folder link (GitLab #4259, child process)", () => {
   type Output = { workspaces?: { id: string; state: string; reason: string }[]; summary?: { overall: { mutationScore: number } }; moduleRecord?: { status: string; note: string }; finding?: unknown; findings?: { id: string }[] };
   const spec = (subject: string) => `import { it, expect } from 'vitest';\nimport { grade } from '${subject}';\nit('grades', () => { expect([grade(1), grade(3)]).toEqual(['low', 'high']); });\n`;
   const GRADE = "export const grade = (n) => (n > 2 ? 'high' : 'low');\n";
   const SINGLE = JSON.stringify({ name: "one", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } });
-
-  function tree(files: Record<string, string>, links: Record<string, string>): string {
-    const repo = fixtureRepo(files);
-    mkdirSync(join(repo, "node_modules", "@stryker-mutator"), { recursive: true });
-    mkdirSync(join(repo, "node_modules", ".bin"));
-    for (const name of ["vitest", "typescript", "@stryker-mutator/core", "@stryker-mutator/vitest-runner"]) symlinkSync(realpathSync(join(REPO_ROOT, "node_modules", name)), join(repo, "node_modules", name), "dir");
-    symlinkSync("../@stryker-mutator/core/bin/stryker.js", join(repo, "node_modules", ".bin", "stryker"));
-    for (const [path, leadsTo] of Object.entries(links)) {
-      mkdirSync(dirname(join(repo, path)), { recursive: true });
-      symlinkSync(leadsTo, join(repo, path));
-    }
-    return repo;
-  }
 
   async function notAssessed(repo: string, links: string): Promise<void> {
     const { status, out } = await runCli(repo, []);
@@ -920,7 +921,7 @@ describe("mutation-scan on a tree holding a folder link (GitLab #4259, child pro
   }
 
   it("names the link on a workspace tree, in the workspace's row", async () => {
-    const repo = tree({
+    const repo = realStrykerTree({
       "package.json": JSON.stringify({ name: "shop", private: true, workspaces: ["apps/*"], devDependencies: { vitest: "^3.0.0" } }),
       "apps/web/package.json": JSON.stringify({ name: "web", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
       "apps/web/vitest.config.mjs": "export default { test: {} };\n",
@@ -945,14 +946,14 @@ describe("mutation-scan on a tree holding a folder link (GitLab #4259, child pro
     { shape: "the linked folder's file imports beside it", links: { "src/vendor": "../shared/lib" }, named: "1: src/vendor", files: { "shared/util.js": "export const limit = 2;\n", "shared/lib/grade.js": "import { limit } from '../util.js';\nexport const grade = (n) => (n > limit ? 'high' : 'low');\n", "test/a.test.js": spec("../src/vendor/grade.js") } },
     { shape: "a test imports the linked source by its real path", links: { "src/shared": "../shared" }, named: "1: src/shared", files: { "shared/grade.js": GRADE, "test/a.test.js": spec("../shared/grade.js") } },
   ])("gives no score and no finding where $shape", async ({ links, named, files }) => {
-    await notAssessed(tree({ "package.json": SINGLE, ...files }, links), named);
+    await notAssessed(realStrykerTree({ "package.json": SINGLE, ...files }, links), named);
   }, 240_000);
 
   // 597-R2-1: with `inPlace` Stryker makes no sandbox copy, so the link does no harm and stays in Harvey's copy. The
   // suite's only way to the mutated source is through the link.
   it.each([true, false])("reads the client's inPlace setting before refusing a link: %s", async (inPlace) => {
     const config = { testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], mutate: ["src/core/grade.js"], inPlace };
-    const repo = tree({ "package.json": SINGLE, "src/core/grade.js": GRADE, "test/a.test.js": spec("../vendor/grade.js").replace("grade(1)", "grade(2)"), "stryker.config.json": JSON.stringify(config) }, { vendor: "src/core" });
+    const repo = realStrykerTree({ "package.json": SINGLE, "src/core/grade.js": GRADE, "test/a.test.js": spec("../vendor/grade.js").replace("grade(1)", "grade(2)"), "stryker.config.json": JSON.stringify(config) }, { vendor: "src/core" });
     if (!inPlace) return notAssessed(repo, "1: vendor");
     const { status, out } = await runCli(repo, []);
     expect(status).toBe(0);
@@ -982,7 +983,7 @@ describe("mutation-scan on a tree holding a folder link (GitLab #4259, child pro
     { shape: "with no Stryker configuration", config: {} },
     { shape: "with ignorePatterns reaching into the link's path", config: { "stryker.config.json": JSON.stringify({ testRunner: "vitest", mutate: ["src/a.js"], ignorePatterns: ["docs/*/skip.md"] }) } },
   ])("ends with a record that names the unreadable folder, $shape (skipped where setpriv cannot stop the process)", async ({ config }) => {
-    const repo = tree({ "package.json": SINGLE, "src/a.js": GRADE, "test/a.test.js": spec("../src/a.js"), "shared/skip.md": "x\n", "shared/priv/x.md": "x\n", ...config }, { "docs/s": "../shared" });
+    const repo = realStrykerTree({ "package.json": SINGLE, "src/a.js": GRADE, "test/a.test.js": spec("../src/a.js"), "shared/skip.md": "x\n", "shared/priv/x.md": "x\n", ...config }, { "docs/s": "../shared" });
     const closed = join(repo, "shared", "priv");
     chmodSync(closed, 0o000);
     try {
@@ -1001,9 +1002,96 @@ describe("mutation-scan on a tree holding a folder link (GitLab #4259, child pro
   }, 240_000);
 
   it("scores a tree with no folder link", async () => {
-    const { status, out } = await runCli(tree({ "package.json": SINGLE, "src/a.js": GRADE, "test/a.test.js": spec("../src/a.js") }, {}), []);
+    const { status, out } = await runCli(realStrykerTree({ "package.json": SINGLE, "src/a.js": GRADE, "test/a.test.js": spec("../src/a.js") }, {}), []);
     expect(status).toBe(0);
     expect((JSON.parse(out) as Output).summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+});
+
+// GitLab #4290: the confirming dry run works in the client's checkout, and what the client's Stryker configuration says
+// must not make it, or the run in Harvey's copy, write there. Real Stryker and vitest throughout.
+describe("mutation-scan leaves a checkout as it was whatever its Stryker configuration says (GitLab #4290, child process)", () => {
+  // On macOS a dry run that fails inside the client-code sandbox is not confirmed, so the run under test needs it off.
+  beforeEach(sandboxOff);
+  type Output = { finding?: { id: string }; summary?: { overall: { mutationScore: number } }; moduleRecord?: { status: string; note: string; leadsRow?: boolean } };
+  const BASE = { testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], mutate: ["src/grade.js"] };
+  const spec = (low: string, extra = "") => `import { it, expect } from 'vitest';\nimport { grade } from '../src/grade.js';\n${extra}it('grades', () => { expect([grade(1), grade(3)]).toEqual([${low}, 'high']); });\n`;
+
+  // A repository of its own, as a client checkout is, with this repository's Stryker and vitest installed.
+  function checkout(config: Record<string, unknown>, test: string, files: Record<string, string> = {}): string {
+    const repo = realStrykerTree({
+      "package.json": JSON.stringify({ name: "one", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }),
+      "src/grade.js": "export const grade = (n) => (n > 2 ? 'high' : 'low');\n",
+      "test/grade.test.js": test,
+      "stryker.config.json": JSON.stringify({ ...BASE, ...config }),
+      ...files,
+    }, {});
+    expect(spawnSync("git", ["init", "-q", repo]).status).toBe(0);
+    return repo;
+  }
+
+  // Every path outside node_modules and .git with its bytes, modification time and inode: a file rewritten and put back
+  // keeps its bytes and changes the other two.
+  function treeState(root: string, folder = ""): string[] {
+    return readNamesSafe(join(root, folder)).flatMap((name) => {
+      const path = folder ? `${folder}/${name}` : name;
+      if (name === "node_modules" || name === ".git") return [];
+      const entry = lstatSync(join(root, path));
+      const row = `${path} ${entry.mtimeMs} ${entry.ino} ${entry.isFile() ? readFileSync(join(root, path), "base64") : ""}`;
+      return entry.isDirectory() ? [row, ...treeState(root, path)] : [row];
+    }).sort();
+  }
+
+  // The artifact is written outside the checkout, so the comparison holds everything the run left there.
+  async function scan(repo: string): Promise<Output> {
+    const capture = mkdtempSync(join(tmpdir(), "harvey-m8-4290-"));
+    dirs.push(capture);
+    const before = [treeState(repo), lstatSync(repo).mtimeMs];
+    const { status, out } = await runCliArgv([repo], join(capture, "m8.json"));
+    expect([treeState(repo), lstatSync(repo).mtimeMs]).toEqual(before);
+    expect(status).toBe(0);
+    return JSON.parse(out) as Output;
+  }
+
+  it("writes M8-03 for a failing suite and leaves the tree identical, inPlace false", async () => {
+    const repo = checkout({ inPlace: false }, spec("'wrong'"));
+    const parsed = await scan(repo);
+    expect(parsed.finding?.id).toBe("M8-03");
+    expect(parsed.moduleRecord?.status).toBe("partial");
+  }, 240_000);
+
+  // 623-R1-1: run in place, these suites read every file; a sandbox run leaves the file out and fails as Harvey's copy
+  // does, so no second run can say the suite fails. The first row fails for its own reason and gets the same record.
+  it.each<{ shape: string; config: Record<string, unknown>; test: string; files: Record<string, string> }>([
+    { shape: "a suite that fails its own assertion", config: {}, test: spec("'wrong'"), files: {} },
+    { shape: "a test that reads an ignorePatterns file", config: { ignorePatterns: ["fixtures"] }, test: spec("readFileSync('fixtures/low.txt', 'utf8')", "import { readFileSync } from 'node:fs';\n"), files: { "fixtures/low.txt": "low" } },
+    { shape: "a test that reads a .svelte-kit file", config: {}, test: spec("readFileSync('.svelte-kit/low.txt', 'utf8')", "import { readFileSync } from 'node:fs';\n"), files: { ".svelte-kit/low.txt": "low" } },
+  ])("records the failure as not confirmed, with no M8-03, where inPlace is set: $shape", async ({ config, test, files }) => {
+    const repo = checkout({ inPlace: true, ...config }, test, files);
+    const parsed = await scan(repo);
+    expect(parsed.finding).toBeUndefined();
+    expect(parsed.moduleRecord).toMatchObject({ status: "partial", leadsRow: true });
+    const said = "Harvey could not confirm the failure without writing into the checkout";
+    expect(parsed.moduleRecord?.note).toContain(said);
+    const capture = mkdtempSync(join(tmpdir(), "harvey-m8-4290-report-"));
+    dirs.push(capture);
+    const row = await m8RowAndReport(repo, capture, parsed);
+    expect(row.status).toBe("partial");
+    expect(row.reason.startsWith("Mutation testing was not assessed: Stryker")).toBe(true);
+    expect(row.html).toContain(said);
+  }, 240_000);
+
+  // Stryker writes `stryker.log` in its working directory, and its event-recorder reporter empties its folder when it
+  // starts: relative to the checkout in the rerun, and an absolute one from Harvey's copy too.
+  it.each<{ shape: string; low: string; baseDir: (repo: string) => string }>([
+    { shape: "a failing suite with a relative folder", low: "'wrong'", baseDir: () => "src" },
+    { shape: "a passing suite with an absolute folder", low: "'low'", baseDir: (repo) => join(repo, "src") },
+  ])("neither logs into the checkout nor empties the event recorder's folder: $shape", async ({ low, baseDir }) => {
+    const repo = checkout({}, spec(low));
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ ...BASE, fileLogLevel: "info", reporters: ["event-recorder"], eventReporter: { baseDir: baseDir(repo) } }));
+    const parsed = await scan(repo);
+    if (low === "'low'") expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+    else expect(parsed.finding?.id).toBe("M8-03");
   }, 240_000);
 });
 

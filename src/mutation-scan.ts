@@ -2164,7 +2164,8 @@ export const envSourceLabel = (source: string): string => (source === "package.j
 const describeEnv = (env: readonly DetectedEnvVar[]): string =>
   env.length ? env.map((e) => `${e.key}=${projectText(e.value)} (from ${envSourceLabel(e.source)})`).join(", ") : "no target-declared test env detected; ambient process env only";
 
-export function dryRunFailureFinding(detail: string, env: readonly DetectedEnvVar[]): Finding {
+/** `rerun` is what Harvey changed or wrote in the confirming run (GitLab #4290): M8's row leads with the failed receipt, so the finding carries it to the report. */
+export function dryRunFailureFinding(detail: string, env: readonly DetectedEnvVar[], rerun = ""): Finding {
   return {
     id: "M8-03",
     status: "Open",
@@ -2174,7 +2175,7 @@ export function dryRunFailureFinding(detail: string, env: readonly DetectedEnvVa
     confidence: "Confirmed",
     taxonomy: "M8 — Suite fails unmutated dry run (env-fragile tests)",
     location: "package.json (test suite)",
-    evidence: `Stryker's initial dry run — the target's own suite, unmutated — failed under the invoked environment (${describeEnv(env)}). First failure: ${detail}.`,
+    evidence: `Stryker's initial dry run — the target's own suite, unmutated — failed under the invoked environment (${describeEnv(env)}). First failure: ${detail}.${rerun}`,
     impact: "The suite only passes under an environment it does not declare (or not at all) — CI green is unreproducible elsewhere, and mutation testing (M8's headline metric) cannot run until the suite passes a clean dry run.",
     fix: "Make the suite pass in a declared environment: pin required env (TZ, locale) in the test-runner config rather than relying on ambient machine state or runtime process.env reassignment (which does not re-init Node's timezone), then re-run the mutation scan.",
     value: 3,
@@ -2637,11 +2638,13 @@ export function scaffoldStrykerConfig(runner: ScaffoldRunner, presentDirs: reado
   };
 }
 
-// #1285: Stryker's two write locations into the project tree — the mutant sandbox parent
-// (`tempDirName`) and the json reporter's output (`jsonReporter.fileName`) — plus the incremental
-// file (`incrementalFile`, default `reports/stryker-incremental.json`, written only under
-// `--incremental`). All three are ordinary config values, and all three accept an ABSOLUTE path
-// pointing outside the project.
+// #1285: Stryker's write locations that a config names — the mutant sandbox parent (`tempDirName`),
+// the json and html reporters' outputs, the incremental file (`incrementalFile`, default
+// `reports/stryker-incremental.json`, written only under `--incremental`) and the event-recorder
+// reporter's folder (`eventReporter.baseDir`, default `reports/mutation/events`). All are ordinary
+// config values, and all accept an ABSOLUTE path pointing outside the project. The event recorder
+// EMPTIES its folder when it starts, so a client's value left as written can delete the client's
+// files (GitLab #4290; MEASURED with 9.6.1: `baseDir: "src"` deleted the sources).
 //
 // MEASURED 2026-07-28 against @stryker-mutator/core 9.6.1, two runs of the same fixture differing
 // only in these values (`stryker run stryker.control.json` vs `stryker run stryker.abs.json`,
@@ -2664,9 +2667,18 @@ export function withOffTreeScratch(config: Record<string, unknown>, paths: { tem
     // Spread the target's own jsonReporter first so any other key it set survives the redirect.
     jsonReporter: { ...((config.jsonReporter as Record<string, unknown> | undefined) ?? {}), fileName: paths.reportFile },
     htmlReporter: { ...((config.htmlReporter as Record<string, unknown> | undefined) ?? {}), fileName: resolve(dirname(paths.reportFile), "index.html") },
+    eventReporter: { ...((config.eventReporter as Record<string, unknown> | undefined) ?? {}), baseDir: resolve(dirname(paths.reportFile), "events") },
     tempDirName: paths.tempDir,
     incrementalFile: paths.incrementalFile,
   };
+}
+
+// GitLab #4290: the overrides for a Stryker run whose working directory is the client's checkout, applied over
+// withOffTreeScratch's. With `inPlace` Stryker rewrites the files of its working directory, and `fileLogLevel` writes
+// `stryker.log` there. Such a run is a dry run whose exit status is all that is read, so it needs no reporter. The CLI
+// makes no such run for a config that sets `inPlace`; it is forced off here all the same.
+export function withCheckoutAsCwd(config: Record<string, unknown>): Record<string, unknown> {
+  return { ...config, inPlace: false, fileLogLevel: "off", reporters: [] };
 }
 
 // #773: TypeScript 7 (the native/Go-rewritten compiler) restructured the "typescript" package's
@@ -2675,8 +2687,8 @@ export function withOffTreeScratch(config: Record<string, unknown>, paths: { tem
 // namespace. Stryker's OWN sandbox step (@stryker-mutator/core/dist/src/sandbox/ts-config-
 // preprocessor.js) dynamically imports "typescript" and unconditionally calls
 // `ts.parseConfigFileTextToJson(...)` on the target's tsconfig.json whenever Stryker isn't running
-// `inPlace` (Harvey never sets `inPlace` — it would mutate the live checkout, defeating #600's
-// disposable-copy crash-safety guarantee) — regardless of whether that tsconfig's `extends`/
+// `inPlace` (Harvey never sets `inPlace`; a client's config can, and it is honoured only where Stryker runs from a copy
+// Harvey staged, GitLab #4290) — regardless of whether that tsconfig's `extends`/
 // `references` even need rewriting for the sandbox copy. `parseConfigFileTextToJson` is undefined
 // on TS7's restructured package, so the call throws before Stryker runs a single mutant.
 //
