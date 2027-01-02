@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { positionalArgs } from "./cli/args.js";
 import {
   CLAIM_WINDOW_HOURS, CLAIMS_PATHS, claimIssue, claimRefusal, expireClaims, judge, MAX_PAGES, parseClaimNote, readClaims,
   releaseClaim, UNPULLED_BRANCH_LIMIT, type ClaimFacts, type Hosts, type JudgedClaim,
@@ -11,13 +10,13 @@ const NOW = Date.parse("2027-01-02T12:00:00Z");
 const HOUR = 3_600_000;
 const ago = (hours: number): string => new Date(NOW - hours * HOUR).toISOString();
 
-interface FakeIssue { iid: number; state?: string; labels?: string[]; notes?: { body: string; hours: number; system?: boolean }[] }
+interface FakeIssue { iid: number; count?: number; state?: string; labels?: string[]; notes?: { body: string; hours: number; system?: boolean }[] }
 interface FakePull { number: number; ref: string; title?: string; body?: string; fork?: boolean; pushed?: number; opened?: number; handoffs?: { hours: number; association?: string; edited?: boolean; body?: string }[] }
 
-const claimNote = (hours: number, person: string, branch: string) => ({ body: `CLAIMED ${ago(hours).slice(0, 10)} by ${person}: ${branch}`, hours });
+const claimNote = (hours: number, person: string, branch: string, session?: string) => ({ body: `CLAIMED ${ago(hours).slice(0, 10)} by ${person}${session ? ` (session ${session})` : ""}: ${branch}`, hours });
 
 function fake(issues: FakeIssue[], pulls: FakePull[] = [], broken: { send?: (method: string, path: string) => boolean; get?: (path: string) => boolean } = {}) {
-  const store = issues.map((i) => ({ iid: i.iid, state: i.state ?? "opened", labels: [...(i.labels ?? ["claimed"])], notes: [...(i.notes ?? [])] }));
+  const store = issues.map((i) => ({ iid: i.iid, state: i.state ?? "opened", labels: [...(i.labels ?? ["claimed"])], notes: [...(i.notes ?? [])], user_notes_count: i.count }));
   const calls: string[] = [];
   const sent: { method: string; path: string; body: Record<string, string> }[] = [];
   const byId = (path: string) => store.find((i) => i.iid === Number(/issues\/(\d+)/.exec(path)![1]))!;
@@ -66,7 +65,7 @@ function fake(issues: FakeIssue[], pulls: FakePull[] = [], broken: { send?: (met
 const states = (claims: JudgedClaim[]) => Object.fromEntries(claims.map((c) => [c.issue, c.state]));
 
 describe("the constants (GitLab #4353)", () => {
-  it("is a 24-hour window and two branches", () => {
+  it("is a 24-hour window and two branches per session", () => {
     expect([CLAIM_WINDOW_HOURS, UNPULLED_BRANCH_LIMIT]).toEqual([24, 2]);
   });
 });
@@ -77,6 +76,11 @@ describe("parseClaimNote", () => {
     ["CLAIMED 2027-01-02T03:04:05Z by Ann: feature/a.b. One pull request for both.", "Ann", "feature/a.b"],
   ])("reads the grammar of %s", (body, person, branch) => {
     expect(parseClaimNote(body, ago(1))).toEqual({ createdAt: NOW - HOUR, person, branch });
+  });
+
+  it("reads the session when the note names one, and none from an older note", () => {
+    expect(parseClaimNote("CLAIMED 2027-01-02T03:04:05Z by Ann (cloud session) (session e4da-1): claude/a", ago(1))).toEqual({ createdAt: NOW - HOUR, person: "Ann (cloud session)", session: "e4da-1", branch: "claude/a" });
+    expect(parseClaimNote("CLAIMED 2027-01-02 by Ann (cloud session): claude/a", ago(1))).not.toHaveProperty("session");
   });
 
   it("takes the age from GitLab's created_at, not the date written", () => {
@@ -118,26 +122,33 @@ describe("judge", () => {
 });
 
 describe("claimRefusal", () => {
-  const held = (issue: number, person: string, branch: string, over: Partial<JudgedClaim> = {}): JudgedClaim => ({ issue, closed: false, prs: [], state: "held", note: { createdAt: NOW, person, branch }, ...over });
-  const want = { issue: 9, person: "Ann", branch: "claude/new" };
-  const two = [held(1, "Ann (cloud session)", "claude/a"), held(2, "ann", "claude/b")];
+  const held = (issue: number, session: string | undefined, branch: string, over: Partial<JudgedClaim> = {}): JudgedClaim => ({ issue, closed: false, prs: [], state: "held", note: { createdAt: NOW, person: "Ann", session, branch }, ...over });
+  const want = { issue: 9, session: "s1", branch: "claude/new" };
+  const two = [held(1, "s1", "claude/a"), held(2, "s1", "claude/b")];
 
   it("refuses an issue with an unexpired claim, and not one with an expired claim", () => {
-    expect(claimRefusal([held(9, "Bo", "claude/b")], want)).toBe("GitLab#9 carries an unexpired claim by Bo on branch claude/b");
-    expect(claimRefusal([held(9, "Bo", "claude/b", { state: "expired" })], want)).toBeUndefined();
-    expect(claimRefusal([held(9, "Bo", "claude/b", { state: "no claimant", note: undefined })], want)).toBeUndefined();
+    expect(claimRefusal([held(9, "s2", "claude/b")], want)).toBe("GitLab#9 carries an unexpired claim by Ann on branch claude/b");
+    expect(claimRefusal([held(9, "s2", "claude/b", { state: "expired" })], want)).toBeUndefined();
+    expect(claimRefusal([held(9, "s2", "claude/b", { state: "no claimant", note: undefined })], want)).toBeUndefined();
   });
 
   it("refuses a third branch without a pull request, whatever the order of the claims", () => {
-    for (const claims of [two, [...two].reverse()]) expect(claimRefusal(claims, want)).toMatch(/Ann already holds claims without a pull request on 2 other branches .*the limit is 2/);
+    for (const claims of [two, [...two].reverse()]) expect(claimRefusal(claims, want)).toMatch(/this session already holds claims without a pull request on 2 other branches .*the limit is 2/);
   });
 
-  it("counts other branches only, unexpired and without a pull request, of the same person", () => {
+  it("counts other branches only, unexpired and without a pull request, of the same session", () => {
     expect(claimRefusal(two, { ...want, branch: "claude/a" })).toBeUndefined();
-    expect(claimRefusal([two[0]!, held(2, "Ann", "claude/a"), held(3, "Ann", "claude/a")], want)).toBeUndefined();
-    expect(claimRefusal([two[0]!, held(2, "Ann", "claude/b", { prs: [4] })], want)).toBeUndefined();
-    expect(claimRefusal([two[0]!, held(2, "Ann", "claude/b", { state: "expired" })], want)).toBeUndefined();
-    expect(claimRefusal([two[0]!, held(2, "Bo", "claude/b")], want)).toBeUndefined();
+    expect(claimRefusal([two[0]!, held(2, "s1", "claude/a"), held(3, "s1", "claude/a")], want)).toBeUndefined();
+    expect(claimRefusal([two[0]!, held(2, "s1", "claude/b", { prs: [4] })], want)).toBeUndefined();
+    expect(claimRefusal([two[0]!, held(2, "s1", "claude/b", { state: "expired" })], want)).toBeUndefined();
+    expect(claimRefusal([two[0]!, held(2, "s2", "claude/b")], want)).toBeUndefined();
+    expect(claimRefusal([two[0]!, held(2, undefined, "claude/b"), held(3, undefined, "claude/c")], want)).toBeUndefined();
+  });
+
+  it("refuses while any claim it needs could not be read", () => {
+    const unread = held(3, undefined, "claude/c", { state: "unread", note: undefined, reason: "could not be read: down" });
+    expect(claimRefusal([unread], want)).toMatch(/^GitLab#3 could not be read/);
+    expect(claimRefusal([{ ...unread, issue: 9 }], want)).toMatch(/^GitLab#9 could not be read/);
   });
 });
 
@@ -196,10 +207,18 @@ describe("readClaims", () => {
     expect(calls.filter((c) => c.includes("/notes?"))).toHaveLength(2);
   });
 
-  it("ends the run at the page bound rather than calling the note absent", () => {
-    const { hosts, calls } = fake([{ iid: 1, notes: Array.from({ length: MAX_PAGES * 100 + 1 }, (_, i) => ({ body: "a comment", hours: i })) }]);
-    expect(() => expireClaims(hosts, "Ann", true)).toThrow(`notes of GitLab#1: still more after ${MAX_PAGES} pages`);
+  it("calls a note list past the page bound unread, never absent", () => {
+    const { hosts, calls, sent } = fake([{ iid: 1, notes: Array.from({ length: MAX_PAGES * 100 + 1 }, (_, i) => ({ body: "a comment", hours: i })) }]);
+    const r = expireClaims(hosts, "Ann", true);
+    expect(r).toMatchObject({ expired: [], released: [], failed: [expect.stringContaining(`notes of GitLab#1: still more after ${MAX_PAGES} pages`)] });
     expect(calls.filter((c) => c.includes("/notes?"))).toHaveLength(MAX_PAGES);
+    expect(sent).toEqual([]);
+  });
+
+  it("asks for no notes of an issue with no comment", () => {
+    const { hosts, calls } = fake([{ iid: 1, count: 0 }]);
+    expect(readClaims(hosts)[0]!.state).toBe("no claimant");
+    expect(calls.filter((c) => c.includes("/notes?"))).toHaveLength(0);
   });
 });
 
@@ -249,31 +268,81 @@ describe("expireClaims", () => {
     expect(sent).toEqual([]);
   });
 
-  it("writes nothing when a read fails", () => {
-    const { hosts, sent } = fake(MIXED(), [], { get: (path) => path.includes("/issues/4/notes") });
+  it("skips and names an issue whose notes could not be read, and releases the others", () => {
+    const { hosts, store } = fake(MIXED(), [], { get: (path) => path.includes("/issues/4/notes") });
+    const r = expireClaims(hosts, "Cy", true);
+    expect(r.released).toEqual([1, 3]);
+    expect(r.failed).toEqual(["GitLab#4 was not released: it could not be read: GitLab is down"]);
+    expect(store[3]!.labels).toContain("claimed");
+  });
+
+  it("stops asking once a rate limit has outlasted its waits", () => {
+    const { hosts, calls, sent } = fake(MIXED());
+    const get = hosts.gitlab.get;
+    hosts.gitlab.get = (path) => {
+      const answer = get(path);
+      if (path.includes("/notes?")) throw new Error("GitLab rate limit: still answered HTTP 429 after 7 retries");
+      return answer;
+    };
+    expect(expireClaims(hosts, "Cy", true).failed).toHaveLength(4);
+    expect(calls.filter((c) => c.includes("/notes?"))).toHaveLength(1);
+    expect(sent).toEqual([]);
+  });
+
+  it("writes nothing when the list of claimed issues cannot be read", () => {
+    const { hosts, sent } = fake(MIXED(), [], { get: (path) => path.includes("?labels=claimed") });
     expect(() => expireClaims(hosts, "Cy", true)).toThrow("GitLab is down");
     expect(sent).toEqual([]);
+  });
+
+  it("sends a write GitLab answered 429 again, after waiting, and no other failed write", () => {
+    const waits: number[] = [];
+    const { hosts, store } = fake([{ iid: 1, notes: [claimNote(30, "Ann", "claude/a")] }]);
+    const send = hosts.gitlab.send;
+    let refused = 0;
+    hosts.sleep = (seconds) => waits.push(seconds);
+    hosts.gitlab.send = (method, path, body) => {
+      if (refused++ < 2) throw new Error("glab: Too Many Requests (HTTP 429)");
+      return send(method, path, body);
+    };
+    expect(expireClaims(hosts, "Cy", true)).toMatchObject({ released: [1], failed: [] });
+    expect(waits).toEqual([1, 2]);
+    expect(store[0]!.labels).toEqual([]);
+    const other = fake([{ iid: 1 }]);
+    let sends = 0;
+    other.hosts.gitlab.send = () => { sends++; throw new Error("glab: HTTP 502"); };
+    expect(expireClaims(other.hosts, "Cy", true).failed).toHaveLength(1);
+    expect(sends).toBe(1);
   });
 });
 
 describe("claimIssue", () => {
-  const want = { issue: 9, person: "Ann", branch: "claude/new" };
+  const want = { issue: 9, person: "Ann", session: "s1", branch: "claude/new" };
   const target = { iid: 9, labels: [] };
 
   it("writes the CLAIMED note, then the label", () => {
     const { hosts, sent } = fake([target]);
-    expect(claimIssue(hosts, want)).toBe("CLAIMED 2027-01-02T12:00:00Z by Ann: claude/new");
-    expect(sent.map((s) => s.body)).toEqual([{ body: "CLAIMED 2027-01-02T12:00:00Z by Ann: claude/new" }, { add_labels: "claimed" }]);
-    expect(readClaims(hosts)[0]).toMatchObject({ issue: 9, state: "held", note: { person: "Ann", branch: "claude/new" } });
+    const line = "CLAIMED 2027-01-02T12:00:00Z by Ann (session s1): claude/new";
+    expect(claimIssue(hosts, want)).toBe(line);
+    expect(sent.map((s) => s.body)).toEqual([{ body: line }, { add_labels: "claimed" }]);
+    expect(readClaims(hosts)[0]).toMatchObject({ issue: 9, state: "held", note: { person: "Ann", session: "s1", branch: "claude/new" } });
+  });
+
+  it("reads no notes of another issue a pull request names", () => {
+    const { hosts, calls } = fake([target, { iid: 1, notes: [claimNote(1, "Ann", "claude/a", "s1")] }], [{ number: 7, ref: "claude/a", body: "refs GitLab#1", pushed: 1 }]);
+    claimIssue(hosts, want);
+    expect(calls.filter((c) => c.includes("/issues/1/notes"))).toHaveLength(0);
   });
 
   it("writes nothing when it refuses", () => {
     const cases: [FakeIssue[], typeof want, RegExp][] = [
       [[{ iid: 9, notes: [claimNote(1, "Bo", "claude/b")] }], want, /unexpired claim by Bo/],
-      [[target, { iid: 1, notes: [claimNote(1, "Ann", "claude/a")] }, { iid: 2, notes: [claimNote(1, "Ann", "claude/b")] }], want, /on 2 other branches/],
+      [[target, { iid: 1, notes: [claimNote(1, "Ann", "claude/a", "s1")] }, { iid: 2, notes: [claimNote(1, "Bo", "claude/b", "s1")] }], want, /on 2 other branches/],
       [[{ ...target, state: "closed" }], want, /GitLab#9 is closed/],
       [[target], { ...want, branch: "claude/x y" }, /--branch must be/],
       [[target], { ...want, person: "Ann: claude/z" }, /--person must be/],
+      [[target], { ...want, person: "Ann (session s2)" }, /--person must be/],
+      [[target], { ...want, session: "s 1" }, /--session must be/],
     ];
     for (const [issues, request, reason] of cases) {
       const { hosts, sent } = fake(issues);
@@ -305,10 +374,6 @@ describe("releaseClaim", () => {
 });
 
 describe("the command's wiring", () => {
-  it("reads --act as a flag with no value", () => {
-    expect(positionalArgs(["--person", "--act"], ["expire", "--act", "extra", "--person", "Cy"])).toEqual(["expire", "extra"]);
-  });
-
   it("limits the GitLab writer to issue paths", () => {
     const api = createGlabApi("glab-not-started", 1, { allowed: CLAIMS_PATHS, tool: "claims", settle: "" });
     expect(() => api.send("PUT", "projects/:id/merge_requests/1/discussions", {})).toThrow("refusing unexpected API path");
