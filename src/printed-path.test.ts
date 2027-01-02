@@ -2027,7 +2027,7 @@ describe("a prior audit's name list, which the client holds", () => {
           const rows = document.findings.filter((row) => row.location !== "(engagement-wide)");
           expect(rows.length).toBeGreaterThan(0);
           expect(rows.map((row) => row.baselineStatus)).toEqual(rows.map(() => "persistent"));
-          expect(document.baseline?.unresolved.filter((row) => row.location !== "(engagement-wide)")).toEqual([]);
+          expect((document.baseline?.unresolved ?? []).filter((row) => row.location !== "(engagement-wide)")).toEqual([]);
         }
         none(buildHtml(document), ONE, TWO);
       });
