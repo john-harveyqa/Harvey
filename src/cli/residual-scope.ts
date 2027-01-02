@@ -39,7 +39,7 @@ try {
     const own = priorNameEntries(held);
     const carried = priorMaskedNames(own, tree, held.findings, { ownRecord: true });
     for (const row of [nameListingDisclosure(tree), priorNamesDisclosure(carried)]) if (row) console.error(`${row.title}. ${row.evidence}`);
-    recordMaskedNames(held, carried.names, carried.priorRowsOnly, own);
+    recordMaskedNames(held, carried.names, carried.priorRowsOnly, own, tree.places);
     const validation = validateFindings(attached);
     if (!validation.ok) throw new Error(`Residual findings document is invalid: ${validation.errors.map((e) => redactTerminalLine(e)).join("; ")}`);
   }

@@ -17,7 +17,7 @@ import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { statSafe } from "./fs-walk.js";
-import { priorMaskedNames, priorNameEntries, recordMaskedNames, refuseUnmaskedNames, treeSecretNames } from "./scan/evidence-label.js";
+import { hideWeakerForms, priorMaskedNames, priorNameEntries, recordMaskedNames, refuseUnmaskedNames, treeSecretNames } from "./scan/evidence-label.js";
 import { nameListingDisclosure, priorNamesDisclosure } from "./scan/path-identity-coverage.js";
 import { effectivenessLedger } from "./effectiveness-report.js";
 import { auditContextDigest } from "./audit-context.js";
@@ -104,12 +104,16 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
   const tree = treeSecretNames(options.treeRoots);
   const priorNames = priorNameEntries(options.baseline?.prior);
   const carried = priorMaskedNames(priorNames, tree, [...cleaned.findings, ...(options.baseline?.prior.findings ?? [])]);
+  // GitLab#4371: a producer masked its paths with this run's values alone, before any earlier form was read.
+  const hide = hideWeakerForms(carried.names, priorNames);
+  const { findings, findingsByModule, recorded, findingOwners } = cleaned;
+  const hidden: CapturedAudit = { ...cleaned, ...hide({ findings, findingsByModule, recorded, ...(findingOwners ? { findingOwners } : {}) }) };
   const unlisted = nameListingDisclosure(tree);
   const untrusted = priorNamesDisclosure(carried);
   const disclosed = [unlisted, untrusted].filter((row) => row !== undefined);
   const inputs: CapturedAudit = disclosed.length > 0
-    ? { ...cleaned, findings: [...cleaned.findings, ...disclosed], findingsByModule: { ...cleaned.findingsByModule, M1: [...(cleaned.findingsByModule.M1 ?? []), ...disclosed] } }
-    : cleaned;
+    ? { ...hidden, findings: [...hidden.findings, ...disclosed], findingsByModule: { ...hidden.findingsByModule, M1: [...(hidden.findingsByModule.M1 ?? []), ...disclosed] } }
+    : hidden;
   let doc: FindingsDocument = {
     ...assembleEngagementDocument(inputs.recorded, inputs.env, inputs.findings, inputs.meta, inputs.hotspots, inputs.dataMap, inputs.testQuality, inputs.auditContext, inputs.readiness, inputs.builtBundle, inputs.journeyCoverage),
     ...(inputs.auditEvidence === undefined ? {} : { auditEvidence: inputs.auditEvidence }),
@@ -126,7 +130,9 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
     const identified = held.auditContext && isAbsolute(held.auditContext.target?.id ?? "")
       ? { ...held, auditContext: { ...held.auditContext, target: { ...held.auditContext.target, id: auditTargetId(held.auditContext.target.id) } } }
       : held;
-    const stored = withholdRunMachinePaths(identified, paths).document;
+    const withheldPaths = withholdRunMachinePaths(identified, paths).document;
+    const rows = hide(withheldPaths.findings);
+    const stored = rows === withheldPaths.findings ? withheldPaths : { ...withheldPaths, findings: rows };
     // A prior finding whose text changed takes the identity of the text it now holds.
     const prior = stored.findings === held.findings ? stored : { ...stored, findings: prepareFindings(stored.findings) };
     const before = doc.findings;
@@ -135,7 +141,7 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
     comparison = baselineLedger(before, doc.findings, inputs.findingsByModule);
   }
   // A carried prior row can name a folder the tree no longer holds, which only the prior document recorded.
-  recordMaskedNames(doc, carried.names, carried.priorRowsOnly, priorNames);
+  recordMaskedNames(doc, carried.names, carried.priorRowsOnly, priorNames, tree.places);
   refuseUnmaskedNames(doc, carried.unjudgedNames);
   // After the refusal: the row's sentence is about a report that passed it.
   if (untrusted) console.error(untrusted.evidence);

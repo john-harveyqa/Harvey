@@ -13,6 +13,7 @@ import ts from "typescript";
 import { DIRECTORY_ENTRY_LIMIT, entryNamesUnder, readNamesBounded } from "../fs-walk.js";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
 import { heldRedactor, redactTerminalText } from "../terminal-controls.js";
+import { printedTreeName } from "../client-path-text.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
 import type { CarriedName, MaskedName } from "../findings.js";
 import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER } from "./target-path-identity.js";
@@ -291,9 +292,14 @@ export function survivingRecordedNames(html: string, listed: readonly MaskedName
   return new Set([...read.matchAll(new RegExp(alternatives(owner.keys()), "g"))].map(([found]) => owner.get(found)!)).size;
 }
 
-// The credential-shaped or held names of the trees, each with the form it prints in, and what the listing did not reach.
-export function treeSecretNames(roots: readonly string[], limit?: number): { names: Map<string, string>; entries: Set<string>; stopped: boolean; unreadable: string[] } {
+// The folder a name sits in, empty at a tree's root, and whether the entry is a folder.
+interface Place { parent: string; folder: boolean }
+
+// The credential-shaped or held names of the trees, each with the form it prints in, where each sits, and what the listing did not reach.
+export function treeSecretNames(roots: readonly string[], limit?: number): { names: Map<string, string>; places: Map<string, Place[]>; entries: Set<string>; stopped: boolean; unreadable: string[] } {
   const names = new Map<string, string>();
+  const places = new Map<string, Place[]>();
+  const placed = new Set<string>();
   const judged = new Set<string>();
   const unreadable = new Set<string>();
   let stopped = false;
@@ -305,15 +311,68 @@ export function treeSecretNames(roots: readonly string[], limit?: number): { nam
     if (redactSecrets(name, values) !== name) names.set(name, redactedPath(name));
   };
   for (const root of new Set(roots)) {
-    const found = entryNamesUnder(root, limit);
-    stopped ||= found.stopped;
-    for (const path of found.unreadable) unreadable.add(path);
-    for (const name of found.names) {
+    const found = entryNamesUnder(root, limit, (name, parent, folder) => {
       judge(name);
       judge(name.replace(EXTENSION, ""));
+      const key = `${parent}/${name}/${folder}`;
+      if (!names.has(name) || placed.has(key)) return;
+      placed.add(key);
+      const at = places.get(name);
+      if (at) at.push({ parent, folder });
+      else places.set(name, [{ parent, folder }]);
+    });
+    stopped ||= found.stopped;
+    for (const path of found.unreadable) unreadable.add(path);
+  }
+  return { names, places, entries: judged, stopped, unreadable: [...unreadable].sort() };
+}
+
+// GitLab#4371: how a producer spells a name it masked before it stored its row: as a path's part (redactedPath), percent-encoded
+// (printedPath) or as a tree name a sentence quotes (printedTreeName).
+const producerSpellings = (name: string): string[] => [redactedPath(name), printedPath(name), printedTreeName(name, pathValues())].filter((spelled) => spelled !== name);
+const encodedMask = (text: string): string => text.replaceAll(MASK_PLACEHOLDER, encodedTargetPath(MASK_PLACEHOLDER));
+const isWholeMask = (text: string): boolean => text === MASK_PLACEHOLDER || text === encodedTargetPath(MASK_PLACEHOLDER);
+const holdsMask = (text: string): boolean => text.includes(MASK_PLACEHOLDER) || text.includes(encodedTargetPath(MASK_PLACEHOLDER));
+
+// Every text a value holds, the two name lists aside.
+function textsOf(document: object): string[] {
+  const texts: string[] = [];
+  const pending: unknown[] = Object.entries(document).filter(([key]) => key !== "maskedNames" && key !== "carriedNames").map(([, value]) => value);
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") texts.push(value);
+    else if (value !== null && typeof value === "object") for (const entry of Object.values(value)) pending.push(entry);
+  }
+  return texts;
+}
+
+// Where a path starts: the text's start, or after a space, a quote or a bracket.
+const PATH_START = "(?<![^\\s\"'`(])";
+
+// GitLab#4371: the candidate names a producer masked in `document`, which therefore no longer spells them. A name counts where
+// the masked form stands at the place the tree holds it, under its folder's name. A whole placeholder with no folder above it
+// counts only where it starts a path (a folder) or stands alone (a file), so any other hidden value does not bring in the name.
+function maskedMentions(document: object, candidates: ReadonlyMap<string, string>, places: ReadonlyMap<string, readonly Place[]>): Set<string> {
+  const mentioned = new Set<string>();
+  if (places.size === 0) return mentioned;
+  const text = textsOf(document).filter(holdsMask).join("\n");
+  if (!text) return mentioned;
+  for (const [name, form] of candidates) {
+    const at = places.get(name);
+    if (!at) continue;
+    const spelled = [...new Set([...producerSpellings(name), form, encodedMask(form)])].filter(holdsMask);
+    const stands = ({ parent, folder }: Place): boolean => spelled.some((shown) => {
+      if (parent) return [parent, ...producerSpellings(parent)].some((above) => text.includes(`${above}/${shown}`));
+      if (!isWholeMask(shown)) return text.includes(shown);
+      return new RegExp(`${PATH_START}${alternatives([shown])}${folder ? "/" : "(?![\\w/~-]|\\.\\w)"}`).test(text);
+    });
+    if (at.some(stands)) {
+      mentioned.add(name);
+      const stem = name.replace(EXTENSION, "");
+      if (candidates.has(stem)) mentioned.add(stem);
     }
   }
-  return { names, entries: judged, stopped, unreadable: [...unreadable].sort() };
+  return mentioned;
 }
 
 // The keys that hold Harvey's own vocabulary, and that vocabulary. A key alone says nothing about its value: a mutation
@@ -373,6 +432,23 @@ function hidingBoth(current: string, prior: string): string {
   return isMaskedForm(current, prior) ? prior : MASK_PLACEHOLDER;
 }
 
+// GitLab#4371: rows are masked by their producer with this run's values, and an earlier audit's rows with that audit's. Where
+// the form decided for a name (priorMaskedNames) hides more than either, this replaces the weaker spelling in `value`, which
+// no later step can do: the spelling no longer holds the name.
+export function hideWeakerForms(names: ReadonlyMap<string, string>, prior: readonly unknown[]): <T>(value: T) => T {
+  const found = new Map<string, string>();
+  for (const entry of prior as readonly (Partial<MaskedName> | null)[]) {
+    const { name, shown } = entry ?? {};
+    const form = isMaskedForm(name, shown) ? names.get(name!) : undefined;
+    if (form === undefined) continue;
+    for (const weaker of [...producerSpellings(name!), shown!, encodedMask(shown!)]) {
+      if (weaker === form || weaker === encodedMask(form) || !holdsMask(weaker) || isWholeMask(weaker)) continue;
+      found.set(weaker, hidingBoth(found.get(weaker) ?? form, form));
+    }
+  }
+  return overTexts(replacer(found));
+}
+
 // The names a prior document recorded, read as untrusted input. An entry must be a masked form of an entry name
 // (isMaskedForm). A name this run judges secret prints as hidingBoth gives it from the two forms. A name it does not judge
 // (a held value this process does not hold) keeps the prior form only when it does not read as prose and is not text Harvey
@@ -420,8 +496,9 @@ const AFTER_ESCAPE = String.raw`(?<=\\[A-Za-z]|\\u[0-9A-Fa-f]{4}|%(?:25){0,8}[0-
 
 // The names among `candidates` (name to printed form) that a text of `document` holds. Only those are recorded: a tree name the
 // document does not mention is not copied into it. One pass over the texts. With `asWord`, a name counts only where no letter
-// or digit touches it (an escape before it aside), and a fixed field holding Harvey's own value is not read.
-function listedNames(document: object, candidates: ReadonlyMap<string, string>, asWord = false): MaskedName[] {
+// or digit touches it (an escape before it aside), and a fixed field holding Harvey's own value is not read. `masked` are the
+// candidates the document holds only in masked form.
+function listedNames(document: object, candidates: ReadonlyMap<string, string>, asWord = false, masked: ReadonlySet<string> = new Set()): MaskedName[] {
   if (candidates.size === 0) return [];
   const owner = new Map<string, string>();
   for (const name of candidates.keys()) {
@@ -431,7 +508,7 @@ function listedNames(document: object, candidates: ReadonlyMap<string, string>, 
   }
   const any = alternatives(owner.keys());
   const names = asWord ? new RegExp(`(?:(?<![\\p{L}\\p{N}])|${AFTER_ESCAPE})(?:${any})(?![\\p{L}\\p{N}])`, "gu") : new RegExp(any, "g");
-  const held = new Set<string>();
+  const held = new Set<string>(masked);
   const pending: unknown[] = Object.entries(document).filter(([key]) => key !== "maskedNames" && key !== "carriedNames").map(([, value]) => value);
   while (pending.length > 0) {
     const value = pending.pop();
@@ -465,9 +542,10 @@ export function refuseUnmaskedNames(document: { maskedNames?: MaskedName[]; base
 
 // Records on an assembled document the candidate names it holds; a document that holds none has no field. GitLab#4216: each
 // other well-formed entry of `prior` is kept in carriedNames, which nothing prints, so that the audit after this one still
-// has it. One entry per name and no cap: a dropped entry is a name a later report prints readable.
-export function recordMaskedNames(document: { maskedNames?: MaskedName[]; carriedNames?: CarriedName[] }, candidates: ReadonlyMap<string, string>, priorRowsOnly: ReadonlySet<string> = new Set(), prior: readonly unknown[] = []): void {
-  const listed = listedNames(document, candidates).map((entry): MaskedName => (priorRowsOnly.has(entry.name) ? { ...entry, priorRowsOnly: true } : entry));
+// has it. One entry per name and no cap: a dropped entry is a name a later report prints readable. `places`, from the tree's
+// listing, also records a name a producer masked before it stored its row (GitLab#4371).
+export function recordMaskedNames(document: { maskedNames?: MaskedName[]; carriedNames?: CarriedName[] }, candidates: ReadonlyMap<string, string>, priorRowsOnly: ReadonlySet<string> = new Set(), prior: readonly unknown[] = [], places: ReadonlyMap<string, readonly Place[]> = new Map()): void {
+  const listed = listedNames(document, candidates, false, maskedMentions(document, candidates, places)).map((entry): MaskedName => (priorRowsOnly.has(entry.name) ? { ...entry, priorRowsOnly: true } : entry));
   if (listed.length > 0) document.maskedNames = listed;
   else delete document.maskedNames;
   const printed = new Set(listed.map((entry) => entry.name));

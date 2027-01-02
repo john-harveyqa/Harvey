@@ -1841,6 +1841,93 @@ describe("a prior audit's name list, which the client holds", () => {
       expectNeither(later, two);
     });
 
+    // GitLab#4371: a producer masks its path before the row is stored, so the sentence no longer spells the name. Each row
+    // comes from the real producer, run under the values its audit holds.
+    describe("a name a producer masked before it stored its row", () => {
+      const NAME = ONE;
+      const deep = `import DOMPurify from "dompurify";\nexport async function f(h) {\n${"{".repeat(20000)}\nreturn <div>{DOMPurify.sanitize(h)}</div>;\n${"}".repeat(20000)}\n}\n`;
+      const PRODUCERS: readonly [string, (name: string) => Record<string, string>, (root: string, name: string) => Finding[]][] = [
+        ["unanalysed languages", (name) => ({ [`svc/${name}/a.py`]: "x = 1\n" }), (root) => checkUnanalysedLanguages(root)],
+        ["unassessed components", (name) => ({ [`svc/${name}/a.vue`]: "<template></template>\n" }), (root) => checkUnassessedSfcFiles(root)],
+        ["infrastructure scope", (name) => ({ [`svc/${name}/main.tf`]: "resource {}\n" }), (root) => checkInfrastructureScope(root)],
+        ["a workflow's permissions", (name) => ({ [`.github/workflows/${name}.yml`]: NO_PERMISSIONS }), (root) => checkWorkflowPermissions(root)],
+        ["deep nesting", (name) => ({ [`svc/${name}/a.ts`]: "" }), (_root, name) => detectUnwalkableSourceFindings([{ path: `svc/${name}/a.ts`, reason: "too deep", text: "" }])],
+        ["the browser sanitizer", (name) => ({ [`svc/${name}/a.tsx`]: "" }), (_root, name) => detectSsrSanitizerFindings([{ path: `svc/${name}/a.tsx`, text: deep }])],
+        ["unreadable paths", (name) => ({ [`svc/${name}/a.ts`]: "" }), (_root, name) => checkUnreadablePaths([`svc/${name}/a.ts`])],
+        ["a folder at the tree's root", (name) => ({ [`${name}/a.py`]: "x = 1\n" }), (root) => checkUnanalysedLanguages(root)],
+      ];
+      const produced = (values: string[], files: Record<string, string>, make: (root: string) => Finding[]) =>
+        holding(values, () => {
+          const root = tree(files);
+          return { root, rows: make(root) };
+        });
+
+      it.each(PRODUCERS)("is recorded and stays masked in a later audit without the value: %s", (_producer, files, make) => {
+        const first = produced([ONE], files(NAME), (root) => make(root, NAME));
+        expect(first.rows.length).toBeGreaterThan(0);
+        expect(JSON.stringify(first.rows)).not.toContain(NAME);
+        const before = holding([ONE], () => delivered(first.root, first.rows));
+        expect(before.maskedNames?.map((entry) => entry.name)).toContainEqual(expect.stringContaining(NAME));
+        const later = produced([], files(NAME), (root) => make(root, NAME));
+        const two = audit([], () => after(before, later.root, later.rows));
+        expect(two.html).toContain("REDACTED");
+        expect(two.html).not.toContain(NAME);
+      });
+
+      // The places searched for one name grow with the distinct folder names above it, not with how often it occurs.
+      it("keeps one place for a name under folders of one name", () => {
+        const name = `password=${VALUE}`;
+        const root = tree(Object.fromEntries(["a", "b", "c", "d"].map((top) => [`${top}/svc/${name}`, ""])));
+        expect(treeSecretNames([root]).places.get(name)).toEqual([{ parent: "svc", folder: false }]);
+      });
+
+      it("is not recorded from another hidden value alone", () => {
+        const first = produced([ONE], { [`${NAME}/keep`]: "", "src/a.ts": "" }, () => [mention("[REDACTED]")]);
+        const document = holding([ONE], () => delivered(first.root, first.rows));
+        expect(document.maskedNames).toBeUndefined();
+        expect(document.carriedNames).toBeUndefined();
+      });
+
+      const LANGUAGES = (root: string): Finding[] => checkUnanalysedLanguages(root);
+      const UNUSED = (name: string) => (): Finding[] => knipToFindings({ files: [`svc/${name}/a.ts`], issues: [] });
+      // The added row is one a ticket is planned for and names no folder of the tree: the language row itself takes no ticket.
+      const held = (values: string[], files: Record<string, string>, make: (root: string) => Finding[], before?: FindingsDocument) => {
+        const { root, rows: made } = produced(values, files, make);
+        const rows = [...made, mention("public")];
+        return audit(values, () => (before ? after(before, root, rows) : delivered(root, rows)));
+      };
+
+      describe.each([["the unanalysed-language row", "a.py", () => LANGUAGES], ["the unused-file row", "a.ts", UNUSED]])("from %s", (_row, file, make) => {
+        it.each([["the first value first", ONE, TWO], ["the second value first", TWO, ONE]])("prints neither of two values held by different audits, %s", (_order, first, second) => {
+          const files = { [`svc/${BOTH}/${file}`]: "x = 1\n" };
+          const one = held([first], files, make(BOTH));
+          const two = held([second], files, make(BOTH), one.document);
+          expectNeither([second], two);
+          expect(two.document.maskedNames).toEqual([{ name: BOTH, shown: "[REDACTED]" }]);
+          const three = held([], files, make(BOTH), two.document);
+          expectNeither([], three);
+        });
+
+        it("keeps both parts hidden where the later audit masks the suffix by shape alone", () => {
+          const name = `${ONE}-password=${TWO}`;
+          const files = { [`svc/${name}/${file}`]: "x = 1\n" };
+          const one = held([ONE], files, make(name));
+          const two = held([], files, make(name), one.document);
+          expectNeither([], two);
+          const three = held([], files, make(name), two.document);
+          expectNeither([], three);
+        });
+      });
+
+      it("prints neither where a silent audit separates the two", () => {
+        const files = { [`svc/${BOTH}/a.py`]: "x = 1\n" };
+        const one = held([ONE], files, LANGUAGES);
+        const silent = holding([TWO], () => after({ ...one.document, findings: [] }, tree({ x: "" })));
+        const three = held([TWO], files, LANGUAGES, silent);
+        expectNeither([TWO], three);
+      });
+    });
+
     it("is refused by the validator when a carried form is not the name with parts hidden", () => {
       const { errors } = validateFindings({ meta: META, findings: [], carriedNames: [{ name: "password=abc", shown: "fine" }] });
       expect(errors).toEqual(["carriedNames: expected entries of an entry name and a shown form that only hides parts of it"]);
