@@ -366,8 +366,15 @@ export function priorNameEntries(document: { maskedNames?: unknown; carriedNames
   return [document?.maskedNames, document?.carriedNames].flatMap((list) => (list === undefined ? [] : Array.isArray(list) ? (list as unknown[]) : [null]));
 }
 
+// GitLab#4360: where neither form is a masked form of the other, each prints text the other hides, as when one name holds two
+// credential values and no run holds both, so the whole name is hidden.
+function hidingBoth(current: string, prior: string): string {
+  if (current === prior || isMaskedForm(prior, current)) return current;
+  return isMaskedForm(current, prior) ? prior : MASK_PLACEHOLDER;
+}
+
 // The names a prior document recorded, read as untrusted input. An entry must be a masked form of an entry name
-// (isMaskedForm). A name this run judges secret prints as this run masks it, or hides more of that. A name it does not judge
+// (isMaskedForm). A name this run judges secret prints as hidingBoth gives it from the two forms. A name it does not judge
 // (a held value this process does not hold) keeps the prior form only when it does not read as prose and is not text Harvey
 // writes, and reaches current rows only when the current tree holds that name. Each kind of refusal is counted apart. `rows`
 // are the finding rows the report will hold. `ownRecord` says `prior` is the list of the document being rewritten, which
@@ -389,7 +396,7 @@ export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSec
       continue;
     }
     const current = tree.names.get(name!) ?? (redactSecrets(name!, values) !== name ? redactedPath(name!) : undefined);
-    if (current !== undefined) names.set(name!, isMaskedForm(current, shown) ? shown! : current);
+    if (current !== undefined) names.set(name!, hidingBoth(current, shown!));
     else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) {
       if (ownRecord) names.set(name!, shown!);
       else if (name!.length < CARRIED_NAME_MIN) refused.unjudged++;
@@ -468,7 +475,7 @@ export function recordMaskedNames(document: { maskedNames?: MaskedName[]; carrie
   for (const entry of prior as readonly (Partial<CarriedName> | null)[]) {
     const { name, shown } = entry ?? {};
     if (!isMaskedForm(name, shown) || printed.has(name!) || carried.has(name!)) continue;
-    // This run's form hides at least as much as the prior one (priorMaskedNames).
+    // For a name this run judges secret, priorMaskedNames gives a form that hides all the prior one did (hidingBoth).
     const form = candidates.get(name!);
     carried.set(name!, isMaskedForm(name, form) ? form! : shown!);
   }

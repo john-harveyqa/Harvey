@@ -132,6 +132,7 @@ const SCANNER = "a scanner binary reading client files as data";
 const FORGE = "a forge CLI (glab or gh) on Harvey's own tracker";
 const HARVEY_CLI = "Harvey's own CLI; the client-code children it starts are classified at their own spawn";
 const NOT_CLIENT_CODE: Record<string, string> = {
+  "src/bounded-removal.ts#removalFailure": "Harvey's own script, which removes one folder Harvey made and gets an empty environment",
   "src/cli/breadth-sweep.ts#runScanner": HARVEY_CLI,
   "src/cli/corpus-drift.ts#runMutationScan": HARVEY_CLI,
   "src/cli/corpus-m8.ts#<module>": HARVEY_CLI,
@@ -233,6 +234,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/process-tree.ts#readProcessTable": "a fixed /bin/ps read of the process table with a constructed environment; no client data in argv (GitLab#2604)",
   "src/python-child.ts#runIsolatedPython": "python3 -I running Harvey's own program text",
   "src/python-child.ts#runIsolatedPythonAsync.<callback:Promise:0>": "python3 -I running Harvey's own program text",
+  "src/mac-owed-gitlab.ts#glab": FORGE,
   "src/rate-limit-retry.ts#glabReader.<anonymous-function>": FORGE,
   "src/review-threads-github.ts#createGhApi.graphql": FORGE,
   "src/review-threads.ts#createGlabApi.run": FORGE,

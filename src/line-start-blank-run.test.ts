@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -87,8 +86,8 @@ function crossesFromLineStart(source: string): boolean {
 interface Shaped { file: string; line: number; source: string; flags: string }
 
 // Regex literals, and `new RegExp` over a literal or template (an interpolation read as the letter x).
-function shapedPatterns(file: string): Shaped[] {
-  const parsed = ts.createSourceFile(file, readFileSync(join(repoRoot, file), "utf8"), ts.ScriptTarget.Latest, true);
+function shapedPatterns(file: string, code = readFileSync(join(repoRoot, file), "utf8")): Shaped[] {
+  const parsed = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
   const out: Shaped[] = [];
   const add = (node: ts.Node, source: string, flags: string): void => {
     if (flags.includes("m") && source.includes("^") && crossesFromLineStart(source)) out.push({ file, line: parsed.getLineAndCharacterOfPosition(node.getStart()).line + 1, source, flags });
@@ -112,29 +111,70 @@ function shapedPatterns(file: string): Shaped[] {
 const firstPartyCode = ROOTS.flatMap((root) => readRecursiveSafe(join(repoRoot, root)).map((path) => `${root}/${path.replaceAll("\\", "/")}`))
   .filter((file) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(file) && !/(?:^|\/)(?:node_modules|__fixtures__|__tests__)\/|\.test\.[cm]?[tj]sx?$/.test(file));
 
-// `matchAll` steps past an empty match; a hand-written `exec` loop stays on it for ever (612-R1-1), and no test timeout
-// can stop a synchronous loop.
-function slowOnBlankLines(source: string, flags: string): boolean {
-  const pattern = new RegExp(source, flags.includes("g") ? flags : `${flags}g`);
-  const text = `${"\n".repeat(LINES)}\u0001`;
-  return cpuMsPerPass(() => void Array.from(text.matchAll(pattern))) >= CEILING_MS;
+// GitLab #4341, #4366: nothing can stop one synchronous match, so each pattern is read on texts of blank lines that grow
+// until one is over the CPU ceiling: by a line at a time up to 20 lines, by 5% up to 1,000, then by half again. For a
+// pattern costing c*r^n from its first lines that reaches the ceiling within 1,000 lines, the read that stops it costs at
+// most about r * (ceiling/c)^0.05 ceilings, and (ceiling/c)^0.05 is under 3 for a c of a nanosecond. Nothing here bounds
+// a blow-up that starts only after hundreds of lines (`^\s{1000}(?:\s+)+a`), or one still under the ceiling at 1,000
+// lines: one step there is dozens of lines or more, and that read can hang.
+const LENGTHS = [1];
+while (LENGTHS.at(-1)! < LINES) {
+  const last = LENGTHS.at(-1)!;
+  LENGTHS.push(Math.min(LINES, Math.ceil(last * (last < 1_000 ? 1.05 : 1.5))));
 }
+
+const threadCpuMs = (): number => {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1_000;
+};
+
+// The number of blank lines at which one read reached the ceiling. `matchAll` steps past an empty match; a hand-written
+// `exec` loop stays on it for ever (612-R1-1), and no test timeout can stop a synchronous loop.
+function slowOnBlankLines(source: string, flags: string): number | undefined {
+  const pattern = new RegExp(source, flags.includes("g") ? flags : `${flags}g`);
+  return LENGTHS.find((lines) => {
+    const text = `${"\n".repeat(lines)}\u0001`;
+    const before = threadCpuMs();
+    void Array.from(text.matchAll(pattern));
+    return threadCpuMs() - before >= CEILING_MS;
+  });
+}
+
+const report = (patterns: readonly Shaped[]): string[] =>
+  patterns
+    .filter((p) => slowOnBlankLines(p.source, p.flags) !== undefined)
+    .map((p) => `${p.file}:${p.line} /${p.source}/${p.flags}: keep the leading white space on its line, [^\\S\\n\\r\\u2028\\u2029]*`);
 
 describe("line-start patterns whose leading white space can cross lines", () => {
   it("none takes more than linear time on a long run of blank lines", () => {
-    const slow = firstPartyCode.flatMap(shapedPatterns)
-      .filter((p) => slowOnBlankLines(p.source, p.flags))
-      .map((p) => `${p.file}:${p.line} /${p.source}/${p.flags}: keep the leading white space on its line, [^\\S\\n\\r\\u2028\\u2029]*`);
-    expect(slow).toEqual([]);
+    expect(report(firstPartyCode.flatMap((file) => shapedPatterns(file)))).toEqual([]);
   });
 
   it.each(["^\\s*$", "^\\s*(?:#.*)?$"])("times %s, which matches the empty string, and does not call it slow", (source) => {
     expect(crossesFromLineStart(source)).toBe(true);
-    expect(slowOnBlankLines(source, "m")).toBe(false);
+    expect(slowOnBlankLines(source, "m")).toBeUndefined();
   });
 
-  it("calls a pattern that rereads the run slow", () => {
-    expect(slowOnBlankLines("^\\s*alpha:", "m")).toBe(true);
+  // The line counts bound the work each planted pattern is given: a quadratic one is stopped before the full text, and
+  // one that grows faster after far fewer lines (GitLab #4341).
+  it.each([
+    ["quadratic", String.raw`^\s*alpha:`, LINES],
+    ["cubic", String.raw`^\s*-?\s*key:`, 5_000],
+    ["exponential", String.raw`^(?:\s+)+key:`, 40],
+    ["three-or-more exponential", String.raw`^(?:\s{3,})+key:`, 100],
+    ["six-or-more exponential", String.raw`^(?:\s{6,})+key:`, 150],
+  ])("reports a planted %s pattern by file and line", (_growth, source, mostLines) => {
+    const planted = shapedPatterns("src/planted.ts", `// planted\nexport const key = /${source}/m;\n`);
+    expect(report(planted)).toEqual([expect.stringContaining(`src/planted.ts:2 /${source}/m:`)]);
+    expect(slowOnBlankLines(source, "m")).toBeLessThanOrEqual(mostLines);
+  });
+
+  it("reports only the slow patterns of several read in one run, in either order", () => {
+    const code = [String.raw`/^(?:\s+)+a/m`, String.raw`/^[^\S\n]*b/m`, String.raw`/^\s*$/m`, String.raw`/^\s*-?\s*c/m`].map((literal) => `void ${literal};`);
+    for (const lines of [code, [...code].reverse()]) {
+      const slow = report(shapedPatterns("src/planted.ts", lines.join("\n")));
+      expect(slow.map((row) => row.split(" ")[0])).toEqual(["src/planted.ts:1", "src/planted.ts:4"]);
+    }
   });
 
   it("finds the files it reads", () => {

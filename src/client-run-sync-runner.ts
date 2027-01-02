@@ -4,7 +4,7 @@
 // termination or a hang-up, and when Harvey is gone. Killed outright, it leaves that to the group's watcher
 // (src/owned-group-watch.ts).
 import { type ChildProcess, spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { removalFailure } from "./bounded-removal.js";
 import { ownRunGroup } from "./client-run-group.js";
 import type { OwnedRunReport, OwnedRunRequest } from "./client-run-sync.js";
 
@@ -20,13 +20,10 @@ const SOCKET_FD = 3;
 
 let group: ReturnType<typeof ownRunGroup> | undefined;
 let abandoned = false;
-const scratch: { folder?: string } = {};
+const scratch: { folder?: string; withinMs?: number } = {};
 function removeScratch(): void {
-  try {
-    if (scratch.folder !== undefined) rmSync(scratch.folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch {
-    // Harvey tries again when it reads the report, and says so if the folder stays.
-  }
+  // A folder that stays is tried again by Harvey when it reads the report, and Harvey says so.
+  if (scratch.folder !== undefined) removalFailure(scratch.folder, scratch.withinMs!);
 }
 async function abandon(): Promise<void> {
   if (abandoned) return;
@@ -106,6 +103,7 @@ const harveyGone = (): boolean => process.ppid !== request.parent;
 if (harveyGone()) process.exit(1);
 setInterval(() => { if (harveyGone()) void abandon(); }, HARVEY_POLL_MS);
 scratch.folder = request.removeAfter;
+scratch.withinMs = request.removeWithinMs;
 const report = await runOwned(request);
 removeScratch();
 process.stdout.write(JSON.stringify(report), () => process.exit(0));

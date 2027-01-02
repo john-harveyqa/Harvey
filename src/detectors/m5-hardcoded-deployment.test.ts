@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import { readEntriesSafe } from "../fs-walk.js";
-import type { SourceInput } from "./common.js";
+import { parseFresh, readonlySourceFile, withSourceParseCache, type SourceInput, type SourceParseCache } from "./common.js";
 import {
   detectM1HardcodedTenantFindings,
   detectM5HardcodedDeploymentFindings,
@@ -288,5 +288,49 @@ describe("M5 hardcoded deployment classifier (#1929)", () => {
     expect(M5_HARDCODED_DEPLOYMENT_METADATA.ownershipExclusions).toContain("M1-owned");
     expect(M5_HARDCODED_DEPLOYMENT_METADATA.fallback).toContain("Dynamic/computed values");
     expect(M5_HARDCODED_DEPLOYMENT_METADATA.findingIds).toContain(M5_HARDCODED_SOURCE_COVERAGE_ID);
+  });
+});
+
+// GitLab #4325: both detectors ask whether the file is a client module once per literal, and that answer reads the
+// directive prologue. Counted as statement reads, so the row does not depend on how fast the host is.
+describe("the directive prologue is read once per file, not once per literal", () => {
+  const SIZE = 500;
+  const literals = `export const tenantConfig = [${'{ tenantId: "org_4f9a2c1b" },'.repeat(SIZE)}];\n`;
+  const prologue = '"a";\n'.repeat(SIZE);
+
+  const countedReads = (files: SourceInput[], run: (files: SourceInput[]) => unknown[]) => {
+    let reads = 0;
+    const cache: SourceParseCache = {
+      parse: (_path, _text, create) => {
+        const sf = create();
+        const statements = new Proxy(sf.statements, {
+          get: (target, property) => {
+            if (typeof property === "string" && /^\d+$/.test(property)) reads += 1;
+            return Reflect.get(target, property) as unknown;
+          },
+        });
+        return readonlySourceFile(Object.assign(sf, { statements }));
+      },
+    };
+    return { found: withSourceParseCache(cache, () => run(files)).length, reads };
+  };
+
+  it.each([
+    ["M1 hardcoded tenant", detectM1HardcodedTenantFindings],
+    ["M5 hardcoded deployment", detectM5HardcodedDeploymentFindings],
+  ])("%s", (_name, detect) => {
+    const { reads } = countedReads([{ path: "src/thing.ts", text: prologue + literals }], detect);
+    expect(reads).toBeGreaterThanOrEqual(SIZE);
+    expect(reads).toBeLessThan(10 * SIZE);
+  });
+
+  it("keeps each file's own answer when several share a run, in either order", () => {
+    const client = { path: "src/a.ts", text: `"use strict";\n"use client";\n${literals}` };
+    const server = { path: "src/b.ts", text: `"use strict";\n${literals}` };
+    for (const files of [[client, server], [server, client]]) {
+      const found = withSourceParseCache({ parse: parseFresh }, () => detectM1HardcodedTenantFindings(files));
+      expect(found).toHaveLength(SIZE);
+      expect(found.every((finding) => finding.location?.startsWith("src/a.ts:"))).toBe(true);
+    }
   });
 });
