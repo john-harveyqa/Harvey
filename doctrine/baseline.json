@@ -15,9 +15,9 @@
     "at": "2026-12-28"
   },
   "docs/runbooks/azure-devops-smoke.md": {
-    "sha": "d690ee9e560f5e4f4f9fd6e53cced9a34e02b0edff058c3a0003bfe16f96d1cf",
-    "entryId": "DD-0247",
-    "at": "2026-12-10"
+    "sha": "91bfe425c095844ed3f1d7e9a3fee104c6f99168cfbb3d647dce60f8cb783f31",
+    "entryId": "DD-0420",
+    "at": "2027-01-02"
   },
   "docs/runbooks/connected-access-hardening.md": {
     "sha": "fb949aaa97ee39acab0042579bde4f36726a714fd7feb8ac4a464813f027da1c",
@@ -25,9 +25,9 @@
     "at": "2026-11-29"
   },
   "docs/runbooks/corpus-advisory-refresh.md": {
-    "sha": "f7464d16345039457fa80f3b79716cc29a11ac22aebd8a2db8d21578db678900",
-    "entryId": "DD-0313",
-    "at": "2026-12-16"
+    "sha": "0e5cede615334c93b21dbb2a9b31ba51a4980f2317777ec20177ddf37e8881aa",
+    "entryId": "DD-0422",
+    "at": "2027-01-02"
   },
   "docs/runbooks/dry-run-calibration.md": {
     "sha": "7b619b70d8d968f00e82a55a1745da95d3af10f47a9f248643ca6f247d1cc112",
@@ -65,19 +65,19 @@
     "at": "2026-12-16"
   },
   "docs/runbooks/jira-smoke.md": {
-    "sha": "e524b7a4c46f03a24058ae92053f01e35b14f6ebd3cafaf111a6e683c3774bae",
-    "entryId": "DD-0248",
-    "at": "2026-12-10"
+    "sha": "bb363fb6042ca91dac1910c8cb6511bb2593ad398651a61efacf5e85a2b08e36",
+    "entryId": "DD-0421",
+    "at": "2027-01-02"
   },
   "docs/runbooks/m2-pentest-ops.md": {
-    "sha": "69b9461c300006c939049752c02b5fb5f541ff65630d5406d3770b758bd694ed",
-    "entryId": "DD-0404",
-    "at": "2027-01-01"
+    "sha": "001b4cdfe44a7069b0effb7abfc4726cfeb09351323b4a23d223097a93f1fe53",
+    "entryId": "DD-0425",
+    "at": "2027-01-02"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "0252ea22ed699d7ee2c24ca9d7d6f8ef0442d8e0906ce6064240104fd4169834",
-    "entryId": "DD-0369",
-    "at": "2026-12-28"
+    "sha": "ed1f8272cf5822f206402d67d60f9a1b2c9e50db8e9583d806c54c447e19c6aa",
+    "entryId": "DD-0423",
+    "at": "2027-01-02"
   },
   "docs/runbooks/README.md": {
     "sha": "da0722941844b5395993e24c6f4e38c638308f96e7ef5247eb0ac43aeaea93fc",
