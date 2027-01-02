@@ -9,7 +9,7 @@ import type { Reporter, TestModule, Vitest } from "vitest/node";
 // not from any test, and the default summary names no test at all, so the natural reading is "the
 // suite is broken somewhere" and the natural response is a bisect.
 //
-// This reporter does not change the exit code: a reporter channel that timed out may also have lost a
+// For that error this reporter does not change the exit code: a reporter channel that timed out may also have lost a
 // result, and suppressing the error wholesale is the decisional REASON in vitest.config.ts. It says,
 // after the summary, which kind of failure the run had: how many tests failed, whether every collected
 // test reported a final result, and that the remaining errors are infrastructure.
@@ -178,10 +178,19 @@ export default class InfrastructureErrorReporter implements Reporter {
       this.results.unhandled.push(unhandledLine(error));
       this.writeResults();
     };
-    process.prependListener("unhandledRejection", late);
+    // GitLab#4412: vitest removes its rejection listener when it closes, and the two here stop Node from failing the
+    // process itself, so they have to fail it. Before the close, vitest's listener prints the error and exits.
+    let closed = false;
+    process.prependListener("unhandledRejection", (reason) => {
+      process.exitCode ||= 1;
+      if (closed) console.error(`Unhandled rejection after vitest closed, failing the run (GitLab#4412): ${unhandledLine(reason)}`);
+      late(reason);
+    });
     process.on("uncaughtExceptionMonitor", late);
     // A global teardown that rejects reaches neither listener: vitest catches it around `close`.
     if (vitest) {
+      // Called in the same tick as the removal of vitest's listener, so no rejection falls between the two.
+      vitest.onClose(() => { closed = true; });
       const close = vitest.close.bind(vitest);
       vitest.close = () => close().catch((error: unknown) => { late(error); throw error; });
     }
