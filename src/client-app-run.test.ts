@@ -634,7 +634,7 @@ describe.runIf(SEATBELT)("the build copy of a really installed checkout (GitLab 
     const root = fresh("harvey-2450-ws-");
     lockAbove(root, fresh("harvey-2450-home-"));
     const target = join(root, "apps", "web");
-    expect(() => stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-2450-ws-build-", "build")).toThrow("the build resolves its packages from ../.. from the folder named as the audit target, above that folder, and Harvey copies nothing above it for a sandboxed build, so the build was not run; rerun with --checkout-root naming that folder (../.. from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the build with no sandbox, in the checkout itself");
+    expect(() => stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-2450-ws-build-", "build")).toThrow("the build resolves its packages from ../.. from the folder named as the audit target, above that folder, and Harvey copies nothing above it for a sandboxed build, so the build was not run; rerun with --checkout-root naming that folder (../.. from the target) to copy it, or with HARVEY_CLIENT_SANDBOX=unavailable to run the build with no sandbox");
   });
 
   // 448-R2-1 with the Prisma CLI: a `workspace:*` spec (prismaCliSpec -> bare `prisma`) runs the workspace's own CLI
