@@ -7,8 +7,8 @@
 // preload in a folder the client can write would run there. Its environment is the constant below; the run's program,
 // arguments, folder and environment reach it as data on its standard input.
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { removalDeadlineMs, removalFailure } from "./bounded-removal.js";
 import type { RunGroupEnd } from "./run-group-end.js";
 
 export interface OwnedRunRequest {
@@ -26,6 +26,8 @@ export interface OwnedRunRequest {
   passOutput?: boolean;
   /** A folder Harvey made for the run's temporary files, removed once its processes are ended. */
   removeAfter?: string;
+  /** How long that removal may take (src/bounded-removal.ts); the runner has none of the operator's settings to read. */
+  removeWithinMs?: number;
   /** A run with the `suite` option: the signal it is stopped with at `streamBytes`, and whether it gets the socket the runner holds as fd 3. */
   suite?: { stopSignal: "SIGTERM"; socket: boolean };
 }
@@ -87,10 +89,10 @@ export function ownedRunSync(file: string, args: readonly string[], options: Run
 export function ownedRunSync(file: string, args: readonly string[], options: RunPlace & { suite?: { socketFd?: number; streamBytes?: number } }): object {
   const { suite } = options;
   const streamBytes = suite === undefined ? STREAM_BYTES : suite.streamBytes ?? SUITE_STREAM_BYTES;
-  const request: OwnedRunRequest = { parent: process.pid, file, args: [...args], cwd: options.cwd, env: { ...options.env }, streamBytes, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.passOutput ? { passOutput: true } : {}), ...(options.removeAfter === undefined ? {} : { removeAfter: options.removeAfter }), ...(suite === undefined ? {} : { suite: { stopSignal: "SIGTERM", socket: suite.socketFd !== undefined } }) };
+  const request: OwnedRunRequest = { parent: process.pid, file, args: [...args], cwd: options.cwd, env: { ...options.env }, streamBytes, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.passOutput ? { passOutput: true } : {}), ...(options.removeAfter === undefined ? {} : { removeAfter: options.removeAfter, removeWithinMs: removalDeadlineMs() }), ...(suite === undefined ? {} : { suite: { stopSignal: "SIGTERM", socket: suite.socketFd !== undefined } }) };
   // Two streams of `streamBytes` in base64, and room for the rest of the report.
   const runner = spawnSync(process.execPath, ["--import", "tsx", "src/client-run-sync-runner.ts"], { cwd: HARVEY, env: RUNNER_ENV, input: JSON.stringify(request), encoding: "utf8", stdio: ["pipe", "pipe", "inherit", ...(suite?.socketFd === undefined ? [] : [suite.socketFd])], maxBuffer: 3 * streamBytes });
-  const left = options.removeAfter === undefined ? undefined : removalFailure(options.removeAfter);
+  const left = options.removeAfter === undefined ? undefined : removalFailure(options.removeAfter, removalDeadlineMs());
   const kept = left === undefined ? {} : { scratchLeft: left };
   let report: OwnedRunReport;
   try {
@@ -103,20 +105,6 @@ export function ownedRunSync(file: string, args: readonly string[], options: Run
   const text = (stream: string): string => Buffer.from(stream, "base64").toString("utf8");
   if (suite !== undefined) return { status: report.status, signal: report.signal, ...(report.error === undefined ? {} : { errorCode: report.error }), stdout: text(report.stdout), stderr: text(report.stderr), end: report.end, ...kept };
   return { status: report.status, ...(report.error === undefined ? {} : { error: report.error }), output: `${text(report.stdout)}${text(report.stderr)}`, end: report.end, ...kept };
-}
-
-/**
- * Removes the folder a run was given, and says why it is still there. Never throws: a process the run left can still be
- * writing in it, and the run's report is read whatever becomes of the folder. A writer can also make the folder again
- * after it was removed, which counts as left.
- */
-function removalFailure(folder: string): string | undefined {
-  try {
-    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    return existsSync(folder) ? "made again" : undefined;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code ?? "error";
-  }
 }
 
 /** How `run` failed, for a reason that has no output of the run to quote; undefined when it ended with exit code 0. */
