@@ -16,9 +16,10 @@
 // operator's HARVEY_CLIENT_SANDBOX=unavailable runs the client's code unsandboxed there. What a profile does not stop is
 // written beside seatbeltProfile.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { removeWithin } from "./bounded-removal.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { holdRegistryCredentialFile, INSTALL_CREDENTIAL_FILE, REGISTRY_CREDENTIAL_MIN_LENGTH, registryCredentialValues } from "./secret-redact.js";
 
@@ -774,13 +775,13 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
   // and holds nothing Harvey reads back, so a removal that keeps failing is logged, never thrown into the caller.
   const cleanup = (): void => {
     try {
-      rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      removeWithin(runDir);
     } catch (error) {
       console.error(`⚠ a client-code run's folder was not removed yet (${(error as NodeJS.ErrnoException).code ?? "error"}): a process it started is still writing there`);
       // One later try, which does not keep Harvey's process alive: such a writer usually ends with its suite.
       setTimeout(() => {
         try {
-          rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          removeWithin(runDir);
         } catch {
           // Left in the operator's temporary folder; the line above named it.
         }

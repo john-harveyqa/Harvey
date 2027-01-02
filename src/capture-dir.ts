@@ -1,13 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeOrReport } from "./bounded-removal.js";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const owned = new Set<string>();
 let installed = false;
 
 const removeOwned = (): void => {
-  for (const dir of owned) rmSync(dir, { recursive: true, force: true });
+  for (const dir of owned) removeOrReport(dir, "a temporary capture folder");
   owned.clear();
 };
 

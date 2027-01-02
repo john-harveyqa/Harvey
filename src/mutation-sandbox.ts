@@ -14,6 +14,7 @@ import { ClientSandboxRefusal, linkFreePath, realOrSelf, realPathOf } from "./cl
 import { isUnreadablePathError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { printedPath } from "./scan/evidence-label.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
+import { removeOrReport } from "./bounded-removal.js";
 
 function within(parent: string, child: string): boolean {
   const rel = relative(parent, child);
@@ -203,8 +204,7 @@ export function removeRunFolder(path: string): boolean {
     console.error(`⚠ M8: the run folder ${path} is no longer the folder Harvey made, so nothing was deleted through it`);
     return false;
   }
-  rmSync(path, { recursive: true, force: true });
-  return true;
+  return removeOrReport(path, "M8: the run folder");
 }
 
 /**

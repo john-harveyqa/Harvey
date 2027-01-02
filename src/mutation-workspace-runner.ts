@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,7 @@ import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspac
 import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, helperCheckGapReason, helperReader, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
+import { removeOrReport } from "./bounded-removal.js";
 
 type State = "complete" | "bounded" | "no-production" | "no-tests" | "tests-not-assessed" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed" | "folder-link";
 interface WorkspaceResult {
@@ -487,7 +488,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     if (error instanceof ClientSandboxRefusal) return stop("sandbox-not-assessed", error.message);
     return stop("discovery-failed", error instanceof Error ? error.message : String(error));
   }
-  finally { if (runFolderIntact(child)) rmSync(child, { recursive: true, force: true }); }
+  finally { if (runFolderIntact(child)) removeOrReport(child, "M8: a workspace's run folder"); }
 }
 
 export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { storage: string; cliPath: string; flags?: string[]; planOnly?: boolean }): Record<string, unknown> {

@@ -33,7 +33,7 @@
 import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isSpecialFile, isUnreadablePathError, pathIsTooLong, readCitedTextInside, readEntriesSafe, readFileInside, readRegularFileText, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
@@ -100,6 +100,7 @@ import {
   type KnipReport,
 } from "../quality-scan.js";
 import { stripTerminalControls } from "../terminal-controls.js";
+import { removeOrReport } from "../bounded-removal.js";
 
 // node_modules/.bin shim (not require.resolve — knip's package.json "exports" map doesn't expose
 // its bin script as an importable subpath). jscpd is started by runJscpd's own default (GitLab #2474).
@@ -632,7 +633,7 @@ function execKnip(
   // GitLab #2349: one folder per run holds Harvey's configuration, the verdict, the sandbox profile and the child's
   // HOME and TMPDIR; it is the only place the child may write, and it is deleted after the run.
   const configDir = realpathSync.native(mkdtempSync(join(tmpdir(), "harvey-knip-")));
-  cleanups.push(() => rmSync(configDir, { recursive: true, force: true }));
+  cleanups.push(() => removeOrReport(configDir, "knip's run folder"));
   const childHome = join(configDir, "home");
   const childTmp = join(configDir, "tmp");
   mkdirSync(childHome);

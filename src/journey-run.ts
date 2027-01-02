@@ -5,7 +5,7 @@
 // the discovery identities -> close the artifact over every suite/project/test exactly once. One
 // task's failure never cancels a sibling; the aggregate is computed only after every task settled.
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readEntriesSafe, statSafe } from "./fs-walk.js";
 import { admitJourneyTasks, type JourneyAdmittedTask, type JourneyAuthorizationInput } from "./journey-run-admission.js";
@@ -30,6 +30,7 @@ import type { JourneyInventoryV2 } from "./journey-schema.js";
 import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { hideQuotedValuesJoined, redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import type { TerminalRedactor } from "./terminal-controls.js";
+import { removeWithin } from "./bounded-removal.js";
 
 interface JourneyRunOptions {
   inventory: JourneyInventoryV2;
@@ -132,7 +133,7 @@ function collectArtifacts(root: string, outputDirs: readonly string[], ownedOutp
 
 function removeRawOutput(dir: string): JourneyRunTaskV1["rawOutputLeft"] {
   try {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    removeWithin(dir);
     return undefined;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "error";
