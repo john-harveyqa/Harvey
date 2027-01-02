@@ -14,7 +14,7 @@ import { DIRECTORY_ENTRY_LIMIT, entryNamesUnder, readNamesBounded } from "../fs-
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
 import { heldRedactor, redactTerminalText } from "../terminal-controls.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
-import type { MaskedName } from "../findings.js";
+import type { CarriedName, MaskedName } from "../findings.js";
 import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER } from "./target-path-identity.js";
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
@@ -360,6 +360,12 @@ const readsAsProse = (name: string): boolean => name.trim().split(/\s+/).every((
 // A held value shorter than this is not one a name is judged by.
 const CARRIED_NAME_MIN = 4;
 
+// GitLab#4216: every name a prior document holds, printed by it (maskedNames) or not (carriedNames). A field that is no list
+// stands as one malformed entry.
+export function priorNameEntries(document: { maskedNames?: unknown; carriedNames?: unknown } | undefined): unknown[] {
+  return [document?.maskedNames, document?.carriedNames].flatMap((list) => (list === undefined ? [] : Array.isArray(list) ? (list as unknown[]) : [null]));
+}
+
 // The names a prior document recorded, read as untrusted input. An entry must be a masked form of an entry name
 // (isMaskedForm). A name this run judges secret prints as this run masks it, or hides more of that. A name it does not judge
 // (a held value this process does not hold) keeps the prior form only when it does not read as prose and is not text Harvey
@@ -419,7 +425,7 @@ function listedNames(document: object, candidates: ReadonlyMap<string, string>, 
   const any = alternatives(owner.keys());
   const names = asWord ? new RegExp(`(?:(?<![\\p{L}\\p{N}])|${AFTER_ESCAPE})(?:${any})(?![\\p{L}\\p{N}])`, "gu") : new RegExp(any, "g");
   const held = new Set<string>();
-  const pending: unknown[] = Object.entries(document).filter(([key]) => key !== "maskedNames").map(([, value]) => value);
+  const pending: unknown[] = Object.entries(document).filter(([key]) => key !== "maskedNames" && key !== "carriedNames").map(([, value]) => value);
   while (pending.length > 0) {
     const value = pending.pop();
     if (typeof value === "string") for (const [found] of value.matchAll(names)) held.add(owner.get(found)!);
@@ -447,14 +453,27 @@ export function refuseUnmaskedNames(document: { maskedNames?: MaskedName[]; base
   const prior = overTexts(replacer(replacements(recorded)));
   const { baseline, readinessDiff, ...rest } = document;
   const held = listedNames({ ...current(rest), ...prior({ baseline, readinessDiff }) }, new Map(unjudgedNames.map((name) => [name, MASK_PLACEHOLDER])), true).length;
-  if (held > 0) throw new Error(`Delivery refused: ${held} name(s) that the prior audit document masked would print readable. Each reads as ordinary words or numbers, this run does not hold the credential that made it secret, and this report's text holds it. Run again in a process holding the engagement credentials the prior run held, with the prior findings document unedited.`);
+  if (held > 0) throw new Error(`Delivery refused: ${held} name(s) that an earlier audit masked would print readable. Each reads as ordinary words or numbers, this run does not hold the credential that made it secret, and this report's text holds it. Run again in a process holding the engagement credentials the earlier runs held, with the prior findings document unedited.`);
 }
 
-// Records on an assembled document the candidate names it holds; a document that holds none has no field.
-export function recordMaskedNames(document: { maskedNames?: MaskedName[] }, candidates: ReadonlyMap<string, string>, priorRowsOnly: ReadonlySet<string> = new Set()): void {
+// Records on an assembled document the candidate names it holds; a document that holds none has no field. GitLab#4216: each
+// other well-formed entry of `prior` is kept in carriedNames, which nothing prints, so that the audit after this one still
+// has it. One entry per name and no cap: a dropped entry is a name a later report prints readable.
+export function recordMaskedNames(document: { maskedNames?: MaskedName[]; carriedNames?: CarriedName[] }, candidates: ReadonlyMap<string, string>, priorRowsOnly: ReadonlySet<string> = new Set(), prior: readonly unknown[] = []): void {
   const listed = listedNames(document, candidates).map((entry): MaskedName => (priorRowsOnly.has(entry.name) ? { ...entry, priorRowsOnly: true } : entry));
   if (listed.length > 0) document.maskedNames = listed;
   else delete document.maskedNames;
+  const printed = new Set(listed.map((entry) => entry.name));
+  const carried = new Map<string, string>();
+  for (const entry of prior as readonly (Partial<CarriedName> | null)[]) {
+    const { name, shown } = entry ?? {};
+    if (!isMaskedForm(name, shown) || printed.has(name!) || carried.has(name!)) continue;
+    // This run's form hides at least as much as the prior one (priorMaskedNames).
+    const form = candidates.get(name!);
+    carried.set(name!, isMaskedForm(name, form) ? form! : shown!);
+  }
+  if (carried.size > 0) document.carriedNames = [...carried.keys()].sort().map((name) => ({ name, shown: carried.get(name)! }));
+  else delete document.carriedNames;
 }
 
 // GitLab #4065: the paths a report's rows sit at also reach their titles, sentences and ids. This finds each path, folder and

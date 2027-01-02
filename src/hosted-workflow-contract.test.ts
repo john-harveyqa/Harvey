@@ -17,8 +17,11 @@
 //        - light:runtime-freshness starts on a `changes:` rule on GitLab; the hosted job always starts and
 //          decides from `git diff` over the same paths inside its heredoc, printing SKIPPED otherwise.
 //        - light:delivery's `before_script` extra (browser libraries) is a step of its own on GitHub.
-//        - light:verify reads main's test-dependency manifest artifact on GitHub (`actions: read` and the
-//          step's GITHUB_TOKEN), and uploads it on a push or manual run of main (MANIFEST_UPLOAD, GitLab #2722).
+//        - light:verify's one command, `pnpm verify`, is split over four hosted jobs (GitLab #3778): verify-plan selects
+//          the tests, the verify-shard matrix runs them, verify-static runs the other steps, and verify is the verdict.
+//          Each row pins its job's command (`part`), and item 7 holds the parts to the whole.
+//        - verify-plan and verify read main's test-dependency manifest artifact on GitHub (`actions: read` and the
+//          step's GITHUB_TOKEN), and verify uploads it on a push or manual run of main (MANIFEST_UPLOAD, GitLab #2722).
 //   3. The hosted job passes only by running its command: the step exists once, has no `if`, no
 //      `continue-on-error`, no `|| true`, runs under the same bash flags as GitLab's heredoc, follows the
 //      checkout and the prepare action, and the job has no `if` or `continue-on-error` beyond the rows below.
@@ -32,6 +35,10 @@
 //   6. No GitLab job a hosted job mirrors (nor ci:ready, which has none) can be created by a GitLab pipeline of any
 //      source (GitLab #2922). They stay in .gitlab-ci.yml only as the reference rows 2 and 4 read; a rule that starts one
 //      again would put it back on a paused runner, in front of an on-demand job that waits behind it.
+//   7. The split jobs together are `pnpm verify` (GitLab #3778): verify-static runs exactly the steps of package.json's
+//      `verify:steps` other than the test step and the manifest copy, in their order; verify runs the manifest copy; the
+//      matrix is 1 to the shard count verify-plan is given; and verify waits for every other part and runs whatever
+//      became of them. That the shards together run the selection is checked on each run (`test-deps merge`).
 // Rows are checked against both files, so removing a GitLab line or adding one fails here, whichever host moved.
 
 import { readFileSync } from "node:fs";
@@ -57,6 +64,14 @@ interface Mirror {
   readonly stepEnv?: Readonly<Record<string, string>>;
   /** The job ends with the reviewed MANIFEST_UPLOAD step. */
   readonly manifestUpload?: true;
+  /** The job runs this part of the GitLab job's command, not the whole of it (GitLab #3778). */
+  readonly part?: string;
+  /** The reviewed `needs:` and `strategy:`, where the job has one. */
+  readonly needs?: string | readonly string[];
+  readonly strategy?: Mapping;
+  /** Reviewed steps between the checkout and the prepare action, and after the command, each with a label. */
+  readonly beforePrepare?: readonly LabelledStep[];
+  readonly afterCommand?: readonly LabelledStep[];
   /** The only `if:` the hosted job may carry, and why. */
   readonly jobIf?: string;
   /** The hosted run decides from `git diff` over these paths (the `changes:` paths GitLab's job had), and prints SKIPPED when none changed. */
@@ -76,7 +91,7 @@ const MOVED_WITHOUT_MIRROR: readonly string[] = ["ci:ready"];
  */
 const DIFF_BASE = "$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)";
 
-/** light:verify's last step: on a push or manual run of the default branch, the traced run's manifest becomes the run's artifact. */
+/** The verdict job's last step: on a push or manual run of the default branch, the traced run's manifest becomes the run's artifact. */
 const MANIFEST_UPLOAD = {
   name: "Publish the test-dependency manifest",
   // The same runs src/test-deps.ts publishReason publishes from; any other condition leaves main unpublished, and
@@ -86,18 +101,64 @@ const MANIFEST_UPLOAD = {
   with: { path: ".harvey-verify/test-deps-manifest.json.gz", archive: false, "include-hidden-files": true, "if-no-files-found": "error", "retention-days": 90 },
 } as const;
 
+/** GitLab #3296: without the memory, swap and process caps a runaway test takes the runner and the log with it. */
+const CAPPED = "--init --memory=14g --memory-swap=14g --pids-limit=8192";
+const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
+const DOWNLOAD = "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333";
+const SHARD_DIR = ".harvey-verify/shards";
+
+/** What `pnpm verify` runs in the shards, and what verify runs itself; verify-static runs every other step. */
+const TEST_STEP = "pnpm test:select";
+const MANIFEST_COPY_STEP = "pnpm manifest:log";
+
 const MIRRORS: readonly Mirror[] = [
+  {
+    hosted: "verify-plan",
+    gitlab: "light:verify",
+    step: "Select the tests and split them into shards",
+    timeout: 15,
+    part: "pnpm test-deps plan --shards 4 </dev/null",
+    // GitLab #2722: the test selection lists and downloads main's manifest artifact, which takes `actions: read` and
+    // the run's read-only token.
+    permissions: { contents: "read", actions: "read" },
+    stepEnv: { GITHUB_TOKEN: "${{ github.token }}" },
+    afterCommand: [["the plan upload", { uses: UPLOAD, with: { name: "verify-plan", path: `${SHARD_DIR}/plan.json`, "include-hidden-files": true, "if-no-files-found": "error", overwrite: true, "retention-days": 7 } }]],
+  },
+  {
+    hosted: "verify-shard",
+    gitlab: "light:verify",
+    step: "Run the tests of this shard",
+    timeout: 60,
+    part: 'pnpm exec verify-guard pnpm test-deps shard "$SHARD" </dev/null',
+    containerOptions: CAPPED,
+    needs: "verify-plan",
+    strategy: { "fail-fast": false, matrix: { shard: [1, 2, 3, 4] } },
+    stepEnv: { SHARD: "${{ matrix.shard }}" },
+    beforePrepare: [["the plan download", { uses: DOWNLOAD, with: { name: "verify-plan", path: SHARD_DIR } }]],
+    afterCommand: [["the record upload", { uses: UPLOAD, if: "always()", with: { name: "verify-shard-${{ matrix.shard }}", path: `${SHARD_DIR}/shard-\${{ matrix.shard }}.json`, "include-hidden-files": true, "if-no-files-found": "warn", overwrite: true, "retention-days": 7 } }]],
+  },
+  {
+    hosted: "verify-static",
+    gitlab: "light:verify",
+    step: "Every verify step but the tests",
+    timeout: 30,
+    part: "node tools/verify-steps.mjs -- pnpm typecheck:measured -- pnpm validate:typecheck-memory -- pnpm lint -- pnpm knip -- pnpm test-only-exports -- pnpm validate:precision -- pnpm validate:doctrine -- pnpm validate:env-census </dev/null",
+    containerOptions: CAPPED,
+  },
   {
     hosted: "verify",
     gitlab: "light:verify",
-    step: "pnpm verify",
-    timeout: 100,
-    // GitLab #3296: without the memory, swap and process caps a runaway test takes the runner and the log with it.
-    containerOptions: "--init --memory=14g --memory-swap=14g --pids-limit=8192",
-    // GitLab #2722: the test selection lists and downloads main's manifest artifact, which takes `actions: read`.
+    step: "Every job passed and every selected test ran in exactly one shard",
+    timeout: 20,
+    part: "pnpm test-deps merge </dev/null",
+    needs: ["verify-plan", "verify-shard", "verify-static"],
+    // A skipped job counts as passed for a required check, so the verdict runs whatever happened before it.
+    jobIf: "always()",
     permissions: { contents: "read", actions: "read" },
-    // GitLab #2722: the read-only token for that fetch; src/cli/test-deps.ts removes it from the test processes.
-    stepEnv: { GITHUB_TOKEN: "${{ github.token }}" },
+    stepEnv: { GITHUB_TOKEN: "${{ github.token }}", VERIFY_NEEDS: "${{ toJSON(needs) }}" },
+    beforePrepare: [["the download of the plan and the records", { uses: DOWNLOAD, with: { pattern: "verify-*", "merge-multiple": true, path: SHARD_DIR } }]],
+    afterCommand: [["the manifest copy", { name: "Print the manifest copy", run: `$AS_NODE ${MANIFEST_COPY_STEP} </dev/null` }]],
     manifestUpload: true,
   },
   { hosted: "migration-contract", gitlab: "ci:migration-contract", step: "Migration contract", timeout: 20 },
@@ -146,8 +207,6 @@ const HEREDOC = /^[^\n]*?\bbash (-\S+ pipefail|-\S+) <<'(\w+)'\n([\s\S]*?)\n\s*\
 const MEMORY_SAMPLE = [`peak_file=$(mktemp)`, `ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &`, `sampler=$!`, `status=0`];
 const AS_NODE_PREFIX = "env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh";
 
-const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
-const UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 /** The reviewed top-level keys of the hosted workflow other than `jobs`; any other key, or another value, is unreviewed. */
 const WORKFLOW_SHAPE: Readonly<Record<string, unknown>> = {
   name: "ci",
@@ -209,6 +268,7 @@ function shapeDifference(actual: unknown, expected: Record<string, unknown>): st
 }
 
 type Mapping = Record<string, unknown>;
+type LabelledStep = readonly [label: string, shape: Mapping];
 const isMapping = (value: unknown): value is Mapping => value !== null && typeof value === "object" && !Array.isArray(value);
 const lines = (text: string): string[] => text.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
 /** `a && b` and two lines are the same commands in the same order; the subshell parentheses GitLab writes are not a command. */
@@ -253,8 +313,32 @@ interface Step {
   readonly with?: Mapping;
 }
 
+/** Item 7: every way the jobs `pnpm verify` is split over fall short of it. */
+function splitProblems(jobs: Mapping, scripts: Readonly<Record<string, string>>): string[] {
+  const problems: string[] = [];
+  const job = (name: string): Mapping => (isMapping(jobs[name]) ? jobs[name] : {});
+  const runs = (name: string): string => ((job(name).steps ?? []) as Step[]).map((s) => s.run ?? "").join("\n");
+  const steps = (command: string): string[] => command.replace(/ <\/dev\/null\s*$/, "").split(" -- ").slice(1);
+  // The first step of the script is a notice to other sessions of one machine; a hosted job has none beside it.
+  const whole = steps(scripts["verify:steps"] ?? "").filter((step) => !step.startsWith("node tools/local-yield.mjs --notice "));
+  for (const step of [TEST_STEP, MANIFEST_COPY_STEP]) if (!whole.includes(step)) problems.push(`\`verify:steps\` has no step \`${step}\`, which the split verify jobs stand for`);
+  const rest = whole.filter((step) => step !== TEST_STEP && step !== MANIFEST_COPY_STEP);
+  const ran = steps(runs("verify-static").trim());
+  if (ran.join("\n") !== rest.join("\n")) problems.push(`hosted job verify-static runs [${ran.join(", ")}], and the steps of \`verify:steps\` besides the test step and the manifest copy are [${rest.join(", ")}]`);
+  if (!runs("verify").includes(MANIFEST_COPY_STEP)) problems.push(`hosted job verify does not run \`${MANIFEST_COPY_STEP}\``);
+
+  const planned = Number(/ plan --shards (\d+) /.exec(runs("verify-plan"))?.[1] ?? 0);
+  const matrix = ((job("verify-shard").strategy as Mapping | undefined)?.matrix as Mapping | undefined)?.shard;
+  if (planned === 0 || canon(matrix) !== canon(Array.from({ length: planned }, (_, i) => i + 1))) problems.push(`hosted job verify-plan splits the tests over ${planned} shards and the verify-shard matrix runs ${canon(matrix)}`);
+
+  const waitsFor = job("verify").needs;
+  const others = Object.keys(jobs).filter((name) => name.startsWith("verify-")).sort();
+  if (!Array.isArray(waitsFor) || canon([...waitsFor].sort()) !== canon(others)) problems.push(`hosted job verify waits for ${canon(waitsFor)}, and the other parts of \`pnpm verify\` are ${canon(others)}`);
+  return problems;
+}
+
 /** Every way the contract finds the three files out of step, one sentence each. Empty when they agree. */
-function contractProblems(gitlabText: string, hostedText: string, actionText: string, mirrors: readonly Mirror[] = MIRRORS): string[] {
+function contractProblems(gitlabText: string, hostedText: string, actionText: string, mirrors: readonly Mirror[] = MIRRORS, scripts: Readonly<Record<string, string>> = SCRIPTS): string[] {
   const problems: string[] = [];
   const gitlab = parse(gitlabText) as Mapping;
   const hosted = parse(hostedText) as Mapping;
@@ -334,6 +418,8 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
       container: { image, options: mirror.containerOptions ?? "--init" },
       steps: job.steps,
       ...(mirror.permissions ? { permissions: mirror.permissions } : {}),
+      ...(mirror.needs ? { needs: mirror.needs } : {}),
+      ...(mirror.strategy ? { strategy: mirror.strategy } : {}),
     });
     if (jobShape) problems.push(`${at}: the job ${jobShape}: a key the contract does not list (needs, env, shell, strategy, services, permissions, concurrency, working-directory, continue-on-error...) can stop the command from running or change what runs it`);
 
@@ -341,15 +427,18 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
     const preparedAt = steps.findIndex((s) => s.uses === "./.github/actions/prepare");
     const checkoutAt = steps.findIndex((s) => typeof s.uses === "string" && s.uses.startsWith("actions/checkout@"));
     if (checkoutAt !== 0 || steps[0]?.with?.["fetch-depth"] !== 0) problems.push(`${at}: its first step is not a full-history checkout`);
-    if (preparedAt !== 1) problems.push(`${at}: its second step is not the prepare action`);
-    const wanted: [string, Record<string, unknown>][] = [
+    const before = mirror.beforePrepare ?? [];
+    if (preparedAt !== 1 + before.length) problems.push(`${at}: its ${before.length === 0 ? "second step" : `step ${1 + before.length}`} is not the prepare action`);
+    const wanted: LabelledStep[] = [
       ["the full-history checkout", { uses: CHECKOUT, with: { "fetch-depth": 0, "persist-credentials": false } }],
+      ...before,
       ["the prepare action", { uses: "./.github/actions/prepare" }],
       ...(mirror.hosted === "delivery" ? [[`step "${DELIVERY_EXTRA.hostedStep}"`, { name: DELIVERY_EXTRA.hostedStep, run: steps.find((x) => x.name === DELIVERY_EXTRA.hostedStep)?.run }] as [string, Record<string, unknown>]] : []),
       [`step "${mirror.step}"`, { name: mirror.step, run: steps.find((x) => x.name === mirror.step)?.run, ...(mirror.stepEnv ? { env: mirror.stepEnv } : {}) }],
       ...(mirror.hosted === "delivery"
         ? [["the artifact upload", { uses: UPLOAD, if: "always()", with: { name: "report-pdf-acceptance", path: steps[steps.length - 1]?.with?.path, "retention-days": 7, "if-no-files-found": "ignore" } }] as [string, Record<string, unknown>]]
         : []),
+      ...(mirror.afterCommand ?? []),
       ...(mirror.manifestUpload ? [["the manifest upload", { ...MANIFEST_UPLOAD, uses: UPLOAD }] as [string, Record<string, unknown>]] : []),
     ];
     const reviewedIf = (i: number, step: Step): boolean => {
@@ -392,6 +481,10 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
     if (/\|\|\s*(?:true|:)\b|;\s*true\b|\bset\s+\+e\b/.test(run)) problems.push(`${at}: step "${mirror.step}" swallows a failure (\`|| true\`, \`; true\` or \`set +e\`)`);
     if (mirror.baseLines && !heredoc) problems.push(`${at}: step "${mirror.step}" resolves its diff base outside a \`bash -e\` heredoc, where a failed lookup need not stop it`);
     let expected = core.commands;
+    if (mirror.part !== undefined) {
+      if (core.commands.join("\n") !== "pnpm verify </dev/null") problems.push(`${at}: runs a part of \`pnpm verify </dev/null\`, and GitLab runs\n${core.commands.map((l) => `    ${l}`).join("\n")}`);
+      expected = [mirror.part];
+    }
     if (mirror.diffPaths) {
       const paths = mirror.diffPaths;
       expected = [
@@ -426,6 +519,8 @@ function contractProblems(gitlabText: string, hostedText: string, actionText: st
     }
   }
 
+  problems.push(...splitProblems(jobs, scripts));
+
   // The prepare action against the default before_script.
   const base = (((gitlab.default as Mapping | undefined)?.before_script ?? []) as unknown[]).filter((l): l is string => typeof l === "string");
   const composite = isMapping(action.runs) && Array.isArray(action.runs.steps) ? (action.runs.steps as Step[]) : [];
@@ -450,6 +545,7 @@ const read = (file: string): string => readFileSync(join(root, file), "utf8");
 const GITLAB = read(".gitlab-ci.yml");
 const HOSTED = read(".github/workflows/ci.yml");
 const ACTION = read(".github/actions/prepare/action.yml");
+const SCRIPTS = (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts;
 
 /** Replace exactly one occurrence, so a mutation that no longer applies fails the test instead of passing it. */
 function mutate(text: string, from: string, to: string): string {
@@ -508,9 +604,9 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["a GitLab gate command changed", (g, h, a) => [mutate(g, "gate site-forms pnpm test:site-forms", "gate site-forms pnpm test:site-forms-v2"), h, a], /hosted job delivery[^]*but GitLab runs/],
       ["the GitLab command of a memory-framed job changed", (g, h, a) => [mutate(g, "ci/gitlab/run-push-time-gates.sh </dev/null || status=$?", "ci/gitlab/run-push-time-gates.sh --fast </dev/null || status=$?"), h, a], /hosted job push-gates[^]*but GitLab runs/],
       ["the GitLab memory frame no longer documented", (g, h, a) => [mutate(g, 'exit "$status"\n      HARVEY_CI_SCRIPT\n  # GitLab #1688', 'exit 0\n      HARVEY_CI_SCRIPT\n  # GitLab #1688'), h, a], /hosted job verify[^]*documented frame/],
-      ["continue-on-error on the command step", (g, h, a) => [g, mutate(h, "      - name: pnpm verify\n", "      - name: pnpm verify\n        continue-on-error: true\n"), a], /hosted job verify[^]*continue-on-error/],
+      ["continue-on-error on the command step", (g, h, a) => [g, mutate(h, "      - name: Run the tests of this shard\n", "      - name: Run the tests of this shard\n        continue-on-error: true\n"), a], /hosted job verify-shard[^]*continue-on-error/],
       ["an `if` that can skip the command step", (g, h, a) => [g, mutate(h, "      - name: Site build\n", "      - name: Site build\n        if: ${{ false }}\n"), a], /hosted job site-build[^]*can be skipped/],
-      ["a failure swallowed with || true", (g, h, a) => [g, mutate(h, "run: $AS_NODE pnpm verify </dev/null", "run: $AS_NODE pnpm verify </dev/null || true"), a], /hosted job verify[^]*swallows a failure/],
+      ["a failure swallowed with || true", (g, h, a) => [g, mutate(h, "run: $AS_NODE pnpm test-deps merge </dev/null", "run: $AS_NODE pnpm test-deps merge </dev/null || true"), a], /hosted job verify [^]*swallows a failure/],
       ["the command step deleted", (g, h, a) => [g, mutate(h, "      - name: Effectiveness digest\n", "      - name: Effectiveness digest (gone)\n"), a], /hosted job push-digest[^]*exactly one `run` step/],
       ["the unprivileged wrapper dropped", (g, h, a) => [g, mutate(h, "run: $AS_NODE ci/gitlab/run-push-time-gates.sh </dev/null", "run: ci/gitlab/run-push-time-gates.sh </dev/null"), a], /hosted job push-gates[^]*unprivileged wrapper/],
       ["heredoc bash flags weakened", (g, h, a) => [g, mutate(h, "          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n          cd site", "          $AS_NODE bash -eu <<'HARVEY_CI_SCRIPT'\n          cd site"), a], /hosted job site-build[^]*heredoc runs under bash/],
@@ -531,9 +627,9 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["an unknown top-level workflow key", (g, h, a) => [g, mutate(h, "defaults:\n  run:\n    shell: bash\n", "defaults:\n  run:\n    shell: bash\n  # reviewed\nrun-name: x\n"), a], /unreviewed top-level key run-name/],
       ["a changed workflow permission", (g, h, a) => [g, mutate(h, "permissions:\n  contents: read\n", "permissions:\n  contents: write\n"), a], /hosted workflow `permissions:` is not the reviewed one/],
       ...["--memory=14g", "--memory-swap=14g", "--pids-limit=8192"].map((limit): (typeof cases)[number] => [
-        `verify's container without ${limit} (GitLab #3296)`,
-        (g, h, a) => [g, mutate(h, ` ${limit}`, ""), a],
-        /hosted job verify[^]*differs from the reviewed shape at `container`/,
+        `a shard's container without ${limit} (GitLab #3296)`,
+        (g, h, a) => [g, mutate(h, `runner down.\n      options: ${CAPPED}`, `runner down.\n      options: ${CAPPED.replace(` ${limit}`, "")}`), a],
+        /hosted job verify-shard[^]*differs from the reviewed shape at `container`/,
       ]),
       ["a changed timeout", (g, h, a) => [g, mutate(h, "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30", "  site-build:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 1"), a], /hosted job site-build[^]*timeout-minutes/],
       ["an extra step in a job", (g, h, a) => [g, mutate(h, "      - name: Site build\n", "      - name: Extra\n        run: true\n      - name: Site build\n"), a], /hosted job site-build[^]*steps, the reviewed job has/],
@@ -547,15 +643,26 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       ["push-digest's base back on the unset stopgap variable", (g, h, a) => [g, mutate(h, "          CI_MERGE_REQUEST_DIFF_BASE_SHA=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)\n", '          CI_MERGE_REQUEST_DIFF_BASE_SHA="$HARVEY_TEST_SELECTION_BASE"\n'), a], /hosted job push-digest[^]*but GitLab runs/],
       ["runtime-freshness's failed lookup swallowed", (g, h, a) => [g, mutate(h, "          base=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null)\n", "          base=$(tools/harvey-tsx src/cli/test-deps.ts diff-base </dev/null || true)\n"), a], /hosted job runtime-freshness[^]*swallows a failure/],
       ["runtime-freshness diffing against a fallback when no base resolves", (g, h, a) => [g, mutate(h, '--no-renames "$base" HEAD', '--no-renames "${base:-HEAD}" HEAD'), a], /hosted job runtime-freshness[^]*but GitLab runs/],
-      ["the manifest upload's condition changed so main never publishes", (g, h, a) => [g, mutate(h, "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n", "github.ref == 'refs/heads/master'\n"), a], /hosted job verify[^]*manifest upload[^]*differs from the reviewed shape at `if`/],
-      ["the manifest upload allowed to find no file", (g, h, a) => [g, mutate(h, "          if-no-files-found: error\n", "          if-no-files-found: warn\n"), a], /hosted job verify[^]*manifest upload[^]*differs from the reviewed shape at `with`/],
-      ["the manifest upload's condition moved onto the verify command", (g, h, a) => [g, mutate(h, "      - name: pnpm verify\n", "      - name: pnpm verify\n        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n"), a], /hosted job verify[^]*step 2 has an `if`/],
-      ["the manifest upload removed", (g, h, a) => [g, mutate(h, "      - name: Publish the test-dependency manifest\n", "      - name: Something else\n"), a], /hosted job verify[^]*manifest upload[^]*differs from the reviewed shape at `name`/],
-      ["the verify step's env given another variable", (g, h, a) => [g, mutate(h, "          GITHUB_TOKEN: ${{ github.token }}\n", "          GITHUB_TOKEN: ${{ github.token }}\n          HARVEY_TEST_SELECTION_BASE: HEAD\n"), a], /hosted job verify[^]*step 2[^]*differs from the reviewed shape at `env`/],
-      ["verify's job permissions widened", (g, h, a) => [g, mutate(h, "      actions: read\n", "      actions: write\n"), a], /hosted job verify[^]*differs from the reviewed shape at `permissions`/],
+      ["the manifest upload's condition changed so main never publishes", (g, h, a) => [g, mutate(h, "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n", "github.ref == 'refs/heads/master'\n"), a], /hosted job verify [^]*manifest upload[^]*differs from the reviewed shape at `if`/],
+      ["the manifest upload allowed to find no file", (g, h, a) => [g, mutate(h, "          if-no-files-found: error\n          retention-days: 90\n", "          if-no-files-found: warn\n          retention-days: 90\n"), a], /hosted job verify [^]*manifest upload[^]*differs from the reviewed shape at `with`/],
+      ["the manifest upload's condition moved onto the verdict's command", (g, h, a) => [g, mutate(h, "      - name: Every job passed and every selected test ran in exactly one shard\n", "      - name: Every job passed and every selected test ran in exactly one shard\n        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n"), a], /hosted job verify [^]*step 3 has an `if`/],
+      ["the manifest upload removed", (g, h, a) => [g, mutate(h, "      - name: Publish the test-dependency manifest\n", "      - name: Something else\n"), a], /hosted job verify [^]*manifest upload[^]*differs from the reviewed shape at `name`/],
+      ["the plan step's env given another variable", (g, h, a) => [g, mutate(h, "          GITHUB_TOKEN: ${{ github.token }}\n        run: $AS_NODE pnpm test-deps plan", "          GITHUB_TOKEN: ${{ github.token }}\n          HARVEY_TEST_SELECTION_BASE: HEAD\n        run: $AS_NODE pnpm test-deps plan"), a], /hosted job verify-plan[^]*step 2[^]*differs from the reviewed shape at `env`/],
+      ["the run's token handed to the tests of a shard", (g, h, a) => [g, mutate(h, "          SHARD: ${{ matrix.shard }}\n", "          SHARD: ${{ matrix.shard }}\n          GITHUB_TOKEN: ${{ github.token }}\n"), a], /hosted job verify-shard[^]*differs from the reviewed shape at `env`/],
+      ["the plan job's permissions widened", (g, h, a) => [g, mutate(h, "      actions: read\n    container:\n      image: node:24.19.0-bookworm\n      options: --init\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - uses: ./.github/actions/prepare\n", "      actions: write\n    container:\n      image: node:24.19.0-bookworm\n      options: --init\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n      - uses: ./.github/actions/prepare\n"), a], /hosted job verify-plan[^]*differs from the reviewed shape at `permissions`/],
       ["job permissions on a job that has none reviewed", (g, h, a) => [g, mutate(h, "  policy:\n    runs-on: ubuntu-24.04\n", "  policy:\n    permissions:\n      actions: read\n    runs-on: ubuntu-24.04\n"), a], /hosted job policy[^]*unreviewed key\(s\) permissions/],
       ["a job shaped like light:site-build (changes on both rules) with no hosted mirror (520-R1-1)", (g, h, a) => [`${g}\nlight:new-filtered-both:\n  stage: test\n  script:\n    - echo hi\n  rules:\n    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'\n      changes:\n        - src/**/*\n    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'\n      changes:\n        - src/**/*\n`, h, a], /GitLab job light:new-filtered-both starts on its own/],
       ["a GitLab job whose extends cannot be resolved", (g, h, a) => [`${g}\nlight:new-broken:\n  extends: .no-such-template\n  stage: test\n  script:\n    - echo hi\n`, h, a], /GitLab job light:new-broken cannot be classified/],
+      // GitLab #3778: each way the split verify could go green without having run all of `pnpm verify`.
+      ["a shard dropped from the matrix", (g, h, a) => [g, mutate(h, "shard: [1, 2, 3, 4]", "shard: [1, 2, 3]"), a], /splits the tests over 4 shards and the verify-shard matrix runs \[1,2,3\]/],
+      ["a plan over more shards than the matrix runs", (g, h, a) => [g, mutate(h, "plan --shards 4", "plan --shards 5"), a], /splits the tests over 5 shards/],
+      ["a step dropped from the static job", (g, h, a) => [g, mutate(h, " -- pnpm lint", ""), a], /hosted job verify-static runs \[pnpm typecheck:measured, pnpm validate:typecheck-memory, pnpm knip/],
+      ["the verdict not waiting for the static job", (g, h, a) => [g, mutate(h, "needs: [verify-plan, verify-shard, verify-static]", "needs: [verify-plan, verify-shard]"), a], /hosted job verify waits for \["verify-plan","verify-shard"\]/],
+      ["the verdict skipped when a job before it failed", (g, h, a) => [g, mutate(h, "    if: always()\n    runs-on", "    runs-on"), a], /hosted job verify [^]*job-level `if` is undefined, the row allows "always\(\)"/],
+      ["the verdict skipped when the run is cancelled", (g, h, a) => [g, mutate(h, "    if: always()\n    runs-on", "    if: ${{ !cancelled() }}\n    runs-on"), a], /hosted job verify [^]*the row allows "always\(\)"/],
+      ["the verdict no longer told what the other jobs did", (g, h, a) => [g, mutate(h, "          VERIFY_NEEDS: ${{ toJSON(needs) }}\n", ""), a], /hosted job verify [^]*differs from the reviewed shape at `env`/],
+      ["the manifest copy dropped", (g, h, a) => [g, mutate(h, "run: $AS_NODE pnpm manifest:log </dev/null", "run: $AS_NODE true"), a], /hosted job verify does not run `pnpm manifest:log`/],
+      ["GitLab's verify running something other than `pnpm verify`", (g, h, a) => [mutate(g, "pnpm verify </dev/null || status=$?", "pnpm verify:changed </dev/null || status=$?"), h, a], /hosted job verify-shard[^]*runs a part of `pnpm verify <\/dev\/null`, and GitLab runs/],
       ["a hosted job with no GitLab counterpart", (g, h, a) => [g, `${h}\n  extra:\n    runs-on: ubuntu-24.04\n    steps: []\n`, a], /hosted job extra mirrors no GitLab job/],
       ["the prepare action skipped", (g, h, a) => [g, mutate(h, "      - uses: ./.github/actions/prepare\n      - name: Migration contract", "      - name: Migration contract"), a], /hosted job migration-contract[^]*prepare action/],
       ["a new default before_script line", (g, h, a) => [mutate(g, "  interruptible: true\n  before_script:\n", "  interruptible: true\n  before_script:\n    - corepack prepare yarn@1 --activate\n"), h, a], /prepare action lacks[^]*yarn@1/],
@@ -627,6 +734,11 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       expect(contractProblems(manual, HOSTED, ACTION)).toEqual([]);
     });
 
+    it("a step added to `verify:steps` and not to the hosted jobs is reported (GitLab #3778)", () => {
+      const grown = { ...SCRIPTS, "verify:steps": `${SCRIPTS["verify:steps"]!} -- pnpm validate:new-gate` };
+      expect(contractProblems(GITLAB, HOSTED, ACTION, MIRRORS, grown).join("\n")).toMatch(/hosted job verify-static runs [^]*pnpm validate:env-census, pnpm validate:new-gate\]/);
+    });
+
     it("names only the job a mutation touched, with the other jobs clean in the same run", () => {
       const found = contractProblems(GITLAB, mutate(HOSTED, "gate conditional-scan tools/harvey-tsx", "gate conditional-scan-x tools/harvey-tsx"), ACTION);
       expect(found.every((p) => p.startsWith("hosted job policy"))).toBe(true);
@@ -636,7 +748,7 @@ describe("each hosted job is held to the GitLab job it mirrors (GitLab #2725)", 
       const planted: [string, string][] = [
         ["gate pg-controls pnpm test:pg-controls", "gate pg-controls pnpm test:pg-controls-x"],
         ["gate conditional-scan tools/harvey-tsx", "gate conditional-scan-x tools/harvey-tsx"],
-        ["run: $AS_NODE pnpm verify </dev/null", "run: $AS_NODE pnpm verify </dev/null || true"],
+        ["run: $AS_NODE pnpm test-deps merge </dev/null", "run: $AS_NODE pnpm test-deps merge </dev/null || true"],
       ];
       for (const order of [planted, [...planted].reverse()]) {
         const hosted = order.reduce((text, [from, to]) => mutate(text, from, to), HOSTED);

@@ -11,6 +11,14 @@ import "./sync-stdio.js";
 //                               <path> is read against the working directory and must be in the manifest
 //                               or known to git (tracked, or untracked and unignored), else exit 1
 //   test-deps run    [--base R] print the selection, then run exactly those files (or the full suite)
+//   test-deps plan --shards N [--base R]
+//                               make the selection `run` would make and split its files over N shards, longest first
+//                               by the time main measured; writes .harvey-verify/shards/plan.json (GitLab #3778)
+//   test-deps shard <n>         run shard n of that plan and leave shard-<n>.json beside it: the files it ran and, on a
+//                               run that publishes, their traced rows
+//   test-deps merge             print the selection, hold the shards' records against the plan (every selected file ran
+//                               in exactly one shard) and the jobs in VERIFY_NEEDS to success, then, on a run that
+//                               publishes, assemble and publish the manifest from the shards' rows
 //   test-deps diff-base         print the commit a CI job diffs against (a pull request's base, or a gh-ci
 //                               push's merge base with origin/main); exit 1 naming why when none resolves
 //
@@ -66,10 +74,11 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
-  assembleManifest, checkManifest, formatMainOnly, formatSelection, githubManifestCandidate, isPullRequestRun, mainOnlyLeftOut, MANIFEST_PATH, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, testReaders, trustedGithubPublication, trustedPublication, tracedRows, unexplainedStaleness,
+  assembleManifest, checkManifest, classifyTrace, formatMainOnly, formatSelection, githubManifestCandidate, isPullRequestRun, mainOnlyLeftOut, MANIFEST_PATH, manifestJson, parseManifest, parseNameStatus,
+  publishFreshRows, PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, testReaders, trustedGithubPublication, trustedPublication, tracedRows, unexplainedStaleness,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
+import { expectedSeconds, partition, shardProblems, unmetNeeds, type FileResult, type ShardPlan, type ShardRecord } from "../test-shards.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
 import { ciDiffBase, githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 import { isCliEntryPoint } from "../cli-entry-point.js";
@@ -515,31 +524,33 @@ async function publishManifest(manifestPath: string): Promise<{ published: true 
   return { published: true };
 }
 
-/** One traced vitest run over `files`; returns the test files vitest reported as not passed. */
 /** This process was signalled while a trace run was in flight: stop, do not read the child's 128+n exit as a failed test. */
 class TraceSignalled extends Error {
   constructor(readonly status: number, signal: NodeJS.Signals) { super(`test-deps: stopped by ${signal}; nothing was written`); }
 }
 
-async function traceRun(root: string, files: readonly string[], out: string, results: string, extraArgs: readonly string[] = []): Promise<{ status: number; failed: string[]; workerDied: boolean }> {
-  // GitLab #2145: the reporter in vitest.infrastructure-errors.ts writes this file when the run ended on a worker death.
-  const workerDeath = `${results}.worker-death`;
-  const { status, received } = await runInOwnGroup(vitestBin(root), ["run", "--config", TRACE_CONFIG, "--reporter=default", `--reporter=${INFRASTRUCTURE_REPORTER}`, "--reporter=json", `--outputFile.json=${results}`, ...extraArgs, ...files.map((f) => join(root, f))], {
+/** One vitest run over `files`, with what its reporter wrote to `results`: the files that finished, none when the run died before its end. */
+async function reportedRun(root: string, files: readonly string[], results: string, args: readonly string[] = [], env: NodeJS.ProcessEnv = {}): Promise<{ status: number; received: NodeJS.Signals | null; ran: FileResult[] }> {
+  const { status, received } = await runInOwnGroup(vitestBin(root), ["run", "--reporter=default", `--reporter=${INFRASTRUCTURE_REPORTER}`, ...args, ...files.map((f) => join(root, f))], {
     cwd: root,
     stdio: "inherit",
-    env: { ...testEnv(), HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out, HARVEY_WORKER_DEATH_MARKER: workerDeath },
+    env: { ...testEnv(), HARVEY_FILE_RESULTS: results, ...env },
   });
-  if (received) throw new TraceSignalled(status, received);
-  let failed: string[] = [];
-  try {
-    const report = JSON.parse(readFileSync(results, "utf8")) as { testResults?: Array<{ name: string; status: string }> };
-    failed = (report.testResults ?? []).filter((t) => t.status !== "passed" && t.status !== "skipped").map((t) => relative(root, t.name));
-  } catch { /* no report: the status alone decides */ }
-  // A marker with a zero status is another vitest's (a test that runs one on purpose), not this run's death.
-  return { status, failed, workerDied: status !== 0 && existsSync(workerDeath) };
+  return { status, received, ran: existsSync(results) ? (JSON.parse(readFileSync(results, "utf8")) as FileResult[]) : [] };
 }
 
-async function trace(root: string, files: readonly string[]): Promise<TraceRecord[]> {
+/** One traced vitest run over `files`; `failed` names the test files that did not pass. */
+async function traceRun(root: string, files: readonly string[], out: string, results: string, extraArgs: readonly string[] = []): Promise<{ status: number; failed: string[]; workerDied: boolean; ran: FileResult[] }> {
+  // GitLab #2145: the reporter in vitest.infrastructure-errors.ts writes this file when the run ended on a worker death.
+  const workerDeath = `${results}.worker-death`;
+  const { status, received, ran } = await reportedRun(root, files, results, ["--config", TRACE_CONFIG, ...extraArgs], { HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out, HARVEY_WORKER_DEATH_MARKER: workerDeath });
+  if (received) throw new TraceSignalled(status, received);
+  // A marker with a zero status is another vitest's (a test that runs one on purpose), not this run's death.
+  return { status, failed: ran.filter((result) => !result.passed).map((result) => result.file), workerDied: status !== 0 && existsSync(workerDeath), ran };
+}
+
+/** A traced run of `files`: its records, and what each file did. `ran` is filled as the run goes, so a caller that catches a failure still has it. */
+async function trace(root: string, files: readonly string[], ran: FileResult[] = []): Promise<TraceRecord[]> {
   const dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-"));
   const out = join(dir, "trace.jsonl");
   try {
@@ -556,6 +567,7 @@ async function trace(root: string, files: readonly string[]): Promise<TraceRecor
       writeFileSync(out, "");
       first = await traceRun(root, files, out, join(dir, "results-retry.json"), SINGLE_WORKER);
     }
+    ran.push(...first.ran);
     if (first.status !== 0) {
       // A file that fails only under the load of the whole suite is a load artifact, not a defect
       // (CLAUDE.md: re-run the failed file isolated before reading a timeout as a failure). Its
@@ -569,6 +581,7 @@ async function trace(root: string, files: readonly string[]): Promise<TraceRecor
       for (const [index, file] of first.failed.entries()) {
         const again = await traceRun(root, [file], out, join(dir, `results-${index + 2}.json`));
         if (again.status !== 0) stillFailing.push(file);
+        else ran.splice(0, ran.length, ...ran.map((result) => (result.file === file ? { ...result, passed: true } : result)));
       }
       if (stillFailing.length > 0) throw new Error(`test-deps: ${stillFailing.join(", ")} failed alone too; a failing test's edge set is partial, so nothing was written`);
     }
@@ -591,6 +604,7 @@ async function trace(root: string, files: readonly string[]): Promise<TraceRecor
 async function generate(root: string, manifestPath: string, full: boolean, previous: { manifest: Manifest } | { reason: string } | null = null): Promise<void> {
   const universe = gitUniverse(root);
   const suite = lightSuite(root);
+  const ran: FileResult[] = [];
   const read = full ? null : readManifestOrReason(manifestPath);
   const existing = read && "manifest" in read ? read.manifest : null;
   if (read && "reason" in read) console.log(`test-deps: ${read.reason}; tracing everything`);
@@ -604,14 +618,21 @@ async function generate(root: string, manifestPath: string, full: boolean, previ
   }
   let traced: { rows: Record<string, TestRow>; fresh: Record<string, TestRow> } = { rows: {}, fresh: {} };
   if (toTrace.length > 0) {
-    const records = await trace(root, toTrace);
+    const records = await trace(root, toTrace, ran);
     const out = tracedRows(full, existing, previous, records, root, universe, toTrace);
     for (const line of out.lines) console.log(line);
     traced = out;
   } else console.log("test-deps: every row is current; nothing to trace");
-  const assembled = assembleManifest(rows, traced, root, universe, GENERATOR, head(root));
+  writeManifest(root, manifestPath, universe, rows, traced, { ...existing?.seconds, ...secondsOf(ran) });
+}
+
+const secondsOf = (ran: readonly FileResult[]): Record<string, number> => Object.fromEntries(ran.map(({ file, seconds }) => [file, seconds]));
+
+/** Assemble and write the manifest of a finished trace, or throw and write nothing. */
+function writeManifest(root: string, manifestPath: string, universe: ReadonlySet<string>, kept: Record<string, TestRow>, traced: { rows: Record<string, TestRow>; fresh: Record<string, TestRow> }, seconds: Readonly<Record<string, number>>): void {
+  const assembled = assembleManifest(kept, traced, root, universe, GENERATOR, head(root));
   if ("problems" in assembled) throw new Error(`test-deps: the traced manifest fails its controls, so nothing was written:\n${assembled.problems.join("\n")}`);
-  const manifest = assembled.manifest;
+  const manifest: Manifest = { ...assembled.manifest, seconds: Object.fromEntries(Object.entries(seconds).filter(([test]) => Object.hasOwn(assembled.manifest.tests, test)).sort(([a], [b]) => (a < b ? -1 : 1))) };
   mkdirSync(dirname(manifestPath), { recursive: true });
   const text = manifestJson(manifest);
   writeFileSync(manifestPath, text);
@@ -780,16 +801,114 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
       // any failure is a reason, printed by publishRows, and the fresh trace is published unchanged.
       const previous = await fetchManifest(manifestPath);
       await generate(root, manifestPath, true, previous);
-      const published = await publishManifest(manifestPath);
-      if ("reason" in published) {
-        if (process.env.CI) { console.error(`test-deps: NOT published: ${published.reason}`); return 1; }
-        console.log(`test-deps: not published (${published.reason}); the manifest is on disk for local selection`);
-      }
-      return 0;
+      return publishStatus(manifestPath);
     }
   }
   const args = files === null ? ["run", "--passWithNoTests", ...exclude.flatMap((path) => ["--exclude", path])] : ["run", ...files.map((f) => join(root, f))];
   return (await runInOwnGroup(vitestBin(root), args, { cwd: root, stdio: "inherit", env: testEnv() })).status;
+}
+
+/** Publish the manifest just written; the exit status of a run that meant to publish it. */
+async function publishStatus(manifestPath: string): Promise<number> {
+  const published = await publishManifest(manifestPath);
+  if (!("reason" in published)) return 0;
+  if (process.env.CI) { console.error(`test-deps: NOT published: ${published.reason}`); return 1; }
+  console.log(`test-deps: not published (${published.reason}); the manifest is on disk for local selection`);
+  return 0;
+}
+
+/** Where the jobs of one run hand their shard files to each other (GitLab #3778). Ignored by git and by this CLI's own universe. */
+const SHARD_DIR = `${VERIFY_ARTIFACT_DIR}/shards`;
+const shardFile = (root: string, name: string): string => join(root, SHARD_DIR, name);
+const universeSha = (universe: ReadonlySet<string>): string => sha256([...universe].sort().join("\n"));
+
+async function plan(root: string, manifestPath: string, baseFlag: string | undefined, shards: number): Promise<number> {
+  const { files: selected, exclude = [], text } = await select(root, manifestPath, baseFlag);
+  const publish = selected === null ? publishReason(process.env) : null;
+  const left = new Set(exclude);
+  const files = selected ?? lightSuite(root).filter((file) => !left.has(file));
+  // The times only balance the shards, so a manifest no selection may use is good enough, and so is none.
+  if (!existsSync(manifestPath)) await fetchManifest(manifestPath);
+  const read = readManifestOrReason(manifestPath);
+  const measured = "reason" in read ? {} : (read.manifest.seconds ?? {});
+  const seconds = expectedSeconds(files.map((file) => ({ file, bytes: lstatSync(join(root, file)).size })), measured);
+  const made: ShardPlan = { commit: head(root), publish, text, files, shards: partition(files, seconds, shards) };
+  mkdirSync(join(root, SHARD_DIR), { recursive: true });
+  writeFileSync(shardFile(root, "plan.json"), `${JSON.stringify(made, null, 1)}\n`);
+  const headline = text.split("\n").find((line) => /^test selection: (?:FULL: |\d+ of \d+ )/.test(line)) ?? text.split("\n")[0]!;
+  console.log(`test-shards: planned ${files.length} file(s) over ${shards} shard(s), ${files.filter((file) => Object.hasOwn(measured, file)).length} of them by a measured time and the rest by size (${headline.replace("test selection: ", "")}); the \`verify\` job prints the whole selection`);
+  for (const [index, own] of made.shards.entries()) console.log(`test-shards: shard ${index + 1}: ${own.length} file(s), about ${Math.round(own.reduce((sum, file) => sum + seconds.get(file)!, 0))} s of test time`);
+  return 0;
+}
+
+function readPlan(root: string): { plan: ShardPlan; sha: string } | null {
+  const path = shardFile(root, "plan.json");
+  if (!existsSync(path)) return null;
+  const text = readFileSync(path, "utf8");
+  return { plan: JSON.parse(text) as ShardPlan, sha: sha256(text) };
+}
+
+/** Run one shard of the plan. Its record is written whatever the tests did, so the verdict can name what failed. */
+async function shard(root: string, index: number): Promise<number> {
+  const read = readPlan(root);
+  if (!read) throw new Error(`test-deps: ${shardFile(root, "plan.json")} is missing; \`test-deps plan\` writes it`);
+  const own = read.plan.shards[index - 1];
+  if (!own) throw new Error(`test-deps: the plan has ${read.plan.shards.length} shard(s), so there is no shard ${index}`);
+  if (read.plan.commit !== head(root)) throw new Error(`test-deps: the plan was made at ${read.plan.commit}, and this checkout is at ${head(root)}`);
+  const universe = gitUniverse(root);
+  const record: ShardRecord = { plan: read.sha, universe: universeSha(universe), shard: index, status: 0, files: [] };
+  const write = (): void => writeFileSync(shardFile(root, `shard-${index}.json`), JSON.stringify(record));
+  console.log(`test-shards: shard ${index} of ${read.plan.shards.length} runs ${own.length} of ${read.plan.files.length} file(s)`);
+  if (own.length === 0) { write(); return 0; }
+  if (read.plan.publish !== null) {
+    try {
+      record.rows = classifyTrace(await trace(root, own, record.files), universe, own);
+    } catch (error) {
+      record.status = error instanceof TraceSignalled ? error.status : 1;
+      throw error;
+    } finally {
+      write();
+    }
+    return 0;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "harvey-test-shard-"));
+  try {
+    const { status, ran } = await reportedRun(root, own, join(dir, "results.json"));
+    record.status = status;
+    record.files = ran;
+    write();
+    return status;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The verdict of the run: 0 only when every job before it succeeded and the shards together ran the selection. */
+async function merge(root: string, manifestPath: string): Promise<number> {
+  const read = readPlan(root);
+  if (read) console.log(read.plan.text);
+  const universe = gitUniverse(root);
+  const records = (read?.plan.shards ?? []).flatMap((_, index) => {
+    const path = shardFile(root, `shard-${index + 1}.json`);
+    return existsSync(path) ? [JSON.parse(readFileSync(path, "utf8")) as ShardRecord] : [];
+  });
+  const unmet = unmetNeeds(process.env.VERIFY_NEEDS);
+  const problems = read ? shardProblems(read.plan, read.sha, universeSha(universe), records) : ["the plan is missing, so which tests had to run is not known"];
+  for (const record of records) console.log(`test-shards: shard ${record.shard}: ${record.files.length} file(s), ${Math.round(record.files.reduce((sum, { seconds }) => sum + seconds, 0))} s of test time, exit ${record.status}`);
+  if (read && problems.length === 0) console.log(`test-shards: all ${read.plan.files.length} selected file(s) ran and passed, each in exactly one of ${read.plan.shards.length} shard(s)`);
+  if (unmet.length + problems.length > 0) {
+    for (const problem of [...problems, ...unmet]) console.error(`test-shards:   ${problem}`);
+    if (problems.length === 0) console.error("test-shards: the tests passed but are NOT JUDGED: another job of this run did not succeed, and its own log says why");
+    console.error(`test-shards: FAILED: ${problems.length + unmet.length} problem(s)`);
+    return 1;
+  }
+  const { plan: made } = read!;
+  if (made.publish === null) return 0;
+  console.log(`test-shards: assembling ${manifestPath} from the shards' traces (${made.publish})`);
+  const traced = publishFreshRows(await fetchManifest(manifestPath), Object.assign({}, ...records.map((record) => record.rows)) as Record<string, TestRow>, root, universe);
+  for (const line of traced.lines) console.log(line);
+  writeManifest(root, manifestPath, universe, {}, traced, secondsOf(records.flatMap((record) => record.files)));
+  return publishStatus(manifestPath);
 }
 
 /**
@@ -843,7 +962,7 @@ async function main(argv: string[]): Promise<number> {
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
-    if (arg === "--root" || arg === "--manifest" || arg === "--base") {
+    if (arg === "--root" || arg === "--manifest" || arg === "--base" || arg === "--shards") {
       const value = argv[++i];
       if (!value || value.startsWith("--") || options[arg]) throw new Error(`${arg} needs one value`);
       options[arg] = value;
@@ -859,6 +978,11 @@ async function main(argv: string[]): Promise<number> {
   if (command === "readers") {
     if (positional.length !== 2 || flags.size > 0 || options["--base"]) throw new Error("readers takes exactly one repository path and no --check, --full or --base");
     return readers(root, manifestPath, positional[1]!);
+  }
+  if (options["--shards"] && command !== "plan") throw new Error("--shards is only valid with plan");
+  if (command === "shard") {
+    if (positional.length !== 2 || !/^[1-9]\d*$/.test(positional[1]!) || flags.size > 0 || options["--base"]) throw new Error("shard takes exactly one shard number and no --check, --full or --base");
+    return shard(root, Number(positional[1]));
   }
   if (positional.length > 1) throw new Error(`unexpected arguments ${positional.slice(1).join(" ")}`);
   if (flags.has("--check")) {
@@ -883,9 +1007,17 @@ async function main(argv: string[]): Promise<number> {
     console.log((await select(root, manifestPath, options["--base"])).text);
     return 0;
   }
+  if (command === "plan") {
+    if (flags.size > 0 || !/^[1-9]\d*$/.test(options["--shards"] ?? "")) throw new Error("plan takes --shards <count>, and no --check or --full");
+    return plan(root, manifestPath, options["--base"], Number(options["--shards"]));
+  }
+  if (command === "merge") {
+    if (flags.size > 0 || options["--base"]) throw new Error("merge takes no --check, --full or --base");
+    return merge(root, manifestPath);
+  }
   if (command === "run") return run(root, manifestPath, options["--base"]);
   if (command === undefined || command === "generate") {
-    if (options["--base"]) throw new Error("--base is only valid with select or run");
+    if (options["--base"]) throw new Error("--base is only valid with select, run or plan");
     await generate(root, manifestPath, flags.has("--full"));
     return 0;
   }

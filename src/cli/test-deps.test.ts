@@ -1061,7 +1061,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
 
   it("refuses contradictory arguments", () => {
     expect(cli(["--check", "run"])).toMatchObject({ code: 1, stderr: "--check takes no command, --full or --base\n" });
-    expect(cli(["generate", "--base", "HEAD"])).toMatchObject({ code: 1, stderr: "--base is only valid with select or run\n" });
+    expect(cli(["generate", "--base", "HEAD"])).toMatchObject({ code: 1, stderr: "--base is only valid with select, run or plan\n" });
     expect(cli(["--bogus"])).toMatchObject({ code: 1, stderr: "unknown argument --bogus\n" });
   });
 

@@ -99,7 +99,7 @@ describe.each(["knip.json", "knip.production.json"])("%s covers every harvey-tsx
     const realTargets = githubScriptTargets([".github/workflows/ci.yml"], () => real);
     expect(realTargets).toEqual(expect.arrayContaining(["src/cli/validate-disclosure-venue.ts", "src/cli/validate-conditional-scan.ts"]));
     expect(uncovered(realTargets)).toEqual([]);
-    const planted = real.replace("run: $AS_NODE pnpm verify </dev/null", "run: $AS_NODE tools/harvey-tsx src/only-reachable-from-a-hosted-job.ts </dev/null");
+    const planted = real.replace("run: $AS_NODE pnpm test-deps merge </dev/null", "run: $AS_NODE tools/harvey-tsx src/only-reachable-from-a-hosted-job.ts </dev/null");
     expect(planted).not.toBe(real);
     expect(uncovered(githubScriptTargets([".github/workflows/ci.yml"], () => planted))).toEqual(["src/only-reachable-from-a-hosted-job.ts"]);
     // Through ciScriptTargets, the function the #1390 check reads, not githubScriptTargets alone: reverting the hosted half of
