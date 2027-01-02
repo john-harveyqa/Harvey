@@ -1,0 +1,33 @@
+version 3
+a6b321ee9b64d07b250eae72fecbc4a7090f9e35ffb51772342fd5f91a6f166c
+import "../client-git.js"
+8a0121a899d58e68eb22e9a344438f7aaba7c662fa48351d601c9057104041ad
+import "../scan/git-probe.js"
+f28d80573e67307dbbee47f1d005a9fb1f4d6b1a7e8f05b8210abf13e2d4d3da
+import "../scan/git-refusal.js"
+52f4a7861468734bef55a0e58247915344442f24e32756a5775ec0a3e03fd94c
+import "../findings.js"
+9c8e857dd8dafd4b44556b07fc9a2c4a5911d3a9c84cb7f6d2604e9c5edfaa79
+import "../detectors/common.js"
+7167fc9bbb1a9db1ae04eb43715adca1bf415126683d905e17ff7f3cd082b387
+import "../detectors/load-sources.js"
+686c897bc5aa10e93063528a5acea8d6bf0d9cc599e26702428d703f864696d1
+import "../audit-diff.js"
+91ed67d40506ade601d79599c0ca10bb9906f34aa196f6d1619db4b58afb7f5a
+import "../trackers/findings-to-tickets.js"
+a5d70b2c32ed4c42881995eb6f4c9f161b96eb520463a756f5e5e9e515c34846
+import "./detector-rerun.js"
+f82dcb39942ccfb128a8de675059c0fbdb4ef3cad61c7ee94e14da2ca2a9fd5e
+import "./verify.js"
+a33b28c9b67d0f6f7fe7fa13a9f8f559d4cb66f18b88b7c262daff161608a250
+type GateStatus
+6f236038b72960468f970f828252ca1efb5ad70eefcf107dbd3021e7841eca4c
+interface GateResult
+a8adeb3aa84c6bab2ea02bf84cf4ccf635e4804ac8b2ed3fbf366ba3c169f65f
+interface GateReport
+c7788d9549ed42c927e2c19b135cc6f2bb0046d88c69e48433769ec956682e83
+interface GateOptions
+75a54012e9e96840bf06ce680b612c98b6442ecc118f1432876dca8a936d741f
+function targetCommit
+bb3d770c0c61c525c06ecf2c3f1bcc732ba1af54c024b64c9bf9d3a6e454802e
+function runGate

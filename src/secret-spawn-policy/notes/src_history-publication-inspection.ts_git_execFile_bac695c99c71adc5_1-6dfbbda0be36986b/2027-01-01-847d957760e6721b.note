@@ -1,0 +1,1 @@
+Read the complete module: verifyRefs and inspectHistoryPublication are the only callers of git(); their args are literals, ProposedRef.name and validated 40/64-hex object ids. Environment is reduced to PATH, HOME=tmpdir and GIT_CONFIG_NOSYSTEM.

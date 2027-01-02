@@ -1,0 +1,23 @@
+version 3
+52f4a7861468734bef55a0e58247915344442f24e32756a5775ec0a3e03fd94c
+import "../findings.js"
+98763d56d3ad09292365a69a6be14e4a3d7b8ce1a1968bd4e58850e062d64ac3
+import "../semgrep-registry-input.js"
+fcfafb9ce669c5f841574f5ed3a7fe1c167d42ed9a9596c56fa502295fb254c2
+import "./detector-rerun.js"
+c345b282b8f692b3e2886299f2ec065819f1dd1e0e1a845a4c091dd3a17cf3e6
+import "./execute.js"
+ef3c80d264e102cb611806fa774515fb9fbd6a5ecd80e15ad27ff1e45940b709
+import "./materialize-calibration.js"
+8ee6bb82f465a4ecf0b2be6cce86a44479ed35cfebce003d5dc787e7791abd00
+import "./rails.js"
+a728d8c0c88bb1f0feccb910c818d3b1f606747a6893b0ec3f1367f002047444
+import "./verify.js"
+4174c37656109806a5eb0fff255bde1660fa3d524ae142ade2a31dbc5f114e74
+interface PlantedClass
+b604326fd532003b037fc9a3045ee4035b06cba2720bb0b0426f468bfcecd06b
+interface AcceptanceResult
+7269deadd60fe41c43f436d81d4c7ab98fc0c11dc7a90fba5e7a7eb87bb82555
+variable CLIENT_CHECKS_OUT_OF_SCOPE
+82a04dff02515788fe582caabc743dcbdfdbf0c53346b49d0bf8a9c8a36be761
+function runFixAcceptance

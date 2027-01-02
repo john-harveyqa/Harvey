@@ -1,0 +1,1 @@
+Read src/owned-group-watch.ts at the GitLab#2968 branch: startedAt has one caller, watchOwnedGroup, which passes `leader.pid` of a ChildProcess after checking it is defined. The argv is three literals and String(pid); the env is a module-level object literal with two constants. Static inspection, not a physical execution audit.

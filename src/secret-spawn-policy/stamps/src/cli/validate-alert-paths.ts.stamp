@@ -1,0 +1,33 @@
+version 3
+1c42b6b787da4827bdf90f4f6b074283f66fc6329c7da5a8ddaadc260853c470
+import "./sync-stdio.js"
+cb0a8cb296dc855c8f43ef4c7b15f87d9c856ca42f28ccfb1c07b121f48ebed4
+import "node:child_process"
+0daba6f24fd4e0785342f831e54362c4fd3e1c71371124b012ada79a421a084b
+import "node:fs"
+c08d31f40a6f35eca2ac78c8deb97e000a6b1cef21397b7a51244ffd4ced3251
+import "node:path"
+818480522ed9bc076375afe5dcfa5d2b0145daa08ec9d6748a76dbdbd6795bff
+import "../fs-walk.js"
+60acbafb7874c349e14ec86497b23d2f957e3ed61fc35d4d6faa1739301ad2c7
+import "node:url"
+0e47d09222962ff5083f7904d0de739577841ad48fba76b2f0c04ad73d497046
+import "./args.js"
+c7237dd76997a4c0ea540cfced27b748637e06dbe11562c9940688387788fd9c
+import "../ci-liveness.js"
+2fa8d2e446a31637d4e36de1b8e7021070d602d1d8d18ac1cdcee8576652a8aa
+import "../alert-paths.js"
+5c8f90cee0e8c2383e8e4ff17ea708a33bd682dc8a986ce41a81257b5c55bf63
+import "../cli-entry-point.js"
+ea2388c7498da59470ea00fc48295180a341fcf63182876ceda0b6f58a06aa5d
+import "../host-deadline.js"
+852adaa2994cf54e8deb024aa57d4b8c3dfdc04d04ecb115561441c0944a051c
+variable REPO_ROOT
+8e65e4b4037c8de5ada22f125d41a791652f6ecdbf562be5ceaee0eb042fd057
+variable WORKFLOWS
+df9f4973cc8ecbca65b7938f76764ee28b55eafe001936fc73ee781e3ee29e33
+function loadFacts
+7e2b8eda2610ff807d86982be648a234b8cc312b7aedd18ff36f12009ce9c24d
+function loadRegistry
+ac8222c101100f2ea22e60b742ca3b6ae921d0d640609377bfd8897c78643380
+IfStatement

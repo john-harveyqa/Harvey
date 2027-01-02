@@ -1,0 +1,1 @@
+Read supervisedFiles completely and both of its callers (loadSupervised in src/cli/doctrine.ts, and checkoutDrift in this file). argv is the literal array `["ls-files"]` at the call site; `base` is bound to a directory and passed as cwd, not as an argument. Output is split on newlines and matched against DECLARED_SUPERVISED patterns.

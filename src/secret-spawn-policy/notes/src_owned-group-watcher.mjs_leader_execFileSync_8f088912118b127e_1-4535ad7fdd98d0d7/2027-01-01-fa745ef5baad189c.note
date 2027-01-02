@@ -1,0 +1,1 @@
+Read src/owned-group-watcher.mjs at the GitLab#2968 branch: leader is the only spawn in the script, called from killGroup before each `process.kill(-pgid, "SIGKILL")`. The script is started only by watchOwnedGroup (src/owned-group-watch.ts) with a literal two-constant environment. Static inspection, not a physical execution audit.

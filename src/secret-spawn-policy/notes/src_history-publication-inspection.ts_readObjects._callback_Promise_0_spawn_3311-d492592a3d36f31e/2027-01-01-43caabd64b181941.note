@@ -1,0 +1,1 @@
+Read readObjects completely: spawn argv is a literal vector with the repo path, stdin carries newline-joined object ids from rev-list, stderr is ignored and the environment is PATH, HOME=tmpdir and GIT_CONFIG_NOSYSTEM only.

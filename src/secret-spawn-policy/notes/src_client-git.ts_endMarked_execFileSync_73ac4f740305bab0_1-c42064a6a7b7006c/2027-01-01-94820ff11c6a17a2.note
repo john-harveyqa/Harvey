@@ -1,0 +1,1 @@
+Read src/client-git.ts: endMarked's only caller is cloneClientRepository, after its clone passed the deadline. The argv is four literals, the program a literal absolute path, the env an object literal with one literal key. Static inspection, not a physical execution audit.

@@ -1,0 +1,35 @@
+version 3
+1c42b6b787da4827bdf90f4f6b074283f66fc6329c7da5a8ddaadc260853c470
+import "./sync-stdio.js"
+13d2b67425961ec6450a3b956f0c1fdfbb447f55a713057654254877681b1c1b
+import "node:fs"
+df0d4c1f8d9fa5869ae959eef9779b74e8b160e8cc7e294703d96ca90c30513a
+import "./args.js"
+58c184d751ce6dbbbcc9542fbed208dc71c7cb614280c1780649d50f6ecc3ac8
+import "../cwe-map.js"
+52f4a7861468734bef55a0e58247915344442f24e32756a5775ec0a3e03fd94c
+import "../findings.js"
+0f4126df98e3b8d7f003aafd8b53826597201636551f3c46261e41caa4724c08
+import "../scan/mechanical.js"
+37a26399c1439f470bc8d7154d8d96f1f2330bb529ac715584bc130a0cdcb2f1
+import "../scan/supabase.js"
+db8d9971f4050e6486fb3f5a6ac05a6f2e71283e338512e8a14445638f83d2d2
+import "../scan/supabase-splinter.js"
+c959405a9922c4e6a3b94087f417fc04f62cdb446975ddb60312330ce73c9dac
+import "../scan/pg-connection-display.js"
+dd1d4c011cdad92255481cdcfd165b8506c1ab93b877d533a87eaa4f488dafe4
+import "../secret-redact.js"
+5c8f90cee0e8c2383e8e4ff17ea708a33bd682dc8a986ce41a81257b5c55bf63
+import "../cli-entry-point.js"
+7b94f33ddd5d88de179c41eb786536e702900998ffce7e94c85d7211498a5d0f
+variable FLAGS
+4308184e23786092a130e7daeaf4712694dd65b5d30ad0a59036bcd4ea4e5406
+function tenantMode
+cf8a3f331d685e6c6424bc16b98b63fb20ccbac91d606437262ed11e76c7ce98
+function gotrueProbeArg
+0321fc5007d22d9be2b61e8d7a837a0d6e0eb4cb5a1cf9605fd984b6d71b3298
+function emit
+b2766d19f8b95e4eff2d3a8909928e9d966b57e60c0ae72b7d4fdc2c5a6eb738
+function main
+4c1d9605ce2f20b45a030310f1124b77ff93466ba22febe9a053cd207893fd52
+IfStatement

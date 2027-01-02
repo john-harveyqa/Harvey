@@ -1,0 +1,7 @@
+version 3
+3712c97c433ee439e13e894b8484220241c04700450c2e3bda3e3cbdd4d323f7
+type BreadthBucket
+673a22b234510ea32ab44199cc2fe0190ff916af83b6b2fc212de7fb593f4fc0
+interface BreadthTarget
+b8084a6dc503729c0c5d6259f85a1f4f410fee0a44b2e96e509ee5908387bbfb
+variable BREADTH_SWEEP
