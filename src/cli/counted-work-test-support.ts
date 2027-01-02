@@ -40,7 +40,9 @@ const COPIES: [object, string, (self: unknown, out: unknown) => number][] = [
   ...["toUpperCase", "toLowerCase", "normalize", "repeat", "padStart", "padEnd", "concat"].map((name): [object, string, (self: unknown, out: unknown) => number] => [String.prototype, name, (_self, out) => (out as string).length]),
   [String.prototype, "split", (self, out) => (self as string).length + (out as unknown[]).length],
 ];
-export const workOf = (run: () => void): number => {
+/** The two parts of `workOf` apart: the blocks the engine counted, which are lost for a function that ran before counting
+ * started, and what the copying built-ins moved, which is not. A check for a lost count reads `ran` alone. */
+export const workPartsOf = (run: () => void): { ran: number; copied: number } => {
   let copied = 0;
   const originals = COPIES.map(([proto, name, charge]) => {
     const record = proto as Record<string, Method>;
@@ -58,10 +60,15 @@ export const workOf = (run: () => void): number => {
   } finally {
     for (const [record, name, original] of originals) record[name] = original;
   }
-  let ran = copied;
+  let ran = 0;
   for (const script of takeCoverage()) {
     if (script.url.startsWith("node:") || script.url.includes("node_modules")) continue;
     for (const fn of script.functions) for (const range of fn.ranges) ran += range.count;
   }
-  return ran;
+  return { ran, copied };
+};
+
+export const workOf = (run: () => void): number => {
+  const { ran, copied } = workPartsOf(run);
+  return ran + copied;
 };
