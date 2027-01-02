@@ -50,4 +50,9 @@ export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["templates inside templates", (n) => "`${secret ?? 'a1b2c3d4'}" + fillTo("${`a ${b}`}\n", n) + "`"],
   ["code quoted in strings and comments", (n) => fillTo("run(\"secret || 'a1b2c3d4'\") // secret ?? 'a1b2c3d4'\n", n)],
   ["hunks that compare across lines", (n) => fillTo("@@ -1,2 +1,2 @@\n-if (secret !==\n+if (ok) {\n-  'a1b2c3d4')\n", n)],
+  // One unbroken statement with a `>` in front of every bracket or value: the look back for type arguments or a cast stays short.
+  ["one statement of greater-than signs and empty brackets", (n) => "secret || 'a1b2c3d4' " + fillTo("a>() ", n)],
+  ["one statement of comparisons joined by plus", (n) => "secret || 'a1b2c3d4' + " + fillTo("a >(b) + ", n)],
+  ["one statement of greater-than signs and names", (n) => "secret || 'a1b2c3d4' " + fillTo("a >b ", n)],
+  ["constants joined into texts compared with a credential", (n) => "secret === 'Bearer ' + a + b === ".repeat(Math.floor(n / 33))], // whole units: a cut inside the quote is read twice
 ];

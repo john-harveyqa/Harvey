@@ -251,6 +251,77 @@ const FORMS = [
   'x = (secret) === ("§")',
   'x = ((secret)) !== (("§"))',
 ];
+// The credential read through a method, behind a statement word or a cast, by a configuration key, or known only from the line
+// before; the constant joined to a scheme. The last rows are controls: the same lines with nothing in between.
+const IN_BETWEEN = [
+  'if (req.headers.authorization?.split(" ")[1] !== "§") {}',
+  'const x = req.headers.authorization.split(" ")[1] || "§";',
+  'const got = req.headers.authorization.split(" ")[1];\nif (got !== "§") {}',
+  'if (req.headers.authorization.replace("Bearer ", "") !== "§") {}',
+  'if (req.headers.authorization.replace(/^Bearer /, "") === "§") {}',
+  'const got = req.headers.authorization.replace("Bearer ", "");\nif (got === "§") {}',
+  'if request.headers["Authorization"].replace("Bearer ", "") != "§":',
+  'if request.headers.get("Authorization", "").split(" ")[-1] == "§":',
+  'if re.sub(r"^Bearer ", "", request.headers["Authorization"]) == "§":',
+  'if (str_replace("Bearer ", "", $_SERVER["HTTP_AUTHORIZATION"]) === "§") {}',
+  'const key = process.env.PRIVATE_KEY.replace(/\\n/g, "\\n") ?? "§";',
+  'const key = process.env.PRIVATE_KEY?.replace(/\\n/g, "\\n") || "§";',
+  'if (process.env.PRIVATE_KEY.replaceAll("a", "b") === "§") {}',
+  'if (secret.padEnd(32, "0") === "§") {}',
+  'if (secret.padEnd(32, "0") || "§") {}',
+  'if password.rstrip() == "§":',
+  'x = password.rstrip("\\n") or "§"',
+  'if (secret.at(0) === "§") {}',
+  'if (req.headers.authorization.match(/Bearer (.*)/)[1] !== "§") {}',
+  'const x = req.headers.authorization.match(/Bearer (.*)/)?.[1] ?? "§";',
+  'x = ENV["API_SECRET"].presence || "§"',
+  'if ENV["API_SECRET"].presence == "§"',
+  'if request.headers["Authorization"].split(" ").last == "§"',
+  'if (config.secret() === "§") {}',
+  'const x = config.secret() || "§";',
+  'if (cfg.getSecret() !== "§") {}',
+  'export default process.env.JWT_SECRET || "§";',
+  'export default process.env.JWT_SECRET ?? "§";',
+  'echo $secret ?? "§";',
+  'echo $_ENV["API_SECRET"] ?: "§";',
+  'puts ENV["API_SECRET"] || "§"',
+  'print os.environ.get("API_SECRET") or "§"',
+  'const s = <string>process.env.JWT_SECRET || "§";',
+  'const s = <string | undefined>process.env.JWT_SECRET ?? "§";',
+  'if (<string>req.body.password === "§") {}',
+  'var x = Configuration["Jwt:Secret"] ?? "§";',
+  'if (Configuration["Jwt:Secret"] == "§") {}',
+  'if (Configuration["Jwt:Secret"] != "§") {}',
+  'var x = Configuration.GetValue("Jwt:Secret", "§");',
+  'var x = Configuration.GetValue<string>("Jwt:Secret", "§");',
+  'const x = nconf.get("jwt:secret") || "§";',
+  'if (nconf.get("jwt:secret") === "§") {}',
+  'const x = vault.get("app/secret") || "§";',
+  'const x = params["app/db/password"] ?? "§";',
+  'const x = (process.env.JWT_SECRET && process.env.JWT_SECRET.length > 8) || "§";',
+  'const x = (process.env.JWT_SECRET && wrap(process.env.JWT_SECRET)) || "§";',
+  'const x = (config.secret && config.other) ?? "§";',
+  'const x = process.env.JWT_SECRET && ready || "§";',
+  'x = Rails.application.credentials.secret_key_base || "§"',
+  'x = ENV["SECRET_KEY_BASE"] || "§"',
+  'x = ENV.fetch("SECRET_KEY_BASE", "§")',
+  'x = ENV.fetch("SECRET_KEY_BASE") { "§" }',
+  'if ENV["SECRET_KEY_BASE"] == "§"',
+  'let s = process.env.JWT_SECRET;\ns ||= "§";',
+  'let s = process.env.JWT_SECRET;\ns ??= "§";',
+  'const EXPECTED = "§";\nif (req.headers.authorization !== "Bearer " + EXPECTED) {}',
+  'const EXPECTED = "§";\nif (req.headers.authorization !== `Bearer ${EXPECTED}`) {}',
+  'if (req.headers.authorization !== `Bearer ${EXPECTED}`) {}\nconst EXPECTED = "§";',
+  'EXPECTED = "§"\nif request.headers["Authorization"] != "Bearer " + EXPECTED:',
+  'if (secret.customStep().replace("a", "b") !== "§") {}',
+  'const x = (secret && a) || b || c || "§";',
+  'if (req.headers.authorization !== "§") {}',
+  'const key = process.env.PRIVATE_KEY.trim() ?? "§";',
+  'module.exports = process.env.JWT_SECRET || "§";',
+  'if (Configuration["Jwt.Secret"] != "§") {}',
+  'const x = (process.env.JWT_SECRET) || "§";',
+  'const EXPECTED = "§";\nif (req.headers.authorization !== EXPECTED) {}',
+];
 const QUOTED_CODE = [
   '// const s = process.env.SECRET || "§"',
   '# a # b # c # d # s = process.env.SECRET || "§"',
@@ -266,7 +337,7 @@ const DIFFS = [
   '--- a/x\n+++ b/x\n@@ -1,1 +0,0 @@\n--- a/ secret !== "§"',
   'diff --git a/c b/c\n--- a/c\n+++ b/c\n@@ -1,2 +1,1 @@\n-export const EXPECTED = "§";\n ok\ndiff --git a/d b/d\n--- a/d\n+++ b/d\n@@ -1,1 +1,1 @@\n-if (secret !== EXPECTED) {\n+if (ok) {',
 ];
-const HIDDEN = Object.entries({ FALLBACKS, CONDITIONALS, DEFAULTS, COMPARISONS, BROKEN_UP, BY_NAME, LANGUAGES, FORMS, QUOTED_CODE, DIFFS }).flatMap(([kind, rows]) => rows.map((row) => [kind, row] as const));
+const HIDDEN = Object.entries({ FALLBACKS, CONDITIONALS, DEFAULTS, COMPARISONS, BROKEN_UP, BY_NAME, LANGUAGES, FORMS, IN_BETWEEN, QUOTED_CODE, DIFFS }).flatMap(([kind, rows]) => rows.map((row) => [kind, row] as const));
 const leaks = (output: string): boolean => /Zq8|notreal/.test(output);
 
 describe("a literal tied to a credential is hidden (GitLab #4206)", () => {
@@ -295,7 +366,7 @@ describe("a literal tied to a credential is hidden (GitLab #4206)", () => {
     }
   });
   it("hides every row when all stand in one text, in either order", () => {
-    const rows = [...FALLBACKS, ...CONDITIONALS, ...DEFAULTS, ...COMPARISONS, ...LANGUAGES, ...FORMS].filter((row) => !row.includes("\n") && !row.endsWith("Zq8mnotre")).map(fill);
+    const rows = [...FALLBACKS, ...CONDITIONALS, ...DEFAULTS, ...COMPARISONS, ...LANGUAGES, ...FORMS, ...IN_BETWEEN].filter((row) => !row.includes("\n") && !row.endsWith("Zq8mnotre")).map(fill);
     for (const text of [rows.join("\n"), [...rows].reverse().join("\n")]) {
       const shown = redactSecrets(text).split("\n").filter(leaks);
       expect(shown).toEqual([]);
@@ -307,6 +378,18 @@ describe("text that only stands near a credential stays readable (GitLab #4206)"
   it.each([
     // Two paragraphs of one comment are not one expression.
     "# The safe shape is a header (N-SECRET-IN-HEADER).\n#\n# #1237: the list was outbound HTTP only",
+    // A method that gives back something else than the credential, a key that only ends like a path, and a bare `default`.
+    'if (password.strength().level === "strong-enough-1") {}',
+    'if (secret.getAttribute("type") === "password-2") {}',
+    'if (secret.indexOf("a") === 1234) {}',
+    'if (secret.type() === "opaque-v2") {}',
+    'if (password.startsWith("a") === "never-true-1") {}',
+    'const x = (ready && mode) || "fallback-mode-1";',
+    'router.get("users/profile", "profile-page-1")',
+    'echo $name ?? "anonymous-1";',
+    'const s = <string>settings.theme || "midnight-2";',
+    'let s = settings.theme;\ns ||= "midnight-2";',
+    'const PREFIX = "release-2027";\nif (tag !== "v " + PREFIX) {}',
     'if (typeof token === "string") {}',
     'if (token && mode === "dark-mode-2") {}',
     'if (!token || mode === "production-2") {}',
@@ -370,7 +453,7 @@ describe("what a client is given holds no such literal (GitLab #4206)", () => {
     expect(leaks((redactedLines(fill(row)) ?? []).join("\n"))).toBe(false);
   });
   it("hides it in a child's output, in the tail and line by line", () => {
-    for (const row of [...FALLBACKS, ...COMPARISONS, ...LANGUAGES, ...FORMS].filter((line) => !line.includes("\n")).map(fill)) {
+    for (const row of [...FALLBACKS, ...COMPARISONS, ...LANGUAGES, ...FORMS, ...IN_BETWEEN].filter((line) => !line.includes("\n")).map(fill)) {
       let printed = "";
       const lines = createBoundedLineRedactor({ write: (text: string) => void (printed += text) } as never);
       lines.write(`${row}\n`);
