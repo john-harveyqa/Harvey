@@ -18,22 +18,18 @@ import { createGlabApi } from "../review-threads.js";
 import { parseRepo } from "../review-threads-github.js";
 import { createCommentsApi } from "../review-verdicts.js";
 
-const FLAGS = ["--issue", "--person", "--session", "--branch", "--reason"] as const;
-// --act takes no value, so it is set aside before the value flags are checked.
-const argv = process.argv.slice(2).filter((a) => a !== "--act");
-const act = process.argv.includes("--act");
-assertKnownFlags(FLAGS, argv, { positionals: 1 });
+const FLAGS = ["--issue", "--person", "--session", "--branch", "--reason", "--act"] as const;
+assertKnownFlags(FLAGS, process.argv.slice(2), { positionals: 1 });
 const bad = (msg: string): never => { console.error(`claims: ${msg}`); process.exit(2); };
-const [cmd] = positionalArgs(FLAGS, argv);
+const [cmd] = positionalArgs(FLAGS);
 const need = (flag: (typeof FLAGS)[number]): string => arg(flag) ?? bad(`${flag} is required`);
 const issueNumber = (): number => {
   const text = need("--issue");
   return /^[1-9]\d*$/.test(text) ? Number(text) : bad(`--issue must be a GitLab issue number: ${text}`);
 };
-const allowed: Record<string, readonly string[]> = { list: [], claim: ["--issue", "--person", "--session", "--branch"], expire: ["--person"], release: ["--issue", "--person", "--reason"] };
+const allowed: Record<string, readonly string[]> = { list: [], claim: ["--issue", "--person", "--session", "--branch"], expire: ["--person", "--act"], release: ["--issue", "--person", "--reason"] };
 if (cmd === undefined || !Object.hasOwn(allowed, cmd)) bad("expected a command: list | claim | expire | release");
 const extra = FLAGS.filter((f) => process.argv.includes(f) && !allowed[cmd!]!.includes(f));
-if (act && cmd !== "expire") extra.push("--act" as never);
 if (extra.length) bad(`${cmd} takes no ${extra.join(", ")}`);
 
 try {
@@ -58,6 +54,7 @@ try {
     releaseClaim(hosts, { issue, person: need("--person"), reason: need("--reason") });
     console.log(`released: GitLab#${issue}`);
   } else {
+    const act = process.argv.includes("--act");
     const r = expireClaims(hosts, need("--person"), act);
     for (const c of r.expired) console.log(formatClaim(c, Date.now()));
     for (const c of r.kept) console.log(`kept, claimed again since the listing: ${formatClaim(c, Date.now())}`);
