@@ -28,8 +28,8 @@ interface Check {
   fix: (output: string) => string[];
 }
 
-// The git hook runs at macOS background priority (tools/local-yield.mjs), where this file's slowest tests came near
-// or passed the 30 s per-test budget (GitLab #4033). 60 s is vitest's worker RPC window (vitest.config.ts), so a
+// `pnpm prepush` runs at macOS background priority (tools/local-yield.mjs), where this file's slowest tests came near
+// or passed the 30 s per-test budget (GitLab #4033). Only `--full` runs the file here (GitLab #4327). 60 s is vitest's worker RPC window (vitest.config.ts), so a
 // larger figure would give these synchronous tests nothing more. Hosted runs keep 30 s.
 const TEST_TIMEOUT_MS: Readonly<Record<string, number>> = { "src/evidence-source-text.test.ts": 60_000 };
 

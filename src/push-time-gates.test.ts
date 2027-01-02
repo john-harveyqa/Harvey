@@ -80,6 +80,11 @@ describe("the committed list", () => {
     expect(required.filter((path) => optional.includes(path))).toEqual([]);
     expect(required).toContain("src/evidence-source-text.test.ts");
   });
+
+  // GitLab #4327: the pre-push hook no longer runs it, so hosted push-gates is where every pushed change meets it.
+  it("keeps the source-quote discovery test in the files hosted push-gates runs in heavy mode", () => {
+    expect(planFiles(gates, ROOT).plan.heavy).toContain("src/evidence-source-text.test.ts");
+  });
 });
 
 describe("planFiles", () => {
