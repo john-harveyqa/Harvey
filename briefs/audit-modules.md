@@ -332,8 +332,9 @@ A full audit is eleven modules (M1–M11). Each lists what it finds, the method,
   working-tree command names what was fetched: `FETCH_HEAD`, a branch the fetch wrote or one of a remote added for
   the contributor's repository, or a ref read as the contributor's or as computed (`gh pr checkout` and an
   `actions/checkout` of a contributor ref are fetches of their own). A checkout of anything else leaves it open, and so
-  does `git merge-base`, a `git reset` without `--hard`, `--merge` or `--keep`, and a checkout of named paths
-  other than `.`.
+  does `git merge-base`, a `git reset` without `--hard`, `--merge` or `--keep`, and a checkout of paths named after
+  `--` other than `.`. The command is read word by word: a path named without `--` is not told from a ref, and a
+  computed word anywhere in it, a new branch's name included, counts as a computed ref, so those stay firm.
 - **An access check the files may not show:** the chain is review tier when a step of a job it needs, or a command
   of its own job ahead of the first command sure to run the fetched files (in the same script or an earlier step;
   what comes after that command is not read for a check), names a permission or membership lookup or the

@@ -1097,7 +1097,7 @@ function bringsIn({ verb, args }: { verb: string; args: string }, event: Outside
  * their code from running, and a check ahead of it can, in whichever step it is written. A command that runs the base
  * repository's files, before theirs are brought in or after the base is checked out again, does not end it.
  */
-function accessWindow(tree: Tree, steps: readonly Step[], event: OutsiderEvent, fetch: Fetch): Window {
+function accessWindow(tree: Tree, steps: readonly Step[], event: OutsiderEvent, fetch: Fetch, checksOut: ChecksOut): Window {
   let inTree = fetch.notYetInTree !== true;
   const folder = fetch.folder ?? ".";
   const own = fetch.command === undefined ? undefined : commandsOf(tree, steps[fetch.index]!)[fetch.command]?.git;
@@ -1120,7 +1120,7 @@ function accessWindow(tree: Tree, steps: readonly Step[], event: OutsiderEvent, 
       if (git) tree.spend(git.args.length);
       if (restores) inTree &&= !gitThere;
       else if (git?.verb === "fetch") for (const name of fetchedInto(git.args)) fetched.add(name);
-      else inTree ||= prCheckout || (git !== undefined && bringsIn(git, event, fetched));
+      else inTree ||= prCheckout || (git?.verb === "pull" ? bringsIn(git, event, fetched) : checksOut(git));
     }
   }
   return { fetch, last: steps.length };
@@ -1161,7 +1161,7 @@ function chainFor(tree: Tree, run: JobRun, steps: readonly Step[], event: Trigge
     decider: "default-token-permission", at,
     reason: DEFAULT_TOKEN_REASON,
   }];
-  const checks = accessCheck(tree, steps, accessWindow(tree, steps, event, fetch));
+  const checks = accessCheck(tree, steps, accessWindow(tree, steps, event, fetch, checksOut));
   const open = [...event.open, ...gates.flatMap((gate) => gate!), ...checks, ...fetch.open, ...defaultToken];
   return { event, fetch, open: [...new Map(open.map((link) => [link.reason, link])).values()] };
 }

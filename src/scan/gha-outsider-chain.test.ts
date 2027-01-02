@@ -1280,6 +1280,19 @@ describe("a fetched commit is in the tree only once a command names it (GitLab #
     expect(deciders(job(run))).toEqual([[]]);
   });
 
+  const LOOKUP = "gh api orgs/acme/members/$WHO --silent";
+
+  it.each([
+    ["a branch a wildcard wrote", `git fetch origin '+refs/pull/*/head:refs/remotes/origin/pr/*'\ngit checkout origin/pr/7\nmake\n${LOOKUP}`],
+    ["a restore from the fetch's branch", `${FETCH}:pr\ngit restore --source=pr .\nmake\n${LOOKUP}`],
+  ])("does not read a lookup behind the build after a checkout of %s", (_name, run) => {
+    expect(deciders(job(run))).toEqual([[]]);
+  });
+
+  it("reads a lookup behind a base build whose checkout sends its output to a variable", () => {
+    expect(deciders(job(`${FETCH}:pr\ngit checkout develop >> "$GITHUB_OUTPUT"\nmake\n${LOOKUP}\ngit checkout pr\nmake`))).toEqual([["access-check"]]);
+  });
+
   it("reads a branch of the contributor's own remote as fetched", () => {
     const run = "git remote add fork ${{ github.event.pull_request.head.repo.clone_url }}\n          git fetch fork ${{ github.head_ref }}\n          git checkout fork/feature\n          make";
     expect(deciders(workflow(pr("pull_request_target", `    steps:\n      - run: |\n          ${run}\n`))).flat()).not.toContain("code-execution");
