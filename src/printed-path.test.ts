@@ -29,9 +29,10 @@ import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleDeliveredDocument, readBaselinePrior } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { render as renderQuickScan } from "./cli/quick-scan.js";
-import { BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type CoverageRow, type Finding, type FindingsDocument } from "./findings.js";
+import { admitStoredFindings, BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type CoverageRow, type Finding, type FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
+import { journeyCoverageAssemblyLedger } from "./journey-coverage-delivery.js";
 import { targetRelativeName } from "./pentest/target-links.js";
 import { clientSurfaceFindings, surveyClientSurface } from "./pentest/client-surface.js";
 import { detectCustomAuth } from "./pentest/custom-auth.js";
@@ -953,7 +954,12 @@ const OFFLINE = { connected: false, dynamic: false, llm: false };
 type Assembly = Parameters<typeof assembleDeliveredDocument>;
 const assembled = (root: string, findings: Finding[], extra: Partial<Assembly[0]> = {}, options: Partial<Assembly[1]> = {}) =>
   assembleDeliveredDocument({ recorded: [], env: OFFLINE, findings, findingsByModule: {}, meta: META, ...extra }, { treeRoots: [root], baselineRoot: root, ...options });
-const delivered = (root: string, findings: Finding[]): FindingsDocument => assembled(root, findings).document;
+// Every assembly a test reads must be one the run would export: a finding whose text changed keeps a valid origin.
+const valid = (assembly: ReturnType<typeof assembled>): FindingsDocument => {
+  expect(assembly.errors).toEqual([]);
+  return assembly.document;
+};
+const delivered = (root: string, findings: Finding[]): FindingsDocument => valid(assembled(root, findings));
 const sentenceRow = (name: string, over: Partial<Finding> = {}): Finding =>
   ({ id: "BARE-1", severity: "High", confidence: "Confirmed", category: "Security", title: `Folder ${name} is served`, location: "(repo-wide)", evidence: `The folder ${name} is served as written.`, impact: `Anyone reads ${name}.`, fix: `Rename ${name}.`, taxonomy: "t", status: "Open", value: 3, ease: 3, safety: 3, ...over }) as Finding;
 const sentences = (rows: readonly Finding[]) => rows.map(({ id, title, location, evidence, impact, fix }) => ({ id, title, location, evidence, impact, fix }));
@@ -1736,7 +1742,7 @@ describe("a prior audit's name list, which the client holds", () => {
   // the first and the last do not mention the name, and only the first holds the credential.
   describe("a name the re-audits in between do not mention", () => {
     const stored = (document: FindingsDocument) => readBaselinePrior(join(tree({ "prior.json": JSON.stringify(document) }), "prior.json"));
-    const after = (before: FindingsDocument, at: string, found: Finding[] = []) => assembled(at, found, {}, { baseline: stored(before) }).document;
+    const after = (before: FindingsDocument, at: string, found: Finding[] = []) => valid(assembled(at, found, {}, { baseline: stored(before) }));
     const mention = (held: string) => sentenceRow("src", { id: "NEW-9", title: "t", evidence: `The folder ${held} is served.`, impact: "i", fix: "f" });
     // The first audit's rows are left out of the second's prior, so nothing after the first mentions the name.
     const silentAfter = (held: string, count: number): FindingsDocument => {
@@ -1940,18 +1946,109 @@ describe("a prior audit's name list, which the client holds", () => {
             // Every module ran, or the assembly calls the scope incomplete and the comparison stops there.
             recorded: AUDIT_MODULES.map((module) => ({ module, status: "ran", ...(module === "M1" ? { instance: BOTH } : {}) })) as unknown as ModuleCoverage[],
             auditContext: context(values, engagementId, revision),
-            testQuality: { mutationScore: 50, coveredScope: ["src"], wholeRepo: false, scopeNote: note, rows: [], survivorTotal: 0, survivors: [] },
+            testQuality: { mutationScore: 50, coveredScope: ["src"], wholeRepo: false, scopeNote: note, rows: [], survivorTotal: 0, survivors: [], lineCoverage: { status: "ran" as const } },
             journeyCoverage: { schemaVersion: 1 as const, kind: "harvey-journey-grade" as const, state: "not-assessed" as const, reasonCode: "special-file", reason: `Discovery did not read ${app}.`, provenance: "MEASURED" as const, falsifier: "test -f" },
           };
         });
         const root = tree({ [`${BOTH}/keep`]: "" });
         const [early, late] = [captured([ONE], "first", "r1"), captured([TWO], "second", "r2")] as unknown as Parameters<typeof assembled>[2][];
-        const one = holding([ONE], () => assembled(root, [mention("public")], early).document);
-        const two = audit([TWO], () => assembled(root, [mention("public")], late, { baseline: stored(one) }).document);
+        const one = holding([ONE], () => valid(assembled(root, [mention("public")], early)));
+        let assembly!: ReturnType<typeof assembled>;
+        const two = audit([TWO], () => valid((assembly = assembled(root, [mention("public")], late, { baseline: stored(one) }))));
+        expect(journeyCoverageAssemblyLedger(assembly.inputs.journeyCoverage, two.document.journeyCoverage).errors).toEqual([]);
+        expect(assembly.comparison?.ok).toBe(true);
+        expect(holding([TWO], () => admitStoredFindings(two.document)).ok).toBe(true);
         expect(two.document.testQuality?.scopeNote).toContain("REDACTED");
         none(two.html, ONE, TWO);
         none(JSON.stringify(two.document.auditContext) + JSON.stringify(two.document.coverage) + JSON.stringify(two.document.journeyCoverage) + two.document.testQuality?.scopeNote, ONE, TWO);
         expect(two.document.baseline?.comparison?.kind).toBe("source-change");
+      });
+
+      // Each audit is its own process, as audits are: nothing numbered by an earlier one is kept.
+      const separately = async (values: string[], files: Record<string, string>, before?: FindingsDocument, engagement?: string) => {
+        vi.resetModules();
+        const redact = await import("./secret-redact.js");
+        const { checkWorkflowPermissions: permissions } = await import("./scan/gha-permissions.js");
+        const { knipToFindings: unused } = await import("./quality-scan.js");
+        const delivery = await import("./audit-replay-delivery.js");
+        redact.setDeclaredCredentials(values);
+        try {
+          const root = tree(files);
+          const workflows = permissions(root);
+          const source = Object.keys(files).filter((path) => path.endsWith(".ts"));
+          const rows = [...workflows, ...(source.length ? unused({ files: source, issues: [] }) : []), ...workflows.slice(0, 1)];
+          const context = engagement === undefined ? {} : {
+            recorded: AUDIT_MODULES.map((module) => ({ module, status: "ran" })) as unknown as ModuleCoverage[],
+            auditContext: {
+              engagementId: engagement, kind: "client-audit" as const, target: { id: `target:${"a".repeat(64)}`, revision: engagement }, schemaVersion: "finding-dispositions/1",
+              producerVersions: { engine: "e" }, assessedScope: ["source"], scopeComplete: true,
+            },
+          };
+          const prior = before && delivery.readBaselinePrior(join(tree({ "prior.json": JSON.stringify(before) }), "prior.json"));
+          const result = delivery.assembleDeliveredDocument(
+            { recorded: [], env: OFFLINE, findings: rows, findingsByModule: {}, meta: META, ...context },
+            { treeRoots: [root], baselineRoot: root, ...(prior ? { baseline: prior } : {}) },
+          );
+          expect(result.errors).toEqual([]);
+          return result.document;
+        } finally {
+          redact.setDeclaredCredentials([]);
+        }
+      };
+
+      it("numbers two files that mask alike and a third taking their form apart, in separate processes", async () => {
+        const names = [`${ONE}-password=${VALUE}`, `${ONE}-password=${VALUE}b`, `${TWO}-password=${VALUE}`];
+        const files = Object.fromEntries(names.map((name) => [`.github/workflows/${name}.yml`, WRITE_ALL]));
+        const one = await separately([ONE, TWO], files);
+        const two = await separately([], files, one);
+        const rows = two.findings.filter((row) => row.id.startsWith("CI-GHA-WRITE-ALL"));
+        expect(rows).toHaveLength(3);
+        expect(new Set(rows.map((row) => row.id)).size).toBe(3);
+        expect(new Set(rows.map((row) => row.location)).size).toBe(3);
+        // The repeated row is collapsed in the ledger, which quotes the key of the row as delivered.
+        const repeated = two.conservation?.rows.filter((row) => row.disposition === "deduped") ?? [];
+        expect(repeated.length).toBeGreaterThan(0);
+        for (const row of repeated) {
+          expect(two.findings.map((finding) => finding.origin?.contentKey)).toContain(row.contentKey);
+          expect(row.reason).toContain(row.contentKey);
+        }
+        none(JSON.stringify(two.findings), ONE, TWO);
+      });
+
+      it.each([
+        ["an unused file", { [`svc/${BOTH}/a.ts`]: "" }],
+        ["a workflow's permissions", { [`.github/workflows/${BOTH}.yml`]: WRITE_ALL }],
+      ])("reports the unchanged row as persistent from the third audit on: %s", async (_row, files) => {
+        let document = await separately([ONE], files, undefined, "first");
+        document = await separately([TWO], files, document, "second");
+        for (const engagement of ["third", "fourth"]) {
+          document = await separately([TWO], files, document, engagement);
+          // The engagement-wide M10 notice has no file location, which no comparison matches.
+          const rows = document.findings.filter((row) => row.location !== "(engagement-wide)");
+          expect(rows.length).toBeGreaterThan(0);
+          expect(rows.map((row) => row.baselineStatus)).toEqual(rows.map(() => "persistent"));
+          expect(document.baseline?.unresolved.filter((row) => row.location !== "(engagement-wide)")).toEqual([]);
+        }
+        none(buildHtml(document), ONE, TWO);
+      });
+
+      // A replayed report holds each receipt with its workspace masked by the replaying process.
+      it("writes the decided form over the scope labels of the replayed receipts", () => {
+        const replayed = (values: string[]) => holding(values, () => {
+          const scope = { module: "M1", workspace: redactedPath(BOTH), tier: "examined", surface: "files", wholeModule: false };
+          const receipt = { id: "receipt-1", scope, generatedAt: "2026-07-16", producer: { name: "p", version: "1" }, result: { instance: scope.workspace } };
+          const testQuality = { mutationScore: 50, coveredScope: ["src"], wholeRepo: false, scopeNote: "s", rows: [], survivorTotal: 0, survivors: [], lineCoverage: { status: "ran" } };
+          const row = { scope, receipt: receipt.id, testQuality };
+          return { auditEvidence: { binding: { kept: redactedPath(BOTH) }, current: [receipt], history: [{ receipt, supersededBy: receipt.id, reason: "r" }], missing: [scope], findingOwners: [], testQualityByScope: [row, row] } };
+        });
+        const root = tree({ [`${BOTH}/keep`]: "" });
+        const [early, late] = [replayed([ONE]), replayed([TWO])];
+        const one = holding([ONE], () => valid(assembled(root, [mention("public")], early)));
+        const two = audit([TWO], () => valid(assembled(root, [mention("public")], late, { baseline: stored(one) })));
+        const evidence = (two.document as FindingsDocument & { auditEvidence: { binding: unknown } }).auditEvidence;
+        none(two.html, ONE, TWO);
+        none(JSON.stringify({ ...evidence, binding: undefined }), ONE, TWO);
+        expect(evidence.binding).toEqual(late.auditEvidence.binding);
       });
 
       it.each([["the same form is decided", [] as string[], [] as string[]], ["a stronger form is decided", [ONE], [TWO]]])("keeps an encoded name encoded where %s", (_which, first, second) => {

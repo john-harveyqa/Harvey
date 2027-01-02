@@ -22,7 +22,7 @@ import { assembleReadinessBuiltBundleCatalogV1 } from "./audit-built-bundle-cata
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
 import { createAuditReplayBinding, readAuditReplayBundle, replayAuditBundle, writeAuditReplayBundle, type AuditEvidenceInput, type AuditEvidenceScope } from "./audit-replay.js";
 import { bundleAuditEvidenceRecipe } from "./audit-evidence-import.js";
-import { deliverAuditReplay } from "./audit-replay-delivery.js";
+import { assembleDeliveredDocument, deliverAuditReplay } from "./audit-replay-delivery.js";
 import { plantSteppingLink } from "./__tests__/client-links.js";
 import { reconcileBuiltBundleSarif } from "./sarif.js";
 import { reconcileBuiltBundleHtml } from "../report-template/sections.mjs";
@@ -284,7 +284,7 @@ async function passedReceipts(state: {
   return receipts;
 }
 
-async function fixture(options: { allGap?: boolean; failedCleanup?: boolean } = {}) {
+async function fixture(options: { allGap?: boolean; failedCleanup?: boolean; outputDir?: string } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "harvey-bundle-delivery-")));
   roots.push(root);
   const source = join(root, "source");
@@ -350,10 +350,11 @@ async function fixture(options: { allGap?: boolean; failedCleanup?: boolean } = 
   if (created.status !== "ready") throw new Error("Schema fixture target unavailable.");
   targets.push(created.target);
   await session.beforeBuild(created.target, build.id);
-  await mkdir(join(created.target.targetRoot, "dist"));
-  await writeFile(join(created.target.targetRoot, "dist", "client.js"), "globalThis.fixture='public';\n");
-  await writeFile(join(created.target.targetRoot, "dist", "client.wasm"), Buffer.from([0, 97, 115, 109]));
-  await writeFile(join(created.target.targetRoot, "dist", "style.css"), "body{color:black}\n");
+  const output = join(created.target.targetRoot, "dist", options.outputDir ?? "");
+  await mkdir(output, { recursive: true });
+  await writeFile(join(output, "client.js"), "globalThis.fixture='public';\n");
+  await writeFile(join(output, "client.wasm"), Buffer.from([0, 97, 115, 109]));
+  await writeFile(join(output, "style.css"), "body{color:black}\n");
 
   const admission = createReadinessAdmission(plan, binding, {
     allowTargetInstall: true,
@@ -572,6 +573,29 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     expect(html).toMatch(/<code>\[REDACTED\](~\d+)?\/a\.ts:3<\/code>/);
     expect(html).toMatch(/Reads \[REDACTED\](~\d+)? here/);
     expect(html).toContain(`data-built-bundle-group="${population}"`);
+  });
+
+  // GitLab#4371: a decided name form is written over the report's rows. A built-bundle candidate is held to the record
+  // its bundle sealed, which a rewritten row would no longer match.
+  it("leaves a built-bundle candidate as its sealed record holds it when a name it spells is written over", async () => {
+    const value = ["Zq9hunter", "Two7xLm4"].join("");
+    const folder = "password=[REDACTED]";
+    const sealed = await fixture({ outputDir: folder });
+    const root = await mkdtemp(join(tmpdir(), "harvey-bundle-sealed-"));
+    roots.push(root);
+    await mkdir(join(root, "dist", `password=${value}`), { recursive: true });
+    expect(sealed.findings[0]!.location).toContain(`dist/${folder}/`);
+    const beside = { ...otherFinding("M1"), location: `dist/${folder}/a.ts:3` };
+    const prior: FindingsDocument = { meta, findings: [], maskedNames: [{ name: `password=${value}`, shown: "[REDACTED]" }] };
+    const assembled = assembleDeliveredDocument(
+      { recorded: [], env: { connected: false, dynamic: false, llm: false }, findings: [...structuredClone(sealed.findings), beside], findingsByModule: {}, meta, readiness: sealed.readiness, builtBundle: sealed.member },
+      { treeRoots: [root], baselineRoot: root, baseline: { prior, withheld: new Set() }, validationContext: { expectedBuiltBundle: sealed.member } },
+    );
+    expect(assembled.errors).toEqual([]);
+    const location = (id: string) => assembled.document.findings.find((finding) => finding.origin?.producerId === id)!.location;
+    expect(location(sealed.findings[0]!.id)).toBe(sealed.findings[0]!.location);
+    // The same spelling in a row nothing sealed takes the decided form.
+    expect(location(beside.id)).toMatch(/^dist\/\[REDACTED\](~\d+)?\/a\.ts:3$/);
   });
 
   // GitLab #3416: the renderer withholds a prior audit's label that names a machine path, so the written page is checked

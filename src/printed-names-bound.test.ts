@@ -50,7 +50,7 @@ describe("recording and rewriting a masked name", () => {
       const rows = Array.from({ length: folders }, (_, i) => `Read in d${i}/password=[REDACTED].`);
       vi.mocked(redactSecrets).mockClear();
       expect(maskedMentions(rows, names, tree, prior)).toContain(NAME);
-      expect(hideWeakerForms(names, prior, tree)(rows).at(-1)).toBe(`Read in d${folders - 1}/[REDACTED].`);
+      expect(hideWeakerForms(names, prior, tree, [])(rows).at(-1)).toBe(`Read in d${folders - 1}/[REDACTED].`);
       return vi.mocked(redactSecrets).mock.calls.length;
     } finally {
       rmSync(root, { recursive: true, force: true });

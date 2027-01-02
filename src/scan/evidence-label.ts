@@ -561,10 +561,11 @@ export function maskedMentions(document: unknown, names: NamesOfRun, tree: TreeO
  * The step that writes, over a masked spelling that shows more than the form decided for its name, that form in the same
  * encoding: this run's own spelling of a name an earlier audit hid more of, or the spelling an earlier audit's rows hold. A
  * spelling that shows part of the name is replaced wherever it stands; any other only as the tree's entry (maskedMentions), or,
- * for a name the tree no longer holds, beside a `/`. Two names that take one form are numbered, as the page numbers them. It
- * returns a value it changes nothing in as it is.
+ * for a name the tree no longer holds, beside a `/`. A number a producer wrote after the spelling is part of it. Names that
+ * take one form are numbered from the text of `rows` and their own, never from what this process printed before, so a later
+ * audit of the same tree writes the same numbers. It returns a value it changes nothing in as it is.
  */
-export function hideWeakerForms(names: NamesOfRun, prior: readonly unknown[], tree: TreeOfRun): <T>(value: T) => T {
+export function hideWeakerForms(names: NamesOfRun, prior: readonly unknown[], tree: TreeOfRun, rows: readonly { id?: unknown; location?: unknown }[]): <T>(value: T) => T {
   const values = pathValues();
   const shownBefore = shownByPrior(prior);
   const above = folderSpellings(names, shownBefore, values);
@@ -602,23 +603,76 @@ export function hideWeakerForms(names: NamesOfRun, prior: readonly unknown[], tr
   }
   const index = patternIndex<typeof wanted extends Map<string, infer T> ? T : never>();
   for (const entry of wanted.values()) index.add(entry.pattern, entry);
-  const replace = (text: string): string => {
-    if (!holdsMask(text)) return text;
+  // The places of one text that are written again, none inside another: the earliest first, then the longest.
+  const spansOf = (text: string): { from: number; end: number; form: string; to: (form: string) => string; key: string }[] => {
+    if (!holdsMask(text)) return [];
     const spans = index.find(text).flatMap(({ at, pattern, values: found }) => found.flatMap(({ skip, length, starts, name, form, print }) => {
       const from = at + skip;
       const end = from + length;
       const stands = starts === "anywhere" || (starts === "word" ? startsWord(text, at) : starts === "path" ? startsPath(text, at)
         : starts === "whole" ? at === 0 && /^(?:$|(?::\d+(?:-\d+)?){1,2}$|~\d+$)/.test(text.slice(at + pattern.length)) : text[from - 1] === "/" || text[end] === "/");
-      // Numbered only where it is written, so a name nothing spells takes no number.
-      return stands ? [{ from, end, to: print(runPrinted(name, () => form)) }] : [];
+      if (!stands) return [];
+      const number = /^~([1-9]\d{0,8})/.exec(text.slice(end, end + 10));
+      return [{ from, end: end + (number?.[0].length ?? 0), form, to: print, key: JSON.stringify([name, Number(number?.[1] ?? 1)]) }];
     }));
-    // The earliest first, then the longest, so a spelling inside another is not read again.
     spans.sort((a, b) => a.from - b.from || b.end - a.end);
+    let copied = 0;
+    return spans.filter((span) => {
+      if (span.from < copied) return false;
+      copied = span.end;
+      return true;
+    });
+  };
+  // A number is taken per form; one a text keeps as it is written is not taken again. A form held without a number counts
+  // as the first only where it is a whole part of a location.
+  const taken = new Map<string, Set<number>>();
+  const given = new Map<string, number>();
+  const takenFor = (form: string): Set<number> => taken.get(form) ?? taken.set(form, new Set()).get(form)!;
+  const give = (form: string, key: string): number => {
+    const id = JSON.stringify([form, key]);
+    let number = given.get(id);
+    if (number === undefined) {
+      const used = takenFor(form);
+      for (number = 1; used.has(number); number++);
+      used.add(number);
+      given.set(id, number);
+    }
+    return number;
+  };
+  // Printing an encoded form reads the held values again, so each is printed once.
+  const printed = new Map<(form: string) => string, Map<string, string>>();
+  const printedWith = (print: (form: string) => string, form: string): string => {
+    const known = printed.get(print) ?? printed.set(print, new Map()).get(print)!;
+    return known.get(form) ?? known.set(form, print(form)).get(form)!;
+  };
+  const targets = new Map<string, (form: string) => string>([...wanted.values()].map((entry) => [JSON.stringify([entry.form, printedWith(entry.print, entry.form)]), entry.print]));
+  const collected = new Map<string, { form: string; key: string }>();
+  for (const row of rows) {
+    for (const [field, text] of [["id", row.id], ["location", row.location]] as const) {
+      if (typeof text !== "string" || !holdsMask(text)) continue;
+      const spans = spansOf(text);
+      for (const { form, key } of spans) collected.set(JSON.stringify([form, key]), { form, key });
+      for (const [target, print] of targets) {
+        const form = (JSON.parse(target) as [string, string])[0];
+        const written = printedWith(print, form);
+        for (let at = text.indexOf(written); at !== -1; at = text.indexOf(written, at + written.length)) {
+          if (spans.some((span) => at < span.end && at + written.length > span.from)) continue;
+          const after = text.slice(at + written.length, at + written.length + 10);
+          const number = /^~([1-9]\d{0,8})/.exec(after);
+          if (number) takenFor(form).add(Number(number[1]));
+          else if (field === "location" && (at === 0 || text[at - 1] === "/") && /^(?:$|[/.:])/.test(after)) takenFor(form).add(1);
+        }
+      }
+    }
+  }
+  for (const [, { form, key }] of [...collected].sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))) give(form, key);
+  const replace = (text: string): string => {
+    const spans = spansOf(text);
+    if (spans.length === 0) return text;
     let out = "";
     let copied = 0;
-    for (const { from, end, to } of spans) {
-      if (from < copied) continue;
-      out += text.slice(copied, from) + to;
+    for (const { from, end, form, to, key } of spans) {
+      out += text.slice(copied, from) + printedWith(to, numbered(form, give(form, key)));
       copied = end;
     }
     return out + text.slice(copied);
