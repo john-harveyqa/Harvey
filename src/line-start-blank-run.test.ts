@@ -111,11 +111,17 @@ function shapedPatterns(file: string, code = readFileSync(join(repoRoot, file), 
 const firstPartyCode = ROOTS.flatMap((root) => readRecursiveSafe(join(repoRoot, root)).map((path) => `${root}/${path.replaceAll("\\", "/")}`))
   .filter((file) => /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(file) && !/(?:^|\/)(?:node_modules|__fixtures__|__tests__)\/|\.test\.[cm]?[tj]sx?$/.test(file));
 
-// GitLab #4341: nothing can stop one synchronous match, so each pattern is read on texts that grow until one is over the
-// ceiling: by a line at a time while an exponential pattern would show, then by half again. The text that stops it then
-// costs a small multiple of the ceiling: about 2 for a doubling per line, 3.4 for a cubic past 40 lines.
-const LENGTHS = Array.from({ length: 40 }, (_, k) => k + 1);
-while (LENGTHS.at(-1)! < LINES) LENGTHS.push(Math.min(LINES, Math.ceil(LENGTHS.at(-1)! * 1.5)));
+// GitLab #4341, #4366: nothing can stop one synchronous match, so each pattern is read on texts of blank lines that grow
+// until one is over the CPU ceiling: by a line at a time up to 20 lines, by 5% up to 1,000, then by half again. For a
+// pattern costing c*r^n from its first lines that reaches the ceiling within 1,000 lines, the read that stops it costs at
+// most about r * (ceiling/c)^0.05 ceilings, and (ceiling/c)^0.05 is under 3 for a c of a nanosecond. Nothing here bounds
+// a blow-up that starts only after hundreds of lines (`^\s{1000}(?:\s+)+a`), or one still under the ceiling at 1,000
+// lines: one step there is dozens of lines or more, and that read can hang.
+const LENGTHS = [1];
+while (LENGTHS.at(-1)! < LINES) {
+  const last = LENGTHS.at(-1)!;
+  LENGTHS.push(Math.min(LINES, Math.ceil(last * (last < 1_000 ? 1.05 : 1.5))));
+}
 
 const threadCpuMs = (): number => {
   const { user, system } = process.threadCpuUsage();
@@ -155,6 +161,8 @@ describe("line-start patterns whose leading white space can cross lines", () => 
     ["quadratic", String.raw`^\s*alpha:`, LINES],
     ["cubic", String.raw`^\s*-?\s*key:`, 5_000],
     ["exponential", String.raw`^(?:\s+)+key:`, 40],
+    ["three-or-more exponential", String.raw`^(?:\s{3,})+key:`, 100],
+    ["six-or-more exponential", String.raw`^(?:\s{6,})+key:`, 150],
   ])("reports a planted %s pattern by file and line", (_growth, source, mostLines) => {
     const planted = shapedPatterns("src/planted.ts", `// planted\nexport const key = /${source}/m;\n`);
     expect(report(planted)).toEqual([expect.stringContaining(`src/planted.ts:2 /${source}/m:`)]);

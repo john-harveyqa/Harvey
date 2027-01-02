@@ -177,20 +177,25 @@ describe("the row beside the shared redactor (criteria 1 to 5)", () => {
   });
 });
 
-// Criterion 5: scripts of several commands, in every order of their constructs, each value in quotes.
-it("ends no value in quotes earlier than the shared redactor does, in generated scripts", () => {
-  const leads = ["", "# it's\n", "cat <<E\n5\" x\nE\n", "x=$((1+2)); ", "case a in a) true;; esac; ", "sudo -E ", "timeout 5 ", "A=$(date) "];
-  const shells: ((command: string) => string)[] = [
-    (c) => c, (c) => `(${c})`, (c) => `V=$(${c})`, (c) => `V="$(${c})"`, (c) => `sh -c "${c.replace(/["\\$`]/g, "\\$&")}"`, (c) => `eval "${c.replace(/["\\$`]/g, "\\$&")}"`, (c) => `echo '${c.replaceAll("'", `'\\''`)}' | sh`, (c) => `sh <<'E'\n${c}\nE\n`,
-  ];
-  const marks = [";", "|", "&", "(", ")", "]", "<", " ", "\n", "/;", "#", "'", "`x`", "$(x)"];
-  const keys: ((v: string) => string)[] = [
-    (v) => `mysql -p"${v}" db`, (v) => `mysql -p "${v}" db`, (v) => `tool "--password=${v}" x`, (v) => `psql "${address(v, "postgres")}"`, (v) => `git clone "${address(v)}" d`, (v) => `curl -u "bob:${v}" h`, (v) => `curl -H "X-Api-Key: ${v}" h`, (v) => `curl "https://h.invalid/x?token=${v}"`, (v) => `DB_PASSWORD="${v}" x`, (v) => `tool "https://h.invalid/x?token=${v}"`,
-  ];
+// Criterion 5: scripts of several commands, in every order of their constructs, each value in quotes. One test per shell wrapper, so no
+// single test nears the 30 s limit on a slow hosted runner (GitLab #4379); the same scripts are judged, and the last test holds their total.
+const generatedLeads = ["", "# it's\n", "cat <<E\n5\" x\nE\n", "x=$((1+2)); ", "case a in a) true;; esac; ", "sudo -E ", "timeout 5 ", "A=$(date) "];
+const generatedShells: [string, (command: string) => string][] = [
+  ["plain", (c) => c], ["in parentheses", (c) => `(${c})`], ["in a substitution", (c) => `V=$(${c})`], ["in a substitution in double quotes", (c) => `V="$(${c})"`],
+  ["for sh -c in double quotes", (c) => `sh -c "${c.replace(/["\\$`]/g, "\\$&")}"`], ["for eval in double quotes", (c) => `eval "${c.replace(/["\\$`]/g, "\\$&")}"`],
+  ["piped to sh", (c) => `echo '${c.replaceAll("'", `'\\''`)}' | sh`], ["in a here-document for sh", (c) => `sh <<'E'\n${c}\nE\n`],
+];
+const generatedMarks = [";", "|", "&", "(", ")", "]", "<", " ", "\n", "/;", "#", "'", "`x`", "$(x)"];
+const generatedKeys: ((v: string) => string)[] = [
+  (v) => `mysql -p"${v}" db`, (v) => `mysql -p "${v}" db`, (v) => `tool "--password=${v}" x`, (v) => `psql "${address(v, "postgres")}"`, (v) => `git clone "${address(v)}" d`, (v) => `curl -u "bob:${v}" h`, (v) => `curl -H "X-Api-Key: ${v}" h`, (v) => `curl "https://h.invalid/x?token=${v}"`, (v) => `DB_PASSWORD="${v}" x`, (v) => `tool "https://h.invalid/x?token=${v}"`,
+];
+let generatedJudged = 0;
+it.each(generatedShells.map(([name], j) => [j, name] as const))("ends no value in quotes earlier than the shared redactor does, in generated scripts, wrapper %i (%s)", (j) => {
+  const [, shell] = generatedShells[j]!;
   const leaks: string[] = [];
   let judged = 0;
-  for (const [i, lead] of leads.entries()) for (const [j, shell] of shells.entries()) for (const [k, mark] of marks.entries()) for (const [n, key] of keys.entries()) {
-    const other = keys[(i + j + k + n) % keys.length]!(`${A}${marks[(k + n) % marks.length]!}${Z}`);
+  for (const [i, lead] of generatedLeads.entries()) for (const [k, mark] of generatedMarks.entries()) for (const [n, key] of generatedKeys.entries()) {
+    const other = generatedKeys[(i + j + k + n) % generatedKeys.length]!(`${A}${generatedMarks[(k + n) % generatedMarks.length]!}${Z}`);
     const script = n % 2 === 0 ? `${lead}${shell(key(`${A}${mark}${Z}`))}; ./next.sh; ${other}` : `${other}; ./next.sh; ${lead}${shell(key(`${A}${mark}${Z}`))}`;
     const [shown, shared] = [printed(script), redactSecrets(script)];
     for (const part of [A, Z]) {
@@ -199,8 +204,11 @@ it("ends no value in quotes earlier than the shared redactor does, in generated 
       if (shown.includes(part)) leaks.push(script);
     }
   }
+  generatedJudged += judged;
   expect(leaks).toEqual([]);
-  expect(judged).toBeGreaterThan(5_000);
+});
+it("judges more than 5,000 generated scripts' values across the shell wrappers", () => {
+  expect(generatedJudged).toBeGreaterThan(5_000);
 });
 
 // Where what receives a value is not known to take it as data, the row is main's. In each of these a value, or part of one, prints, as on

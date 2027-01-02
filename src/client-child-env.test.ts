@@ -132,6 +132,7 @@ const SCANNER = "a scanner binary reading client files as data";
 const FORGE = "a forge CLI (glab or gh) on Harvey's own tracker";
 const HARVEY_CLI = "Harvey's own CLI; the client-code children it starts are classified at their own spawn";
 const NOT_CLIENT_CODE: Record<string, string> = {
+  "src/bounded-removal.ts#removalFailure": "Harvey's own script, which removes one folder Harvey made and gets an empty environment",
   "src/cli/breadth-sweep.ts#runScanner": HARVEY_CLI,
   "src/cli/corpus-drift.ts#runMutationScan": HARVEY_CLI,
   "src/cli/corpus-m8.ts#<module>": HARVEY_CLI,

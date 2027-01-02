@@ -72,6 +72,7 @@ const UNREAD_LOADERS: Record<string, string> = {
   "src/guard-mutation-shards.ts": "createRequire resolves package.json paths of Harvey's own Stryker, vitest and typescript; nothing is loaded",
   "src/journey-reporters/wdio-reporter.cjs": "createRequire loads @wdio/reporter from the journey workspace's own node_modules, inside a WebdriverIO run",
   "src/mutation-sandbox.ts": "createRequire resolves Harvey's own installed @stryker-mutator/core and loads the minimatch it depends on, to match Stryker's ignore rules as Stryker does (!431, 431-R2-1); no network",
+  "src/bounded-removal-child.mjs": "a Worker that runs the committed src/bounded-removal-watchdog.mjs, which imports only node:timers and node:worker_threads and ends the removing process at the removal's deadline (GitLab #4339); it reads nothing from the network",
   "src/port-hold.ts": "a Worker with eval: true runs Harvey's fixed WORKER_SOURCE, which loads only node:worker_threads and node:net to hold local listening ports (GitLab #2450, 448-S2-1); it reads nothing from the network",
   "src/mutation-workspace-runner.ts":"createRequire resolves a workspace's package.json paths and Harvey's own tsx loader path; nothing is loaded",
   "src/scan/module-corpora.ts": "createRequire loads two of Harvey's own committed vitals recordings, each by a literal relative path (GitLab #3447); no network",

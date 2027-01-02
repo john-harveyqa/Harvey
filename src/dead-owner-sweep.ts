@@ -1,7 +1,8 @@
 // The folders runs ended by a signal leave behind, removed by a later run (438-R3-2, GitLab #4258). Imports only
-// node: modules and src/fs-walk.ts, so the secret scan can use it without bringing the client-code sandbox into its graph.
-import { lstatSync, realpathSync, rmSync } from "node:fs";
+// node: modules, src/fs-walk.ts and the bounded removal, so the secret scan can use it without bringing the client-code sandbox into its graph.
+import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { removalDeadlineMs, removalFailure } from "./bounded-removal.js";
 import { readNamesVolatile } from "./fs-walk.js";
 
 /** A mkdtemp prefix that records this process: `<prefix><pid>-`, which sweepDeadOwnerCopies reads back. */
@@ -66,11 +67,8 @@ export function sweepDeadOwnerCopies(parent: string, prefix: string, inside: rea
         safe = safe && ownFolder(path);
       }
       if (!safe) continue;
-      try {
-        rmSync(path, { recursive: true, force: true });
-      } catch (error) {
-        console.error(`⚠ a folder an earlier run left was not removed (${(error as NodeJS.ErrnoException).code ?? "error"}): ${path}`);
-      }
+      const why = removalFailure(path, removalDeadlineMs());
+      if (why !== undefined) console.error(`⚠ a folder an earlier run left was not removed (${why}): ${path}`);
     }
   }
 }
