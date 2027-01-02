@@ -14,6 +14,7 @@ const SITE = /(?<!\\)["'`](?:[^"'`\s]*\/)?glab(?=["'`\s])|\bexec(?:Sync)?\(\s*["
 /** The number of matching lines of each file, and why those lines need no retry of their own. */
 const LISTED: Readonly<Record<string, { lines: number; why: string }>> = {
   "src/rate-limit-retry.ts": { lines: 1, why: "the shared reader itself: `glab api` with the HTTP 429 waits" },
+  "src/mac-owed-gitlab.ts": { lines: 1, why: "the shared-Mac queue's GraphQL query and writes, which a path-only reader cannot make: every call goes through retryOnRateLimit, a write only on HTTP 429" },
   "src/cli/validate-acceptance.ts": { lines: 1, why: "the REST root handed to gitLabHttp, whose reads retryingGitLabRead (src/acceptance-gitlab.ts) retries on HTTP 429, a transient 502, 503 or 504 and a transport failure" },
   "src/review-threads.ts": { lines: 1, why: "createGlabApi's program name: GET goes through glabJsonReader; its POST and PUT writes are not reads and are not retried" },
   "src/review-replay.ts": { lines: 2, why: "the brief's rule against reading GitLab, and recognising a `glab` command in a replayed reviewer's transcript; it runs nothing" },

@@ -235,6 +235,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/process-tree.ts#readProcessTable": "a fixed /bin/ps read of the process table with a constructed environment; no client data in argv (GitLab#2604)",
   "src/python-child.ts#runIsolatedPython": "python3 -I running Harvey's own program text",
   "src/python-child.ts#runIsolatedPythonAsync.<callback:Promise:0>": "python3 -I running Harvey's own program text",
+  "src/mac-owed-gitlab.ts#glab": FORGE,
   "src/rate-limit-retry.ts#glabReader.<anonymous-function>": FORGE,
   "src/review-threads-github.ts#createGhApi.graphql": FORGE,
   "src/review-threads.ts#createGlabApi.run": FORGE,

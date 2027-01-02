@@ -28,6 +28,7 @@ const POSITIONAL_OPT_IN: Record<string, string> = {
   "dynamic-validate.ts": "takes the target dir or repo URL as its one positional argument",
   "discover-journeys.ts": "documents `discover-journeys <target>` and refuses a second positional",
   "validate-render-fidelity.ts": "takes the findings.json path as its first argument",
+  "mac-lane.ts": "takes a command word (`check`, `enroll`, `owe`, `owed` or `done`) as its first argument",
   "heavy-weigh.ts": "takes a command word (`fetch`, `compare`, `write` or `check`) as its first argument",
   "review-threads.ts": "takes a command word (`plan`, `post`, `resolve` or `count`) as its first argument",
   "review-verdicts.ts": "takes a command word (`post`, `post-gate`, `fetch`, `handoff` or `read-handoff`) as its first argument",
