@@ -670,43 +670,97 @@ function quoteEnd(sql: string, at: number, limit: number, blank?: (from: number,
 
 // GitLab #3860: every comment blanked, position for position. What a dollar quote holds is read as SQL of its own, since
 // a function body is one: its delimiter ends it whatever is unfinished inside, so nothing in a quoted value reaches the
-// text after it. A block comment with no end is left as written.
+// text after it. A block comment that does not end before the quote it stands in, or the file, is no comment: only its
+// opener is passed over. What follows is read once more, and a comment that did end in it is jumped over, not searched for.
+// COPY data rows and psql lines are not SQL: nothing in one opens a quote or a block comment for the text after it.
+// A COPY with no end-of-data line behind it has no rows to pass over.
+const COPY_FROM_STDIN = /^\s*\\?copy\s[^'$(]*(?:\([^()]*\)[^'$(]*)?\bfrom\s+stdin\b/i;
+const END_OF_DATA = /(?<![^\n\r])\\\.(?![^\n\r])/g;
+const PSQL_LINE = /[ \t]*\\[^\n\r]*/y;
+const QUOTED_OR_LINE_COMMENT = /'[^'\n\r]*'|"[^"\n\r]*"|--[^\n\r]*/g;
+
 function blankSqlComments(sql: string, tags: ReadonlyMap<string, number[]>, work: ReadWork): string {
   const out = sql.split("");
   const blank = (from: number, to: number): void => {
     for (let i = from; i < to; i++) if (out[i] !== "\n" && out[i] !== "\r") out[i] = " ";
   };
-  const levels: string[] = [];
+  // Passes over text that is not SQL, its line comments blanked as everywhere else. The next statement starts behind it.
+  const passOver = (from: number, to: number): number => {
+    work.characters += to - from;
+    for (const m of sql.slice(from, to).matchAll(QUOTED_OR_LINE_COMMENT)) if (m[0].startsWith("--")) blank(from + m.index, from + m.index + m[0].length);
+    statement = to;
+    return to - 1;
+  };
+  const dataEnds = [...sql.matchAll(END_OF_DATA)].map((m) => m.index);
+  // The dollar quotes `i` stands in, innermost last, and where the first of them to close does.
+  const levels: { tag: string; close: number }[] = [];
   const open = new Set<string>();
   let line: number | undefined;
-  let block = 0;
-  let depth = 0;
-  for (let i = 0; i < sql.length; i++) {
+  // The openers of the block comment being read, outermost first, and where each nested one seen so far ends.
+  let blocks: number[] = [];
+  const blockEnds = new Map<number, number>();
+  let unclosedUntil = 0;
+  let statement = 0;
+  let rowsFollow = false;
+  for (let i = 0; i < sql.length || blocks.length > 0; i++) {
     work.characters++;
     const tag = sql[i] === "$" ? dollarTagAt(sql, i) : undefined;
+    if (blocks.length > 0 && (i >= sql.length || (tag && open.has(tag)))) {
+      unclosedUntil = i;
+      i = blocks[0]! + 1;
+      blocks = [];
+      continue;
+    }
+    if (levels.length === 0 && line === undefined && blocks.length === 0 && (i === 0 || /[\n\r\uFEFF]/.test(sql[i - 1]!))) {
+      const dataEnd = rowsFollow ? dataEnds[firstAtOrAfter(dataEnds, i)] : undefined;
+      rowsFollow = false;
+      if (dataEnd !== undefined) { i = passOver(i, dataEnd + 2); continue; }
+      const command = matchAt(PSQL_LINE, sql, i);
+      if (command !== undefined) {
+        rowsFollow = COPY_FROM_STDIN.test(command);
+        i = passOver(i, i + command.length);
+        continue;
+      }
+    }
     if (tag && open.has(tag)) {
       if (line !== undefined) blank(line, i);
       line = undefined;
-      depth = 0;
       let closed: string;
-      do { closed = levels.pop()!; open.delete(closed); } while (closed !== tag);
+      do { closed = levels.pop()!.tag; open.delete(closed); } while (closed !== tag);
       i += tag.length - 1;
+      if (levels.length === 0) statement = i + 1;
     } else if (line !== undefined) {
       if (sql[i] === "\n" || sql[i] === "\r") { blank(line, i); line = undefined; }
-    } else if (depth > 0) {
-      if (sql.startsWith("/*", i)) { depth++; i++; }
-      else if (sql.startsWith("*/", i)) { i++; if (--depth === 0) blank(block, i + 1); }
+    } else if (blocks.length > 0) {
+      if (sql[i] === "/" && sql[i + 1] === "*") { blocks.push(i); i++; }
+      else if (sql[i] === "*" && sql[i + 1] === "/") {
+        const opener = blocks.pop()!;
+        i++;
+        if (blocks.length === 0) blank(opener, i + 1);
+        else blockEnds.set(opener, i + 1);
+      }
     } else if (sql.startsWith("--", i)) { line = i; i++; }
-    else if (sql.startsWith("/*", i)) { block = i; depth = 1; i++; }
-    else if (sql[i] === "'" || sql[i] === '"') {
+    else if (sql.startsWith("/*", i)) {
+      const end = blockEnds.get(i);
+      if (i >= unclosedUntil) { blocks.push(i); i++; }
+      else if (end !== undefined && end <= (levels.at(-1)?.close ?? sql.length)) { blank(i, end); i = end - 1; }
+    }
+    else if (sql[i] === ";" && levels.length === 0) {
+      rowsFollow ||= COPY_FROM_STDIN.test(out.slice(statement, i).join(""));
+      statement = i + 1;
+    } else if (sql[i] === "'" || sql[i] === '"') {
       // A quote ends no later than the dollar quote it stands in.
-      const level = levels.at(-1);
+      const level = levels.at(-1)?.tag;
       const end = quoteEnd(sql, i, (level === undefined ? undefined : nextTag(tags, level, i + 1)) ?? sql.length, blank);
       work.characters += end - i;
       i = end - 1;
     } else {
-      const opened = dollarQuoteAt(sql, i, tags)?.tag;
-      if (opened && !open.has(opened)) { levels.push(opened); open.add(opened); i += opened.length - 1; }
+      const opened = dollarQuoteAt(sql, i, tags);
+      if (opened && !open.has(opened.tag)) {
+        levels.push({ tag: opened.tag, close: Math.min(opened.close, levels.at(-1)?.close ?? sql.length) });
+        open.add(opened.tag);
+        i += opened.tag.length - 1;
+      }
     }
   }
   if (line !== undefined) blank(line, sql.length);

@@ -1630,6 +1630,58 @@ describe("SECURITY DEFINER functions of one migration file (GitLab #3860)", () =
   });
 });
 
+// GitLab #3860: a COPY data row or a psql line is not SQL, so a comment opener in one must not hide what follows it.
+describe("definer functions behind a line that is not SQL and holds a comment opener (GitLab #3860)", () => {
+  let root: string;
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  const value = "obviouslyFakeValue1234Example";
+  const meta: ReportMeta = {
+    client: "Acme", subtitle: "s", date: "2026-12-28", commit: "abc1234", auditor: "Harvey", confidential: false,
+    overallHealth: 7, tenantIsolation: "Not assessed", authModel: "a", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const document = (sql: string) => {
+    root = mkdtempSync(join(tmpdir(), "harvey-not-sql-"));
+    mkdirSync(join(root, "supabase", "migrations"), { recursive: true });
+    writeFileSync(join(root, "supabase", "migrations", "0001.sql"), sql);
+    const found = [...checkMigrationDefinerAuthz(root), ...checkMigrationDefinerAnonGrant(root)];
+    return assembleEngagementDocument([{ module: "M1", status: "partial", detail: "d", reason: "r" }], { connected: false, dynamic: false, llm: false }, found, meta);
+  };
+  // Parameters print as `[…]` behind such a line, as PR 435 left it, so a row is told by its check and function.
+  const reported = (found: Finding[]) => found.filter((f) => f.id.startsWith("SB-DEFINER-")).map((f) => f.id.replace(/\(.*/, ""));
+
+  const copyRow = "create table public.kinds (pattern text);\nCOPY public.kinds (pattern) FROM stdin;\nimage/*\n\\.\n";
+  const lines: [string, string][] = [
+    ["no such line", ""],
+    ["a COPY row with no star", copyRow.replace("image/*", "image/png")],
+    ["the opener in an ordinary string", "insert into public.kinds values ('image/*');\n"],
+    ["a COPY data row", copyRow],
+    ["a COPY data row with an apostrophe", copyRow.replace("image/*", "it's image/*")],
+    ["a COPY data row in a file with CRLF line ends", copyRow.replaceAll("\n", "\r\n")],
+    ["a data row behind COPY options and a comment", copyRow.replace("stdin;", "STDIN with (format csv, delimiter ';'); -- rows")],
+    ["a data row of psql's own copy", "\\copy public.kinds from stdin\nimage/*\n\\.\n"],
+    ["a psql line", "\\! ls seeds/*.sql\n"],
+  ];
+  const checks: [string, string, (comment: string) => string][] = [
+    ["AUTHZ", "writer", (statements) => `create function public.writer() returns void language plpgsql security definer as $$\nbegin\n${statements}  delete from public.docs;\nend $$;\n`],
+    ["ANON-GRANT", "reader", (statements) => `create function public.reader() returns setof int language plpgsql security definer as $$\nbegin\n${statements}  return query select 1;\nend $$;\ngrant execute on function public.reader() to anon;\n`],
+  ];
+  const cases = lines.flatMap(([name, line]) => checks.map(([check, fn, sql]) => ({ name, line, check, sql, id: `SB-DEFINER-${check}-public.${fn}` })));
+
+  it.each(cases)("hides a credential behind a line comment in the client's document: $name, $check", ({ line, sql, id }) => {
+    const delivered = document(`${line}${sql(`  api_key := -- rotate yearly\n    '${value}';\n`)}`);
+    expect(reported(delivered.findings)).toEqual([id]);
+    expect(JSON.stringify(delivered)).not.toContain(value);
+  });
+
+  it.each(cases)("takes no caller check from a line comment: $name, $check", ({ line, sql, id }) => {
+    expect(reported(document(`${line}${sql("  -- should compare auth.uid() with the owner\n")}`).findings)).toEqual([id]);
+  });
+
+  it.each(cases)("keeps the function ahead of a comment closer in a string: $name, $check", ({ line, sql, id }) => {
+    expect(reported(document(`${line}${sql("")}select cron.schedule('sweep', '*/5 * * * *', 'select 1');\n`).findings)).toEqual([id]);
+  });
+});
+
 // GitLab #3860: the statements that decide who may call a function, as migrations and `pg_dump` write them.
 describe("execute revokes and grants on the definer functions of a migration (GitLab #3860)", () => {
   let root: string;

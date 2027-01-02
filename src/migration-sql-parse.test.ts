@@ -847,6 +847,29 @@ describe("parseDefinerFunctions over several declarations in one file", () => {
     expect(fn!.body).toContain("update t set a = 1;");
   });
 
+  it("goes on behind a block comment that never ends, and still removes the comments after it", () => {
+    const [inBody, behind] = parseDefinerFunctions("create function public.f() security definer as $$ /* open /* in */; -- auth.uid()\n update t set a = 1; /* auth.uid() */ $$;\n/* open\ncreate function public.g() security definer as $$ -- auth.uid()\n delete from t; /* auth.uid() */ $$;");
+    expect(inBody!.body).toMatch(/^ \/\* open +; +\n update t set a = 1; +$/);
+    expect(behind!.body).toMatch(/^ +\n delete from t; +$/);
+  });
+
+  // What stands ahead of the function, and whether the block comment it opens goes on to the closer behind the function.
+  it.each([
+    ["COPY to stdout", "copy public.t to stdout;\n/*\n", false],
+    ["COPY from a file", "copy public.t from '/tmp/rows';\n/*\n", false],
+    ["COPY of a query on a table named stdin", "copy (select a from stdin) to stdout;\n/*\n", false],
+    ["a string that reads like COPY", "select 'copy t from stdin;';\n/*\n", false],
+    ["a comment that reads like COPY", "-- copy t from stdin;\n/*\n", false],
+    ["a backslash behind other text on its line", "select '\\' /*\n", false],
+    ["rows that have ended", "copy public.t from stdin;\na\n\\.\n/*\n", false],
+    ["a row like an end-of-data line", "copy public.t from stdin;\n\\.x\n\\\\.\n/*\n\\.\n", true],
+    ["COPY with its words parted by comments", "copy public.t /* c */ (a, b) from -- c\n stdin;\n/*\n\\.\n", true],
+    ["a second COPY behind the first one's rows", "copy a from stdin;\n'\n\\.\ncopy b from stdin;\n/*\n\\.\n", true],
+  ])("tells a block comment from a line that is not SQL: %s", (_, before, reported) => {
+    const end = before.includes("\\.\n") ? "" : "\\.\n";
+    expect(read(`${before}create function public.f() returns void security definer as $$ delete from t $$;\n*/\n${end}`).map(([name]) => name)).toEqual(reported ? ["f"] : []);
+  });
+
   it("reads a function that creates a function: the outer one when it is definer, else the inner", () => {
     const inner = "create function public.inner_one() returns void security definer as $b$ select 1 $b$ language sql;";
     const outer = (mode: string) => `create function public.outer_one() returns void language plpgsql ${mode} as $a$ begin ${inner} end $a$;`;
@@ -864,6 +887,11 @@ describe("parseDefinerFunctions over several declarations in one file", () => {
     ["plain functions written inside each other", (i: number) => `create function f${i}() as $t${i}$ `],
     ["functions written inside each other with no `as`", (i: number) => `create function f${i}() $t${i}$ `],
     ["escape strings that end in an escaped quote", () => "create function a() E'\\' "],
+    ["COPY statements with no end-of-data line, each with a comment opener", () => "copy t from stdin;\nimage/*\n"],
+    ["COPY blocks that each hold a comment opener", () => "copy t from stdin;\nimage/*\n\\.\n"],
+    ["psql lines that each hold a comment opener", () => "\\! ls /*\n"],
+    ["a comment left open in every dollar quote", (i: number) => `$t${i}$ /* `],
+    ["a comment that closes only behind the dollar quote it stands in", (i: number) => `/* $u${i}$ /* $u${i}$ */ `],
   ])("steps over a file in proportion to its size: %s", (_, part) => {
     const parts = Array.from({ length: 2000 }, (_, i) => part(i));
     const sql = parts.join("") + Array.from({ length: 2000 }, (_, i) => `$t${1999 - i}$ `).join("") + "x".repeat(20_000);

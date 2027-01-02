@@ -104,6 +104,20 @@ describe("the revoke and grant patterns read a function's statement linearly (Gi
     expect(ms).toBeLessThan(BOUND_MS);
   });
 
+  // GitLab #3860: what is not SQL is passed over once, and a comment left open is not looked for again from each opener.
+  it.each([
+    ["COPY statements with no end-of-data line", "copy t from stdin;\nimage/*\n"],
+    ["COPY blocks", "copy t from stdin;\nimage/*\n\\.\n"],
+    ["psql lines", "\\! ls a/*\n"],
+    ["comment openers", "/* "],
+    ["COPY heads with no end", "copy t from "],
+  ])("checkMigrationDefinerAuthz reads a file of %s once", (_, part) => {
+    const sql = `${part.repeat(Math.ceil(M / part.length))}\n${definer("promote", "update public.profiles set role = 'admin';")}`;
+    const { value, ms } = timed(() => checkMigrationDefinerAuthz(migrations(sql)));
+    expect(value).toHaveLength(1);
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
   it("repeated heads, with no `)` and then with a shared `)`, are read once each", () => {
     const heads = "revoke execute on function f(".repeat(Math.ceil(M / 29));
     const noClose = timed(() => executeGrantLookup(heads, "revoke", "from")("f"));
