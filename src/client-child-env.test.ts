@@ -224,6 +224,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/local-verify.ts#run": HARVEY_REPO,
   "src/probe-exec.ts#executeChild.<callback:Promise:0>": "run-audit's probe runner: every ctx.exec call starts pnpm with a Harvey script (checked below)",
   "src/prepush.ts#runCommand": "pnpm prepush: Harvey's own gate tests, effectiveness digest, census, knip and git, over its own checkout, never a client's tree (GitLab #3779)",
+  "src/prepare-hook.mjs#<module>": "the install-time entry: Harvey's own prepush installer through the guarded launcher, over its own checkout, never a client's tree (GitLab#4334)",
   "src/process-group-cpu.ts#processGroupCpuMs.<callback:Promise:0>": "the system ps",
   "src/cli/signal-guard-test-support.ts#readOwnTable": "test support: a fixed /bin/ps read of the process table for the signal guard, no client data in argv (GitLab#2604)",
   "src/cli/process-start-test-support.ts#startOf": "test support: a fixed /bin/ps read of one process a test started, no client data in argv (GitLab#2604)",

@@ -4,7 +4,8 @@
 // directory inside that upload. A git or tarball resolution, or a link or directory out of the upload, fails here, before
 // a deploy finds it. A public git dependency fails here too: whether one installs credential-less is what
 // `tools/vercel-install-falsifier.sh` measures, and loosening this check for one should cite that run.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -138,5 +139,46 @@ describe("the site's relative imports stay inside the Vercel upload (GitLab #306
     expect(importsOutsideUpload(join(dir, "site"), dir, IGNORE)).toEqual([
       "site/app/page.tsx imports ../../report-template/note-labels.mjs, which is report-template/note-labels.mjs, outside the .vercelignore upload",
     ]);
+  });
+});
+
+// pnpm runs these on the install itself, so the upload alone has to get through them: no dev dependency, no tools/, no git.
+const INSTALL_SCRIPTS = ["preinstall", "install", "postinstall", "prepare"];
+
+/** Runs every install script of the root and site manifests in a copy of the upload, and returns the ones that fail. */
+function installScriptFailures(root: string, vercelignore: string): string[] {
+  const dir = mkdtempSync(join(tmpdir(), "upload-scripts-"));
+  try {
+    for (const entry of uploaded(vercelignore)) {
+      if (statSafe(join(root, entry))) cpSync(join(root, entry), join(dir, entry), { recursive: true, filter: (from) => !/\/(?:node_modules|\.next)$/.test(from) });
+    }
+    return ["", "site"].flatMap((member) => {
+      const manifest = statSafe(join(dir, member, "package.json"));
+      if (!manifest) return [];
+      const { scripts = {} } = JSON.parse(readFileSync(join(dir, member, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+      return INSTALL_SCRIPTS.filter((name) => scripts[name] !== undefined).flatMap((name) => {
+        // A fresh environment, as on the build machine: an inherited runner variable would skip the work.
+        const ran = spawnSync("sh", ["-c", scripts[name]!], { cwd: join(dir, member), env: { PATH: process.env.PATH, HOME: dir, CI: "1" }, encoding: "utf8" });
+        return ran.status === 0 ? [] : [`${member || "."} ${name}: exit ${ran.status}: ${ran.stderr.trim()}`];
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("the install scripts run in the Vercel upload alone (GitLab#4334)", () => {
+  it("holds for this checkout", () => {
+    expect((JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts.prepare, "no install script left to run").toBeDefined();
+    expect(installScriptFailures(ROOT, read(".vercelignore"))).toEqual([]);
+  });
+
+  it("names a script that reaches a file the upload leaves out", () => {
+    const root = mkdtempSync(join(tmpdir(), "upload-scripts-src-"));
+    mkdirSync(join(root, "tools"));
+    writeFileSync(join(root, "tools/x.sh"), "exit 0\n");
+    writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { prepare: "sh tools/x.sh" } }));
+    expect(installScriptFailures(root, IGNORE)).toEqual([expect.stringContaining(". prepare: exit ")]);
+    rmSync(root, { recursive: true, force: true });
   });
 });

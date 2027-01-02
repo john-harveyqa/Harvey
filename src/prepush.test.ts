@@ -55,10 +55,10 @@ function runner(failing: Record<string, string>): { run: Run; calls: { command: 
 }
 
 describe("pnpm prepush", () => {
-  it("runs the fast set by default: its two files, the census and knip, and no digest", () => {
+  it("runs the fast set by default: its six files, the census and knip, and no digest", () => {
     const { checks, problems, leftOut } = planChecks(REPO, "abc123");
     expect(problems).toEqual([]);
-    expect(checks.map((check) => check.name)).toEqual(["withheld replay-case text", "src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "environment census", "knip"]);
+    expect(checks.map((check) => check.name)).toEqual(["withheld replay-case text", "src/secret-spawn-guard.test.ts", "src/recorded-reasons.test.ts", "src/vitest-timeout-budget.test.ts", "src/fs-walk.test.ts", "src/installed-lockfiles.test.ts", "src/heavy-test-plan.test.ts", "environment census", "knip"]);
     expect(leftOut.join()).toContain("the effectiveness digest");
   });
 
@@ -221,6 +221,78 @@ describe("pnpm prepush:install", () => {
     expect(install()).toBe(1);
     expect(() => git("config", "--get", "core.hooksPath")).toThrow();
     expect(lines.at(-1)).toContain("holds pre-commit");
+  });
+});
+
+// GitLab#4334: the hook is per clone, and nothing ran its installer in a fresh cloud session, so pushes
+// left with no local check and no message. Installing the dependencies now installs it.
+describe("the prepare script", () => {
+  const prepare = (JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts.prepare!;
+  /** Runs package.json's own `prepare` line in a scratch clone, where tools/harvey-tsx starts the real CLI. */
+  const prepared = () => {
+    const made = pushable();
+    const launcher = join(made.repo, "tools/harvey-tsx");
+    put(launcher, `#!/bin/sh\ncli="$1"\nshift\nexec '${join(REPO, "tools/harvey-tsx")}' '${REPO}'"$cli" "$@"\n`);
+    chmodSync(launcher, 0o755);
+    put(join(made.repo, "node_modules/.bin/tsx"), "");
+    mkdirSync(join(made.repo, "src"));
+    copyFileSync(join(REPO, "src/prepare-hook.mjs"), join(made.repo, "src/prepare-hook.mjs"));
+    const env = { ...made.env, NODE_OPTIONS: process.env.NODE_OPTIONS ?? "" };
+    const run = (extra: NodeJS.ProcessEnv = {}) => spawnSync("sh", ["-c", prepare], { cwd: made.repo, env: { ...env, ...extra }, encoding: "utf8" });
+    const byHand = () => spawnSync(launcher, ["src/cli/prepush.ts", "--install"], { cwd: made.repo, env, encoding: "utf8" });
+    const hooksPath = (): string => spawnSync("git", ["config", "--get", "core.hooksPath"], { cwd: made.repo, env: made.env, encoding: "utf8" }).stdout.trim();
+    return { ...made, run, byHand, hooksPath };
+  };
+
+  it("installs the hook, and the next push runs the checks", () => {
+    const { repo, run, hooksPath, push, recorded, fail } = prepared();
+    const ran = run();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(hooksPath()).toBe(join(repo, ".git", "harvey-hooks"));
+    fail();
+    expect(push("origin", "main:feature").status).not.toBe(0);
+    expect(recorded()).toContain("prepush");
+  });
+
+  it("does not fail the dependency install when the installer refuses, and `pnpm prepush:install` by hand does", () => {
+    const { git, run, byHand, hooksPath } = prepared();
+    git("config", "core.hooksPath", "my-hooks");
+    const ran = run();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toContain("pre-push hook NOT installed");
+    expect(byHand().status).toBe(1);
+    expect(hooksPath()).toBe("my-hooks");
+  });
+
+  // A file where the hooks directory goes: unwritable for every user, root included.
+  it("reports a hooks directory it cannot write as a reason, without failing the dependency install", () => {
+    const { repo, run, byHand, hooksPath } = prepared();
+    writeFileSync(join(repo, ".git", "harvey-hooks"), "");
+    const ran = run();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toContain("prepush install: could not write the hook in");
+    expect(ran.stdout).toContain("pre-push hook NOT installed");
+    const direct = byHand();
+    expect(direct.status, direct.stderr).toBe(1);
+    expect(direct.stderr).toBe("");
+    expect(hooksPath()).toBe("");
+  });
+
+  it.each([".git", "tools/harvey-tsx", "node_modules/.bin/tsx"])("exits 0 and names what is missing when there is no %s", (path) => {
+    const { repo, run } = prepared();
+    rmSync(join(repo, path), { recursive: true, force: true });
+    const ran = run();
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toContain(`NOT installed (no ${path} here)`);
+    expect(existsSync(join(repo, ".git/harvey-hooks"))).toBe(false);
+  });
+
+  it.each(["GITHUB_ACTIONS", "GITLAB_CI", "CI_JOB_TOKEN"])("does nothing on a runner that sets %s", (name) => {
+    const { run, hooksPath } = prepared();
+    const ran = run({ [name]: "x" });
+    expect(ran.status, ran.stderr).toBe(0);
+    expect(ran.stdout).toBe("");
+    expect(hooksPath()).toBe("");
   });
 });
 
