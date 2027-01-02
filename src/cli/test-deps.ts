@@ -68,7 +68,7 @@ import "./sync-stdio.js";
 // merge base with the default branch.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -831,7 +831,7 @@ async function plan(root: string, manifestPath: string, baseFlag: string | undef
   if (!existsSync(manifestPath)) await fetchManifest(manifestPath);
   const read = readManifestOrReason(manifestPath);
   const measured = "reason" in read ? {} : (read.manifest.seconds ?? {});
-  const seconds = expectedSeconds(files.map((file) => ({ file, bytes: statSync(join(root, file)).size })), measured);
+  const seconds = expectedSeconds(files.map((file) => ({ file, bytes: lstatSync(join(root, file)).size })), measured);
   const made: ShardPlan = { commit: head(root), publish, text, files, shards: partition(files, seconds, shards) };
   mkdirSync(join(root, SHARD_DIR), { recursive: true });
   writeFileSync(shardFile(root, "plan.json"), `${JSON.stringify(made, null, 1)}\n`);
