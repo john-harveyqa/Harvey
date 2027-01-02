@@ -4559,6 +4559,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     "src/pnpm-lockfile-readers.test.ts": "REVIEWED excuses named YAML parses from the check that a pnpm lockfile is parsed through the shared document splitter: a parsing check, whose rows approve no quote of source text and no child process, git, psql, scanner, package-manager or Python call",
     "src/scan/curated-range-gaps.test.ts": "REVIEWED_EXCEPTIONS names published releases a curated advisory range is excused from matching: a detection check, with no spawn, launch or redaction guard involved",
     "src/scan/install-script-redaction.test.ts": "REVIEWED holds install-script bodies whose secrets the test requires to be masked: cases the redaction must pass, not calls a guard skips",
+    "src/scan/build-folder-skips.test.ts": "REVIEWED lists the places in src that name dist, build or coverage as a folder: a scan-coverage check, with no spawn, launch or redaction guard involved",
     "src/stored-findings-seams.test.ts": "VALIDATES_AS_WRITTEN counts calls that validate stored findings as written: a schema seam, with no spawn, launch or redaction guard involved",
     "src/typecheck-parts.test.ts": "OUTSIDE_ROOT_TYPECHECK lists files the root type-check leaves out: a type-check scope, not a spawn, launch or redaction guard",
   };
