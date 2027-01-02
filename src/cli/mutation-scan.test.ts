@@ -738,7 +738,16 @@ describe("mutation source aliases across discovery and disposable execution", ()
     return root;
   }
 
-  it.each(["stub", "coverage", "ts7"])("keeps aliases and baseline/mutation writes inside the filtered %s copy", async (mode) => {
+  // GitLab #4410: the stub check, the coverage run and a Stryker run with `inPlace` true work in Harvey's own copy, where the
+  // link stays a link. By default Stryker copies that copy again and stops on a folder link, so since GitLab #4259 (GitHub
+  // PR 597) the plain ts7 row is given no run and no score, and the record names the link.
+  const CONTAINED = "keeps aliases and baseline/mutation writes inside the filtered copy";
+  it.each([
+    ["stub", CONTAINED],
+    ["coverage", CONTAINED],
+    ["ts7 inPlace", CONTAINED],
+    ["ts7", "starts no Stryker and names the folder link through to the report"],
+  ])("%s: %s", async (mode) => {
     sandboxOff();
     const repo = aliasFixture(), receiptsDir = mkdtempSync(join(tmpdir(), "harvey-alias-receipts-"));
     dirs.push(receiptsDir);
@@ -765,7 +774,7 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
         writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ extends: `${relative(repo, receiptsDir)}/base.json`, files: ["outside.ts"] }));
         mkdirSync(join(repo, "node_modules/typescript"));
         writeFileSync(join(repo, "node_modules/typescript/package.json"), JSON.stringify({ name: "typescript", version: "7.0.2" }));
-        writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["active-alias/one.ts"] }));
+        writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["active-alias/one.ts"], ...(mode === "ts7 inPlace" ? { inPlace: true } : {}) }));
         const binary = join(binDir, "stryker");
         writeFileSync(binary, `#!/usr/bin/env node\n${record}const cfg=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));fs.mkdirSync(path.dirname(cfg.jsonReporter.fileName),{recursive:true});fs.copyFileSync(${JSON.stringify(reportPath)},cfg.jsonReporter.fileName);\n`);
         chmodSync(binary, 0o755);
@@ -774,6 +783,18 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
     }
     const result = await runCli(repo, cliArgs);
     expect(result.status).toBe(0);
+    if (mode === "ts7") {
+      expect(existsSync(receipt)).toBe(false);
+      const parsed = JSON.parse(result.out) as Record<string, unknown>;
+      const named = "cannot stage a folder link, and the files it would copy hold 1: active-alias.";
+      // The record is all the artifact holds: no score, no finding.
+      expect(parsed).toEqual({ moduleRecord: expect.objectContaining({ status: "partial", folderLink: true, note: expect.stringContaining(named) }) });
+      const row = await m8RowAndReport(repo, receiptsDir, parsed);
+      expect(row.status).toBe("partial");
+      for (const text of [row.reason, row.html]) expect(text).toContain(named);
+      expect(readFileSync(join(repo, "optional/overlay/live/one.ts"), "utf8")).toBe(subject);
+      return;
+    }
     const rows = readFileSync(receipt, "utf8").trim().split("\n").map((row) => JSON.parse(row) as { cwd: string; alias: string; inactive: boolean; original: string; staged: string; dependency: boolean });
     expect(rows.length).toBeGreaterThan(0);
     if (mode === "stub") expect(rows.some((row) => row.staged !== subject)).toBe(true);
@@ -782,7 +803,7 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
       expect(row.alias.startsWith(`${row.cwd}/`)).toBe(true);
       // 431-R2-1: Stryker's copy holds what Stryker reads in place, the overlay's other file included; the stub-check and
       // line-coverage copies keep the inventory's population.
-      expect(row.inactive).toBe(mode === "ts7");
+      expect(row.inactive).toBe(mode === "ts7 inPlace");
       expect(row.original).toBe(subject);
       expect(row.dependency).toBe(true);
       expect(existsSync(row.cwd)).toBe(false);
