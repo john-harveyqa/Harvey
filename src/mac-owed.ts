@@ -5,6 +5,8 @@
 //   MAC-OWED <UTC timestamp> by <person>: <step>; why: <why>; for: <PR number or "issue">
 //   MAC-DONE <UTC timestamp> by <person>: <result>[; ran elsewhere: <reason>][; step: <id of the MAC-OWED note>]
 //
+// A MAC-DONE with no step suffix answers the oldest step, unless its text names a step some other way.
+//
 // Note text is data. It is matched against those two lines, printed, and never run.
 
 /** A step older than this is marked, and `owed --fail-on-overdue` exits 1 for it. */
@@ -48,6 +50,10 @@ const OWED_LINE = new RegExp(String.raw`^MAC-OWED ${STAMP} by ([^:\p{Cc}]+): ([^
 const DONE_LINE = new RegExp(String.raw`^MAC-DONE ${STAMP} by ([^:\p{Cc}]+): ([^\p{Cc}]+?)(?:; step: (\d+))?$`, "u");
 const OWED_START = /^MAC-OWED(?![\w-])/;
 const DONE_START = /^MAC-DONE(?![\w-])/;
+// Any `; step` in the text of a MAC-DONE, suffix or no suffix, means the note is not in the grammar.
+const STEP_FIELD = /;\s*step\b/i;
+// With no suffix, also a step named in passing (`step 2`, `step: #2`, `step-id=2`): answering the oldest could answer another.
+const STEP_MENTION = /\bstep(?:[\s_-]*id)?\s*(?::|[#=]?\s*(?:note_)?\d)/i;
 
 const oldestFirst = (a: OwedStep, b: OwedStep): number => Date.parse(a.since) - Date.parse(b.since) || a.id - b.id;
 
@@ -77,7 +83,8 @@ export function readIssueNotes(issue: number, notes: readonly IssueNote[]): Issu
     } else if (DONE_START.test(body)) {
       const m = DONE_LINE.exec(body);
       // A MAC-DONE written by hand names no step: it answers the oldest one still owed.
-      const target = !m ? undefined : m[4] === undefined ? [...owed.values()].sort(oldestFirst)[0] : owed.get(Number(m[4]));
+      const misnamed = m !== null && (STEP_FIELD.test(m[3]!) || (m[4] === undefined && STEP_MENTION.test(m[3]!)));
+      const target = !m || misnamed ? undefined : m[4] === undefined ? [...owed.values()].sort(oldestFirst)[0] : owed.get(Number(m[4]));
       if (!m || !target) {
         unusedDone.push(note.id);
         continue;
@@ -151,7 +158,7 @@ export interface MacOwedStore {
   removeLabel(iid: number): void;
 }
 
-const RESERVED = ["; why: ", "; for: ", "; step: ", "; ran elsewhere: "];
+const RESERVED = ["; why: ", "; for: ", "; ran elsewhere: "];
 
 /** A field as it goes into a one-line note; throws naming the rule it breaks. */
 export function noteField(flag: string, value: string | undefined): string {
@@ -160,6 +167,7 @@ export function noteField(flag: string, value: string | undefined): string {
   if (/\p{Cc}/u.test(text)) throw new Error(`${flag} must be one line with no control characters`);
   const marker = RESERVED.find((m) => `${text} `.includes(m));
   if (marker) throw new Error(`${flag} must not contain "${marker.trim()}", which the note grammar uses to separate its fields`);
+  if (STEP_FIELD.test(text)) throw new Error(`${flag} must not contain "; step", which a MAC-DONE uses to name the step it answers`);
   if (flag === "--person" && text.includes(":")) throw new Error("--person must not contain a colon");
   return text;
 }

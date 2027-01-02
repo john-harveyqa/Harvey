@@ -27,6 +27,21 @@ describe("reading MAC-OWED and MAC-DONE notes", () => {
     expect(ids([...two, done(3), done(4)])).toEqual([]);
   });
 
+  it.each(["; step: #2", "; step: 2.", "; step: #note_2", "; step:2", "; Step: 2", "; step: 2 (run 77)", "; step: 2; ran elsewhere: hosted", "; step 2", ", step: 2", " (step 2)", "; step-id=2", "; step: 2; step: 1"])(
+    "answers nothing, rather than the oldest step, for a MAC-DONE ending %j",
+    (tail) => {
+      const read = readIssueNotes(7, [owe(1, "2027-01-07T00:00:00Z"), owe(2, "2027-01-08T00:00:00Z"), done(3, tail)]);
+      expect(read.owed.map((s) => s.id)).toEqual([1, 2]);
+      expect(read.unusedDone).toEqual([3]);
+    },
+  );
+
+  it("still answers the oldest step for an unnamed MAC-DONE whose result says step, and the named one for a suffix after it", () => {
+    const two = [owe(1, "2027-01-07T00:00:00Z"), owe(2, "2027-01-08T00:00:00Z")];
+    expect(ids([...two, done(3, ", the step passed with exit 0")])).toEqual([2]);
+    expect(ids([...two, done(3, ", workflow step 4 passed; step: 2")])).toEqual([1]);
+  });
+
   it("does not let a MAC-DONE answer a step posted after it", () => {
     const read = readIssueNotes(7, [done(1), owe(2, "2027-01-08T00:00:00Z")]);
     expect(read.owed.map((s) => s.id)).toEqual([2]);
@@ -139,7 +154,7 @@ describe("owe", () => {
   });
 
   it("refuses a field that would not read back", () => {
-    for (const [flag, value] of [["--step", "a\nb"], ["--step", "a; why: b"], ["--why", "x; for:"], ["--result", "x; step: 3"], ["--person", "Priya: x"], ["--step", "  "], ["--why", undefined]] as const) {
+    for (const [flag, value] of [["--step", "a\nb"], ["--step", "a; why: b"], ["--why", "x; for:"], ["--result", "x; step: 3"], ["--result", "x;Step 3"], ["--person", "Priya: x"], ["--step", "  "], ["--why", undefined]] as const) {
       expect(() => noteField(flag, value), `${flag} ${value}`).toThrow(flag);
     }
     const step = noteField("--step", " run `a: b`; then c ");
