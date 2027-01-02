@@ -62,7 +62,7 @@
 // (never the target's own file). Stryker honours absolute output paths — MEASURED, see withOffTreeScratch in
 // src/mutation-scan.ts. The one Stryker run whose working directory is the client's checkout is the dry run that confirms
 // a failure seen in the copy (431-R2-1). Harvey never sets `inPlace`; a client's config can, and it is honoured in the
-// copy, while the confirming run forces it off (withCheckoutAsCwd, GitLab #4290).
+// copy. No confirming run is made for such a config (GitLab #4290).
 //
 // The redirect only reaches what STRYKER writes. #819's line-coverage pass runs the target's OWN
 // test runner, whose caches no Stryker option can move (MEASURED: boxyhq's next/jest writes
@@ -2440,6 +2440,11 @@ registerProtectedInput(effectiveConfigPath);
 // relatively, never as this machine's absolute paths.
 const dryRunDetail = (detail: string): string => relativizeRunPaths(detail, targetDir);
 
+/** GitLab #4290 (623-R1-1): why a dry run that failed in the staged copy is not confirmed for a config that sets `inPlace`. */
+function inPlaceDryRunReason(staged: string): string {
+  return `Mutation testing was not assessed: Stryker's initial dry run failed in the copy of the checkout Harvey staged for it (first failure: ${staged}). Your Stryker configuration sets inPlace, so Harvey could not confirm the failure without writing into the checkout: run in place, Stryker rewrites your files, and run from a copy it can leave out files your suite reads. No finding is reported against the suite. Provenance: MEASURED, the staged dry run's own output. Falsifier: in a disposable copy of the checkout, run your own Stryker with --dryRunOnly and your configuration; if it passes there, the failure came from Harvey's copy.`;
+}
+
 // 431-R2-1: M8's reason when Stryker's dry run failed in the copy Harvey staged and the confirming run in the checkout
 // itself did not fail the same way (`unconfirmed` says how it ended instead, when it did not pass).
 // 431-R3-1: said as observed, with no cause: a suite that fails now and then can pass its second run by chance.
@@ -2672,18 +2677,21 @@ if (reportPath) {
   }
   // 431-R2-1: the dry run failed in the copy Harvey staged, with no sandbox. M8-03 is the suite's finding only once the
   // same dry run fails in the checkout itself, the way Stryker ran before staging (cwd: the target, its outputs still
-  // redirected off the tree, and `inPlace` forced off whatever the client's config says, GitLab #4290); a dry run that
-  // passes there was failed by Harvey's copy, and M8 is not assessed.
+  // redirected off the tree); a dry run that passes there was failed by Harvey's copy, and M8 is not assessed.
+  // GitLab #4290 (623-R1-1): for a config that sets `inPlace` there is no such run. In place it would write into the
+  // client's files, and as a sandbox run it leaves out files an in-place run reads (ignorePatterns, Stryker's built-in
+  // exclusions, folder links), as the copy does, so a second failure would not be the suite's.
   if (run.dryRunFailure !== undefined) {
     const staged = dryRunDetail(run.dryRunFailure);
+    if (redirect.config.inPlace === true) {
+      const reason = inPlaceDryRunReason(staged);
+      emitAndExit({ moduleRecord: stagedDryRunModuleRecord(reason) }, `✗ M8: ${reason}`);
+    }
     console.error(`M8: Stryker's initial dry run failed in the copy Harvey staged (${staged}); confirming it in ${targetDir} itself before reporting it against the suite (431-R2-1)`);
     let confirmation: StrykerRunResult;
     const cachesBefore = viteCaches(targetDir);
     const confirmationConfig = join(redirect.scratchRoot, "stryker.checkout-confirmation.config.json");
     replaceChildFile(redirect.scratchRoot, confirmationConfig, JSON.stringify(withCheckoutAsCwd(redirect.config), null, 2) + "\n");
-    const inPlaceOff = redirect.config.inPlace === true
-      ? " Your Stryker configuration sets inPlace. Harvey turned it off for the rerun in the checkout, so that Stryker would not write into your files; it ran the suite from its own copy outside the checkout, and a suite that passes only in place would fail that rerun too."
-      : "";
     try {
       confirmation = runStryker(confirmationConfig, targetDir, redirect.scratchRoot, targetDir, ["--dryRunOnly"]);
     } catch (error) {
@@ -2702,13 +2710,13 @@ if (reportPath) {
       // reported against the suite only on that evidence. The record says so.
       const twice = " Harvey ran that dry run twice, in its staged copy and then in the checkout itself, to tell a failure its copy caused from one the suite has; each run is bounded by Stryker's own dry-run timeout, so a suite that fails this way costs up to two of them.";
       emitAndExit(
-        { finding: dryRunFailureFinding(confirmed, detectedEnv, `${inPlaceOff}${cacheWrites}`), moduleRecord: { ...record, note: `${record.note}${twice}${inPlaceOff}${cacheWrites}` } },
+        { finding: dryRunFailureFinding(confirmed, detectedEnv, cacheWrites), moduleRecord: { ...record, note: `${record.note}${twice}${cacheWrites}` } },
         `✗ Stryker's initial dry run failed in Harvey's staged copy and again in the target itself — the target suite does not pass under the invoked env: ${confirmation.dryRunFailure}\nM8 coverage: partial (dry-run failure, #503) — emitting the env-fragile-suite finding instead.`,
       );
     }
     const passed = confirmation.execution.outcome.state === "exited" && confirmation.execution.outcome.exitCode === 0 && !confirmation.executionFailure && !confirmation.ts7Crash;
     const reason = stagedDryRunReason(staged, passed ? undefined : dryRunDetail(confirmation.executionFailure ?? `the confirming run ended ${confirmation.execution.outcome.state} (exit ${confirmation.execution.outcome.exitCode ?? "none"})`));
-    emitAndExit({ moduleRecord: stagedDryRunModuleRecord(`${reason}.${inPlaceOff}${cacheWrites}`.replace(/\.$/, "")) }, `✗ M8: ${reason}`);
+    emitAndExit({ moduleRecord: stagedDryRunModuleRecord(`${reason}.${cacheWrites}`.replace(/\.$/, "")) }, `✗ M8: ${reason}`);
   }
   if (run.ts7Crash) {
     degradeExit(

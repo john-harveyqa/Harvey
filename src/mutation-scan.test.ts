@@ -1198,10 +1198,9 @@ describe("TS7 tsconfig-preprocessor bypass (#773)", () => {
     expect(patched.eventReporter).toEqual({ baseDir: "/s/reports/events" });
   });
 
-  it("withCheckoutAsCwd turns off what writes into the working directory, and links node_modules only for a config that ran in place", () => {
+  it("withCheckoutAsCwd turns off what writes into the working directory and keeps the rest", () => {
     const config = { testRunner: "vitest", inPlace: true, fileLogLevel: "trace", reporters: ["event-recorder"], symlinkNodeModules: false };
-    expect(withCheckoutAsCwd(config)).toEqual({ testRunner: "vitest", inPlace: false, fileLogLevel: "off", reporters: [], symlinkNodeModules: true });
-    expect(withCheckoutAsCwd({ symlinkNodeModules: false })).toEqual({ inPlace: false, fileLogLevel: "off", reporters: [], symlinkNodeModules: false });
+    expect(withCheckoutAsCwd(config)).toEqual({ testRunner: "vitest", inPlace: false, fileLogLevel: "off", reporters: [], symlinkNodeModules: false });
     expect(config.inPlace).toBe(true);
   });
 

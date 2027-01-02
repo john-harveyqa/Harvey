@@ -1053,32 +1053,32 @@ describe("mutation-scan leaves a checkout as it was whatever its Stryker configu
     return JSON.parse(out) as Output;
   }
 
-  it.each([true, false])("writes M8-03 for a failing suite and leaves the tree identical, inPlace %s", async (inPlace) => {
-    const repo = checkout({ inPlace }, spec("'wrong'"));
+  it("writes M8-03 for a failing suite and leaves the tree identical, inPlace false", async () => {
+    const repo = checkout({ inPlace: false }, spec("'wrong'"));
     const parsed = await scan(repo);
     expect(parsed.finding?.id).toBe("M8-03");
     expect(parsed.moduleRecord?.status).toBe("partial");
+  }, 240_000);
+
+  // 623-R1-1: run in place, these suites read every file; a sandbox run leaves the file out and fails as Harvey's copy
+  // does, so no second run can say the suite fails. The first row fails for its own reason and gets the same record.
+  it.each<{ shape: string; config: Record<string, unknown>; test: string; files: Record<string, string> }>([
+    { shape: "a suite that fails its own assertion", config: {}, test: spec("'wrong'"), files: {} },
+    { shape: "a test that reads an ignorePatterns file", config: { ignorePatterns: ["fixtures"] }, test: spec("readFileSync('fixtures/low.txt', 'utf8')", "import { readFileSync } from 'node:fs';\n"), files: { "fixtures/low.txt": "low" } },
+    { shape: "a test that reads a .svelte-kit file", config: {}, test: spec("readFileSync('.svelte-kit/low.txt', 'utf8')", "import { readFileSync } from 'node:fs';\n"), files: { ".svelte-kit/low.txt": "low" } },
+  ])("records the failure as not confirmed, with no M8-03, where inPlace is set: $shape", async ({ config, test, files }) => {
+    const repo = checkout({ inPlace: true, ...config }, test, files);
+    const parsed = await scan(repo);
+    expect(parsed.finding).toBeUndefined();
+    expect(parsed.moduleRecord).toMatchObject({ status: "partial", leadsRow: true });
+    const said = "Harvey could not confirm the failure without writing into the checkout";
+    expect(parsed.moduleRecord?.note).toContain(said);
     const capture = mkdtempSync(join(tmpdir(), "harvey-m8-4290-report-"));
     dirs.push(capture);
     const row = await m8RowAndReport(repo, capture, parsed);
     expect(row.status).toBe("partial");
-    const said = "Harvey turned it off for the rerun in the checkout";
-    for (const text of [parsed.moduleRecord!.note, row.html]) expect(text.includes(said)).toBe(inPlace);
-  }, 240_000);
-
-  // The suite fails only where Stryker runs it in place in Harvey's copy (the folder named `source`). With inPlace the
-  // client's `symlinkNodeModules: false` never applied, and honoured in the rerun it would leave `zdep` unfindable.
-  it("reports no M8-03 for a suite that fails only in Harvey's staged copy, and leaves the tree identical", async () => {
-    const inCopy = "process.cwd().endsWith('/source') ? 'staged' : z";
-    const repo = checkout({ inPlace: true, symlinkNodeModules: false }, spec(inCopy, "import { z } from 'zdep';\n"), {
-      "node_modules/zdep/package.json": JSON.stringify({ name: "zdep", type: "module", main: "index.js" }),
-      "node_modules/zdep/index.js": "export const z = 'low';\n",
-    });
-    const parsed = await scan(repo);
-    expect(parsed.finding).toBeUndefined();
-    expect(parsed.moduleRecord?.leadsRow).toBe(true);
-    expect(parsed.moduleRecord?.note).toContain("did not fail when Harvey ran it again in the checkout itself");
-    expect(parsed.moduleRecord?.note).toContain("Your Stryker configuration sets inPlace.");
+    expect(row.reason.startsWith("Mutation testing was not assessed: Stryker")).toBe(true);
+    expect(row.html).toContain(said);
   }, 240_000);
 
   // Stryker writes `stryker.log` in its working directory, and its event-recorder reporter empties its folder when it

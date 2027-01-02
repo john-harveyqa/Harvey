@@ -2675,11 +2675,10 @@ export function withOffTreeScratch(config: Record<string, unknown>, paths: { tem
 
 // GitLab #4290: the overrides for a Stryker run whose working directory is the client's checkout, applied over
 // withOffTreeScratch's. With `inPlace` Stryker rewrites the files of its working directory, and `fileLogLevel` writes
-// `stryker.log` there. Such a run is a dry run whose exit status is all that is read, so it needs no reporter. A config
-// that set `inPlace` never had node_modules linked into a sandbox (`symlinkNodeModules` does nothing in place), so that
-// setting of it is not honoured once Harvey makes Stryker use a sandbox outside the tree.
+// `stryker.log` there. Such a run is a dry run whose exit status is all that is read, so it needs no reporter. The CLI
+// makes no such run for a config that sets `inPlace`; it is forced off here all the same.
 export function withCheckoutAsCwd(config: Record<string, unknown>): Record<string, unknown> {
-  return { ...config, inPlace: false, fileLogLevel: "off", reporters: [], ...(config.inPlace === true ? { symlinkNodeModules: true } : {}) };
+  return { ...config, inPlace: false, fileLogLevel: "off", reporters: [] };
 }
 
 // #773: TypeScript 7 (the native/Go-rewritten compiler) restructured the "typescript" package's
