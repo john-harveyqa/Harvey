@@ -6,11 +6,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EXPORT_FORMS } from "../cli/export-forms-test-support.js";
 import { supabaseSessionReads } from "../detectors/unverified-session.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
 import { partitionGuardTokenSuppressed } from "./semgrep.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const GUARD_MODULE = `
 import { getServerSession } from "next-auth";

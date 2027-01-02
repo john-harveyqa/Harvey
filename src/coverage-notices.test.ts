@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { marksItselfScope } from "./sample-report.js";
 import { completenessBanner, coverageSection } from "../report-template/render.mjs";
 import { AUDIT_MODULES, buildAuditCoverage, formatAuditCoverage, type ModuleCoverage } from "./audit-coverage.js";
@@ -25,6 +25,8 @@ import { realtimeScopeDisclosure } from "./pentest/realtime-probe.js";
 import { resolveBundleScan } from "./scan/secrets.js";
 import { semgrepApplicabilityFindings } from "./scan/semgrep.js";
 import { toSarif } from "./sarif.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // A supplied build output that is not there: the built-bundle secret scan's core-not-run row, from the producer (GitLab#3119).
 const bundleNotRun = (): Finding => resolveBundleScan(tmpdir(), join(tmpdir(), "harvey-no-such-build-output")).disclosure!;

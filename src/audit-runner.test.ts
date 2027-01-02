@@ -51,6 +51,8 @@ import { divergedLanguageScopeFinding } from "./diverged-clones.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
 import { unresolvableReferences } from "../tools/issue-reference-census.mjs";
 
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 // #1137: placeholder meta so a probe outcome can be assembled into a deliverable and its delivery
 // asserted end to end.
 // Rows here run the real probeExec, whose output cap ends a child through the real DescendantTree (GitLab#2604).

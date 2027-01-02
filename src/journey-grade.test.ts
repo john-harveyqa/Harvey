@@ -11,7 +11,7 @@ import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { journeyCoverageSection, reconcileJourneyCoverageHtml } from "../report-template/sections.mjs";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
@@ -31,6 +31,8 @@ import { executeJourneyRun } from "./journey-run.js";
 import { buildHealthRows, type FlattenedSpec } from "./journey-run-report.js";
 import { emptyEvidence, emptyHealthCounts, sha256Text, validateJourneyRunArtifactV1, type JourneyHealthEvidence, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason } from "./journey-run-schema.js";
 import { serializeJourneyInventoryV2, type JourneyInventoryV2, type JourneyNotAssessedReason, type JourneyObservation } from "./journey-schema.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const temporary: string[] = [];

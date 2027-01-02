@@ -11,7 +11,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeF
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import type { GateReport } from "../fix/gate.js";
 import { detectSlopFindings } from "../detectors/slop.js";
@@ -20,6 +20,8 @@ import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "../detectors/m5-hardcoded-deplo
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
 import { REPLAYED_M1_PRODUCERS, rerunOwner } from "../fix/rerun-engines.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("./shared-tree-test-support.js")).onSharedTree(await original()));
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const dir = mkdtempSync(join(tmpdir(), "harvey-fix-verify-producers-"));

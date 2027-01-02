@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -24,6 +24,8 @@ import type { ReportMeta } from "../findings.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 import { detectUnwalkableSourceFindings, unwalkableReason } from "./walk-depth.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // A file past TypeScript's own parser limit (nested blocks), and one TypeScript parses at any length but
 // whose tree is as deep as it is long (a concatenation). Both took the registry down before #2020.

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { findingIdAttribute } from "../report-template/navigation.mjs";
 import { buildHtml } from "../report-template/render.mjs";
 import { esc } from "../report-template/sections.mjs";
@@ -48,6 +48,8 @@ import { nameListingDisclosure, priorNamesDisclosure } from "./scan/path-identit
 import { secretScanScopeFinding } from "./scan/secrets.js";
 import { licenseCoverageFinding } from "./scan/supply-chain.js";
 import { vitalsAvailabilityFinding } from "./vitals-history.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab#3165: a row whose producer declares `method-limit` states a limit of a step that RAN (src/findings.ts), and the report
 // shows it as a method note on a step that ran. Its own words must not say the step was not assessed, not reached or did not run,

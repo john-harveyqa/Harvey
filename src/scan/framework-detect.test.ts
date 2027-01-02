@@ -7,6 +7,8 @@ import { buildDegradedKnipConfig, buildInferredKnipConfig, mayHoldSupabase, supa
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { productSourceInventoryForScope,productSourceInventoryForTarget } from "../source-inventory.js";
 
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 vi.mock("../source-inventory.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../source-inventory.js")>();
   return {

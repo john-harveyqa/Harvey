@@ -3,7 +3,7 @@
 // test plants a credential-shaped literal inside the span the evidence quotes, runs the detector through
 // its exported entry point, asserts the finding still fires, that no title, evidence or impact carries any
 // part of the literal, and that the code the finding means is still named.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { EVIDENCE_PLACEHOLDER } from "../scan/evidence-label.js";
 import { detectAppRouterFindings } from "./app-router.js";
@@ -15,6 +15,8 @@ import { detectM8VacuousAssertionFindings } from "./m8-vacuous-assertion.js";
 import { detectPerfCodeFindings } from "./perf-code.js";
 import { detectSlopFindings } from "./slop.js";
 import { detectTestIntentFindings } from "./test-intent.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // Two shapes, each with the part of it no finding text may carry: one the shared credential patterns
 // recognise, and one with no recognisable shape. In a code span both print as the placeholder. In a name

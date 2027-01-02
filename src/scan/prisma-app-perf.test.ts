@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectPrismaAppPerfFindings } from "./prisma-app-perf.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // Each negative differs from the positive by exactly one gate, so a single-gate regression fails a
 // specific test rather than only the whole-scan finding count.

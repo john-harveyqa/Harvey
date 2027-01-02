@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectPerfCodeFindings } from "../detectors/perf-code.js";
 import { detectMiddlewareSoleAuthzFindings } from "./mw-sole-authz.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #1681: valid JSON that is not an object (`null`) used to pass the detectors' try/catch
 // around JSON.parse and then be dereferenced outside it, aborting the scan.

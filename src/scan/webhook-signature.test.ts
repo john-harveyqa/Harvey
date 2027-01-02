@@ -2,8 +2,10 @@
 // The SDK-delegating negative is the shipping condition: without it, every handler that hands the
 // verification to the provider's own library is a false positive.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectWebhookSignatureFindings } from "./webhook-signature.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const scan = (text: string, path = "src/app/api/webhooks/route.ts") => detectWebhookSignatureFindings([{ path, text }]);
 

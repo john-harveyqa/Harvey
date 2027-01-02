@@ -8,11 +8,14 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { parseFresh, withSourceParseCache } from "../detectors/common.js";
 import { loadSources, NON_PRODUCT } from "../detectors/load-sources.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
 import { AST_ENGINES, globMatch, M1_WITHHELD_SCOPE, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, REPLAYED_M1_PRODUCERS, rerunOwner } from "./rerun-engines.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -64,7 +67,9 @@ describe("AST engine taxonomy ownership (#1482)", () => {
     const target = join(REPO_ROOT, "targets/calibration");
     const sources = loadSources(target).filter((f) => !NON_PRODUCT.test(f.path));
     for (const engine of AST_ENGINES) {
-      const emitted = [...new Set(engine.run(sources, target).map((f) => f.taxonomy))];
+      // The ordinary tree by name: this row judges who owns each taxonomy, not how a tree behaves, and on the read-only
+      // tree it took 18.6 s against 13.2 s (2027-01-02, 4-core container), under a 30 s limit (GitLab #4277).
+      const emitted = [...new Set(withSourceParseCache({ parse: parseFresh }, () => engine.run(sources, target)).map((f) => f.taxonomy))];
       const owned = modulesOf(engine.taxonomies);
       const foreign = emitted
         .filter((t) => owned.has(/^(M\d+) — /.exec(t)?.[1] ?? ""))

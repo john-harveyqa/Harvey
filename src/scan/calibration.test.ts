@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AUDIT_MODULES, buildCoverageMatrix, relevantFindings, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, isLiveTier, m1TaggedMechanicalCorpus, m11TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, selfMatchingKeys, corpusMatchKeyedRows, unkeyedPositives, type CorpusEntry, type MatrixRow } from "./calibration.js";
 import { b2DepsEntries } from "./calibration/b2-deps.entries.js";
 import { b9SecretsEntries } from "./calibration/b9-secrets.entries.js";
@@ -43,6 +43,8 @@ import { checkLockfilePresence } from "./supply-chain.js";
 import { moduleMatches } from "./external-corpus.js";
 import type { Finding, PrecisionTier } from "../findings.js";
 import { negativeGateFailures } from "./calibration/scoring.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // Recorded-output helper: a minimal Finding mirroring what the scan modules emit, so these
 // tests exercise the scorecard/mapping logic without invoking any external binary (the CI

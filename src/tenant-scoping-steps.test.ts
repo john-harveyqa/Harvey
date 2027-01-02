@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { tenantIsolationCover } from "../report-template/tenant-isolation.mjs";
 import { isTenantScopingNotice, TENANT_SCOPING_STEPS } from "../report-template/tenant-scoping.mjs";
@@ -20,6 +20,8 @@ import { ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { discoverLocalSemgrepFamilies } from "./scan/semgrep-family-cache.js";
 import { crossFileGuardListUnreadFinding, semgrepPinnedRuleExclusionFindings } from "./scan/semgrep.js";
 import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const root = resolve(import.meta.dirname, "..");
 const env: EngagementEnv = { connected: true, dynamic: true, llm: true };

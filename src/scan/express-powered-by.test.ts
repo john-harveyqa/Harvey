@@ -2,8 +2,10 @@
 // disables clear it) and, just as much, that the bound it cannot see is stated in the finding: the
 // operator ruling made the disclosure part of the deliverable, not a comment.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectExpressPoweredByFindings } from "./express-powered-by.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const scan = (text: string, path = "src/app.ts") => detectExpressPoweredByFindings([{ path, text }]);
 

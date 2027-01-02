@@ -1,8 +1,10 @@
 // GitLab #4272: two patterns of leftover-auth.ts were replaced by reads that move forward through the file once. These
 // rows hold what the reads must still answer, mostly with several comments or declarations in one file.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { cpuMsPerPass } from "../cli/thread-cpu-test-support.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const taxonomies = (path: string, content: string): string[] => classifyLeftoverAuth({ path, content }).map((finding) => finding.taxonomy);
 

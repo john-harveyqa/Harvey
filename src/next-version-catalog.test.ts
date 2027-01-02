@@ -10,6 +10,8 @@ import { rerunDetector } from "./fix/detector-rerun.js";
 import { AST_ENGINES } from "./fix/rerun-engines.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
 
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 // GitLab#3305: a `next` or `react` version stated as a pnpm catalog reference, a bare major or a range is read, and
 // wherever the files do not settle it the barrel-import check stays withheld and disclosed.
 

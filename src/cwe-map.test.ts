@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import ts from "typescript";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { classifyFindingCwe, enrichFindingsCwe } from "./cwe-map.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import type { ProductionProducerBinding } from "./effectiveness-schema.js";
@@ -15,6 +15,8 @@ import type { Finding } from "./findings.js";
 import { toSarif } from "./sarif.js";
 import { runRegisteredNormalizationEngines } from "./scan/mechanical-normalization-registry.js";
 import { detectPgResponseExposureFindings } from "./scan/pg-response-exposure.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 /** The scan passes the shared context's admitted-file read here; a test reads the lockfile under its own fixture root. */
 function lockfileUnder(root: string): (path: string) => string | undefined {

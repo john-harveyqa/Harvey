@@ -20,6 +20,8 @@ import { runGate, type GateStatus } from "./gate.js";
 import { importReader } from "./rerun-imports.js";
 import { AST_ENGINES, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
 
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
+
 // Passed through, to count the disk reads one gate makes.
 vi.mock("../scan/framework-detect.js", async (original) => {
   const real = await original<typeof import("../scan/framework-detect.js")>();

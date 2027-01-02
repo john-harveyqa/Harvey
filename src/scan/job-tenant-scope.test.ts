@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -9,6 +9,8 @@ import type { ReportMeta } from "../findings.js";
 import { detectJobTenantScopeFindings } from "./job-tenant-scope.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #681 — a service-role query in a background-job path with NO tenant predicate. Each negative
 // differs from the positive by exactly one gate (a tenant .eq, the allow annotation, the job

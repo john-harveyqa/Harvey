@@ -2,8 +2,10 @@
 // function that has one to hand. The negatives are the shipping condition: a tenant-scoped cache
 // key, and a cache with no tenant parameter at all (legitimately global), must both stay silent.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectCacheTenantScopeFindings } from "./cache-tenant-scope.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #1362 split the return into two kinds: the defect rows (CACHE-key-no-tenant) and the coverage
 // row that counts the cache sites the heuristic declined to judge (CACHE-SCOPE-00). `scan` returns

@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildImportGraph, collectPathAliases } from "../detectors/app-router.js";
 import { parseFresh, type SourceInput } from "../detectors/common.js";
 import { detectServiceRoleLiteralFindings } from "./service-role-literal.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #664 — decode-based hardening of the #611 Gap A class. Real base64 JWT decode (not a
 // base64-alignment signature), a decode-based demo-key exclusion, and cross-file const

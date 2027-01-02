@@ -3,8 +3,10 @@
 // reversed, leaves nothing to report. Table-awareness is the other half — `quotes.cruise_line`
 // being dropped says nothing about `bookings.cruise_line`.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectMigrationColumnDriftFindings, droppedColumns } from "./migration-column-drift.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const scan = (sql: { file: string; sql: string }[], text: string, path = "src/lib/quotes.ts") =>
   detectMigrationColumnDriftFindings([{ path, text }], droppedColumns(sql));

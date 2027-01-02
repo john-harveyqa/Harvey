@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectPgIdorFindings } from "./pg-idor.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #663 — near-miss shapes beyond the corpus pair (which calibration.test.ts scores against the
 // committed fixtures). Each negative differs from the positive by exactly one gate, so a

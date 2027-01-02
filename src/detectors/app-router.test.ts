@@ -3,11 +3,13 @@ import { join, relative, sep } from "node:path";
 import { readEntriesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildImportGraph, collectPathAliases, detectAppRouterFindings, resolveImport, type SourceInput } from "./app-router.js";
 import { parse } from "./common.js";
 import { buildHtml } from "../../report-template/render.mjs";
 import type { WorkspaceFramework } from "../scan/framework-detect.js";
+
+vi.mock("./common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const FIXTURES_ROOT = fileURLToPath(new URL("./__fixtures__/", import.meta.url));
 

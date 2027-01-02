@@ -46,6 +46,8 @@ import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { setDeclaredCredentials } from "./secret-redact.js";
 import { prepareFindings } from "../report-template/dispositions.mjs";
 import { capturePublicProblems, NEUTRAL_ROOT, pathRulesOf, pdfProblems, sampleKeyEvidence, sampleOutputs, sampleEvidence, sampleProblems, SAMPLE_FILES, type SampleCapture, type SampleManifest } from "./sample-report.js";
+
+vi.mock("./detectors/common.js", async (original) => (await import("./cli/shared-tree-test-support.js")).onSharedTree(await original()));
 // The #1417 wording (operator ruling 2026-10-17) every row but a method note keeps (GitLab #3157, src/coverage-presentation.mjs).
 const NOT_ASSESSED_CWE_LABEL = "Weakness class, named for reference only — NOT assessed on this target";
 

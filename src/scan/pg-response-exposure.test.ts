@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectPgResponseExposureFindings } from "./pg-response-exposure.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #701 (#663 remainder) — near-miss shapes beyond the corpus fixtures scored by
 // calibration.test.ts. Each negative differs from a positive by exactly one gate, so a

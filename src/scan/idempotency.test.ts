@@ -3,9 +3,11 @@
 // false positive.
 
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectIdempotencyFindings } from "./idempotency.js";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const scan = (text: string, path = "src/lib/jobs/reminders.ts") => detectIdempotencyFindings([{ path, text }]);
 

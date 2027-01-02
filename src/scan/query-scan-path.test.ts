@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { readEntriesSafe } from "../fs-walk.js";
 import { detectAuditLogTenantFindings } from "./audit-log-tenant.js";
 import { detectClientSuppliedTenantFindings } from "./client-supplied-tenant.js";
@@ -15,6 +15,8 @@ import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
 import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
 import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS, QUERY_SCAN_PATH_RULE } from "./shipping-path.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // A tooling-named folder below a route tree's root: a served URL (the issue's measured paths).
 const SERVED = [

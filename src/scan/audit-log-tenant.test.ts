@@ -2,8 +2,10 @@
 // the shipping condition and they are the whole argument: without them this is "flag every log
 // line", which is why the issue doubted it was shippable at all.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectAuditLogTenantFindings } from "./audit-log-tenant.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const scan = (text: string, path = "src/lib/audit.ts") => detectAuditLogTenantFindings([{ path, text }]);
 

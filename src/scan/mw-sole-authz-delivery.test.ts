@@ -1,13 +1,15 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderReport } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import type { ReportMeta } from "../findings.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // GitLab #2283 (366-R1-1, 366-R1-2), followed from the registry's mw-sole-authz pass to the rendered
 // client report: a route whose only session read is Supabase auth.getSession() is reported with that

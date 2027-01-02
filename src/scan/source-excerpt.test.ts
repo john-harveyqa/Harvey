@@ -1,6 +1,6 @@
 // GitLab #1866: every mechanical finding located at a line carries a redacted excerpt, not only Semgrep's, and
 // a credential that any producer reports is never quoted in an excerpt or trace, in the report or the SARIF.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { TRACE_TEXT_LIMIT, validateFindings, type Finding } from "../findings.js";
@@ -10,6 +10,8 @@ import { redactSecrets } from "../secret-redact.js";
 import { classifyLeftoverAuth } from "./leftover-auth.js";
 import { parseGitleaksFindings, parseTruffleHogFindings } from "./secrets.js";
 import { attachSourceExcerpts, clip, redactedLines, WITHHELD_LINE } from "./source-excerpt.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // A literal the repository's secret redaction does not recognise: only the credential mask can keep it out.
 const PLANTED = "Zx9qLm2Pw7Rt4Vb8Nc6Hd3Jf";

@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectDedupWithoutUniqueFindings, uniqueConstraints } from "./dedup-unique.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 // #1257 / D-091 item 25. The intent under test is the FOLD — an app-side predicate read against a
 // schema-side constraint set — so every case holds one side fixed and moves the other. A test that

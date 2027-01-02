@@ -3,11 +3,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { detectPerfCodeFindings } from "../detectors/perf-code.js";
 import type { Finding } from "../findings.js";
 import { runGate, type GateStatus } from "./gate.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const created: string[] = [];
 afterEach(() => {

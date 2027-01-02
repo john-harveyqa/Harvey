@@ -3,11 +3,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadSources } from "../detectors/load-sources.js";
 import { detectM5TypeEscapeFindings } from "../detectors/m5-type-escape.js";
 import { checkUnadmittedTargetPaths, checkUnreadablePaths } from "./path-identity-coverage.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 describe("checkUnadmittedTargetPaths (#1373)", () => {
   it("emits nothing when every present file was admitted", () => {

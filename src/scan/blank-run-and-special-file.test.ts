@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import ts from "typescript";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { diffCatalog } from "../brief-freshness.js";
 import { inspectCorpusDependencyInputs } from "../corpus-dependency-preparation.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
@@ -26,6 +26,8 @@ import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { parseDataflowText } from "./semgrep-evidence.js";
 import { clip } from "./source-excerpt.js";
 import { probeExposedSchemas } from "./supabase.js";
+
+vi.mock("../detectors/common.js", async (original) => (await import("../cli/shared-tree-test-support.js")).onSharedTree(await original()));
 
 const BLANKS = 400_000;
 const BOUND_MS = 5_000;
