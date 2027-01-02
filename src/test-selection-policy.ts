@@ -36,7 +36,7 @@ export const ALWAYS_FULL: readonly PathPolicy[] = [
   { pattern: /^tsconfig(?:\..*)?\.json$/, reason: "TypeScript configuration" },
   { pattern: /^\.gitlab-ci\.yml$/, reason: "CI configuration (GitLab #1105): 14 light tests read it" },
   { pattern: /^ci\/gitlab\//, reason: "CI scripts and contract (GitLab #1105)" },
-  { pattern: /^\.github\/workflows\/ci\.yml$/, reason: "the hosted verify job's definition: its container image, environment and steps are the runtime every light test runs under (212-R1-2)" },
+  { pattern: /^\.github\/workflows\/ci\.yml$/, reason: "the hosted verify jobs' definition: their container image, environment and steps are the runtime every light test runs under (212-R1-2)" },
   { pattern: /^\.github\/actions\//, reason: "the shared setup action the hosted verify job runs before the suite (212-R1-2)" },
   { pattern: /^\.nvmrc$/, reason: "the Node version pin (212-R1-2)" },
   { pattern: /^tools\/harvey-tsx$/, reason: "launcher every CLI child runs through" },
@@ -138,7 +138,7 @@ const UNTRACED_NON_READERS: readonly PathPolicy[] = [
  */
 const PACKAGE_JSON_INERT_FIELDS: readonly string[] = ["description"];
 
-/** The script the hosted verify job runs (.github/workflows/ci.yml); src/test-deps.test.ts holds the two together. */
+/** The script whose chain holds every script the hosted verify jobs run (.github/workflows/ci.yml); src/test-deps.test.ts holds the two together. */
 const SUITE_ENTRY_SCRIPT = "verify";
 /** Scripts `pnpm install` or another pnpm command runs by itself, hooks included. */
 const LIFECYCLE_SCRIPT = /^(?:(?:pre|post)?(?:install|uninstall|prepare|pack|publish|version|rebuild)|prepublishOnly|dependencies|pnpm:.*)$/;
