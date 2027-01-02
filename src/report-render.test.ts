@@ -127,6 +127,21 @@ describe("completenessBanner (#349)", () => {
 });
 
 describe("coverageSection (#349)", () => {
+  it("does not say every module was assessed when one is partial, and prints the cover's count (GitLab#4311)", () => {
+    const rows = [row({ module: "M1" }), row({ module: "M2", status: "partial", reason: "one table skipped" }), row({ module: "M3" })];
+    const html = buildHtml({ meta: meta(), findings: [], coverage: rows });
+    expect(html).toContain("2/3 modules fully assessed");
+    expect(html).toContain("2 of 3 modules were fully assessed; the rest were assessed in part, with the reason in each row below.");
+    expect(html).not.toContain("Every module was assessed.");
+  });
+
+  it("keeps the all-assessed and Not assessed intros as they were (GitLab#4311)", () => {
+    expect(coverageSection([row({ module: "M1" }), row({ module: "M2" })], meta())).toContain("Every module was assessed.");
+    const html = coverageSection([row({ module: "M1", status: "partial" }), row({ module: "M2", status: "requires-live-run" })], meta());
+    expect(html).toContain("produced no findings because it did not run");
+    expect(html).not.toContain("modules were fully assessed");
+  });
+
   it("badges a fully-assessed module distinctly from one that never ran, and states the reason", () => {
     const html = coverageSection(
       [row({ module: "M1", status: "ran", detail: "mechanical + connected" }), row({ module: "M2", status: "requires-live-run", reason: "no live target provided" })],

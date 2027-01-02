@@ -417,6 +417,11 @@ const COV = {
   "requires-live-run": { label: "Not assessed", c: "#b3261e", bg: "#fef2f2", bd: "#fecaca" },
 };
 
+// One count for the cover and the coverage intro, so the two cannot disagree (GitLab #4311).
+function fullyAssessedCount(rows) {
+  return rows.filter((r) => r.status === "ran").length;
+}
+
 // The report's completeness claim, derived from the coverage ledger — never from the operator's
 // free-text meta.headline (#509). Mirrors src/audit-completeness.ts's deriveCompleteness (same
 // duplication pattern as bftb() above: render.mjs is plain JS, not built from src/*.ts). Renders
@@ -430,7 +435,7 @@ export function completenessBanner(rows) {
   }
   const gapList = gaps.map((g) => `${esc(g.module)} (${esc(g.status)})`).join(", ");
   return `<div class="headline" style="background:#fef2f2;border-color:#fecaca">
-    <b style="color:#b3261e">Partial audit — ${rows.length - gaps.length}/${rows.length} modules fully assessed.</b>
+    <b style="color:#b3261e">Partial audit — ${fullyAssessedCount(rows)}/${rows.length} modules fully assessed.</b>
     Not fully run: ${gapList}. See Module coverage below for reasons.</div>`;
 }
 
@@ -471,7 +476,9 @@ export function coverageSection(rows, m) {
   const notAssessed = rows.filter((r) => r.status === "requires-live-run").length;
   const intro = notAssessed
     ? `A module marked <b style="color:#b3261e">Not assessed</b> produced no findings because it did not run — <b>this is not a clean result</b>; the reason is stated.`
-    : "Every module was assessed.";
+    : rows.some((r) => r.status === "partial")
+      ? `${fullyAssessedCount(rows)} of ${rows.length} modules were fully assessed; the rest were assessed in part, with the reason in each row below.`
+      : "Every module was assessed.";
   return `<h2>Module coverage</h2>
     <div style="font-size:11px;color:var(--muted);margin-bottom:6px">Every audit module, and whether each was assessed on this engagement. ${intro}</div>
     <table class="cov"><tr><th>Module</th><th>Area</th><th>Status</th><th>What ran / why not</th></tr>${body}</table>
