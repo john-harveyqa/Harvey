@@ -116,6 +116,7 @@ describe("mac-lane CLI entry", () => {
     expect(enroll).toHaveBeenCalledTimes(1);
     expect((await run(sharedMac(), ["chek"])).code).toBe(2);
     expect((await run(sharedMac(), ["owed", "--fail-on-overdeu"])).code).toBe(2);
+    expect((await run(sharedMac(), ["check", "--fail-on-overdue"])).code).toBe(2);
   });
 
   it("check says on the shared Mac how many steps are owed and the oldest age, and reads nothing elsewhere", async () => {

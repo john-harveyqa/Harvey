@@ -23,9 +23,8 @@ import "./sync-stdio.js";
 import { assessMacLane, enrollMacLane, MAC_ONLY_FUNCTIONS, readMacLaneHost } from "../mac-lane.js";
 import { answerStep, formatQueue, noteField, oweStep, readQueue, summariseQueue } from "../mac-owed.js";
 import { macOwedGitLab } from "../mac-owed-gitlab.js";
-import { arg, assertKnownFlags } from "./args.js";
+import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
-const command = process.argv[2] ?? "check";
 const verdict = assessMacLane(readMacLaneHost());
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -88,7 +87,8 @@ function owed(): void {
 }
 
 function done(): void {
-  const ranElsewhere = process.argv.includes("--ran-elsewhere") ? noteField("--ran-elsewhere", arg("--ran-elsewhere")) : undefined;
+  const elsewhere = arg("--ran-elsewhere");
+  const ranElsewhere = elsewhere === undefined ? undefined : noteField("--ran-elsewhere", elsewhere);
   if (!verdict.onSharedMac && ranElsewhere === undefined) {
     throw new Error(`refused: this session is not on the enrolled shared Mac (${verdict.reasons.join("; ")}). A step that ran somewhere else takes --ran-elsewhere "<why that counts>"`);
   }
@@ -111,6 +111,10 @@ const COMMANDS: Readonly<Record<string, { flags: readonly string[]; run: () => v
   done: { flags: ["--issue", "--person", "--result", "--step-id", "--ran-elsewhere"], run: done },
 };
 
+// Every command's flags first, so a flag's value is never read as the command word; then the chosen command's own.
+const ALL_FLAGS = Object.values(COMMANDS).flatMap((c) => c.flags);
+assertKnownFlags([...new Set(ALL_FLAGS)], undefined, { positionals: 1 });
+const [command = "check"] = positionalArgs(ALL_FLAGS);
 const chosen = COMMANDS[command];
 if (!chosen) {
   console.error(`mac-lane: unknown command "${command}" (check | enroll | owe | owed | done)`);
