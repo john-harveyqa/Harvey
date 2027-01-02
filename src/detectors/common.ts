@@ -199,8 +199,16 @@ export function prologueDirective<T extends string>(statements: readonly ts.Stat
   return undefined;
 }
 
+// Kept per tree: a detector may ask once per literal, and the read is as long as the prologue the file opens with.
+const leadingDirectives = new WeakMap<ts.SourceFile, "use client" | "use server" | null>();
+
 export function leadingDirective(sf: ts.SourceFile): "use client" | "use server" | undefined {
-  return prologueDirective(sf.statements, "use client", "use server");
+  let found = leadingDirectives.get(sf);
+  if (found === undefined) {
+    found = prologueDirective(sf.statements, "use client", "use server") ?? null;
+    leadingDirectives.set(sf, found);
+  }
+  return found ?? undefined;
 }
 
 function lineOf(sf: ts.SourceFile, node: ts.Node): number {
