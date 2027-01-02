@@ -1297,7 +1297,12 @@ describe("main-only test files (GitLab #3782)", () => {
 
   it("every listed file exists, is a light-suite file, is no push-time gate and cites its approval", () => {
     expect(problems(MAIN_ONLY_TESTS.map((t) => t.path))).toEqual([]);
-    for (const { reason } of MAIN_ONLY_TESTS) expect(reason).toContain("(GitLab #3782, John, 2026-12-26)");
+    for (const { reason } of MAIN_ONLY_TESTS) expect(reason).toMatch(/\(GitLab #378[12], John, 2026-12-26\)$/);
+  });
+
+  it("leaves the exhaustive review-scope parts to main and keeps the fast part on pull requests (GitLab #3781)", () => {
+    const listed = MAIN_ONLY_TESTS.map((t) => t.path).filter((path) => path.startsWith("src/review-scope"));
+    expect(listed).toEqual(["manifests", "supply-chain", "gate", "rule-code", "rule-code-newer-main", "rule-code-data"].map((part) => `src/review-scope-${part}.test.ts`));
   });
 
   it("that check names a missing file, a push-time gate and a heavy file", () => {
