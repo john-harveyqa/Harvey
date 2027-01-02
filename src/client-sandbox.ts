@@ -132,8 +132,8 @@ interface SeatbeltAccess {
    */
   metadataTrees?: string[];
   /**
-   * Links whose own entry may be named and followed, nothing else about them: a link on the way to a folder on the
-   * child's PATH (toolchainPathLinks). What a link leads to is opened only by the lists above, because the profile
+   * Links whose own entry may be named and followed, nothing else about them: the first link on the way to a folder on
+   * the operator's PATH (toolchainPathLinks). What a link leads to is opened only by the lists above, because the profile
    * matches the real path of what is read.
    */
   links?: string[];
@@ -356,61 +356,75 @@ function toolchainReadTrees(parent: Readonly<Record<string, string | undefined>>
   ].filter((path) => existsSync(path)).map(realOrSelf);
 }
 
-/** The links met while resolving `path`, a link a link leads through included, at most `budget` of them. */
-function linksOnTheWay(path: string, budget = { left: 32 }): string[] {
+/**
+ * The first link outside the root folder on the way to `path`, as the system walks it (`..` taken from where a link
+ * leads), after any link directly in the root folder (/var, /tmp), which is the system's. At most 32 root links.
+ */
+function firstLinksOnTheWay(path: string): string[] {
   const links: string[] = [];
-  let resolved = "/";
-  for (const part of path.split("/").filter(Boolean)) {
-    const next = join(resolved, part);
-    let entry: ReturnType<typeof lstatSync>;
+  const pending = path.split("/").filter(Boolean);
+  let at = "/";
+  while (pending.length > 0) {
+    const next = join(at, pending.shift()!);
+    let target: string;
     try {
-      entry = lstatSync(next);
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = next;
+        continue;
+      }
+      target = readlinkSync(next);
     } catch {
       return links;
     }
-    if (entry.isSymbolicLink()) {
-      if (--budget.left < 0) return links;
-      links.push(next, ...linksOnTheWay(resolve(dirname(next), readlinkSync(next)), budget));
-      resolved = realOrSelf(next);
-    } else resolved = next;
+    links.push(next);
+    if (dirname(next) !== "/" || links.length === 32) return links;
+    pending.unshift(...target.split("/").filter(Boolean));
   }
   return links;
 }
 
+/** The real folder `path` leads to, when `path` is absolute and that folder lies in a toolchain folder the child may read. */
+function toolchainFolder(path: string, toolchain: readonly string[]): string | undefined {
+  const real = isAbsolute(path) ? realPathOf(path) : undefined;
+  return real !== undefined && toolchain.some((tree) => contains(tree, real)) ? real : undefined;
+}
+
 /**
- * GitLab #2527: the links on the way to each folder on the child's PATH whose real folder lies in a toolchain folder the
- * child may read. A version manager's `current` link, or a runner's `node` link to `node-v24.19.0`, put on PATH: the
- * child finds `npm` by name through that link, so the link itself is opened as a link, never the folder holding it.
- * MEASURED 2026-12-04 (macOS 27): with PATH through a link to the running Node's prefix, `npm --version` under the
- * profile exited 71 (sandbox-exec's execvp found nothing); through the real prefix, and through /opt/homebrew/bin
- * (whose program folders the profile opens), it exited 0. A PATH folder that leads anywhere else opens nothing.
+ * The child's PATH: `pathVariable` with each folder that leads into the toolchain named by its real path (GitLab #4271), so
+ * a lookup through it needs no link. Every other entry stays as written, and so does one whose real path holds a colon,
+ * which PATH would read as two entries.
+ */
+function toolchainPath(pathVariable: string, toolchain: readonly string[]): string {
+  return pathVariable.split(":").map((entry) => {
+    const real = toolchainFolder(entry, toolchain);
+    return real === undefined || real.includes(":") ? entry : real;
+  }).join(":");
+}
+
+/**
+ * The links opened for the folders on PATH: for each folder that leads into a toolchain folder the child may read, and for
+ * each that does not exist, the first link on the way to it (firstLinksOnTheWay), opened as a link, never the folder
+ * holding it. A PATH folder that leads anywhere else opens nothing.
  *
- * GitLab #2570: so is the first link on the way to a PATH folder that does not exist, which a lookup through it only
- * confirms. Node stops its PATH search at the first name it may not look up, not only at the first it finds, so a
- * closed link ahead of npm's folder ended `npm --version` with EPERM. MEASURED 2026-12-05 (macOS 27): with the login
- * shell's PATH of the host the macOS runner is on (path_helper's order), whose /pkg/env/global/bin (from /etc/paths.d)
- * is a link to a folder holding no `bin`, the sandbox reported `deny file-read-metadata /pkg/env/global` and npm got
- * EPERM; with that link opened as a link, npm was found in a later PATH folder and nothing behind the link was read.
+ * GitLab #2527: a version manager's `current` link, or a runner's `node` link to `node-v24.19.0`, put on PATH. The child
+ * finds npm there through the real folder (toolchainPath); the link is for what names the folder as the operator's PATH
+ * does, such as a login shell that builds PATH again from /etc/paths.d.
  *
- * GitLab #2576: only the first, because whoever owns that link chooses what comes after it: through a link in the
- * client's tree, the client's code read the target of any link of the operator's it pointed at. The first is named by
- * the operator's own PATH, so this holds wherever the client's tree is, which the caller does not say when it hands
- * over a run copy. A link directly in the root folder (/var, /tmp) is the system's and does not count as the first. The
- * cost: a PATH folder that does not exist, reached through two links, ends a Node child's search with EPERM again.
+ * GitLab #2570: for a folder that does not exist, a lookup through the link only confirms that. Node stops its PATH search
+ * at the first name it may not look up, not only at the first it finds, so a closed link ahead of npm's folder ended
+ * `npm --version` with EPERM. MEASURED 2026-12-05 (macOS 27): with the login shell's PATH of the host the macOS runner is
+ * on (path_helper's order), whose /pkg/env/global/bin (from /etc/paths.d) is a link to a folder holding no `bin`, the
+ * sandbox reported `deny file-read-metadata /pkg/env/global` and npm got EPERM; with that link opened as a link, npm was
+ * found in a later PATH folder and nothing behind the link was read.
+ *
+ * GitLab #2576, #4271: only the first, because whoever owns that link chooses what comes after it. The first is named by
+ * the operator's own PATH, so this holds wherever the client's tree is, which the caller does not say when it hands over a
+ * run copy. The cost: a PATH folder that does not exist, reached through two links, ends a Node child's search with EPERM,
+ * and so does a folder that leads into the toolchain over two links where the client's code builds PATH again itself.
  */
 function toolchainPathLinks(pathVariable: string | undefined, toolchain: readonly string[]): string[] {
-  const links = new Set<string>();
-  for (const entry of (pathVariable ?? "").split(":")) {
-    if (!isAbsolute(entry)) continue;
-    const exists = existsSync(entry);
-    const real = realOrSelf(entry);
-    if (exists && (real === entry || !toolchain.some((tree) => contains(tree, real)))) continue;
-    for (const link of linksOnTheWay(entry)) {
-      links.add(link);
-      if (!exists && dirname(link) !== "/") break;
-    }
-  }
-  return [...links];
+  const opened = (pathVariable ?? "").split(":").filter((entry) => isAbsolute(entry) && (!existsSync(entry) || toolchainFolder(entry, toolchain) !== undefined));
+  return [...new Set(opened.flatMap(firstLinksOnTheWay))];
 }
 
 /**
@@ -542,8 +556,9 @@ interface ClientRun {
   file: string;
   args: string[];
   /**
-   * Environment grants the child needs: HOME and TMPDIR inside the run's folder, the corepack folder it may read. With the
-   * registry network, HOME holds the engagement's credential file as its .npmrc when the operator names one.
+   * Environment grants the child needs: HOME and TMPDIR inside the run's folder, the corepack folder it may read, and PATH
+   * when a folder on it is named by its real path instead (toolchainPath). With the registry network, HOME holds the
+   * engagement's credential file as its .npmrc when the operator names one.
    */
   env: Record<string, string>;
   sandboxed: boolean;
@@ -805,10 +820,13 @@ export function sandboxedClientRun(sandbox: ClientSandbox, request: ClientRunReq
       transport = CREDENTIAL_TRANSPORT_ENV;
     }
     const corepack = toolchain.find((path) => path.endsWith(join("node", "corepack")));
-    const command = seatbeltCommand(profilePath, file, args);
+    // A program the caller looked up on the operator's PATH is started from the folder the child's PATH names.
+    const programFolder = isAbsolute(file) ? toolchainFolder(dirname(file), toolchain) : undefined;
+    const command = seatbeltCommand(profilePath, programFolder === undefined ? file : join(programFolder, basename(file)), args);
+    const path = toolchainPath(parent.PATH ?? "", toolchain);
     // 424-R2-1: pnpm's shell emulator ignores script-shell (a client's pnpm-workspace.yaml can turn it on), so it is off.
     const shell: Record<string, string> = request.scriptShell === undefined ? {} : { npm_config_script_shell: request.scriptShell, pnpm_config_script_shell: request.scriptShell, pnpm_config_shell_emulator: "false" };
-    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(corepack ? { COREPACK_HOME: corepack } : {}), ...shell, ...transport }, sandboxed: true, cleanup };
+    return { ...command, env: { HOME: runHome, TMPDIR: tmp, OPENSSL_CONF, ...(path === (parent.PATH ?? "") ? {} : { PATH: path }), ...(corepack ? { COREPACK_HOME: corepack } : {}), ...shell, ...transport }, sandboxed: true, cleanup };
   } catch (error) {
     cleanup();
     throw error;
