@@ -217,8 +217,8 @@ else
   printf 'macOS sandbox tests passed: sandbox kind %s, %s light and %s heavy files each ran clean, %s marked test(s) ran, quality-scan describes all ran\n' "$sandbox_kind" "$light_count" "$heavy_count" "$marked_total"
 fi
 
-# GitLab #4252: every other test file with a Mac-only row (the platform, or a disk that folds letter case or Unicode
-# form), read from the test files by ci/gitlab/macos-gated-tests.mjs, so a new one needs no edit here. Of each, the
+# GitLab #4252: every other test file with a Mac-only row (the platform, a disk that folds letter case or Unicode
+# form, the Mac's newer git, or lsof), read from the test files by ci/gitlab/macos-gated-tests.mjs, so a new one needs no edit here. Of each, the
 # Mac-only rows run: `vitest list` collects them, `-t` selects them, and the same module judges the report: a Mac-only row
 # must pass, except one whose entry in src/macos-test-gates.json names a tool or variable that is missing here, which is
 # printed NOT RUN with the reason.

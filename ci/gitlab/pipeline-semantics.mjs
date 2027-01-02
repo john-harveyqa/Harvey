@@ -100,7 +100,7 @@ const extras = {
   "schedule:dry-run-advisory": { timeout: "20m", artifacts: artifact("30 days", [".dry-run-advisory/"]) },
   "dependency:renovate": { image: "renovate/renovate:44.88.0@sha256:3fd0987719c6c7a59c5e6d74f77735b6f3e1d1f657a8208c83bdf0935e94cf84", tags: ["owned-build-4g"], before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
-  // GitLab #2456: the macOS sandbox tests, on the same shell runner tag, nightly on main.
+  // GitLab #2456: the macOS sandbox tests, on the same shell runner tag, on a schedule on main.
   "macos:sandbox-tests": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [], timeout: "90m", artifacts: artifact("30 days", [".macos-sandbox-tests/"]) },
 };
 const executionKeys = ["stage", "image", "tags", "interruptible", "before_script", "script", "after_script", "cache", "variables", "timeout", "parallel", "artifacts", "resource_group", "environment", "needs", "manual_confirmation", "services"];

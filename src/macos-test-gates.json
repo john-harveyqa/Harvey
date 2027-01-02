@@ -1,11 +1,10 @@
 {
-  "purpose": "GitLab #4252: what ci/gitlab/macos-gated-tests.mjs is told about a skip condition it cannot read itself. `mac`/`linux` give the value on the shared Mac and on hosted Linux; leave one out when the host does not decide it. `mayBeAbsent` is the only way a Mac-only row may go NOT RUN in the macOS job, and only while one of its tools or variables is missing there.",
+  "purpose": "GitLab #4252: what ci/gitlab/macos-gated-tests.mjs is told about a skip condition it cannot read itself. `mac`/`linux` give the value on the shared Mac and on hosted Linux; leave one out when the host does not decide it. `mayBeAbsent` is the only way a Mac-only row may go NOT RUN in the macOS job, and only while one of its tools or variables is missing there. A key `<test file>#<condition>` speaks for that file only; `value: true` records a host read that gates no row.",
   "gates": {
     "Boolean(NO_BYTE_NAMES)": {
-      "why": "probe: whether the disk takes a file name that is not UTF-8"
-    },
-    "Boolean(NO_PROC)": {
-      "why": "Linux /proc: a reason string off Linux; the rows run on hosted Linux"
+      "why": "probe: why a name that is not UTF-8 cannot be made; set where the disk refuses it (APFS), so the rows run on hosted Linux",
+      "mac": true,
+      "linux": false
     },
     "Boolean(skipped)": {
       "why": "a table row's own reason"
@@ -16,7 +15,9 @@
       "linux": false
     },
     "DRIVER_ALGORITHM_HONOURED": {
-      "why": "probe: what the installed git honours"
+      "why": "git lets a diff driver's algorithm choose the alignment (git 2.42 and later): the Mac's does, the hosted image's 2.39.5 does not",
+      "mac": true,
+      "linux": false
     },
     "MECHANICAL_BINARIES_PRESENT": {
       "why": "which scanner binaries a host has",
@@ -30,7 +31,9 @@
       }
     },
     "PREFIX_KEYS_HONOURED": {
-      "why": "probe: what the installed git honours"
+      "why": "git reads diff.srcPrefix and diff.dstPrefix: the Mac's git does, the hosted image's 2.39.5 does not (GitLab#2753)",
+      "mac": true,
+      "linux": false
     },
     "REFUSED": {
       "why": "whether the launcher refuses this tree"
@@ -100,21 +103,15 @@
       "why": "whether a recorded capture is in the tree"
     },
     "existsSync(join(dir, \"src/lib/OWN.ts\"))": {
-      "why": "probe of the test's own fixture"
+      "why": "probe: the fixture's file opens under another letter case only where the disk folds case",
+      "mac": true,
+      "linux": false
     },
     "existsSync(script)": {
       "why": "whether the vitals plugin is installed"
     },
-    "folds": {
-      "why": "probe: a disk that folds the letter case of a skip directory",
-      "mac": true,
-      "linux": false
-    },
     "gitleaks": {
       "why": "whether gitleaks is installed"
-    },
-    "hasLsof": {
-      "why": "whether lsof is installed"
     },
     "hasPython": {
       "why": "whether python3 is installed"
@@ -157,11 +154,103 @@
     "skip": {
       "why": "a table row's own flag; a `skip:` value that differs by host is refused where it is written"
     },
-    "skipUnrefused": {
-      "why": "whether the launcher refuses this tree"
+    "src/audit-readiness-containment-flow.test.ts#process.platform === \"darwin\"": {
+      "why": "picks the temporary folder; the rows run on both hosts",
+      "value": true
     },
-    "spawnSync(\"lsof\", [\"-v\"], { stdio: \"ignore\" }).error": {
-      "why": "whether lsof is installed"
+    "src/audit-readiness-e2e.test.ts#process.platform": {
+      "why": "recorded in the run's controller block; no assertion depends on it",
+      "value": true
+    },
+    "src/cli/brief-freshness.test.ts#existsSync(atc)": {
+      "why": "an ATC checkout in the account's home: neither hosted Linux nor the runner account has one, so the row returns early on both"
+    },
+    "src/cli/quick-scan-link-loop.test.ts#process.platform === \"linux\"": {
+      "why": "picks the path limit the fixture is sized by; the rows run on both hosts",
+      "value": true
+    },
+    "src/cli/review-replay.test.ts#spawnSync(\"lsof\", [\"-v\"], { stdio: \"ignore\" }).error !== undefined": {
+      "why": "true where lsof is missing, which is the hosted image: the real-lsof row runs on a Mac only",
+      "mac": false,
+      "linux": true
+    },
+    "src/cli/scan-session-tls.test.ts#row": {
+      "why": "data: whether the scan emitted the finding, asserted on the line that reads it"
+    },
+    "src/client-git.test.ts#process.platform !== \"linux\"": {
+      "why": "the reason string NO_PROC, judged where `Boolean(NO_PROC)` gates a row",
+      "value": true
+    },
+    "src/clone-evidence.test.ts#name.endsWith(\".env\")": {
+      "why": "data: the fixture file name of the table row"
+    },
+    "src/corpus-dependency-preparation.test.ts#loads": {
+      "why": "a disk that folds the names of the row's `fold` pair: where it does not, the row takes the weaker branch",
+      "mac": true,
+      "linux": false
+    },
+    "src/corpus-input-restoration.test.ts#fold && !volumeResolves(fold[0], fold[1])": {
+      "why": "true where the disk does not fold the row's `fold` pair, and the row then returns through the weaker branch",
+      "mac": false,
+      "linux": true
+    },
+    "src/cwe-map.test.ts#site.shapes === null": {
+      "why": "data: a registry row of the taxonomy under test"
+    },
+    "src/effectiveness-report.test.ts#result.ok": {
+      "why": "data: the parse result of the test's own input"
+    },
+    "src/effectiveness-report.test.ts#section.state": {
+      "why": "data: the state of the section built from the test's own input"
+    },
+    "src/fs-walk.test.ts#dir": {
+      "why": "the fixture is undefined where the disk refuses a name that is not UTF-8 (APFS), so the rows run on hosted Linux only",
+      "mac": false,
+      "linux": true
+    },
+    "src/journey-run-schema.test.ts#process.platform": {
+      "why": "recorded in the run's controller block; no assertion depends on it",
+      "value": true
+    },
+    "src/launcher-diagnostics.test.ts#process.platform": {
+      "why": "part of the same message",
+      "value": true
+    },
+    "src/launcher-diagnostics.test.ts#process.platform === \"linux\"": {
+      "why": "reads the Linux core pattern, for a message",
+      "value": true
+    },
+    "src/path-holders.test.ts#hasLsof": {
+      "why": "lsof is on the Mac and not in the hosted image, so the real-lsof row runs on a Mac only",
+      "mac": true,
+      "linux": false
+    },
+    "src/process-group-cpu.test.ts#process.platform": {
+      "why": "printed in a log line",
+      "value": true
+    },
+    "src/render-fidelity.test.ts#field": {
+      "why": "data: the table row"
+    },
+    "src/render-fidelity.test.ts#rangeSelected": {
+      "why": "data: computed from the table row"
+    },
+    "src/review-egress-prose.test.ts#refused(body)": {
+      "why": "data: whether the redaction under test refuses the row's text"
+    },
+    "src/scan/breadth-sweep.test.ts#env.status": {
+      "why": "data: a committed capture's recorded status"
+    },
+    "src/scan/osv-source-credentials.test.ts#header[0]?.startsWith(\"importers\")": {
+      "why": "data: the first line of the test's own lockfile text"
+    },
+    "src/scan/rules/semgrep/owasp-mapping.test.ts#earned.length": {
+      "why": "data: a mapping table's rows"
+    },
+    "src/vitals-history.test.ts#flipped": {
+      "why": "the case-flipped spelling of the fixture, which exists only where the disk folds letter case",
+      "mac": true,
+      "linux": false
     },
     "undecodableNamesRefused": {
       "why": "probe: APFS refuses a file name that is not UTF-8",

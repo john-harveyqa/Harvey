@@ -50,10 +50,19 @@ describe("the macOS job runs every Mac-only test row (GitLab #4252)", () => {
   it("reads every skip condition in the tree", () => {
     expect(ALL.length).toBeGreaterThan(500);
     expect(found.problems).toEqual([]);
+    // An entry no file reads any more, or one a local const now answers instead of, is dropped, not kept.
+    expect(Object.keys(gates).filter((key) => !found.used.has(key))).toEqual([]);
+  });
+
+  it("selects the rows only a folding disk reaches, in the two tables and the one test", () => {
+    const starts = (path: string) => (found.files.get(path) ?? []).map((s) => s.start);
+    expect(starts("src/audit-runner.test.ts")).toHaveLength(1);
+    expect(starts("src/corpus-input-restoration.test.ts")).toHaveLength(2);
+    expect(starts("src/corpus-dependency-preparation.test.ts")).toHaveLength(3);
   });
 
   it("finds the rows the issue names, and the ones the sandbox rule misses", () => {
-    expect([...found.files.keys()]).toEqual(expect.arrayContaining(["src/cli/quick-scan-workspace.test.ts", "src/source-inventory-link-growth.test.ts", "src/cli/lighthouse-scan.test.ts", "src/pentest/prisma-standup.test.ts"]));
+    expect([...found.files.keys()]).toEqual(expect.arrayContaining(["src/cli/quick-scan-workspace.test.ts", "src/source-inventory-link-growth.test.ts", "src/cli/lighthouse-scan.test.ts", "src/pentest/prisma-standup.test.ts", "src/audit-runner.test.ts", "src/vitals-history.test.ts", "src/client-git.test.ts", "src/review-scope-rule-code-data.test.ts", "src/path-holders.test.ts", "src/cli/review-replay.test.ts"]));
   });
 
   it("leaves no file with a Mac-only row unrun", () => {
@@ -96,6 +105,16 @@ describe("what counts as a Mac-only row", () => {
     ['it("a", () => { if (process.platform === "darwin") { expect(1).toBe(1); } });'],
     ['it.skipIf(process.platform !== "darwin" || !MECHANICAL_BINARIES_PRESENT)("a", f);'],
     ["it.runIf(CASE_INSENSITIVE_DISK)('a', f);"],
+    ['const skip = process.platform !== "darwin";\nit.skipIf(skip)("a", f);'],
+    ['const skipped = process.platform !== "darwin";\nit.skipIf(Boolean(skipped))("a", f);'],
+    ['const SEMGREP = process.platform === "darwin";\nit.runIf(SEMGREP)("a", f);'],
+    ['it("a", (t) => { t.skip(process.platform !== "darwin"); });'],
+    ['it("a", ({ skip }) => { skip(process.platform !== "darwin"); });'],
+    ['it("a", () => { if (process.platform !== "darwin") return undefined; });'],
+    ['it("a", () => {\n  if (process.platform !== "darwin") return\n});'],
+    ['it.runIf(os.platform() === "darwin")("a", f);'],
+    ['it.runIf(hasBinary("sandbox-exec"))("a", f);'],
+    ['it("a", () => { if (!existsSync(join(dir, "src/lib/OWN.ts"))) return; });'],
   ])("%s", (source) => {
     expect(spansOf(source).problems).toEqual([]);
     expect(lines(source).length).toBeGreaterThan(0);
@@ -106,8 +125,18 @@ describe("what counts as a Mac-only row", () => {
     ['it.skipIf(process.platform === "darwin")("a", f);'],
     ['it.skipIf(process.getuid?.() === 0)("a", f);'],
     ['const LIVE = process.env.X === "1";\nit.runIf(LIVE)("a", f);'],
+    ['it("a", () => { expect(result.ok).toBe(true); if (!result.ok) return; });'],
+    ['it.each(rows)("a", (row) => { if (row.kind === "x") return; });'],
+    ['it.runIf(process.platform !== "win32")("a", f);'],
   ])("not: %s", (source) => {
-    expect(spansOf(source)).toEqual({ spans: [], problems: [] });
+    expect(spansOf(source)).toMatchObject({ spans: [], problems: [] });
+  });
+
+  it("reads a key that names a file in that file only", () => {
+    const extra: Gates = { "src/x.test.ts#loads": { why: "w", mac: true, linux: false } };
+    const source = 'it("a", () => { if (!loads) return; });';
+    expect(spansOf(source, extra)).toMatchObject({ problems: [], used: ["src/x.test.ts#loads"], spans: [{ start: 1 }] });
+    expect(analyzeFile("src/y.test.ts", source, { ...gates, ...extra }).problems).toEqual([expect.stringContaining("unrecognised skip condition `!loads`".replace("!", ""))]);
   });
 
   it("takes the row that holds a Mac-only `if`, not the lines of the `if`", () => {
@@ -129,6 +158,19 @@ describe("what counts as a Mac-only row", () => {
     ['register(process.platform === "darwin");', "does not follow it"],
     ['const CASES = [{ skip: process.platform !== "darwin" }];', "`skip:` value is a shape this reader does not follow"],
     ['function helper() {\n  if (process.platform === "darwin") check();\n}', "outside every it/test/describe"],
+    ['const skip = process.platform !== "darwin";\nit("a", { skip }, f);', "`skip:` value is a shape"],
+    ['it("a", { skip: os.platform() !== "darwin" }, f);', "`skip:` value is a shape"],
+    ['it.runIf(process.env.RUNNER_OS === "macOS")("a", f);', "unrecognised skip condition `process.env.RUNNER_OS`"],
+    ['function probe() {\n  if (process.platform !== "darwin") return undefined;\n  return dir;\n}', "outside every it/test/describe"],
+    ['const onMac = process.platform === "darwin" ? rows : [];\nit.each(onMac)("a", f);', "does not follow it"],
+    ['const onMac = process.platform === "darwin";\nit.runIf(onMac)("a", f);\nfor (const row of onMac ? rows : []) it(row, f);', "the host read `onMac`"],
+    ['switch (process.platform) {\n  case "darwin":\n    it("a", f);\n}', "the host read `process.platform`"],
+    ['const caseInsensitive = probe();\nfor (const row of caseInsensitive ? rows : []) it(row, f);', "the host read `caseInsensitive`"],
+    // A probe that merely mentions the environment is judged on what it does, not read as the same on both hosts.
+    ['const HONOURED = (() => git(process.env))();\nit.skipIf(!HONOURED)("a", f);', "unrecognised skip condition `HONOURED`"],
+    ['it.runIf(isAppleHost(process.env))("a", f);', "unrecognised skip condition `isAppleHost(process.env)`"],
+    ['it("a", () => { if (!existsSync(other)) return; });', "unrecognised skip condition `existsSync(other)`"],
+    ['it("a", () => { expect(result.ok).toBe(true); if (result.other) return; });', "unrecognised skip condition `result.other`"],
   ])("refuses the shape in %s", (source, said) => {
     expect(spansOf(source).problems.join("\n")).toContain(said);
   });
