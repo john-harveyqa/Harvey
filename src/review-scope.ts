@@ -348,6 +348,7 @@ export function securityGuardPaths(): ReadonlyMap<string, string> {
 // every test file that declares a reviewed table is classified in src/review-scope.test.ts, which fails on a new unclassified one.
 const REDACTION_INPUTS: ReadonlyMap<string, string> = new Map([
   ["src/credential-name.ts", "a redaction input: the predicate that decides which credential-named paths a client clone-evidence preview hides (GitLab #2459, review 415-S1-1)"],
+  ["src/masked-path-producers.test.ts", "a reviewed allowlist: the places in src that hand text to a redactor outside the shared modules, each one a path a producer could mask in a form the report's name list does not follow (GitLab#4371)"],
   ["src/evidence-source-text-rows.json", "a reviewed allowlist: the rows of the evidence source-text ratchet, each a raw quote of client source text that may reach client-facing evidence without the shared redaction step (GitLab #2858)"],
   ["src/client-child-env.test.ts", "a reviewed allowlist: the reviewed tables of children that run client code, and the environment each is granted (GitLab #2858)"],
   ["src/python-child.test.ts", "a reviewed allowlist: the reviewed list of first-party Python mentions, counted per file, beside the isolated Python launcher (GitLab #2858)"],

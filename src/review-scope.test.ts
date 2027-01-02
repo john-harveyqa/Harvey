@@ -1838,7 +1838,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
   });
 
   // GitLab #2858: a row added to a list a guard reads to let something through carries no text a content rule matches.
-  const ALLOWLISTS = ["src/evidence-source-text-rows.json", "src/evidence-source-text.test.ts", "src/client-child-env.test.ts", "src/python-child.test.ts", "src/client-git.test.ts", "src/psql-no-psqlrc.test.ts", "src/scan/scanner-root.test.ts", "src/installed-lockfiles.test.ts", "src/launcher-diagnostics.test.ts"];
+  const ALLOWLISTS = ["src/evidence-source-text-rows.json", "src/evidence-source-text.test.ts", "src/client-child-env.test.ts", "src/python-child.test.ts", "src/client-git.test.ts", "src/psql-no-psqlrc.test.ts", "src/scan/scanner-root.test.ts", "src/installed-lockfiles.test.ts", "src/launcher-diagnostics.test.ts", "src/masked-path-producers.test.ts"];
   it("lists every reviewed allowlist the rule names", () => {
     expect([...securityRedactionInputs()].filter(([, why]) => why.startsWith("a reviewed allowlist: ")).map(([path]) => path).sort()).toEqual([...ALLOWLISTS].sort());
   });

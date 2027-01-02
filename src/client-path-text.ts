@@ -189,6 +189,11 @@ const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Z}\p{Default_Ignorable_Code_Poi
  * encoded, so it stays one plain word (GitLab#3369). The raw name stays the key rows are matched by.
  */
 export function printedTreeName(name: string, held: readonly string[]): string {
+  return encodedTreeName(redactSecrets(Buffer.from(name).toString(), held));
+}
+
+/** printedTreeName's encoding alone, for a text that is already masked. */
+export function encodedTreeName(text: string): string {
   // Encoding throws on half of a surrogate pair, which a manifest string can hold.
-  return redactSecrets(Buffer.from(name).toString(), held).replace(UNPRINTABLE, (char) => encodeURIComponent(char));
+  return Buffer.from(text).toString().replace(UNPRINTABLE, (char) => encodeURIComponent(char));
 }

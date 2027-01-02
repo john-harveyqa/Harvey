@@ -29,9 +29,10 @@ import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleDeliveredDocument, readBaselinePrior } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { render as renderQuickScan } from "./cli/quick-scan.js";
-import { BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type CoverageRow, type Finding, type FindingsDocument } from "./findings.js";
+import { admitStoredFindings, BASELINE_STATUSES, CONFIDENCES, COVERAGE_CLASSES, COVERAGE_STATUSES, SEVERITIES, validateFindings, type CoverageRow, type Finding, type FindingsDocument } from "./findings.js";
 import { buildHealthScorecard, type ScorecardInput } from "./health-scorecard.js";
 import { linksNotMirroredNote } from "./mutation-sandbox.js";
+import { journeyCoverageAssemblyLedger } from "./journey-coverage-delivery.js";
 import { targetRelativeName } from "./pentest/target-links.js";
 import { clientSurfaceFindings, surveyClientSurface } from "./pentest/client-surface.js";
 import { detectCustomAuth } from "./pentest/custom-auth.js";
@@ -71,6 +72,7 @@ import { semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
 import { detectSsrSanitizerFindings } from "./scan/ssr-sanitizer.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
+import { printedTreeName } from "./client-path-text.js";
 import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, unresolvedLinkFinding } from "./simplify-scan.js";
 
@@ -952,7 +954,12 @@ const OFFLINE = { connected: false, dynamic: false, llm: false };
 type Assembly = Parameters<typeof assembleDeliveredDocument>;
 const assembled = (root: string, findings: Finding[], extra: Partial<Assembly[0]> = {}, options: Partial<Assembly[1]> = {}) =>
   assembleDeliveredDocument({ recorded: [], env: OFFLINE, findings, findingsByModule: {}, meta: META, ...extra }, { treeRoots: [root], baselineRoot: root, ...options });
-const delivered = (root: string, findings: Finding[]): FindingsDocument => assembled(root, findings).document;
+// Every assembly a test reads must be one the run would export: a finding whose text changed keeps a valid origin.
+const valid = (assembly: ReturnType<typeof assembled>): FindingsDocument => {
+  expect(assembly.errors).toEqual([]);
+  return assembly.document;
+};
+const delivered = (root: string, findings: Finding[]): FindingsDocument => valid(assembled(root, findings));
 const sentenceRow = (name: string, over: Partial<Finding> = {}): Finding =>
   ({ id: "BARE-1", severity: "High", confidence: "Confirmed", category: "Security", title: `Folder ${name} is served`, location: "(repo-wide)", evidence: `The folder ${name} is served as written.`, impact: `Anyone reads ${name}.`, fix: `Rename ${name}.`, taxonomy: "t", status: "Open", value: 3, ease: 3, safety: 3, ...over }) as Finding;
 const sentences = (rows: readonly Finding[]) => rows.map(({ id, title, location, evidence, impact, fix }) => ({ id, title, location, evidence, impact, fix }));
@@ -1735,7 +1742,7 @@ describe("a prior audit's name list, which the client holds", () => {
   // the first and the last do not mention the name, and only the first holds the credential.
   describe("a name the re-audits in between do not mention", () => {
     const stored = (document: FindingsDocument) => readBaselinePrior(join(tree({ "prior.json": JSON.stringify(document) }), "prior.json"));
-    const after = (before: FindingsDocument, at: string, found: Finding[] = []) => assembled(at, found, {}, { baseline: stored(before) }).document;
+    const after = (before: FindingsDocument, at: string, found: Finding[] = []) => valid(assembled(at, found, {}, { baseline: stored(before) }));
     const mention = (held: string) => sentenceRow("src", { id: "NEW-9", title: "t", evidence: `The folder ${held} is served.`, impact: "i", fix: "f" });
     // The first audit's rows are left out of the second's prior, so nothing after the first mentions the name.
     const silentAfter = (held: string, count: number): FindingsDocument => {
@@ -1839,6 +1846,275 @@ describe("a prior audit's name list, which the client holds", () => {
       const two = audit(later, () => after(before, tree({ [`svc/${BOTH}/keep`]: "" }), mentions()));
       expect(two.document.maskedNames).toEqual([{ name: BOTH, shown: "[REDACTED]-[REDACTED]" }]);
       expectNeither(later, two);
+    });
+
+    // GitLab#4371: a producer masks its path before the row is stored, so the sentence no longer spells the name. Each row
+    // comes from the real producer, run under the values its audit holds.
+    describe("a name a producer masked before it stored its row", () => {
+      const NAME = ONE;
+      const deep = `import DOMPurify from "dompurify";\nexport async function f(h) {\n${"{".repeat(20000)}\nreturn <div>{DOMPurify.sanitize(h)}</div>;\n${"}".repeat(20000)}\n}\n`;
+      const PRODUCERS: readonly [string, (name: string) => Record<string, string>, (root: string, name: string) => Finding[]][] = [
+        ["unanalysed languages", (name) => ({ [`svc/${name}/a.py`]: "x = 1\n" }), (root) => checkUnanalysedLanguages(root)],
+        ["unassessed components", (name) => ({ [`svc/${name}/a.vue`]: "<template></template>\n" }), (root) => checkUnassessedSfcFiles(root)],
+        ["infrastructure scope", (name) => ({ [`svc/${name}/main.tf`]: "resource {}\n" }), (root) => checkInfrastructureScope(root)],
+        ["a workflow's permissions", (name) => ({ [`.github/workflows/${name}.yml`]: NO_PERMISSIONS }), (root) => checkWorkflowPermissions(root)],
+        ["deep nesting", (name) => ({ [`svc/${name}/a.ts`]: "" }), (_root, name) => detectUnwalkableSourceFindings([{ path: `svc/${name}/a.ts`, reason: "too deep", text: "" }])],
+        ["the browser sanitizer", (name) => ({ [`svc/${name}/a.tsx`]: "" }), (_root, name) => detectSsrSanitizerFindings([{ path: `svc/${name}/a.tsx`, text: deep }])],
+        ["unreadable paths", (name) => ({ [`svc/${name}/a.ts`]: "" }), (_root, name) => checkUnreadablePaths([`svc/${name}/a.ts`])],
+        ["a folder at the tree's root", (name) => ({ [`${name}/a.py`]: "x = 1\n" }), (root) => checkUnanalysedLanguages(root)],
+      ];
+      const produced = (values: string[], files: Record<string, string>, make: (root: string) => Finding[]) =>
+        holding(values, () => {
+          const root = tree(files);
+          return { root, rows: make(root) };
+        });
+
+      it.each(PRODUCERS)("is recorded and stays masked in a later audit without the value: %s", (_producer, files, make) => {
+        const first = produced([ONE], files(NAME), (root) => make(root, NAME));
+        expect(first.rows.length).toBeGreaterThan(0);
+        expect(JSON.stringify(first.rows)).not.toContain(NAME);
+        const before = holding([ONE], () => delivered(first.root, first.rows));
+        expect(before.maskedNames?.map((entry) => entry.name)).toContainEqual(expect.stringContaining(NAME));
+        const later = produced([], files(NAME), (root) => make(root, NAME));
+        const two = audit([], () => after(before, later.root, later.rows));
+        expect(two.html).toContain("REDACTED");
+        expect(two.html).not.toContain(NAME);
+      });
+
+      const THREE = ["Saffron3", "Bittern6", "Cobalt2"].join("");
+      const none = (html: string, ...values: string[]) => {
+        for (const value of values) expect(html).not.toContain(value);
+      };
+
+      it("keeps two rows about two files that take one form", () => {
+        const names = [`${ONE}-password=${VALUE}`, `${TWO}-password=${VALUE}`];
+        const files = Object.fromEntries(names.map((name) => [`.github/workflows/${name}.yml`, WRITE_ALL]));
+        const one = held([ONE, TWO], files, (root) => checkWorkflowPermissions(root));
+        const two = held([], files, (root) => checkWorkflowPermissions(root), one.document);
+        const rows = two.document.findings.filter((row) => row.id.startsWith("CI-GHA-WRITE-ALL"));
+        expect(rows).toHaveLength(2);
+        expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+        expect(two.document.conservation?.rows.filter((row) => row.disposition === "deduped")).toEqual([]);
+        none(two.html, ONE, TWO);
+      });
+
+      it("records a new name below a folder whose form it replaces", () => {
+        const one = held([ONE], { [`svc/${BOTH}/a.py`]: "x = 1\n" }, LANGUAGES);
+        const files = { [`svc/${BOTH}/${THREE}/b.py`]: "x = 1\n" };
+        const two = held([TWO, THREE], files, LANGUAGES, one.document);
+        expect(two.document.maskedNames?.map((entry) => entry.name)).toContain(THREE);
+        none(two.html, ONE, TWO, THREE);
+        none(held([], files, LANGUAGES, two.document).html, ONE, TWO, THREE);
+      });
+
+      it("records a name below a folder whose mask takes the rest of the path", () => {
+        const files = { [`svc/x-password=${VALUE}/${THREE}/c.py`]: "x = 1\n" };
+        const one = held([THREE], files, LANGUAGES);
+        expect(one.document.findings.map((row) => row.evidence).join(" ")).not.toContain("c.py");
+        const two = audit([], () => after(one.document, tree(files), [mention(THREE)]));
+        none(two.html, THREE);
+        none(audit([], () => after(two.document, tree(files), [mention(THREE)])).html, THREE);
+      });
+
+      it("leaves a setting and a flag that read like a recorded name as written", () => {
+        const name = `password=${VALUE}`;
+        const before: FindingsDocument = { meta: META, findings: [], maskedNames: [{ name, shown: "[REDACTED]" }] };
+        const said = sentenceRow("src", { id: "NEW-12", title: "t", location: "src/a.ts:1", evidence: "The setting password=[REDACTED] is read.", impact: "i", fix: "Run with --set password=[REDACTED]." });
+        const placed = sentenceRow("src", { id: "NEW-13", title: "t", location: "src/a.ts:2", evidence: "Read from svc/password=[REDACTED] at start.", impact: "i", fix: "f" });
+        for (const root of [tree({ "src/a.ts": "" }), tree({ [`svc/${name}`]: "", "src/a.ts": "" })]) {
+          const rows = after(before, root, [said, placed]).findings;
+          expect(rows.find((row) => row.id === "NEW-12")).toMatchObject({ evidence: said.evidence, fix: said.fix });
+        }
+        const inTree = after(before, tree({ [`svc/${name}`]: "" }), [placed]);
+        expect(inTree.findings.find((row) => row.id === "NEW-13")?.evidence).toMatch(/^Read from svc\/\[REDACTED\](~\d+)? at start\.$/);
+      });
+
+      // Each field is spelled as a run holding the second value alone prints it.
+      it("writes the decided form over every printed field, and compares the two audits' scopes alike", () => {
+        const context = (values: string[], engagementId: string, revision: string) => {
+          const app = holding(values, () => printedTreeName(BOTH, values));
+          return {
+            engagementId, kind: "client-audit" as const, target: { id: `target:${"a".repeat(64)}`, revision }, schemaVersion: "finding-dispositions/1",
+            producerVersions: { engine: "e" }, assessedScope: [JSON.stringify(["M1", app, "examined", "files"])], scopeComplete: true,
+            limitations: [`M1 (${app}): one file was not read.`],
+          };
+        };
+        const captured = (values: string[], engagementId: string, revision: string) => holding(values, () => {
+          const app = printedTreeName(BOTH, values);
+          const note = linksNotMirroredNote([`node_modules/${BOTH}`]);
+          return {
+            // Every module ran, or the assembly calls the scope incomplete and the comparison stops there.
+            recorded: AUDIT_MODULES.map((module) => ({ module, status: "ran", ...(module === "M1" ? { instance: BOTH } : {}) })) as unknown as ModuleCoverage[],
+            auditContext: context(values, engagementId, revision),
+            testQuality: { mutationScore: 50, coveredScope: ["src"], wholeRepo: false, scopeNote: note, rows: [], survivorTotal: 0, survivors: [], lineCoverage: { status: "ran" as const } },
+            journeyCoverage: { schemaVersion: 1 as const, kind: "harvey-journey-grade" as const, state: "not-assessed" as const, reasonCode: "special-file", reason: `Discovery did not read ${app}.`, provenance: "MEASURED" as const, falsifier: "test -f" },
+          };
+        });
+        const root = tree({ [`${BOTH}/keep`]: "" });
+        const [early, late] = [captured([ONE], "first", "r1"), captured([TWO], "second", "r2")] as unknown as Parameters<typeof assembled>[2][];
+        const one = holding([ONE], () => valid(assembled(root, [mention("public")], early)));
+        let assembly!: ReturnType<typeof assembled>;
+        const two = audit([TWO], () => valid((assembly = assembled(root, [mention("public")], late, { baseline: stored(one) }))));
+        expect(journeyCoverageAssemblyLedger(assembly.inputs.journeyCoverage, two.document.journeyCoverage).errors).toEqual([]);
+        expect(assembly.comparison?.ok).toBe(true);
+        expect(holding([TWO], () => admitStoredFindings(two.document)).ok).toBe(true);
+        expect(two.document.testQuality?.scopeNote).toContain("REDACTED");
+        none(two.html, ONE, TWO);
+        none(JSON.stringify(two.document.auditContext) + JSON.stringify(two.document.coverage) + JSON.stringify(two.document.journeyCoverage) + two.document.testQuality?.scopeNote, ONE, TWO);
+        expect(two.document.baseline?.comparison?.kind).toBe("source-change");
+      });
+
+      // Each audit is its own process, as audits are: nothing numbered by an earlier one is kept.
+      const separately = async (values: string[], files: Record<string, string>, before?: FindingsDocument, engagement?: string) => {
+        vi.resetModules();
+        const redact = await import("./secret-redact.js");
+        const { checkWorkflowPermissions: permissions } = await import("./scan/gha-permissions.js");
+        const { knipToFindings: unused } = await import("./quality-scan.js");
+        const delivery = await import("./audit-replay-delivery.js");
+        redact.setDeclaredCredentials(values);
+        try {
+          const root = tree(files);
+          const workflows = permissions(root);
+          const source = Object.keys(files).filter((path) => path.endsWith(".ts"));
+          const rows = [...workflows, ...(source.length ? unused({ files: source, issues: [] }) : []), ...workflows.slice(0, 1)];
+          const context = engagement === undefined ? {} : {
+            recorded: AUDIT_MODULES.map((module) => ({ module, status: "ran" })) as unknown as ModuleCoverage[],
+            auditContext: {
+              engagementId: engagement, kind: "client-audit" as const, target: { id: `target:${"a".repeat(64)}`, revision: engagement }, schemaVersion: "finding-dispositions/1",
+              producerVersions: { engine: "e" }, assessedScope: ["source"], scopeComplete: true,
+            },
+          };
+          const prior = before && delivery.readBaselinePrior(join(tree({ "prior.json": JSON.stringify(before) }), "prior.json"));
+          const result = delivery.assembleDeliveredDocument(
+            { recorded: [], env: OFFLINE, findings: rows, findingsByModule: {}, meta: META, ...context },
+            { treeRoots: [root], baselineRoot: root, ...(prior ? { baseline: prior } : {}) },
+          );
+          expect(result.errors).toEqual([]);
+          return result.document;
+        } finally {
+          redact.setDeclaredCredentials([]);
+        }
+      };
+
+      it("numbers two files that mask alike and a third taking their form apart, in separate processes", async () => {
+        const names = [`${ONE}-password=${VALUE}`, `${ONE}-password=${VALUE}b`, `${TWO}-password=${VALUE}`];
+        const files = Object.fromEntries(names.map((name) => [`.github/workflows/${name}.yml`, WRITE_ALL]));
+        const one = await separately([ONE, TWO], files);
+        const two = await separately([], files, one);
+        const rows = two.findings.filter((row) => row.id.startsWith("CI-GHA-WRITE-ALL"));
+        expect(rows).toHaveLength(3);
+        expect(new Set(rows.map((row) => row.id)).size).toBe(3);
+        expect(new Set(rows.map((row) => row.location)).size).toBe(3);
+        // One number each, counted over the whole report: the producer's own number is not kept beside another.
+        expect(rows.map((row) => row.location.match(/(?:~\d+)+(?=:)/)?.[0] ?? "").sort()).toEqual(["", "~2", "~3"]);
+        // The repeated row is collapsed in the ledger, which quotes the key of the row as delivered.
+        const repeated = two.conservation?.rows.filter((row) => row.disposition === "deduped") ?? [];
+        expect(repeated.length).toBeGreaterThan(0);
+        for (const row of repeated) {
+          expect(two.findings.map((finding) => finding.origin?.contentKey)).toContain(row.contentKey);
+          expect(row.reason).toContain(row.contentKey);
+        }
+        none(JSON.stringify(two.findings), ONE, TWO);
+      });
+
+      it.each([
+        ["an unused file", { [`svc/${BOTH}/a.ts`]: "" }],
+        ["a workflow's permissions", { [`.github/workflows/${BOTH}.yml`]: WRITE_ALL }],
+      ])("reports the unchanged row as persistent from the third audit on: %s", async (_row, files) => {
+        let document = await separately([ONE], files, undefined, "first");
+        document = await separately([TWO], files, document, "second");
+        for (const engagement of ["third", "fourth"]) {
+          document = await separately([TWO], files, document, engagement);
+          // The engagement-wide M10 notice has no file location, which no comparison matches.
+          const rows = document.findings.filter((row) => row.location !== "(engagement-wide)");
+          expect(rows.length).toBeGreaterThan(0);
+          expect(rows.map((row) => row.baselineStatus)).toEqual(rows.map(() => "persistent"));
+          expect((document.baseline?.unresolved ?? []).filter((row) => row.location !== "(engagement-wide)")).toEqual([]);
+        }
+        none(buildHtml(document), ONE, TWO);
+      });
+
+      // A replayed report holds each receipt with its workspace masked by the replaying process.
+      it("writes the decided form over the scope labels of the replayed receipts", () => {
+        const replayed = (values: string[]) => holding(values, () => {
+          const scope = { module: "M1", workspace: redactedPath(BOTH), tier: "examined", surface: "files", wholeModule: false };
+          const receipt = { id: "receipt-1", scope, generatedAt: "2026-07-16", producer: { name: "p", version: "1" }, result: { instance: scope.workspace } };
+          const testQuality = { mutationScore: 50, coveredScope: ["src"], wholeRepo: false, scopeNote: "s", rows: [], survivorTotal: 0, survivors: [], lineCoverage: { status: "ran" } };
+          const row = { scope, receipt: receipt.id, testQuality };
+          return { auditEvidence: { binding: { kept: redactedPath(BOTH) }, current: [receipt], history: [{ receipt, supersededBy: receipt.id, reason: "r" }], missing: [scope], findingOwners: [], testQualityByScope: [row, row] } };
+        });
+        const root = tree({ [`${BOTH}/keep`]: "" });
+        const [early, late] = [replayed([ONE]), replayed([TWO])];
+        const one = holding([ONE], () => valid(assembled(root, [mention("public")], early)));
+        const two = audit([TWO], () => valid(assembled(root, [mention("public")], late, { baseline: stored(one) })));
+        const evidence = (two.document as FindingsDocument & { auditEvidence: { binding: unknown } }).auditEvidence;
+        none(two.html, ONE, TWO);
+        none(JSON.stringify({ ...evidence, binding: undefined }), ONE, TWO);
+        expect(evidence.binding).toEqual(late.auditEvidence.binding);
+      });
+
+      it.each([["the same form is decided", [] as string[], [] as string[]], ["a stronger form is decided", [ONE], [TWO]]])("keeps an encoded name encoded where %s", (_which, first, second) => {
+        // The control characters stand in the part of the name every form shows.
+        const name = `a\u001b\u202e-${first.length ? BOTH : `password=${VALUE}`}`;
+        const files = { [`svc/${name}/a.ts`]: "" };
+        const unread = () => checkUnreadablePaths([`svc/${name}/a.ts`]);
+        const one = held(first, files, unread);
+        const two = held(second, files, unread, one.document);
+        for (const out of [JSON.stringify(two.document.findings.map((row) => row.evidence)), two.html]) none(out, "\u001b", "\u202e", "\\u001b", "\\u202e", ONE, TWO, VALUE);
+      });
+
+      // The places searched for one name grow with the distinct folder names above it, not with how often it occurs.
+      it("keeps one place for a name under folders of one name", () => {
+        const name = `password=${VALUE}`;
+        const root = tree(Object.fromEntries(["a", "b", "c", "d"].map((top) => [`${top}/svc/${name}`, ""])));
+        expect(treeSecretNames([root]).places.get(name)).toEqual([{ parent: "svc", folder: false }]);
+      });
+
+      it("is not recorded from another hidden value alone", () => {
+        const first = produced([ONE], { [`${NAME}/keep`]: "", "src/a.ts": "" }, () => [mention("[REDACTED]")]);
+        const document = holding([ONE], () => delivered(first.root, first.rows));
+        expect(document.maskedNames).toBeUndefined();
+        expect(document.carriedNames).toBeUndefined();
+      });
+
+      const LANGUAGES = (root: string): Finding[] => checkUnanalysedLanguages(root);
+      const UNUSED = (name: string) => (): Finding[] => knipToFindings({ files: [`svc/${name}/a.ts`], issues: [] });
+      // The added row is one a ticket is planned for and names no folder of the tree: the language row itself takes no ticket.
+      const held = (values: string[], files: Record<string, string>, make: (root: string) => Finding[], before?: FindingsDocument) => {
+        const { root, rows: made } = produced(values, files, make);
+        const rows = [...made, mention("public")];
+        return audit(values, () => (before ? after(before, root, rows) : delivered(root, rows)));
+      };
+
+      describe.each([["the unanalysed-language row", "a.py", () => LANGUAGES], ["the unused-file row", "a.ts", UNUSED]])("from %s", (_row, file, make) => {
+        it.each([["the first value first", ONE, TWO], ["the second value first", TWO, ONE]])("prints neither of two values held by different audits, %s", (_order, first, second) => {
+          const files = { [`svc/${BOTH}/${file}`]: "x = 1\n" };
+          const one = held([first], files, make(BOTH));
+          const two = held([second], files, make(BOTH), one.document);
+          expectNeither([second], two);
+          expect(two.document.maskedNames).toEqual([{ name: BOTH, shown: "[REDACTED]" }]);
+          const three = held([], files, make(BOTH), two.document);
+          expectNeither([], three);
+        });
+
+        it("keeps both parts hidden where the later audit masks the suffix by shape alone", () => {
+          const name = `${ONE}-password=${TWO}`;
+          const files = { [`svc/${name}/${file}`]: "x = 1\n" };
+          const one = held([ONE], files, make(name));
+          const two = held([], files, make(name), one.document);
+          expectNeither([], two);
+          const three = held([], files, make(name), two.document);
+          expectNeither([], three);
+        });
+      });
+
+      it("prints neither where a silent audit separates the two", () => {
+        const files = { [`svc/${BOTH}/a.py`]: "x = 1\n" };
+        const one = held([ONE], files, LANGUAGES);
+        const silent = holding([TWO], () => after({ ...one.document, findings: [] }, tree({ x: "" })));
+        const three = held([TWO], files, LANGUAGES, silent);
+        expectNeither([TWO], three);
+      });
     });
 
     it("is refused by the validator when a carried form is not the name with parts hidden", () => {

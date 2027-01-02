@@ -13,6 +13,7 @@ import ts from "typescript";
 import { DIRECTORY_ENTRY_LIMIT, entryNamesUnder, readNamesBounded } from "../fs-walk.js";
 import { heldCredentials, isOrdinaryHeld, redactSecrets } from "../secret-redact.js";
 import { heldRedactor, redactTerminalText } from "../terminal-controls.js";
+import { encodedTreeName } from "../client-path-text.js";
 import { mayDeclareWithinBudget } from "../audit-completeness.js";
 import type { CarriedName, MaskedName } from "../findings.js";
 import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER } from "./target-path-identity.js";
@@ -291,9 +292,16 @@ export function survivingRecordedNames(html: string, listed: readonly MaskedName
   return new Set([...read.matchAll(new RegExp(alternatives(owner.keys()), "g"))].map(([found]) => owner.get(found)!)).size;
 }
 
-// The credential-shaped or held names of the trees, each with the form it prints in, and what the listing did not reach.
-export function treeSecretNames(roots: readonly string[], limit?: number): { names: Map<string, string>; entries: Set<string>; stopped: boolean; unreadable: string[] } {
+// Where a name sits: its folder's name, empty at a tree's root; whether it is a folder; and the name of a folder above it
+// whose mask takes the rest of a path with it.
+interface Place { parent: string; folder: boolean; below?: string }
+
+// The credential-shaped or held names of the trees, each with the form it prints in, where each sits, and what the listing did not reach.
+export function treeSecretNames(roots: readonly string[], limit?: number): { names: Map<string, string>; places: Map<string, Place[]>; entries: Set<string>; stopped: boolean; unreadable: string[] } {
   const names = new Map<string, string>();
+  const places = new Map<string, Place[]>();
+  const placed = new Set<string>();
+  const swallowing = new Map<string, boolean>();
   const judged = new Set<string>();
   const unreadable = new Set<string>();
   let stopped = false;
@@ -305,15 +313,30 @@ export function treeSecretNames(roots: readonly string[], limit?: number): { nam
     if (redactSecrets(name, values) !== name) names.set(name, redactedPath(name));
   };
   for (const root of new Set(roots)) {
-    const found = entryNamesUnder(root, limit);
-    stopped ||= found.stopped;
-    for (const path of found.unreadable) unreadable.add(path);
-    for (const name of found.names) {
+    const swallows = (folder: string): boolean => {
+      let known = swallowing.get(folder);
+      if (known === undefined) swallowing.set(folder, (known = names.has(folder) && !redactSecrets(`${folder}/x`, values).endsWith("/x")));
+      return known;
+    };
+    const found = entryNamesUnder(root, limit, (name, under, folder) => {
       judge(name);
       judge(name.replace(EXTENSION, ""));
-    }
+      if (!names.has(name)) return;
+      const above = under === "" ? [] : under.split(/[\\/]/);
+      const parent = above.at(-1) ?? "";
+      const below = above.find(swallows);
+      const key = JSON.stringify([parent, name, folder, below]);
+      if (placed.has(key)) return;
+      placed.add(key);
+      const place = { parent, folder, ...(below === undefined ? {} : { below }) };
+      const at = places.get(name);
+      if (at) at.push(place);
+      else places.set(name, [place]);
+    });
+    stopped ||= found.stopped;
+    for (const path of found.unreadable) unreadable.add(path);
   }
-  return { names, entries: judged, stopped, unreadable: [...unreadable].sort() };
+  return { names, places, entries: judged, stopped, unreadable: [...unreadable].sort() };
 }
 
 // The keys that hold Harvey's own vocabulary, and that vocabulary. A key alone says nothing about its value: a mutation
@@ -373,6 +396,290 @@ function hidingBoth(current: string, prior: string): string {
   return isMaskedForm(current, prior) ? prior : MASK_PLACEHOLDER;
 }
 
+// GitLab#4371: a producer masks a path with its own run's values before it stores the row, so the row no longer spells the
+// name. The two steps below work from what the shared path steps print for a name: maskedMentions records the name, and
+// hideWeakerForms writes the form decided for it over one that shows more.
+type NamesOfRun = { names: ReadonlyMap<string, string>; spelled: ReadonlyMap<string, string> };
+type TreeOfRun = Pick<ReturnType<typeof treeSecretNames>, "places">;
+
+const ENCODED_MASK = encodedTargetPath(MASK_PLACEHOLDER);
+const holdsMask = (text: string): boolean => text.includes(MASK_PLACEHOLDER) || text.includes(ENCODED_MASK);
+const isWholeMask = (text: string): boolean => text === MASK_PLACEHOLDER || text === ENCODED_MASK;
+const wellFormed = (text: string): string => Buffer.from(text).toString();
+const encodedPath = (text: string): string => encodedTargetPath(wellFormed(text));
+
+// How the shared steps print `name`, masked as `masked`: as a path's part (redactedPath), percent-encoded (printedPath) or as a
+// tree name a sentence quotes (printedTreeName). Each comes with the same print of another masked form of the name.
+function spellingsOf(name: string, masked: string, values: readonly string[]): { text: string; print: (form: string) => string }[] {
+  // The encoder can put a key next to a character it changed, which only a second reading finds (printedPath).
+  const again = encodedPath(name) === name ? (text: string): string => text : (text: string): string => redactSecrets(text, values);
+  return [
+    { text: masked, print: (form) => form },
+    { text: again(encodedPath(masked)), print: (form) => again(encodedPath(form)) },
+    { text: encodedTreeName(masked), print: encodedTreeName },
+  ];
+}
+
+// A spelling that still shows part of the name beyond a `key=` prefix and an extension. One that does not (`password=` and the
+// placeholder) is also how a setting or a flag prints, so it names the tree's entry only where it stands as one.
+function showsPart(spelled: string): boolean {
+  const shown = spelled.replace(/[A-Za-z_]+(?:=|:|%3D|%3A)(?=\[REDACTED\]|%5BREDACTED%5D)/gi, "").replaceAll(MASK_PLACEHOLDER, " ").replaceAll(ENCODED_MASK, " ").replace(/\.[A-Za-z0-9]{1,8}$/, "");
+  return (shown.match(/[\p{L}\p{N}]/gu)?.length ?? 0) >= CARRIED_NAME_MIN;
+}
+
+// Patterns that each hold a placeholder, looked up from the placeholders a text holds: the work at one placeholder grows with
+// the distinct shapes of the patterns (where the placeholder sits and how long the pattern is), not with their number.
+function patternIndex<T>(): { add: (pattern: string, value: T) => void; find: (text: string) => { at: number; pattern: string; values: T[] }[] } {
+  const patterns = new Map<string, T[]>();
+  const shapes = new Map<number, Set<number>>();
+  const mask = /\[REDACTED\]|%5BREDACTED%5D/g;
+  return {
+    add(pattern, value) {
+      const head = pattern.search(mask.source);
+      if (head < 0) return;
+      const values = patterns.get(pattern);
+      if (values) values.push(value);
+      else patterns.set(pattern, [value]);
+      shapes.set(head, (shapes.get(head) ?? new Set()).add(pattern.length));
+    },
+    find(text) {
+      const found = new Map<string, { at: number; pattern: string; values: T[] }>();
+      for (const { index } of text.matchAll(mask)) {
+        for (const [head, lengths] of shapes) {
+          const at = index - head;
+          if (at < 0) continue;
+          for (const length of lengths) {
+            const pattern = text.slice(at, at + length);
+            const values = patterns.get(pattern);
+            if (values) found.set(`${at} ${length}`, { at, pattern, values });
+          }
+        }
+      }
+      return [...found.values()];
+    },
+  };
+}
+
+// Where a path starts: the text's start, or after a space, a quote or a bracket.
+const startsPath = (text: string, at: number): boolean => at === 0 || /[\s"'`(]/.test(text[at - 1]!);
+const startsWord = (text: string, at: number): boolean => at === 0 || !/[\p{L}\p{N}]/u.test(text[at - 1]!);
+
+// A name's folder as a sentence can spell it: as written, as each shared step prints it in this run, in the decided form, and as
+// an earlier document showed it. Worked out once for each folder name.
+function folderSpellings(names: NamesOfRun, shownBefore: ReadonlyMap<string, string>, values: readonly string[]): (folder: string) => readonly string[] {
+  const known = new Map<string, readonly string[]>();
+  return (folder) => {
+    let found = known.get(folder);
+    if (found === undefined) {
+      const forms = [folder, names.spelled.get(folder), names.names.get(folder), shownBefore.get(folder)].filter((form) => form !== undefined);
+      known.set(folder, (found = [...new Set(forms.flatMap((form) => (form === folder || holdsMask(form) ? spellingsOf(folder, form, values).map(({ text }) => text) : [])))]));
+    }
+    return found;
+  };
+}
+
+const shownByPrior = (prior: readonly unknown[]): Map<string, string> => new Map((prior as readonly (Partial<MaskedName> | null)[]).flatMap((entry) => (isMaskedForm(entry?.name, entry?.shown) ? [[entry!.name!, entry!.shown!] as const] : [])));
+
+// Every string below `value`, and every key.
+function textsOf(value: unknown): string[] {
+  const texts: string[] = [];
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (typeof next === "string") texts.push(next);
+    else if (next !== null && typeof next === "object") {
+      for (const [key, entry] of Object.entries(next)) {
+        if (holdsMask(key)) texts.push(key);
+        pending.push(entry);
+      }
+    }
+  }
+  return texts;
+}
+
+/**
+ * The names a producer masked in `document`, as it stands before any form is replaced. A spelling that still shows part of a
+ * name counts wherever it stands. Any other counts where the tree holds the name: under its folder's spelling, or, at the tree's
+ * root, at the start of a path. A name below a folder whose mask takes the rest of a path counts where that folder does.
+ */
+export function maskedMentions(document: unknown, names: NamesOfRun, tree: TreeOfRun, prior: readonly unknown[] = []): Set<string> {
+  const mentioned = new Set<string>();
+  const texts = textsOf(document).filter(holdsMask);
+  if (texts.length === 0 || tree.places.size === 0) return mentioned;
+  const values = pathValues();
+  const above = folderSpellings(names, shownByPrior(prior), values);
+  // The names that share a pattern and its two conditions are judged together, and once. `ends` is what may follow: anything,
+  // or no more of a name (a file).
+  interface Waiting { starts: "anywhere" | "word" | "path"; ends: "any" | "file"; names: string[] }
+  const index = patternIndex<Waiting>();
+  const groups = new Map<string, Waiting>();
+  const add = (pattern: string, name: string, starts: Waiting["starts"], ends: Waiting["ends"]): void => {
+    const key = JSON.stringify([pattern, starts, ends]);
+    const group = groups.get(key);
+    if (group) group.names.push(name);
+    else {
+      const made = { starts, ends, names: [name] };
+      groups.set(key, made);
+      index.add(pattern, made);
+    }
+  };
+  for (const [name, places] of tree.places) {
+    const form = names.names.get(name);
+    const own = names.spelled.get(name);
+    if (form === undefined || own === undefined) continue;
+    const spelled = new Set([own, form].flatMap((masked) => spellingsOf(name, masked, values).map(({ text }) => text)).filter(holdsMask));
+    for (const shown of spelled) {
+      if (showsPart(shown)) add(shown, name, "anywhere", "any");
+      else {
+        for (const { parent, folder } of places) {
+          if (parent === "") add(folder ? `${shown}/` : shown, name, "path", folder ? "any" : "file");
+          else for (const spelling of above(parent)) add(`${spelling}/${shown}`, name, "word", "any");
+        }
+      }
+    }
+  }
+  for (const text of texts) {
+    for (const { at, pattern, values: found } of index.find(text)) {
+      for (const group of found) {
+        if (group.starts === "path" ? !startsPath(text, at) : group.starts === "word" && !startsWord(text, at)) continue;
+        if (group.ends === "file" && /^(?:[\w/~-]|\.\w)/.test(text.slice(at + pattern.length, at + pattern.length + 2))) continue;
+        for (const name of group.names.splice(0)) mentioned.add(name);
+      }
+    }
+  }
+  for (const [name, places] of tree.places) {
+    if (names.names.has(name) && places.some(({ below }) => below !== undefined && mentioned.has(below))) mentioned.add(name);
+  }
+  for (const name of [...mentioned]) {
+    const stem = name.replace(EXTENSION, "");
+    if (names.names.has(stem)) mentioned.add(stem);
+  }
+  return mentioned;
+}
+
+/**
+ * The step that writes, over a masked spelling that shows more than the form decided for its name, that form in the same
+ * encoding: this run's own spelling of a name an earlier audit hid more of, or the spelling an earlier audit's rows hold. A
+ * spelling that shows part of the name is replaced wherever it stands; any other only as the tree's entry (maskedMentions), or,
+ * for a name the tree no longer holds, beside a `/`. A number a producer wrote after the spelling is part of it. Names that
+ * take one form are numbered from the text of `rows` and their own, never from what this process printed before, so a later
+ * audit of the same tree writes the same numbers. It returns a value it changes nothing in as it is.
+ */
+export function hideWeakerForms(names: NamesOfRun, prior: readonly unknown[], tree: TreeOfRun, rows: readonly { id?: unknown; location?: unknown }[]): <T>(value: T) => T {
+  const values = pathValues();
+  const shownBefore = shownByPrior(prior);
+  const above = folderSpellings(names, shownBefore, values);
+  // `skip` is how much of the pattern stands before the part that is replaced.
+  // Names whose rows spell them alike take one entry, with the form that hides what each of their forms does.
+  type Starts = "anywhere" | "word" | "path" | "whole" | "beside";
+  const wanted = new Map<string, { pattern: string; skip: number; length: number; starts: Starts; name: string; form: string; print: (form: string) => string }>();
+  const entries = (prior as readonly (Partial<MaskedName> | null)[]).flatMap((entry) => (isMaskedForm(entry?.name, entry?.shown) ? [{ name: entry!.name!, shown: entry!.shown! }] : []));
+  for (const { name, shown } of entries) {
+    const decided = names.names.get(name);
+    if (decided === undefined) continue;
+    const places = tree.places.get(name);
+    for (const masked of new Set([names.spelled.get(name) ?? name, shown])) {
+      // A form that already hides as much as the decided one stays as it is.
+      if (masked === decided || masked === name || isMaskedForm(decided, masked)) continue;
+      for (const { text, print } of spellingsOf(name, masked, values)) {
+        if (text === print(decided) || !holdsMask(text) || isWholeMask(text)) continue;
+        const add = (pattern: string, skip: number, starts: Starts): void => {
+          const key = JSON.stringify([pattern, skip, text.length, starts]);
+          const other = wanted.get(key);
+          if (other) other.form = hidingBoth(other.form, decided);
+          else wanted.set(key, { pattern, skip, length: text.length, starts, name, form: decided, print });
+        };
+        if (showsPart(text)) add(text, 0, "anywhere");
+        else if (!places) add(text, 0, "beside");
+        else {
+          add(text, 0, "whole");
+          for (const { parent, folder } of places) {
+            if (parent !== "") for (const spelling of above(parent)) add(`${spelling}/${text}`, spelling.length + 1, "word");
+            else if (folder) add(`${text}/`, 0, "path");
+          }
+        }
+      }
+    }
+  }
+  const index = patternIndex<typeof wanted extends Map<string, infer T> ? T : never>();
+  for (const entry of wanted.values()) index.add(entry.pattern, entry);
+  // The places of one text that are written again, none inside another: the earliest first, then the longest.
+  const spansOf = (text: string): { from: number; end: number; form: string; to: (form: string) => string; key: string }[] => {
+    if (!holdsMask(text)) return [];
+    const spans = index.find(text).flatMap(({ at, pattern, values: found }) => found.flatMap(({ skip, length, starts, name, form, print }) => {
+      const from = at + skip;
+      const end = from + length;
+      const stands = starts === "anywhere" || (starts === "word" ? startsWord(text, at) : starts === "path" ? startsPath(text, at)
+        : starts === "whole" ? at === 0 && /^(?:$|(?::\d+(?:-\d+)?){1,2}$|~\d+$)/.test(text.slice(at + pattern.length)) : text[from - 1] === "/" || text[end] === "/");
+      if (!stands) return [];
+      const number = /^~([1-9]\d{0,8})/.exec(text.slice(end, end + 10));
+      return [{ from, end: end + (number?.[0].length ?? 0), form, to: print, key: JSON.stringify([name, Number(number?.[1] ?? 1)]) }];
+    }));
+    spans.sort((a, b) => a.from - b.from || b.end - a.end);
+    let copied = 0;
+    return spans.filter((span) => {
+      if (span.from < copied) return false;
+      copied = span.end;
+      return true;
+    });
+  };
+  // A number is taken per form; one a text keeps as it is written is not taken again. A form held without a number counts
+  // as the first only where it is a whole part of a location.
+  const taken = new Map<string, Set<number>>();
+  const given = new Map<string, number>();
+  const takenFor = (form: string): Set<number> => taken.get(form) ?? taken.set(form, new Set()).get(form)!;
+  const give = (form: string, key: string): number => {
+    const id = JSON.stringify([form, key]);
+    let number = given.get(id);
+    if (number === undefined) {
+      const used = takenFor(form);
+      for (number = 1; used.has(number); number++);
+      used.add(number);
+      given.set(id, number);
+    }
+    return number;
+  };
+  // Printing an encoded form reads the held values again, so each is printed once.
+  const printed = new Map<(form: string) => string, Map<string, string>>();
+  const printedWith = (print: (form: string) => string, form: string): string => {
+    const known = printed.get(print) ?? printed.set(print, new Map()).get(print)!;
+    return known.get(form) ?? known.set(form, print(form)).get(form)!;
+  };
+  const targets = new Map<string, (form: string) => string>([...wanted.values()].map((entry) => [JSON.stringify([entry.form, printedWith(entry.print, entry.form)]), entry.print]));
+  const collected = new Map<string, { form: string; key: string }>();
+  for (const row of rows) {
+    for (const [field, text] of [["id", row.id], ["location", row.location]] as const) {
+      if (typeof text !== "string" || !holdsMask(text)) continue;
+      const spans = spansOf(text);
+      for (const { form, key } of spans) collected.set(JSON.stringify([form, key]), { form, key });
+      for (const [target, print] of targets) {
+        const form = (JSON.parse(target) as [string, string])[0];
+        const written = printedWith(print, form);
+        for (let at = text.indexOf(written); at !== -1; at = text.indexOf(written, at + written.length)) {
+          if (spans.some((span) => at < span.end && at + written.length > span.from)) continue;
+          const after = text.slice(at + written.length, at + written.length + 10);
+          const number = /^~([1-9]\d{0,8})/.exec(after);
+          if (number) takenFor(form).add(Number(number[1]));
+          else if (field === "location" && (at === 0 || text[at - 1] === "/") && /^(?:$|[/.:])/.test(after)) takenFor(form).add(1);
+        }
+      }
+    }
+  }
+  for (const [, { form, key }] of [...collected].sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }))) give(form, key);
+  const replace = (text: string): string => {
+    const spans = spansOf(text);
+    if (spans.length === 0) return text;
+    let out = "";
+    let copied = 0;
+    for (const { from, end, form, to, key } of spans) {
+      out += text.slice(copied, from) + printedWith(to, numbered(form, give(form, key)));
+      copied = end;
+    }
+    return out + text.slice(copied);
+  };
+  return overTexts(replace, true);
+}
+
 // The names a prior document recorded, read as untrusted input. An entry must be a masked form of an entry name
 // (isMaskedForm). A name this run judges secret prints as hidingBoth gives it from the two forms. A name it does not judge
 // (a held value this process does not hold) keeps the prior form only when it does not read as prose and is not text Harvey
@@ -381,7 +688,9 @@ function hidingBoth(current: string, prior: string): string {
 // already prints every entry of it, so a name read as prose stays listed (GitLab#4202). Of a prior audit's list such a name
 // is returned in `unjudgedNames`, for refuseUnmaskedNames.
 export interface PriorNameRefusals { malformed: number; unjudged: number; ownText: number }
-export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSecretNames>, rows: readonly object[] = [], { ownRecord = false } = {}): { names: Map<string, string>; priorRowsOnly: Set<string>; refused: PriorNameRefusals; onPriorWord: number; unjudgedNames: string[] } {
+export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSecretNames>, rows: readonly object[] = [], { ownRecord = false } = {}): { names: Map<string, string>; spelled: Map<string, string>; priorRowsOnly: Set<string>; refused: PriorNameRefusals; onPriorWord: number; unjudgedNames: string[] } {
+  // Each name this run judges secret, as this run's own path step prints it.
+  const spelled = new Map(tree.names);
   const unjudgedNames: string[] = [];
   const names = new Map(tree.names);
   const priorRowsOnly = new Set<string>();
@@ -396,8 +705,10 @@ export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSec
       continue;
     }
     const current = tree.names.get(name!) ?? (redactSecrets(name!, values) !== name ? redactedPath(name!) : undefined);
-    if (current !== undefined) names.set(name!, hidingBoth(current, shown!));
-    else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) {
+    if (current !== undefined) {
+      spelled.set(name!, current);
+      names.set(name!, hidingBoth(current, shown!));
+    } else if (name!.length < CARRIED_NAME_MIN || readsAsProse(name!)) {
       if (ownRecord) names.set(name!, shown!);
       else if (name!.length < CARRIED_NAME_MIN) refused.unjudged++;
       else unjudgedNames.push(name!);
@@ -410,7 +721,7 @@ export function priorMaskedNames(prior: unknown, tree: ReturnType<typeof treeSec
     }
   }
   refused.unjudged += unjudgedNames.length;
-  return { names, priorRowsOnly, refused, onPriorWord, unjudgedNames };
+  return { names, spelled, priorRowsOnly, refused, onPriorWord, unjudgedNames };
 }
 
 // What ends an escape, so the letter or digit there is no part of a word: a backslash with one letter, or with u and four hex
@@ -420,8 +731,9 @@ const AFTER_ESCAPE = String.raw`(?<=\\[A-Za-z]|\\u[0-9A-Fa-f]{4}|%(?:25){0,8}[0-
 
 // The names among `candidates` (name to printed form) that a text of `document` holds. Only those are recorded: a tree name the
 // document does not mention is not copied into it. One pass over the texts. With `asWord`, a name counts only where no letter
-// or digit touches it (an escape before it aside), and a fixed field holding Harvey's own value is not read.
-function listedNames(document: object, candidates: ReadonlyMap<string, string>, asWord = false): MaskedName[] {
+// or digit touches it (an escape before it aside), and a fixed field holding Harvey's own value is not read. `masked` are the
+// candidates the document holds only in masked form.
+function listedNames(document: object, candidates: ReadonlyMap<string, string>, asWord = false, masked: ReadonlySet<string> = new Set()): MaskedName[] {
   if (candidates.size === 0) return [];
   const owner = new Map<string, string>();
   for (const name of candidates.keys()) {
@@ -431,7 +743,7 @@ function listedNames(document: object, candidates: ReadonlyMap<string, string>, 
   }
   const any = alternatives(owner.keys());
   const names = asWord ? new RegExp(`(?:(?<![\\p{L}\\p{N}])|${AFTER_ESCAPE})(?:${any})(?![\\p{L}\\p{N}])`, "gu") : new RegExp(any, "g");
-  const held = new Set<string>();
+  const held = new Set<string>(masked);
   const pending: unknown[] = Object.entries(document).filter(([key]) => key !== "maskedNames" && key !== "carriedNames").map(([, value]) => value);
   while (pending.length > 0) {
     const value = pending.pop();
@@ -465,9 +777,10 @@ export function refuseUnmaskedNames(document: { maskedNames?: MaskedName[]; base
 
 // Records on an assembled document the candidate names it holds; a document that holds none has no field. GitLab#4216: each
 // other well-formed entry of `prior` is kept in carriedNames, which nothing prints, so that the audit after this one still
-// has it. One entry per name and no cap: a dropped entry is a name a later report prints readable.
-export function recordMaskedNames(document: { maskedNames?: MaskedName[]; carriedNames?: CarriedName[] }, candidates: ReadonlyMap<string, string>, priorRowsOnly: ReadonlySet<string> = new Set(), prior: readonly unknown[] = []): void {
-  const listed = listedNames(document, candidates).map((entry): MaskedName => (priorRowsOnly.has(entry.name) ? { ...entry, priorRowsOnly: true } : entry));
+// has it. One entry per name and no cap: a dropped entry is a name a later report prints readable. `masked` are the names a
+// producer masked before it stored its row, which the document therefore does not spell (maskedMentions, GitLab#4371).
+export function recordMaskedNames(document: { maskedNames?: MaskedName[]; carriedNames?: CarriedName[] }, candidates: ReadonlyMap<string, string>, priorRowsOnly: ReadonlySet<string> = new Set(), prior: readonly unknown[] = [], masked: ReadonlySet<string> = new Set()): void {
+  const listed = listedNames(document, candidates, false, masked).map((entry): MaskedName => (priorRowsOnly.has(entry.name) ? { ...entry, priorRowsOnly: true } : entry));
   if (listed.length > 0) document.maskedNames = listed;
   else delete document.maskedNames;
   const printed = new Set(listed.map((entry) => entry.name));
@@ -492,14 +805,14 @@ export function recordMaskedNames(document: { maskedNames?: MaskedName[]; carrie
 // recorded names a finished page still spells.
 type NameStep = (<T>(value: T) => T) & { listed?: (text: string) => string; prior?: <T>(value: T) => T; surviving?: (html: string, labels: readonly string[]) => number };
 
-// `replace` over every text a value holds; a value none of whose texts changes is returned as it is.
-function overTexts(replace: (text: string) => string): <T>(value: T) => T {
+// `replace` over every text a value holds, and with `keys` over every key; a value none of whose texts changes is returned as it is.
+function overTexts(replace: (text: string) => string, keys = false): <T>(value: T) => T {
   const print = (value: unknown): unknown => {
     if (typeof value === "string") return replace(value);
     if (value === null || typeof value !== "object") return value;
     const entries = Object.entries(value);
-    const printed = entries.map(([key, entry]) => [key, typeof entry === "string" && FIXED_FIELDS.has(key) && FIXED_VALUES.has(entry) ? entry : print(entry)] as const);
-    if (printed.every(([, entry], i) => entry === entries[i]![1])) return value;
+    const printed = entries.map(([key, entry]) => [keys && !Array.isArray(value) ? replace(key) : key, typeof entry === "string" && FIXED_FIELDS.has(key) && FIXED_VALUES.has(entry) ? entry : print(entry)] as const);
+    if (printed.every(([key, entry], i) => key === entries[i]![0] && entry === entries[i]![1])) return value;
     return Array.isArray(value) ? printed.map(([, entry]) => entry) : Object.fromEntries(printed);
   };
   return <T>(value: T): T => print(value) as T;

@@ -17,7 +17,7 @@ import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { statSafe } from "./fs-walk.js";
-import { priorMaskedNames, priorNameEntries, recordMaskedNames, refuseUnmaskedNames, treeSecretNames } from "./scan/evidence-label.js";
+import { hideWeakerForms, maskedMentions, priorMaskedNames, priorNameEntries, recordMaskedNames, refuseUnmaskedNames, treeSecretNames } from "./scan/evidence-label.js";
 import { nameListingDisclosure, priorNamesDisclosure } from "./scan/path-identity-coverage.js";
 import { effectivenessLedger } from "./effectiveness-report.js";
 import { auditContextDigest } from "./audit-context.js";
@@ -41,7 +41,47 @@ function verifiedFreshContext(context: AuditContext | undefined, evidence: Audit
   return context;
 }
 
+// The document fields a decided name form is not written over: the two name lists, the records a digest binds (they print as
+// recorded), the retained evidence, and the effectiveness section, which its own ledger holds to what the run produced.
+const KEPT_AS_ASSEMBLED = new Set(["maskedNames", "carriedNames", "legalTerms", "readiness", "readinessDiff", "builtBundle", "auditEvidence", "effectiveness"]);
+
 interface BaselinePrior { prior: FindingsDocument; withheld: ReadonlySet<number> }
+
+// GitLab#4371: a finding's origin and the ledger that quotes it hold a digest of its text, so rows written over are bound to
+// their new text (prepareFindings, which also tells two rows apart that now share an id). `keys` takes each digest that
+// changed. A built-bundle candidate is held to the record its bundle sealed, so it stays as recorded.
+function writtenRows(rows: Finding[], write: <T>(value: T) => T, sealed: ReadonlySet<string>, keys: Map<string, string>): Finding[] {
+  const written = rows.map((row) => (sealed.has(row.origin?.producerId ?? row.id) ? row : write(row)));
+  if (written.every((row, i) => row === rows[i])) return rows;
+  const bound = prepareFindings(written) as Finding[];
+  rows.forEach((row, i) => {
+    const before = row.origin?.contentKey;
+    const after = bound[i]!.origin!.contentKey;
+    if (before !== undefined && before !== after) keys.set(before, after);
+  });
+  return bound;
+}
+
+const sealedCandidates = (document: { builtBundle?: FindingsDocument["builtBundle"] } | undefined): string[] => {
+  const delivery = document?.builtBundle?.delivery;
+  return delivery?.availability === "available" ? delivery.populations.candidateOccurrences.map((candidate) => candidate.candidateId) : [];
+};
+
+// The receipts are printed with their scopes' names masked by this process (src/audit-replay.ts); only those labels and the
+// tables headed by them are written over. The binding and the digests stay.
+function writtenEvidence(evidence: unknown, write: <T>(value: T) => T): unknown {
+  if (evidence === null || typeof evidence !== "object") return evidence;
+  const held = evidence as Partial<AuditEvidenceReconciliation>;
+  const receipt = <T extends { scope: unknown; result?: { instance?: unknown } }>(row: T): T =>
+    ({ ...row, scope: write(row.scope), ...(row.result?.instance === undefined ? {} : { result: { ...row.result, instance: write(row.result.instance) } }) });
+  return {
+    ...held,
+    ...(held.current ? { current: held.current.map(receipt) } : {}),
+    ...(held.history ? { history: held.history.map((row) => ({ ...row, receipt: receipt(row.receipt) })) } : {}),
+    ...(held.missing ? { missing: write(held.missing) } : {}),
+    ...(held.testQualityByScope ? { testQualityByScope: write(held.testQualityByScope) } : {}),
+  };
+}
 
 /**
  * GitLab #2807 (49-R2-1): a re-audit's baseline, read and printed again before the audit or replay starts. A document with no
@@ -115,33 +155,58 @@ export function assembleDeliveredDocument(captured: CapturedAudit, options: {
     ...(inputs.auditEvidence === undefined ? {} : { auditEvidence: inputs.auditEvidence }),
     machinePathPass: RUN_PATH_PASS,
   };
-  const conservation = conservationLedger(inputs.findings, doc.findings, inputs.findingsByModule);
+  let conservation = conservationLedger(inputs.findings, doc.findings, inputs.findingsByModule);
   doc.conservation = conservation;
   if (inputs.effectiveness) doc.effectiveness = inputs.effectiveness;
+  // GitLab#4371: producers masked their paths with this run's values alone. Rows are assembled and counted as produced, so
+  // none is merged by a replacement; the form decided for each name is then written over this document and the prior one,
+  // and the two are compared as written, which is what the next audit reads.
+  const held = options.baseline?.prior;
+  const mentioned = maskedMentions([doc, held?.findings, held?.auditContext], carried, tree, priorNames);
+  const write = hideWeakerForms(carried, priorNames, tree, doc.findings);
+  const sealed = new Set([...sealedCandidates(doc), ...sealedCandidates(held)]);
+  const keys = new Map<string, string>();
+  const findings = writtenRows(doc.findings, write, sealed, keys);
+  const open = Object.fromEntries(Object.entries(doc).filter(([key]) => !KEPT_AS_ASSEMBLED.has(key) && key !== "findings"));
+  const rewritten = write(open);
+  if (rewritten !== open) doc = { ...doc, ...rewritten };
+  doc.findings = findings;
+  const retained = doc as FindingsDocument & { auditEvidence?: unknown };
+  if (retained.auditEvidence !== undefined) retained.auditEvidence = writtenEvidence(retained.auditEvidence, write);
+  const written = write(conservation);
+  conservation = doc.conservation = keys.size === 0 ? written : { ...written, rows: written.rows.map((row) => ({
+    ...row,
+    ...(row.contentKey === undefined ? {} : { contentKey: keys.get(row.contentKey) ?? row.contentKey }),
+    reason: row.reason.replace(/[a-f0-9]{64}/g, (key) => keys.get(key) ?? key),
+  })) };
   let comparison: ReturnType<typeof baselineLedger> | undefined;
-  if (options.baseline) {
+  if (options.baseline && held) {
     // A prior written before the identity was a digest holds the folder's path as its target id (GitLab #2303), which the
     // pass would replace before the comparison could read it.
-    const held = options.baseline.prior;
     const identified = held.auditContext && isAbsolute(held.auditContext.target?.id ?? "")
       ? { ...held, auditContext: { ...held.auditContext, target: { ...held.auditContext.target, id: auditTargetId(held.auditContext.target.id) } } }
       : held;
     const stored = withholdRunMachinePaths(identified, paths).document;
     // A prior finding whose text changed takes the identity of the text it now holds.
-    const prior = stored.findings === held.findings ? stored : { ...stored, findings: prepareFindings(stored.findings) };
+    const cleanedPrior = stored.findings === held.findings ? stored.findings : prepareFindings(stored.findings) as Finding[];
+    const prior = { ...stored, findings: writtenRows(cleanedPrior, write, sealed, new Map()), ...(stored.auditContext ? { auditContext: write(stored.auditContext) } : {}) };
     const before = doc.findings;
     const label = [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;
     doc = { ...doc, ...applyBaseline(doc, prior, label, { root: options.baselineRoot, withheldPrior: options.baseline.withheld }) };
     comparison = baselineLedger(before, doc.findings, inputs.findingsByModule);
   }
+  // The journey ledger and the replay's owners are held to what the document now spells.
+  const hidden: CapturedAudit = { ...inputs,
+    ...(inputs.journeyCoverage ? { journeyCoverage: write(inputs.journeyCoverage) } : {}),
+    ...(inputs.findingOwners ? { findingOwners: write(inputs.findingOwners) } : {}) };
   // A carried prior row can name a folder the tree no longer holds, which only the prior document recorded.
-  recordMaskedNames(doc, carried.names, carried.priorRowsOnly, priorNames);
+  recordMaskedNames(doc, carried.names, carried.priorRowsOnly, priorNames, mentioned);
   refuseUnmaskedNames(doc, carried.unjudgedNames);
   // After the refusal: the row's sentence is about a report that passed it.
   if (untrusted) console.error(untrusted.evidence);
   options.check?.(doc);
   const { errors } = validateFindings(doc, options.validationContext);
-  return { document: doc, inputs, conservation, comparison, withheld, errors };
+  return { document: doc, inputs: hidden, conservation, comparison, withheld, errors };
 }
 
 export async function deliverAuditReplay(options: {

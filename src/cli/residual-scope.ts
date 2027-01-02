@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildResidualScopeInventory } from "../residual-scope.js";
 import { admitStoredFindings, validateFindings, type FindingsDocument } from "../findings.js";
-import { priorMaskedNames, priorNameEntries, recordMaskedNames, treeSecretNames } from "../scan/evidence-label.js";
+import { maskedMentions, priorMaskedNames, priorNameEntries, recordMaskedNames, treeSecretNames } from "../scan/evidence-label.js";
 import { holdsUnjudgedPriorNames, nameListingDisclosure, priorNamesDisclosure } from "../scan/path-identity-coverage.js";
 import { redactTerminalLine } from "../terminal-controls.js";
 
@@ -39,7 +39,7 @@ try {
     const own = priorNameEntries(held);
     const carried = priorMaskedNames(own, tree, held.findings, { ownRecord: true });
     for (const row of [nameListingDisclosure(tree), priorNamesDisclosure(carried)]) if (row) console.error(`${row.title}. ${row.evidence}`);
-    recordMaskedNames(held, carried.names, carried.priorRowsOnly, own);
+    recordMaskedNames(held, carried.names, carried.priorRowsOnly, own, maskedMentions(held, carried, tree, own));
     const validation = validateFindings(attached);
     if (!validation.ok) throw new Error(`Residual findings document is invalid: ${validation.errors.map((e) => redactTerminalLine(e)).join("; ")}`);
   }
