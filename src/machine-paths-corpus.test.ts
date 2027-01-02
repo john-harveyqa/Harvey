@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { auditTargetId } from "./audit-diff.js";
 import { assembleDeliveredDocument } from "./audit-replay-delivery.js";
 import { assembleEngagementDocument } from "./audit-report.js";
+import { MACHINE_PATH_GROWTH_SHAPES } from "./cli/machine-paths-growth-shapes-test-support.js";
+import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 import { validateFindings, type AuditContext, type Finding, type FindingsDocument } from "./findings.js";
 import { RUN_PATH_PASS, WITHHELD_PATH, withholdReportMachinePaths, withholdRunMachinePaths } from "./machine-paths.js";
 import { toSarif } from "./sarif.js";
@@ -167,6 +169,12 @@ describe("a fresh run's machine facts do not print", () => {
   });
 });
 
+const SIZE = 200_000;
+// MEASURED 2027-01-02 at 200 kB, CPU milliseconds per pass: at most 12.4 on the hosted runner (run 53279873612, 80 times
+// below the ceiling), 9.0 over 30 runs on a cloud machine and 9.7 over 30 beside a dozen busy loops on its 4 cores. The
+// trailing-punctuation expression put back where the token trim stands read 18,000.
+const CEILING_MS = 1_000;
+
 describe("the audited repository cannot stop or stall the export", () => {
   it("delivers a storage policy whose name holds a home path", async () => {
     const root = mkdtempSync(join(tmpdir(), "harvey-policy-"));
@@ -183,24 +191,16 @@ describe("the audited repository cannot stop or stall the export", () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it("reads 200 KB of punctuation or repeated starts after a path in under 100 ms", () => {
-    const size = 200_000;
-    const texts = [
-      `/Users/op/a.ts ${".".repeat(size)}`,
-      `/Users/op/a.ts${".)!:".repeat(size / 4)}x`,
-      `${homedir()}/a${".".repeat(size)}x`,
-      `/tmp:${"/tmp:".repeat(size / 5)}`,
-      "'/Users/op/a.ts".repeat(size / 15),
-      `/Users/op/a${":1".repeat(size / 2)}`,
-      `:/app/`.repeat(size / 6),
-      `x /app/users `.repeat(size / 13),
-    ];
-    for (const text of texts) {
-      for (const pass of [withholdReportMachinePaths, withholdRunMachinePaths]) {
-        const started = performance.now();
-        pass({ evidence: text }, { treeRoots: ["/app"] });
-        expect(performance.now() - started, text.slice(0, 40)).toBeLessThan(100);
-      }
+  // GitLab #4313. The growth of the loops and searches over these shapes is counted (src/machine-paths-work-growth.test.ts);
+  // a count sees one regular expression as one step, so this coarse ceiling on this thread's CPU time holds what backtracks
+  // inside one (docs/runbooks/flaky-test-policy.md, "One coarse ceiling, not a timed ratio"). A busy neighbour does not add
+  // to it.
+  it.each(MACHINE_PATH_GROWTH_SHAPES)("reads 200 kB without backtracking over it: %s", (name, make) => {
+    const text = make(SIZE);
+    for (const pass of [withholdReportMachinePaths, withholdRunMachinePaths]) {
+      const read = cpuMsPerPass(() => void pass({ evidence: text }, { treeRoots: ["/app"] }));
+      console.info(`cpu-ceiling ${name}: ${pass.name} ${read.toFixed(2)} ms, ceiling ${CEILING_MS} ms`);
+      expect(read, `${pass.name} read ${read.toFixed(1)} ms of CPU for ${SIZE} characters`).toBeLessThan(CEILING_MS);
     }
   });
 });

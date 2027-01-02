@@ -1,5 +1,5 @@
-import inspector from "node:inspector";
 import { describe, expect, it } from "vitest";
+import { workOf } from "./cli/counted-work-test-support.js";
 import { redactedLines } from "./scan/source-excerpt.js";
 import { redactSecrets } from "./secret-redact.js";
 import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js";
@@ -11,71 +11,12 @@ import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js
 // quadratic sample under 1.8, each at about twice the runner's cores. A clock reading measures the host as well as the loop,
 // and a retake only narrows that, so these rows count work (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows").
 //
-// `workOf` is the engine's own count of how many times each block of code ran (block coverage: every loop body, branch and
-// call of any code in the process outside node itself and node_modules; a call of a built-in is ONE count, whatever it scans),
-// plus what the copying built-ins move, charged by the length of what they return: Array slice, concat, splice and join, and
-// String toUpperCase, toLowerCase, normalize, repeat, padStart, padEnd and concat (split by the length it reads). It is the
-// same number on a busy machine and an idle one. It does not charge String slice and substring (V8 shares their storage, so
-// a length charge would invent growth), the scans of includes, startsWith and endsWith, nor the steps inside one regular
-// expression. The wide-shapes file's counter rows charge `exec`, `indexOf` and `lastIndexOf` by the characters the call
-// covers, not by backtracking steps, and its "anchors every new expression" row checks a fixed list of eight expression
-// names (GitLab #3160 tracks making that discover every expression). So time inside one built-in call that this file does
-// not charge is bounded only by the coarse CPU-time ceiling of src/secret-redact-cpu-ceiling.test.ts.
-//
-// V8 counts the blocks of a function only if it first runs after counting starts, and a function that has run before reads
-// as nearly nothing (MEASURED 2026-12-19: 300 earlier passes of each shape left 0.0 to 0.3 blocks per character where a cold
-// run read 1.0 to 13.5). So counting starts at the top of this file, which no other test shares a worker with, before any
-// row has run the redactor, and each row checks that the count it took is in proportion to the text instead of passing on
-// zero. The count slows the process by several times, which is why these rows have a file of their own.
-type Coverage = { url: string; functions: { ranges: { count: number }[] }[] };
-const takeCoverage = ((): (() => Coverage[]) => {
-  const session = new inspector.Session();
-  session.connect();
-  const post = (method: string, params?: object): Coverage[] => {
-    let taken: Coverage[] = [];
-    session.post(method, params, (error, reply) => {
-      if (error) throw error;
-      if (reply && "result" in reply) taken = reply.result as Coverage[];
-    });
-    return taken;
-  };
-  post("Profiler.enable");
-  post("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
-  return () => post("Profiler.takePreciseCoverage");
-})();
-
-type Method = (this: unknown, ...args: unknown[]) => unknown;
-const COPIES: [object, string, (self: unknown, out: unknown) => number][] = [
-  ...["slice", "concat", "splice"].map((name): [object, string, (self: unknown, out: unknown) => number] => [Array.prototype, name, (_self, out) => (out as unknown[]).length]),
-  [Array.prototype, "join", (_self, out) => (out as string).length],
-  ...["toUpperCase", "toLowerCase", "normalize", "repeat", "padStart", "padEnd", "concat"].map((name): [object, string, (self: unknown, out: unknown) => number] => [String.prototype, name, (_self, out) => (out as string).length]),
-  [String.prototype, "split", (self, out) => (self as string).length + (out as unknown[]).length],
-];
-const workOf = (run: () => void): number => {
-  let copied = 0;
-  const originals = COPIES.map(([proto, name, charge]) => {
-    const record = proto as Record<string, Method>;
-    const original = record[name]!;
-    record[name] = function (this: unknown, ...args: unknown[]) {
-      const out = original.apply(this, args);
-      copied += charge(this, out);
-      return out;
-    };
-    return [record, name, original] as const;
-  });
-  takeCoverage();
-  try {
-    run();
-  } finally {
-    for (const [record, name, original] of originals) record[name] = original;
-  }
-  let ran = copied;
-  for (const script of takeCoverage()) {
-    if (script.url.startsWith("node:") || script.url.includes("node_modules")) continue;
-    for (const fn of script.functions) for (const range of fn.ranges) ran += range.count;
-  }
-  return ran;
-};
+// `workOf` (src/cli/counted-work-test-support.ts) says what is counted and what is not. The wide-shapes file's counter rows
+// charge `exec`, `indexOf` and `lastIndexOf` by the characters the call covers, not by backtracking steps, and its "anchors
+// every new expression" row checks a fixed list of eight expression names (GitLab #3160 tracks making that discover every
+// expression). So time inside one built-in call that `workOf` does not charge is bounded only by the coarse CPU-time ceiling
+// of src/secret-redact-cpu-ceiling.test.ts. Counting starts when that module loads, and V8 counts only a function that first
+// runs after that, so these rows have a file of their own.
 
 // A text four times as long may do at most 1.5 times the work per input character (the bound of the counter rows), and each
 // doubling at most 1.3 times: a rule that reads from the start of the text again at each position grows it two times a
