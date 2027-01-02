@@ -12,7 +12,7 @@ pnpm prepush                         # the fast push-time checks, also run by th
 git diff origin/main...HEAD            # read the whole diff once, against the list below
 ```
 
-No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch to GitHub and read the PR's hosted checks for the pushed head. The hosted `verify` job runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The steps run past a failed one (`tools/verify-steps.mjs`), and the end of the job's log lists each step as passed, FAILED, skipped or not run: fix every FAILED step before pushing again. Only the test step is ever skipped, when the typecheck or lint failed; read it on the next run before reporting the gate.
+No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"): push the branch to GitHub and read the PR's hosted checks for the pushed head. The hosted `verify` job runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The steps run past a failed one (`tools/verify-steps.mjs`), and the end of the `verify-static` job's log lists each step as passed, FAILED, skipped or not run: fix every FAILED step before pushing again. On a hosted run no step is skipped: the tests run in the `verify-shard` jobs whether or not the typecheck or lint passed.
 
 ## Diff-read checklist
 
