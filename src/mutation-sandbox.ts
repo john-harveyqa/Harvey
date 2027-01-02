@@ -424,6 +424,11 @@ export function folderLinkReason(links: readonly string[]): string {
   return `the mutation tool (Stryker) cannot stage a folder link, and the files it would copy hold ${links.length}: ${encodedNames(links)}. No mutation score was measured and no M8 finding comes from a mutation run. Provenance: MEASURED, the file selection of the copy made for Stryker. Falsifier: rerun M8 on a tree with no folder link, which is scored; measured: Stryker 9.6.1 stops on a folder link in its sandbox copy, and a single-package run whose Stryker configuration has inPlace true makes no such copy and is scored`;
 }
 
+/** GitLab #4289: why M8 gives no score when the copy made for Stryker would leave out a link the checkout resolves. */
+export function leftOutLinkReason(links: readonly string[]): string {
+  return `the copy made for the mutation tool (Stryker) would leave out ${links.length} link(s) it lists, because what they name is not in that copy (a node_modules folder, a folder the Stryker configuration's ignorePatterns leaves out, or another file or folder the copy does not hold): ${encodedNames(links)}. A test file that loads through one would be dropped without an error, so no mutation score was measured and no M8 finding comes from a mutation run. Provenance: MEASURED, the file selection of the copy made for Stryker. Falsifier: rerun M8 on a tree where each of these links names a file or folder the copy holds, which is scored`;
+}
+
 /**
  * GitLab #2521 (item 4): the version of the Stryker core whose file rules strykerProjectInclude applies: Harvey's own (a dev
  * dependency of Harvey), not the client's installed Stryker, which the M8 record names beside it.

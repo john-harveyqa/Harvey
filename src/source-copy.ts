@@ -4,7 +4,7 @@ import {
   readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded, type UndecodableEntry } from "./fs-walk.js";
 import { printedPath } from "./scan/evidence-label.js";
 
 export class SourceCopyError extends Error {
@@ -102,16 +102,26 @@ function linksOnLoops(links: readonly { path: string; target: string; directory:
 const wideDirectoryReason = (limit: number): string =>
   `it holds more than ${limit} entries, the per-directory enumeration bound; Harvey stopped reading it at the bound and left it out of the scratch copy, so no file beneath it was examined`;
 
-/** One directory's entries, read no further than `limit` names (GitLab #1440): undefined when it holds more. */
-function boundedEntries(dir: string, limit: number): { name: string; path: string }[] | undefined {
+/**
+ * One directory's entries, read no further than `limit` names (GitLab #1440): undefined when it holds more. GitLab #4294:
+ * an entry that was listed but cannot be reached by its name as text goes to `unread`, never to the result: one whose
+ * bytes are not UTF-8 (its decoded name names nothing, or a sibling holding a real U+FFFD), or one no longer there.
+ */
+function boundedEntries(dir: string, limit: number, unread: UndecodableEntry[]): { name: string; path: string }[] | undefined {
   const wide = new SourceCopyError("wide directory");
   try {
     // Each entry is statted here, as readEntriesLstatSafe did: a directory the process may list but not search (mode 644)
     // fails as a whole and is named with its trailing `/` (GitLab #2152), not through its first child.
-    return readNamesBounded(dir, limit, () => wide).map((name) => {
+    return readNamesBounded(dir, limit, () => wide, unread).flatMap((name) => {
       const path = join(dir, name);
-      lstatSync(path);
-      return { name, path };
+      try {
+        lstatSync(path);
+      } catch (error) {
+        if (!["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+        unread.push({ name, isDirectory: false });
+        return [];
+      }
+      return [{ name, path }];
     });
   } catch (error) {
     if (error === wide) return undefined;
@@ -125,8 +135,11 @@ export function copyFilteredSourceTree(
   destination: string,
   include: (relativePath: string) => boolean,
   tracked?: readonly string[],
-  /** Called for a file the process may not read; without it that error aborts the copy. */
-  onUnreadable?: (path: string) => void,
+  /**
+   * Called for a file the process may not read, and for an entry it cannot reach by name (GitLab #4294, `undecodable`
+   * true when its name is not UTF-8, which then reads with U+FFFD); without it either one aborts the copy.
+   */
+  onUnreadable?: (path: string, unreachable?: "name" | "gone") => void,
   /**
    * Called for a FIFO, socket or device the copy leaves out, and for a link to one (GitLab #2180). Neither is
    * opened: a FIFO would block the copy. Without it they are still left out, unreported.
@@ -183,6 +196,11 @@ export function copyFilteredSourceTree(
       return undefined;
     }
     if (!inside(root, real)) throw new SourceCopyError(`Cannot stage source alias ${path}: its target is outside the selected source tree`);
+    // GitLab #4294: the system's answer is text too, so a target whose name is not UTF-8 reads as a path that is not there.
+    if (real.includes("\uFFFD") && !existsSync(real)) {
+      onMissing?.("symbolic link to a file or folder whose name is not valid UTF-8 text");
+      return undefined;
+    }
     return real;
   };
   // EACCES/EPERM on one entry must not cost every other file (#1800). Only a caller that will disclose the path opts in.
@@ -204,7 +222,16 @@ export function copyFilteredSourceTree(
   };
   // GitLab #1440: undefined for a directory wider than the bound, which is left out and named, or refuses the copy.
   const listed = (dir: string, path: string): { name: string; path: string }[] | undefined => {
-    const entries = boundedEntries(dir, maxDirectoryEntries);
+    const unread: UndecodableEntry[] = [];
+    const entries = boundedEntries(dir, maxDirectoryEntries, unread);
+    for (const entry of unread) {
+      const child = `${path ? `${path}/` : ""}${entry.name}`;
+      if (!included(child)) continue;
+      const named = entry.isDirectory ? `${child}/` : child;
+      const cause = entry.name.includes("\uFFFD") ? "name" : "gone";
+      if (!onUnreadable) throw new SourceCopyError(`Cannot stage source entry ${printedPath(named)}: ${cause === "name" ? "its name is not valid UTF-8 text" : "it was listed and then could not be read"}`);
+      onUnreadable(named, cause);
+    }
     if (entries) return entries;
     const named = path ? `${path}/` : "./";
     if (!onWideDirectory) throw new SourceCopyError(`Cannot stage source directory ${named}: ${wideDirectoryReason(maxDirectoryEntries)}`);
@@ -264,6 +291,11 @@ export function copyFilteredSourceTree(
       } catch (error) {
         if (!["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) skipUnreadable(path, () => { throw error; });
         present = false;
+        // GitLab #4294: git's text of a name that is not UTF-8 names nothing, which is not a file that is gone.
+        if (path.includes("\uFFFD") && included(path)) {
+          if (!onUnreadable) throw new SourceCopyError(`Cannot stage source entry ${printedPath(path)}: its name is not valid UTF-8 text`);
+          onUnreadable(path, "name");
+        }
       }
       if (present) copyEntry(src, path);
     }
@@ -623,7 +655,14 @@ function sourceProjectionPlan(root: string, include: (path: string) => boolean, 
     } else if (info.isDirectory()) {
       if (selected && path !== "") throw new SourceCopyError(`Tracked directory has no exact regular-file membership: ${path}`);
       nodes.set(path, { path, info, kind: "directory" });
-      for (const name of readNamesBounded(join(root, path), limits.maxDirectoryEntries, () => wideDirectory(path)).sort(comparePath)) {
+      const undecodable: UndecodableEntry[] = [];
+      const names = readNamesBounded(join(root, path), limits.maxDirectoryEntries, () => wideDirectory(path), undecodable);
+      // GitLab #4294: the receipt binds the complete selected population, so an entry it cannot name refuses it.
+      for (const entry of undecodable) {
+        const child = path ? `${path}/${entry.name}` : entry.name;
+        if (included(child)) throw new SourceCopyError(`Selected source has an entry whose name is not valid UTF-8 text, so no verified projection was made: ${printedPath(child)}`);
+      }
+      for (const name of names.sort(comparePath)) {
         visit(path ? `${path}/${name}` : name);
       }
       observe(path);

@@ -765,7 +765,7 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
         writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ extends: `${relative(repo, receiptsDir)}/base.json`, files: ["outside.ts"] }));
         mkdirSync(join(repo, "node_modules/typescript"));
         writeFileSync(join(repo, "node_modules/typescript/package.json"), JSON.stringify({ name: "typescript", version: "7.0.2" }));
-        writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["active-alias/one.ts"] }));
+        writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["active-alias/one.ts"], inPlace: true }));
         const binary = join(binDir, "stryker");
         writeFileSync(binary, `#!/usr/bin/env node\n${record}const cfg=JSON.parse(fs.readFileSync(process.argv[3],'utf8'));fs.mkdirSync(path.dirname(cfg.jsonReporter.fileName),{recursive:true});fs.copyFileSync(${JSON.stringify(reportPath)},cfg.jsonReporter.fileName);\n`);
         chmodSync(binary, 0o755);
@@ -1004,6 +1004,83 @@ describe("mutation-scan on a tree holding a folder link (GitLab #4259, child pro
     const { status, out } = await runCli(tree({ "package.json": SINGLE, "src/a.js": GRADE, "test/a.test.js": spec("../src/a.js") }, {}), []);
     expect(status).toBe(0);
     expect((JSON.parse(out) as Output).summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+});
+
+// GitLab #4289, #4294: what the copy made for Stryker does not hold. Each of these ended with a score and false findings,
+// or with an uncaught ENOENT and no record. Through the real command, vitest and Stryker.
+describe("mutation-scan on a tree its copy for Stryker does not fully hold (GitLab #4289, #4294, child process)", () => {
+  type Output = { summary?: { overall: { mutationScore: number } }; moduleRecord?: { status: string; note: string }; finding?: unknown; findings?: { id: string }[]; unreadablePaths?: string[] };
+  const GRADE = "export const grade = (n) => (n > 2 ? 'high' : 'low');\n";
+  const smoke = "import { it, expect } from 'vitest';\nimport { grade } from '../src/a.js';\nit('high', () => { expect(grade(5)).toBe('high'); });\n";
+  const full = (also?: string) => `import { it, expect } from 'vitest';\nimport { grade } from '../src/a.js';\n${also ? `import { x } from '${also}';\n` : ""}it('grades', () => { expect([grade(1), grade(3)${also ? ", x" : ""}]).toEqual(['low', 'high'${also ? ", 1" : ""}]); });\n`;
+
+  function tree(files: Record<string, string>): string {
+    const repo = fixtureRepo({ "package.json": JSON.stringify({ name: "one", type: "module", scripts: { test: "vitest run" }, devDependencies: { vitest: "^3.0.0" } }), "src/a.js": GRADE, "test/smoke.test.js": smoke, ...files });
+    mkdirSync(join(repo, "node_modules", "@stryker-mutator"), { recursive: true });
+    mkdirSync(join(repo, "node_modules", ".bin"));
+    for (const name of ["vitest", "typescript", "@stryker-mutator/core", "@stryker-mutator/vitest-runner"]) symlinkSync(realpathSync(join(REPO_ROOT, "node_modules", name)), join(repo, "node_modules", name), "dir");
+    symlinkSync("../@stryker-mutator/core/bin/stryker.js", join(repo, "node_modules", ".bin", "stryker"));
+    return repo;
+  }
+  const ignoring = (name: string) => JSON.stringify({ testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], mutate: ["src/a.js"], ignorePatterns: [name] });
+
+  async function notScored(repo: string, reason: string): Promise<void> {
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain(reason);
+    expect([parsed.summary, parsed.finding, parsed.findings]).toEqual([undefined, undefined, undefined]);
+    const row = await m8RowAndReport(repo, repo, parsed as Record<string, unknown>);
+    expect(row.status).toBe("partial");
+    for (const text of [row.reason, row.html]) expect(text).toContain(reason);
+  }
+
+  it.each<{ shape: string; folder: string; config: Record<string, string> }>([
+    { shape: "a node_modules folder", folder: "node_modules/dep", config: {} },
+    { shape: "a folder the ignorePatterns name", folder: "helpers", config: { "stryker.config.json": ignoring("helpers") } },
+  ])("gives no score and names a link into $shape", async ({ folder, config }) => {
+    const repo = tree({ [`${folder}/index.js`]: "export const x = 1;\n", "test/a.test.js": full("../vendor/index.js"), ...config });
+    symlinkSync(folder, join(repo, "vendor"));
+    await notScored(repo, "would leave out 1 link(s) it lists, because what they name is not in that copy");
+  }, 240_000);
+
+  // No link at all: only the comparison with the test files the checkout loads can see this one.
+  it("gives no score where Stryker dropped a test file the checkout loads", async () => {
+    const repo = tree({ "helpers/index.js": "export const x = 1;\n", "test/a.test.js": full("../helpers/index.js"), "stryker.config.json": ignoring("helpers") });
+    await notScored(repo, "names no test from 1 test file(s)");
+  }, 240_000);
+
+  it("scores a tree whose other test files hold only skipped and todo tests", async () => {
+    const only = (body: string) => `import { it, describe } from 'vitest';\nimport '../src/a.js';\n${body}\n`;
+    const { status, out } = await runCli(tree({ "test/a.test.js": full(), "test/s.test.js": only("it.skip('s', () => {});"), "test/t.test.js": only("it.todo('t');") }), []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.note).toBeUndefined();
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+  }, 240_000);
+
+  // Linux keeps any byte but `/` and NUL in a name; APFS refuses one that is not UTF-8, so the fixture cannot be made there.
+  it.skipIf(process.platform !== "linux").each<{ shape: string; path: string; named: string }>([
+    { shape: "a file", path: "docs/n\xff", named: "docs/n\ufffd" },
+    { shape: "a source file", path: "src/n\xff.js", named: "src/n\ufffd.js" },
+    { shape: "a folder", path: "src/d\xff/y.js", named: "src/d\ufffd/" },
+  ])("ends with a record that names $shape whose name is not UTF-8", async ({ path, named }) => {
+    const repo = tree({ "test/a.test.js": full(), "docs/keep.md": "x\n" });
+    const bytes = Buffer.concat([Buffer.from(`${repo}/`), Buffer.from(path, "latin1")]);
+    const slash = bytes.lastIndexOf("/");
+    mkdirSync(bytes.subarray(0, slash), { recursive: true });
+    writeFileSync(bytes, "export const y = 2;\n");
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.unreadablePaths).toEqual([named]);
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain("A name shown with U+FFFD is not valid UTF-8 text");
+    expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
+    const row = await m8RowAndReport(repo, repo, parsed as Record<string, unknown>);
+    for (const text of [row.reason, row.html]) expect(text).toContain(named);
   }, 240_000);
 });
 

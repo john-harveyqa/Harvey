@@ -12,13 +12,15 @@ import { ClientSandboxRefusal, clientSandbox, noteUnsandboxed, realPathOf, sandb
 import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileRefusal, linksNotMirroredNote, opensInside, packagesOutsideAccess, readChildBytes, readChildFile, recordRunFolder, runFolderIntact, SANDBOXED_SUITE_NOTE, suiteNetwork, suiteReadAccess, withoutRunFolderMovedHandler } from "./mutation-sandbox.js";
 import { manifestUnder, readEntriesSafe, readRegularFileText, RefusedTargetFileError, specialManifestOnLookup } from "./fs-walk.js";
 import { relativizeRunPaths } from "./terminal-text.js";
-import { copyFilteredSourceTree } from "./source-copy.js";
+import { copyFilteredSourceTree, SourceCopyError } from "./source-copy.js";
+import { printedPath } from "./scan/evidence-label.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan, planMutationWorkspaces, collectAncestorSignals, readPackageJsonAt } from "./mutation-workspace.js";
 import { commandFolder, detectDryRunFailure, detectNoTestSuite, detectRootWorkspaceTestSuite, detectTestEnv, helperCheckGapReason, helperReader, isCensusTestFile, isSuiteTestFile, mayHoldTestSettings, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, projectPath, projectPaths, projectText, projectWorkspaceId, summarizeMutationReport, testSelection, testSelectionGapReason, toReportRows, type StrykerReport } from "./mutation-scan.js";
 import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
 type State = "complete" | "bounded" | "no-production" | "no-tests" | "tests-not-assessed" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid" | "sandbox-not-assessed" | "dry-run-unconfirmed" | "folder-link";
+type Unreachable = (path: string, cause: "name" | "gone") => void;
 interface WorkspaceResult {
   id: string;
   state: State;
@@ -343,7 +345,7 @@ export function suiteAbsenceFindings(root: string, repositoryRoot?: string): Fin
   return [noTestSuiteFinding(reason!)];
 }
 
-function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: ReturnType<typeof manifestUnder>[]): WorkspaceResult {
+function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[], specialManifests: ReturnType<typeof manifestUnder>[], onUnreachable?: Unreachable): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   let notMirrored: string[] = [];
   const leftovers: Leftover[] = [];
@@ -362,7 +364,11 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
   const copy = join(child, "source"); mkdirSync(copy, { recursive: true });
   const reports = join(child, "out"); mkdirSync(reports);
   try {
-    copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path));
+    // GitLab #4294: an entry that cannot be reached by name is left out for the caller to name; anything else stops.
+    copyFilteredSourceTree(plan.root, copy, path => !excludedCopy(path), undefined, (path, unreachable) => {
+      if (!unreachable || !onUnreachable) throw new SourceCopyError(`Cannot stage source entry ${printedPath(path)}: the audit process could not read it`);
+      onUnreachable(path, unreachable);
+    });
     notMirrored = dependencies(plan.root, copy, plan.inventory.packages.map(pkg => pkg.dir));
     const cwd = join(copy, workspace.invocationDirectory);
     const refused = new Map<string, string>();
@@ -449,7 +455,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     if (nested?.sandboxed === true && typeof nested.note === "string") return stop("sandbox-not-assessed", nested.note);
     // 431-R3-1: a dry run that failed in the nested CLI's staged copy and was not confirmed in place.
     if (nested?.leadsRow === true && typeof nested.note === "string") return stop("dry-run-unconfirmed", nested.note);
-    // GitLab #4259: the nested command reads the client's Stryker rules and finds the links. Matching those patterns
+    // GitLab #4259, #4289: the nested command reads the client's Stryker rules and finds the links it cannot stage or hold. Matching those patterns
     // here would put a client's pattern cost in the process that writes every workspace's row. Its note already prints
     // the names once, so it is carried as it is; they start at the folder it ran in.
     if (nested?.folderLink === true && typeof nested.note === "string") return stop("folder-link", workspace.invocationDirectory === "." ? nested.note : `Link names start at the folder this workspace runs in, not the repository root. ${nested.note}`);
@@ -490,7 +496,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
   finally { if (runFolderIntact(child)) rmSync(child, { recursive: true, force: true }); }
 }
 
-export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { storage: string; cliPath: string; flags?: string[]; planOnly?: boolean }): Record<string, unknown> {
+export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { storage: string; cliPath: string; flags?: string[]; planOnly?: boolean; onUnreachable?: Unreachable }): Record<string, unknown> {
   const results: WorkspaceResult[] = [];
   const findings: Finding[] = [];
   const specialManifests: ReturnType<typeof manifestUnder>[] = [];
@@ -500,7 +506,7 @@ export function runMutationWorkspaces(plan: MutationWorkspacePlan, options: { st
     // GitLab #2521 (item 1): a moved run folder is this workspace's sandbox-not-assessed state, not the end of the run.
     const result = options.planOnly
       ? { id: workspace.id, state: "not-selected" as const, reason: "Plan-only invocation; native discovery and mutation execution have not run", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: workspace.productionSources, receipts: [] }
-      : withoutRunFolderMovedHandler(() => execute(plan, workspace, join(options.storage, key), options.cliPath, options.flags ?? [], specialManifests));
+      : withoutRunFolderMovedHandler(() => execute(plan, workspace, join(options.storage, key), options.cliPath, options.flags ?? [], specialManifests, options.onUnreachable));
     results.push(result);
     const raw = result.artifact?.effectiveReport as StrykerReport | undefined;
     const label = plan.workspaces.filter(row => row.directory === workspace.directory).length > 1 ? `[${workspace.id}]/` : "";

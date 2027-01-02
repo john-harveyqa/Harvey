@@ -747,3 +747,46 @@ describe("verified source projections", () => {
     expect(readFileSync(join(external, "foreign.ts"), "utf8")).toBe("foreign");
   });
 });
+
+// GitLab #4294: a name that is not UTF-8 reads as a string that names no entry, or a sibling holding a real U+FFFD. Linux
+// keeps such a name; APFS refuses it, so the fixture cannot be made there.
+describe.skipIf(process.platform !== "linux")("an entry whose name is not UTF-8 (GitLab #4294)", () => {
+  function tree(): { root: string; dest: string } {
+    const base = mkdtempSync(join(tmpdir(), "harvey-source-name-"));
+    const root = join(base, "root"), dest = join(base, "dest");
+    mkdirSync(root);
+    mkdirSync(dest);
+    writeFileSync(Buffer.concat([Buffer.from(`${root}/n`), Buffer.from([0xff])]), "unreachable");
+    writeFileSync(join(root, "n\ufffd"), "sibling");
+    symlinkSync(Buffer.concat([Buffer.from("n"), Buffer.from([0xff])]), join(root, "to-it"));
+    return { root, dest };
+  }
+
+  it("names it, copies its sibling once, and names a link to one it cannot reach", () => {
+    const { root, dest } = tree();
+    rmSync(join(root, "n\ufffd"));
+    writeFileSync(join(root, "a.ts"), "a");
+    const unread: [string, string | undefined][] = [];
+    const leftOut: string[] = [];
+    copyFilteredSourceTree(root, dest, () => true, undefined, (path, why) => unread.push([path, why]), undefined, undefined, undefined, (path) => leftOut.push(path));
+    expect(unread).toEqual([["n\ufffd", "name"]]);
+    expect(leftOut).toEqual(["to-it"]);
+    expect(readFileSync(join(dest, "a.ts"), "utf8")).toBe("a");
+  });
+
+  it("does not read the sibling holding a real U+FFFD in its place", () => {
+    const { root, dest } = tree();
+    rmSync(join(root, "to-it"));
+    const unread: string[] = [];
+    copyFilteredSourceTree(root, dest, () => true, undefined, (path) => unread.push(path));
+    expect(unread).toEqual(["n\ufffd"]);
+    expect(readFileSync(join(dest, "n\ufffd"), "utf8")).toBe("sibling");
+  });
+
+  it("refuses the copy, and the verified projection, for a caller that discloses nothing", () => {
+    const { root, dest } = tree();
+    rmSync(join(root, "to-it"));
+    expect(() => copyFilteredSourceTree(root, dest, () => true)).toThrow(/n%EF%BF%BD: its name is not valid UTF-8 text/);
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(SourceCopyError);
+  });
+});
