@@ -146,26 +146,31 @@ export function formatCounts(c: ReturnType<typeof countAnswers>, since: Date, un
 
 const ALLOWED_PATH = /^projects\/:id\/merge_requests(\/\d+\/discussions(\/[0-9a-f]+(\/notes)?)?)?(\?[\w=&.:%-]*)?$/;
 
+/** The paths one caller of createGlabApi may read and write, and what it says when a write has no answer. */
+interface GlabScope { allowed: RegExp; tool: string; settle: string }
+const THREADS: GlabScope = { allowed: ALLOWED_PATH, tool: "review-threads", settle: "Run the same command again: it reads the merge request's discussions first and does not send a thread or reply that is already there." };
+
 // The body travels in a JSON file given to `--input`, never in `-f`/`-F`: glab substitutes `:id`
 // style placeholders inside field values, so prose such as "the :id route" would be rewritten.
-export function createGlabApi(bin = "glab", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS): GlabApi {
-  const read = glabJsonReader("review-threads", { bin, timeoutSeconds });
+export function createGlabApi(bin = "glab", timeoutSeconds = HOST_ANSWER_TIMEOUT_SECONDS, scope: GlabScope = THREADS): GlabApi {
+  const { allowed, tool, settle } = scope;
+  const read = glabJsonReader(tool, { bin, timeoutSeconds });
   const run = (args: string[], write: string): unknown => {
     let out: string;
     try {
       out = execFileSync(bin, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...deadlineOptions(timeoutSeconds) });
     } catch (e) {
-      throw killedWrite(e, write, timeoutSeconds, "Run the same command again: it reads the merge request's discussions first and does not send a thread or reply that is already there.");
+      throw killedWrite(e, write, timeoutSeconds, settle);
     }
     return out.trim() === "" ? null : JSON.parse(out);
   };
   return {
     get(path) {
-      if (!ALLOWED_PATH.test(path)) throw new Error(`refusing unexpected API path ${path}`);
+      if (!allowed.test(path)) throw new Error(`refusing unexpected API path ${path}`);
       return read(path);
     },
     send(method, path, body) {
-      if (!ALLOWED_PATH.test(path)) throw new Error(`refusing unexpected API path ${path}`);
+      if (!allowed.test(path)) throw new Error(`refusing unexpected API path ${path}`);
       const dir = mkdtempSync(join(tmpdir(), "review-threads-"));
       try {
         const file = join(dir, "body.json");

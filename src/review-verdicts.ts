@@ -26,7 +26,7 @@ import { deadlineOptions, killedWrite } from "./host-deadline.js";
 import { overrideRecord, type EgressOverride } from "./review-egress-prose.js";
 import { publishable, type GhRepo } from "./review-threads-github.js";
 
-export interface PrComment { body: string; authorAssociation: string; login: string; edited: boolean }
+export interface PrComment { body: string; authorAssociation: string; login: string; edited: boolean; createdAt?: string }
 export interface CommentsApi { list(repo: GhRepo, pr: number): PrComment[]; post(repo: GhRepo, pr: number, body: string): void }
 
 const PAGE = 100;
@@ -57,7 +57,7 @@ export function createCommentsApi(bin = "gh", timeoutSeconds = HOST_ANSWER_TIMEO
       for (let page = 1; ; page++) {
         const path = endpoint(repo, pr, `?per_page=${PAGE}&page=${page}`);
         const rows = JSON.parse(run(["--method", "GET", path], "GET", path)) as { body?: string | null; author_association?: string; user?: { login?: string } | null; created_at?: string; updated_at?: string }[];
-        for (const r of rows) out.push({ body: r.body ?? "", authorAssociation: r.author_association ?? "NONE", login: r.user?.login ?? "", edited: r.created_at === undefined || r.created_at !== r.updated_at });
+        for (const r of rows) out.push({ body: r.body ?? "", authorAssociation: r.author_association ?? "NONE", login: r.user?.login ?? "", edited: r.created_at === undefined || r.created_at !== r.updated_at, createdAt: r.created_at });
         if (rows.length < PAGE) return out;
       }
     },
@@ -271,6 +271,11 @@ export function postHandoff(api: CommentsApi, repo: GhRepo, pr: number, text: st
   let already = false;
   const rewritten = send(unlessPosted(api, (first) => first.startsWith("HANDOFF "), () => { already = true; }), repo, pr, "handoff", text.trimEnd(), secrets, override);
   return { rewritten, ...(already ? { alreadyPosted: true as const } : {}) };
+}
+
+/** When each unedited handoff the repository's own account wrote was posted (GitLab #4353). */
+export function handoffTimes(api: CommentsApi, repo: GhRepo, pr: number): string[] {
+  return api.list(repo, pr).filter((c) => trusted(c) && firstLine(c.body).startsWith("HANDOFF ")).flatMap((c) => c.createdAt ?? []);
 }
 
 /** The newest handoff the repository's own account wrote, or undefined; refuses when that one was edited. */
