@@ -6756,5 +6756,21 @@
     "approvedAt": "2027-01-02",
     "appliedAt": "2027-01-02",
     "appliedHash": "001b4cdfe44a7069b0effb7abfc4726cfeb09351323b4a23d223097a93f1fe53"
+  },
+  {
+    "id": "DD-0426",
+    "file": "docs/runbooks/m2-pentest-ops.md",
+    "anchor": "(`targets/calibration/pages/api/me/summary.js:14`, GitLab #1669)",
+    "recommended": "(`targets/calibration/pages/api/me/summary.js:14`, GitLab #992)",
+    "claim": "The CACHE-CROSS-USER row cites GitLab #1669, an old GitHub number; the GitLab issue for the route change is #992 (GitLab #4191)",
+    "provenance": "MEASURED 2027-01-02 — src/issue-reference-index.json maps GitHub 1669 to GitLab 992; the CACHE-CROSS-USER entry of dry-run/scorecard.json cites GitLab #992; GitLab #1669 is a CI issue; found by the defect review of PR 624 (624-R1-1)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2027-01-02",
+    "status": "applied",
+    "approvedWording": "(`targets/calibration/pages/api/me/summary.js:14`, GitLab #992)",
+    "approvedBy": "John (operator answer 2027-01-02 on GitLab #4191, 'Yes, use #992': note 4618324135)",
+    "approvedAt": "2027-01-02",
+    "appliedAt": "2027-01-02",
+    "appliedHash": "eeeb9040f69d32b18be0a7fba1b8da64e00aea0e449964849d4ea5d37675592b"
   }
 ]
