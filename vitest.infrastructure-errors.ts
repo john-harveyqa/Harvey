@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { freemem, totalmem } from "node:os";
 import { relative } from "node:path";
-import type { Reporter, TestModule } from "vitest/node";
+import type { Reporter, TestModule, Vitest } from "vitest/node";
 
 // GitLab #1431: a run with ZERO failed tests can still exit 1, because vitest counts an unhandled
 // `[vitest-worker]: Timeout calling "onTaskUpdate"` as a failed run. That error comes from vitest's own
@@ -130,6 +130,23 @@ function fileResult(module: TestModule): { file: string; passed: boolean; second
   return { file: relative(process.cwd(), module.moduleId), passed: module.ok(), seconds: Math.round(ms) / 1000 };
 }
 
+/** A serialized vitest error from a worker names its test file in VITEST_TEST_PATH. */
+function unhandledLine(error: unknown): string {
+  const { message, VITEST_TEST_PATH: path } = (error ?? {}) as { message?: unknown; VITEST_TEST_PATH?: unknown };
+  const text = String(message ?? error).split("\n")[0]!.slice(0, 300);
+  return typeof path === "string" ? `${relative(process.cwd(), path)}: ${text}` : text;
+}
+
+/**
+ * GitLab#4354: what HARVEY_FILE_RESULTS holds. `unhandled` and `unfinished` are read by src/cli/test-deps.ts before it
+ * forgives a failure, because a failed file's clean rerun says nothing about them.
+ */
+export function runResults(modules: ReadonlyArray<TestModule>, unhandledErrors: ReadonlyArray<unknown>): { files: ReturnType<typeof fileResult>[]; unhandled: string[]; unfinished: string[] } {
+  const done = new Set(["passed", "failed", "skipped"]);
+  const unfinished = modules.filter((module) => !done.has(module.state()) || [...module.children.allTests()].some((test) => test.result().state === "pending"));
+  return { files: modules.map(fileResult), unhandled: unhandledErrors.map(unhandledLine), unfinished: unfinished.map((module) => relative(process.cwd(), module.moduleId)) };
+}
+
 export default class InfrastructureErrorReporter implements Reporter {
   private verdict: string[] | null = null;
   private readonly inFlight = new Set<string>();
@@ -137,8 +154,13 @@ export default class InfrastructureErrorReporter implements Reporter {
   private lastError: unknown = undefined;
   private stopResourceLog: (() => void) | undefined;
   private resultsFile: string | undefined;
+  private results: ReturnType<typeof runResults> | undefined;
 
-  onInit(): void {
+  private writeResults(): void {
+    if (this.resultsFile && this.results) writeFileSync(this.resultsFile, JSON.stringify(this.results));
+  }
+
+  onInit(vitest?: Vitest): void {
     if (process.env.CI) this.stopResourceLog = startResourceLog(() => [...this.inFlight], (line) => writeSync(2, line));
     // GitLab #2145: read once and removed before any worker starts, so the marker belongs to the vitest process
     // test-deps started and a vitest a test runs on purpose (its own worker killed) cannot write the outer run's.
@@ -150,6 +172,19 @@ export default class InfrastructureErrorReporter implements Reporter {
     // Prepended so it records the error before vitest's own listener calls process.exit(). It only
     // observes: vitest's listener still decides the exit.
     process.prependListener("unhandledRejection", (reason) => { this.lastError ??= reason; });
+    // GitLab#4354: one raised after onTestRunEnd (a teardown) is in no list vitest hands a reporter.
+    const late = (error: unknown): void => {
+      if (!this.results) return;
+      this.results.unhandled.push(unhandledLine(error));
+      this.writeResults();
+    };
+    process.prependListener("unhandledRejection", late);
+    process.on("uncaughtExceptionMonitor", late);
+    // A global teardown that rejects reaches neither listener: vitest catches it around `close`.
+    if (vitest) {
+      const close = vitest.close.bind(vitest);
+      vitest.close = () => close().catch((error: unknown) => { late(error); throw error; });
+    }
     // Prepended too: vitest's own `exit` listener calls process.exit() again, which ends the process
     // without running any listener registered after it.
     process.prependOnceListener("exit", () => {
@@ -172,7 +207,8 @@ export default class InfrastructureErrorReporter implements Reporter {
   onTestRunEnd(modules: ReadonlyArray<TestModule>, unhandledErrors: ReadonlyArray<{ message?: string }>): void {
     this.runEnded = true;
     this.stopResourceLog?.();
-    if (this.resultsFile) writeFileSync(this.resultsFile, JSON.stringify(modules.map(fileResult)));
+    if (this.resultsFile) this.results = runResults(modules, unhandledErrors);
+    this.writeResults();
     const first = this.verdict === null;
     this.verdict = infrastructureVerdict(tallyRun(modules), unhandledErrors);
     // The default reporter prints its summary concurrently with this hook, after its own awaits, so the

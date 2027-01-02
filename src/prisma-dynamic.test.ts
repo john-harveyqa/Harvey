@@ -27,8 +27,6 @@ import {
   RLS_NOT_APPLICABLE,
   runPrismaDynamicValidation,
   selectPrismaMigrateCommand,
-  schemaDatasourceEnvVars,
-  stripSchemaDatasourceUrl,
 } from "./prisma-dynamic.js";
 
 let dir: string;
@@ -135,44 +133,6 @@ describe("prismaCliSpec (GitLab #1401)", () => {
   it("falls back to the target's installed bin for a spec npx cannot resolve from the registry alone", () => {
     expect(withManifest({ devDependencies: { prisma: "workspace:*" } })).toBe("prisma");
     expect(withManifest({ devDependencies: { prisma: "catalog:" } })).toBe("prisma");
-  });
-});
-
-describe("schemaDatasourceEnvVars (#1267)", () => {
-  it("names every env var a datasource url/directUrl reads, once each, and nothing from models", () => {
-    const schema = [
-      "datasource db {",
-      '  provider  = "postgresql"',
-      '  url       = env( "POSTGRES_PRISMA_URL" )',
-      '  directUrl = env("POSTGRES_URL_NON_POOLING")',
-      "}",
-      "datasource other {",
-      '  url = env("POSTGRES_PRISMA_URL")',
-      "}",
-      'model Team { id String @id\n  label String @default("url = env(NOT_A_DATASOURCE)") }',
-    ].join("\n");
-    expect(schemaDatasourceEnvVars(schema)).toEqual(["POSTGRES_PRISMA_URL", "POSTGRES_URL_NON_POOLING"]);
-  });
-  it("returns nothing for a literal url or a schema with no datasource env reference", () => {
-    expect(schemaDatasourceEnvVars('datasource db {\n  url = "postgresql://localhost/x"\n}')).toEqual([]);
-  });
-});
-
-describe("stripSchemaDatasourceUrl", () => {
-  it("removes the datasource url/directUrl assignment lines (the P1012 trigger) but keeps models", () => {
-    const schema = [
-      "datasource db {",
-      '  provider = "postgresql"',
-      '  url      = env("DATABASE_URL")',
-      '  directUrl = env("DIRECT_URL")',
-      "}",
-      "model Team { id String @id url String }",
-    ].join("\n");
-    const out = stripSchemaDatasourceUrl(schema);
-    expect(out).not.toMatch(/^\s*url\s*=/m);
-    expect(out).not.toMatch(/^\s*directUrl\s*=/m);
-    expect(out).toContain('provider = "postgresql"');
-    expect(out).toContain("model Team { id String @id url String }"); // a model field named url survives (no `=`)
   });
 });
 
