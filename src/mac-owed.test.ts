@@ -154,6 +154,7 @@ describe("done", () => {
     const gl = fakeGitLab(two());
     const first = answerStep(gl.store, { issue: 7, person: "Jenny", result: "run 5" }, NOW);
     expect([first.answered.id, first.left, gl.labelled.has(7)]).toEqual([1, 1, true]);
+    expect(gl.log).toEqual(["note 7"]);
     expect(gl.notes[7]!.at(-1)!.body).toBe("MAC-DONE 2027-01-10T12:00:00.000Z by Jenny: run 5; step: 1");
     const second = answerStep(gl.store, { issue: 7, person: "Jenny", result: "run 6" }, NOW);
     expect([second.answered.id, second.left, gl.labelled.has(7)]).toEqual([2, 0, false]);

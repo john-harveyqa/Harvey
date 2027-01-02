@@ -85,8 +85,8 @@ export function macOwedGitLab(exec: Exec = glab, sleep: (seconds: number) => voi
       for (let page = 1; page <= MAX_PAGES; page++) {
         const issues = query(QUEUE_QUERY, { after }, `page ${page} of the ${MAC_OWED_LABEL} issues`).issues;
         if (!issues) throw new Error(`page ${page} of the ${MAC_OWED_LABEL} issues holds no issue list`);
-        // An issue whose notes run past the first page is read again on its own.
-        found.push(...issues.nodes.map((raw) => issue(Number(raw.iid), raw.notes.pageInfo.hasNextPage ? undefined : raw)));
+        // Notes past an issue's first page are read on their own, from that page's cursor.
+        found.push(...issues.nodes.map((raw) => issue(Number(raw.iid), raw)));
         if (!issues.pageInfo.hasNextPage) return found;
         after = issues.pageInfo.endCursor ?? undefined;
       }

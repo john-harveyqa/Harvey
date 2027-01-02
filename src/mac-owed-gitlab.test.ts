@@ -42,17 +42,16 @@ describe("reading the queue", () => {
     expect(gl.calls.flat().join(" ")).not.toContain("rm -rf");
   });
 
-  it("follows the issue pages, and reads an issue with more notes on its own", () => {
+  it("follows the issue pages, and reads the further notes of an issue on their own", () => {
     const gl = gitLab([
       page([issue("4", [owed(1)], { hasNextPage: true, endCursor: "n1" })], { hasNextPage: true, endCursor: "i1" }),
-      ok({ data: { project: { issue: issue("4", [owed(1)], { hasNextPage: true, endCursor: "n1" }) } } }),
       ok({ data: { project: { issue: issue("4", [owed(2)]) } } }),
       page([issue("9", [owed(3)])]),
     ]);
     expect(readQueue(gl.store.queue()).owed.map((s) => [s.issue, s.id])).toEqual([[4, 1], [4, 2], [9, 3]]);
-    expect(gl.calls).toHaveLength(4);
-    expect(variable(gl.calls[2]!, "notesAfter")).toBe("n1");
-    expect(variable(gl.calls[3]!, "after")).toBe("i1");
+    expect(gl.calls).toHaveLength(3);
+    expect(variable(gl.calls[1]!, "notesAfter")).toBe("n1");
+    expect(variable(gl.calls[2]!, "after")).toBe("i1");
   });
 
   it("stops at the page cap with an error, for issues and for notes", () => {
