@@ -19,6 +19,10 @@ import { encodedTargetPath, isMaskedForm, MASK_PLACEHOLDER } from "./target-path
 
 export const EVIDENCE_PLACEHOLDER = "[…]";
 
+/** GitLab#4091, GitLab#4210: how many gaps of one kind, excluded paths, or covered workspaces, one row names. Here and
+ *  not in quality-scan.ts, so that the mutation scanner's cache key does not move with the quality scanner (GitLab#4409). */
+export const ROW_PATHS_NAMED = 20;
+
 // A literal token whose text the target wrote: never printed (GitLab #2063).
 function isWrittenText(node: ts.Node): boolean {
   return ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node)
