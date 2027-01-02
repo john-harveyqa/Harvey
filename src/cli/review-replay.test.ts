@@ -14,6 +14,13 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const scratch = mkdtempSync(join(tmpdir(), "review-replay-cli-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
+// Never 0: an empty read is Number("") === 0, and kill(0, ...) signals the test runner's whole process group. Never 1:
+// negated, it names every process this account may signal.
+const recordedPid = (file: string): number | undefined => {
+  const pid = Number(readFileSync(file, "utf8"));
+  return Number.isSafeInteger(pid) && pid > 1 ? pid : undefined;
+};
+
 const bin = join(scratch, "bin");
 const dump = join(scratch, "child-env.txt");
 const argsFile = join(scratch, "child-args.txt");
@@ -210,7 +217,7 @@ describe("review-replay --execute when the case loop fails while a child still w
   const writer = join(stray, "writer.cjs");
   afterAll(() => {
     // Only the writer this test started is signalled, by the pid it recorded.
-    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pid = recordedPid(pidFile); if (pid) process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
     try { rmSync(readFileSync(workFile, "utf8"), { recursive: true, force: true }); } catch { /* not recorded */ }
   });
 
@@ -275,12 +282,12 @@ describe("review-replay --execute when a reviewer's descendant is in another pro
   const stopFile = join(dir, "stop");
   afterAll(() => {
     writeFileSync(stopFile, "");
-    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pid = recordedPid(pidFile); if (pid) process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
   });
 
   const endSleeper = (): void => {
     writeFileSync(stopFile, "");
-    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pid = recordedPid(pidFile); if (pid) process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
     rmSync(pidFile, { force: true });
     rmSync(stopFile, { force: true });
   };
@@ -293,7 +300,8 @@ describe("review-replay --execute when a reviewer's descendant is in another pro
     writeFileSync(join(detBin, "claude"), `#!/bin/sh\n"${process.execPath}" -e 'const { spawn } = require("node:child_process"); spawn(process.execPath, [process.argv[1]], { detached: true, stdio: "ignore" }).unref()' "${sleeper}"\nwhile [ ! -s "${pidFile}" ]; do sleep 0.05; done\ncat "${answer}"\n`);
     chmodSync(join(detBin, "claude"), 0o755);
     if (lsofScript !== undefined) { writeFileSync(join(detBin, "lsof"), lsofScript); chmodSync(join(detBin, "lsof"), 0o755); }
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, `out-${name}`), "--timeout-min", "1", "--survivor-wait-ms", "300"], detBin);
+    // A quarter of a minute, under the row's 30 s: a reviewer that stalls is ended by the CLI before this file's cleanup runs.
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, `out-${name}`), "--timeout-min", "0.25", "--survivor-wait-ms", "300"], detBin);
     return { r, pid: Number(readFileSync(pidFile, "utf8")) };
   };
 
@@ -318,6 +326,16 @@ describe("review-replay --execute when a reviewer's descendant is in another pro
   });
 });
 
+describe("a pid read back for cleanup (GitLab #4252, 625-S2-1)", () => {
+  it("is signalled only above 1, so an empty file signals nothing", () => {
+    const file = join(scratch, "recorded.pid");
+    const read = (text: string): number | undefined => { writeFileSync(file, text); return recordedPid(file); };
+    expect(Number("")).toBe(0);
+    expect(["", "0", "1", "-5", "4.5", "gone"].map(read)).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
+    expect(read("4242\n")).toBe(4242);
+  });
+});
+
 // GitLab#2850, review 77-R1-1: one group SIGKILL races a fork, so a member forked while it is delivered stays in the reviewer's group. The fake reviewer leaves a fork loop
 // in its own group and exits; the CLI must end the whole group before it returns (it kills again on every poll), name no "still had members" line and exit 0.
 describe("review-replay --execute when a reviewer leaves a fork loop in its own process group (GitLab#2850)", () => {
@@ -326,7 +344,7 @@ describe("review-replay --execute when a reviewer leaves a fork loop in its own 
   const marker = join(dir, "forking");
   afterAll(() => {
     // Only the group this test's fake reviewer led is signalled, by the pid it recorded.
-    try { process.kill(-Number(readFileSync(pgidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pgid = recordedPid(pgidFile); if (pgid) process.kill(-pgid, "SIGKILL"); } catch { /* already gone */ }
   });
 
   it("leaves no process alive in the reviewer's group when it returns", async () => {
@@ -387,7 +405,7 @@ describe("review-replay --execute when the reviewer's process group still has me
   const parentPidFile = join(dir, "perl.pid");
   afterAll(() => {
     // Only the perl process this test's stand-in started is signalled, by the pid it recorded; its zombie child goes with it.
-    try { process.kill(Number(readFileSync(parentPidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { const pid = recordedPid(parentPidFile); if (pid) process.kill(pid, "SIGKILL"); } catch { /* already gone */ }
   });
 
   it("prints the still-had-members line and the end-of-run count, and exits 1", async () => {

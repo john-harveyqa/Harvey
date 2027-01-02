@@ -62,6 +62,9 @@ const GITLAB_VENUES = [
   "ci/gitlab/install-supabase-cli.sh",
   "ci/gitlab/install-vitals.sh",
   "ci/gitlab/macos-arm64-preflight.sh",
+  // GitLab #4252: which test files hold a Mac-only row, and the judgement of the macOS run of them.
+  "ci/gitlab/macos-gated-tests.d.mts",
+  "ci/gitlab/macos-gated-tests.mjs",
   "ci/gitlab/migration-map.json",
   "ci/gitlab/pipeline-semantics.mjs",
   "ci/gitlab/prepare-unprivileged.sh",

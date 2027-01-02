@@ -556,7 +556,7 @@ run of each shows GATES PASSED and a MEASURED gate-liveness row in its job log.
 heavy:migration-contract-cpu (GitLab #1673) runs ci/gitlab/validate-migration-cpu.test.mjs, the one 52 s CPU test of the
 migration-contract runner, on the nightly HARVEY_SCHEDULE_KIND=heavy schedule and on demand
 (HARVEY_RUN_JOB=migration-contract-cpu); the per-change migration-contract job no longer runs it.
-The weekly night HARVEY_SCHEDULE_KIND=macos-sandbox schedule runs macos:sandbox-tests (#2456) on the macOS
+The scheduled HARVEY_SCHEDULE_KIND=macos-sandbox pipeline (nightly once the schedule is moved, GitLab #4252) runs macos:sandbox-tests (#2456) on the macOS
 ARM64 shell runner tagged harvey-macos-arm64. It runs every test file under src/ that imports a sandbox module or
 calls a sandbox gate (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), SEATBELT, seatbeltProfile), which
 the script finds from the source, so a new Seatbelt test file needs no edit here (today src/client-sandbox.test.ts,
@@ -565,7 +565,19 @@ src/sandbox-denials.test.ts and src/pentest/next-auth-session.test.ts); two test
 in the script, src/pentest/next-auth-session.integration.test.ts and the heavy src/cli/fix-execute.test.ts;
 and the sandboxed describes of src/cli/quality-scan.test.ts (#2324, #2349, #2383, !373 round 3, !396 round 1), all of
 which hosted Linux skips or runs without the sandbox. The one reviewed exclusion is src/client-child-env.test.ts, a
-static check. ci/gitlab/run-macos-sandbox-tests.sh fails the job when the host does not start a sandbox, when discovery
+static check.
+It then runs the Mac-only rows of every other test file that has one (GitLab #4252): a row whose gate is false on hosted
+Linux and not false on a Mac (the platform, a Seatbelt probe, a disk that folds letter case or Unicode form, the Mac's newer git, or lsof).
+ci/gitlab/macos-gated-tests.mjs reads the gates from the test files under src/, tools/ and site/, so a new row needs no
+edit here. A skip condition it does not recognise, a platform check used in a way it does not follow, or no Mac-only row
+at all fails the job, and so does src/macos-ci-selection.test.ts on hosted Linux. A condition it cannot read itself is
+named in src/macos-test-gates.json. Only the Mac-only rows of these files run (`vitest list`, then `-t`), each must pass,
+and a dropped one fails the job. The one way out is an entry's mayBeAbsent: a row whose tool or variable is missing on
+this host is printed NOT RUN with the reason and does not fail the job. Today that is quick-scan-workspace's row (no
+semgrep, trufflehog or gitleaks for the runner account until an administrator installs them, root-owned and on the
+service's PATH, at the versions in ci/gitlab/install-mechanical-binaries.sh) and one Colima row of
+readiness-process-containment.
+ci/gitlab/run-macos-sandbox-tests.sh fails the job when the host does not start a sandbox, when discovery
 errors, finds nothing or misses src/client-sandbox.test.ts or src/scan/knip-sandbox.test.ts, when a file it
 expects has no report entry or has a skipped, todo or failed test, when a quality-scan describe has no passing test or
 a skipped one, or when the process-listing test of #2383 did not pass. What it cannot see: a sandbox test that neither
@@ -631,8 +643,8 @@ Runner and project setup
       environment scope to dependency-maintenance, the environment dependency:renovate declares. Its scope is `*`
       today, and a protected variable with that scope reaches every job on a protected branch, this one included;
       no CI file can take it back, because project variables outrank YAML variables.
-   Only default-branch pipelines from a schedule, web or API source select these two jobs. Then create the weekly
-   night schedule on main with HARVEY_SCHEDULE_KIND=macos-sandbox, outside the 06:00-10:30Z window in which the
+   Only default-branch pipelines from a schedule, web or API source select these two jobs. Then create the
+   schedule on main with HARVEY_SCHEDULE_KIND=macos-sandbox, outside the 06:00-10:30Z window in which the
    hosted daily and weekly schedules run. The partial preflight checks ARM64, xcrun Python, Seatbelt network denial, and process
    census; it does not claim the GitHub identity-envelope publisher was ported.
    (Steps 3 and 4 are history: deploy:production left .gitlab-ci.yml under GitLab #2852, so no runner

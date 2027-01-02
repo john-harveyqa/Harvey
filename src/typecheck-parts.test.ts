@@ -93,6 +93,7 @@ const OUTSIDE_ROOT_TYPECHECK: ReadonlyArray<{ path: string; why: string }> = [
   { path: "site/", why: "its own project (site/tsconfig.json), built and typechecked by the site build" },
   { path: "epic-builder-web/", why: "its own project (epic-builder-web/tsconfig.json)" },
   { path: "report-template/", why: "declarations for the renderer's .mjs modules, read by src/ through imports (declaration files are not themselves checked: skipLibCheck)" },
+  { path: "ci/gitlab/macos-gated-tests.d.mts", why: "declarations for ci/gitlab/macos-gated-tests.mjs, read by src/macos-ci-selection.test.ts through its import (GitLab #4252)" },
   { path: "test-fixtures/", why: "reached by import from src/ tests, so checked in the importing part" },
   { path: "vitest.config.ts", why: "reached by import from src/ tests, so checked in the importing part" },
   { path: "vitest.infrastructure-errors.ts", why: "reached by import from vitest.config.ts" },
