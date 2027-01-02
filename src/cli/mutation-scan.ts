@@ -2492,14 +2492,21 @@ export default async (env) => {
     suiteRunEnded("M8's test file listing", run.end);
     const failure = runFailure(run);
     if (failure !== undefined) return { declined: `\`vitest list\` in the checkout ${failure}: ${clientFailureExcerpt(`${run.stderr}\n${run.stdout}`, 300, [root, targetDir])}` };
-    const rows = JSON.parse(readChildFile(workDir, listing)) as { file?: unknown }[];
+    if (!existsSync(listing)) return { declined: "Vitest wrote no list" };
+    const text = readChildFile(workDir, listing);
+    let rows: unknown;
+    try {
+      rows = JSON.parse(text);
+    } catch {
+      return { declined: "the list Vitest wrote is not valid JSON" };
+    }
+    if (!Array.isArray(rows)) return { declined: "what Vitest wrote is not a list" };
     const observed = new Set(Object.keys(report.testFiles ?? {}).map((file) => (isAbsolute(file) ? relative(realOrSelf(runCwd), file) : file).split(sep).join("/")));
-    const listed = rows.flatMap((row) => (typeof row.file === "string" ? [relative(realOrSelf(root), realOrSelf(row.file)).split(sep).join("/")] : []));
+    const listed = (rows as ({ file?: unknown } | null)[]).flatMap((row) => (typeof row?.file === "string" ? [relative(realOrSelf(root), realOrSelf(row.file)).split(sep).join("/")] : []));
     return { missing: [...new Set(listed)].filter((file) => !observed.has(file)).sort() };
   } catch (error) {
     if (error instanceof ClientSandboxRefusal) return { declined: error.message };
     if (error instanceof RefusedTargetFileError) return { declined: "the list Vitest wrote was not a regular file Harvey may read" };
-    if (error instanceof SyntaxError) return { declined: "the list Vitest wrote is not valid JSON" };
     throw error;
   } finally {
     removeRunFolder(workDir);

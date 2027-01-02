@@ -1061,6 +1061,34 @@ describe("mutation-scan on a tree its copy for Stryker does not fully hold (GitL
     expect(parsed.summary?.overall.mutationScore).toBeGreaterThan(50);
   }, 240_000);
 
+  // A listing that gives nothing to compare with is said in the record, and the run still ends with one.
+  it.each<{ shape: string; body: string; why: string }>([
+    { shape: "writes no list", body: "", why: "Vitest wrote no list" },
+    { shape: "writes text that is not JSON", body: "fs.writeFileSync(out, 'no');", why: "the list Vitest wrote is not valid JSON" },
+    { shape: "writes JSON that is not a list", body: "fs.writeFileSync(out, '{}');", why: "what Vitest wrote is not a list" },
+  ])("records that no test files were compared where Vitest $shape", async ({ body, why }) => {
+    const repo = tree({ "test/a.test.js": full() });
+    const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+    const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "test/a.test.js": { tests: [{ id: "t1", name: "grades" }] } }, files: { "src/a.js": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+    writeFileSync(join(repo, "stryker.config.json"), JSON.stringify({ testRunner: "vitest", mutate: ["src/a.js"] }));
+    for (const path of ["node_modules/vitest", "node_modules/.bin/stryker"]) rmSync(join(repo, path));
+    mkdirSync(join(repo, "node_modules", "vitest"));
+    writeFileSync(join(repo, "node_modules", "vitest", "package.json"), JSON.stringify({ name: "vitest", version: "3.2.7" }));
+    writeFileSync(join(repo, "node_modules", "vitest", "vitest.mjs"), `import fs from "node:fs";\nconst out = process.argv.find((arg) => arg.startsWith("--json="))?.slice(7);\n${body}\n`);
+    writeFileSync(join(repo, "node_modules", ".bin", "stryker"), `#!/usr/bin/env node
+const fs = require("node:fs"), path = require("node:path");
+const file = path.resolve(JSON.parse(fs.readFileSync(process.argv[3], "utf8")).jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, ${JSON.stringify(JSON.stringify(report))});
+`);
+    chmodSync(join(repo, "node_modules", ".bin", "stryker"), 0o755);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as Output;
+    expect(parsed.moduleRecord?.status).toBe("partial");
+    expect(parsed.moduleRecord?.note).toContain(why);
+  }, 240_000);
+
   // Linux keeps any byte but `/` and NUL in a name; APFS takes only UTF-8, so this fixture is made on Linux.
   it.skipIf(process.platform !== "linux").each<{ shape: string; path: string; named: string }>([
     { shape: "a file", path: "docs/n\xff", named: "docs/n\ufffd" },

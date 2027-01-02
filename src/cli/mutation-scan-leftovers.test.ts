@@ -102,10 +102,10 @@ describe("what M8's runs leave running (GitLab #4049)", () => {
     const { out, ended } = start(repo, []);
     expect(await ended).toBe(0);
     const left = logged(log);
-    expect(left.map(({ name }) => name)).toEqual(["stryker", "stryker", "vitest", "vitest"]);
+    expect(left.map(({ name }) => name)).toEqual(["stryker", "stryker", "workspace-vitest", "vitest", "vitest"]);
     expect(left.filter(({ pid }) => ownedNow(pid) !== undefined)).toEqual([]);
     const { note } = (JSON.parse(readFileSync(out, "utf8")) as Artifact).clientSandbox;
-    for (const run of ["Stryker", "the line-coverage run", "the native vitest comparison"]) expect(note).toContain(`Harvey ended 1 process ${run} left running`);
+    for (const run of ["Stryker", "M8's test file listing", "the line-coverage run", "the native vitest comparison"]) expect(note).toContain(`Harvey ended 1 process ${run} left running`);
     expect(note.split(LIMIT)).toHaveLength(2);
   });
 

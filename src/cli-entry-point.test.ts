@@ -224,7 +224,7 @@ const OWN_PATH_USES: Record<string, { note: string; lines: string[] }> = {
   },
   "src/cli/mutation-scan.ts": {
     note: "hands its own path to the child it starts for each workspace; runs unconditionally",
-    lines: ['const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });'],
+    lines: ['const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan"), onUnreachable: (path, unreachable) => { recordUnreadable(plan.root, join(plan.root, path), path.endsWith("/"), unreachable); } });'],
   },
   "src/cli/review-scope.ts": {
     note: "names its own path relative to the repository root and sets the parent URL of a loader hook; runs unconditionally",
