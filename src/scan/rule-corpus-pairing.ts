@@ -54,11 +54,10 @@ export interface SemgrepRule {
   taxonomy: string;
 }
 
-export function harveySemgrepRules(): SemgrepRule[] {
-  const dir = join(repoRoot, "src", "scan", "rules", "semgrep");
+export function harveySemgrepRules(dir = join(repoRoot, "src", "scan", "rules", "semgrep")): SemgrepRule[] {
   const rules: SemgrepRule[] = [];
   for (const file of readNamesSafe(dir).filter((n) => n.endsWith(".yml"))) {
-    for (const block of readFileSync(join(dir, file), "utf8").split(/^\s*-\s+id:\s*/m).slice(1)) {
+    for (const block of readFileSync(join(dir, file), "utf8").split(/^[^\S\n\r\u2028\u2029]*-\s+id:\s*/m).slice(1)) {
       const id = /^(harvey-[a-z0-9-]+)/.exec(block)?.[1];
       if (!id) continue;
       rules.push({ id, file, taxonomy: /harveyTaxonomy:\s*"([^"]+)"/.exec(block)?.[1] ?? `src.scan.rules.semgrep.${id}` });

@@ -26,7 +26,7 @@ export interface GlabApi {
 }
 
 const MARKER_RE = /<!--\s*harvey-review-finding:\s*(\S+?)\s*-->/;
-const RESOLUTION_RE = new RegExp(`^\\s*Resolution:\\s*(${RESOLUTIONS.join("|")})\\b[ \\t]*(.*)$`, "im");
+const RESOLUTION_RE = new RegExp(`^[^\\S\\n\\r\\u2028\\u2029]*Resolution:\\s*(${RESOLUTIONS.join("|")})\\b[ \\t]*(.*)$`, "im");
 
 const markerFor = (id: string): string => `<!-- harvey-review-finding: ${id} -->`;
 
