@@ -63,27 +63,36 @@ export const DIRECTORY_ENTRY_LIMIT = 100_000;
  * applied BEFORE the listing exists, where `readdirSync(dir).length > limit` applies it after. Nothing is
  * statted, so a dangling link is still a name here (no-follow, and visible to the caller). Returned
  * in UTF-8 byte order, the order libuv's `readdirSync` returns: `opendir` yields filesystem order
- * (hash order on APFS, MEASURED 2026-10-20) and an admitted population must not depend on it. `undecodable`: see
- * listEntries; without it a name that is not UTF-8 is returned as it reads.
+ * (hash order on APFS, MEASURED 2026-10-20) and an admitted population must not depend on it. A name that is not UTF-8
+ * is returned as it reads; a caller that must tell uses readNameBytesBounded.
  */
-export function readNamesBounded(dir: string, limit: number, exceeded: () => Error, undecodable?: UndecodableEntry[]): string[] {
-  const handle = opendirSync(dir, undecodable === undefined ? undefined : { encoding: "buffer" as BufferEncoding });
+export function readNamesBounded(dir: string, limit: number, exceeded: () => Error): string[] {
+  const handle = opendirSync(dir);
   const names: string[] = [];
   try {
     for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
-      if (names.length + (undecodable?.length ?? 0) >= limit) throw exceeded();
-      if (undecodable === undefined) names.push(entry.name);
-      else {
-        const bytes = entry.name as unknown as Buffer;
-        const name = bytes.toString("utf8");
-        if (Buffer.from(name, "utf8").equals(bytes)) names.push(name);
-        else undecodable.push({ name, isDirectory: entry.isDirectory() });
-      }
+      if (names.length >= limit) throw exceeded();
+      names.push(entry.name);
     }
   } finally {
     handle.closeSync();
   }
   return names.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
+}
+
+/** readNamesBounded with each name as its bytes (GitLab #4294), in the same order. */
+export function readNameBytesBounded(dir: string, limit: number, exceeded: () => Error): { bytes: Buffer; isDirectory: boolean }[] {
+  const handle = opendirSync(dir, { encoding: "buffer" as BufferEncoding });
+  const entries: { bytes: Buffer; isDirectory: boolean }[] = [];
+  try {
+    for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
+      if (entries.length >= limit) throw exceeded();
+      entries.push({ bytes: entry.name as unknown as Buffer, isDirectory: entry.isDirectory() });
+    }
+  } finally {
+    handle.closeSync();
+  }
+  return entries.sort((a, b) => Buffer.compare(a.bytes, b.bytes));
 }
 
 /** A directory entry whose name is not valid UTF-8, with the name as it reads (U+FFFD for each byte that does not decode). */

@@ -4,7 +4,7 @@ import {
   readlinkSync, readSync, realpathSync, symlinkSync, writeSync, type BigIntStats,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNamesBounded, type UndecodableEntry } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, isUnreadablePathError, pathIsTooLong, readNameBytesBounded, readNamesBounded } from "./fs-walk.js";
 import { printedPath } from "./scan/evidence-label.js";
 
 export class SourceCopyError extends Error {
@@ -102,17 +102,30 @@ function linksOnLoops(links: readonly { path: string; target: string; directory:
 const wideDirectoryReason = (limit: number): string =>
   `it holds more than ${limit} entries, the per-directory enumeration bound; Harvey stopped reading it at the bound and left it out of the scratch copy, so no file beneath it was examined`;
 
+/** An entry not reached by its name as text, with that name as it reads. */
+type Unread = { name: string; isDirectory: boolean };
+
+/** One listing's names that are UTF-8, in byte order; every other one goes to `unread`. */
+function textNames(dir: string, limit: number, exceeded: () => Error, unread: Unread[]): string[] {
+  return readNameBytesBounded(dir, limit, exceeded).flatMap(({ bytes, isDirectory }) => {
+    const name = bytes.toString("utf8");
+    if (Buffer.from(name, "utf8").equals(bytes)) return [name];
+    unread.push({ name, isDirectory });
+    return [];
+  });
+}
+
 /**
  * One directory's entries, read no further than `limit` names (GitLab #1440): undefined when it holds more. GitLab #4294:
  * an entry that was listed and then is not found by its name as text goes to `unread`, never to the result: one whose
  * bytes are not UTF-8 (its decoded name names nothing, or a sibling holding a real U+FFFD), or one no longer there.
  */
-function boundedEntries(dir: string, limit: number, unread: UndecodableEntry[]): { name: string; path: string }[] | undefined {
+function boundedEntries(dir: string, limit: number, unread: Unread[]): { name: string; path: string }[] | undefined {
   const wide = new SourceCopyError("wide directory");
   try {
     // Each entry is statted here, as readEntriesLstatSafe did: a directory the process may list but not search (mode 644)
     // fails as a whole and is named with its trailing `/` (GitLab #2152), not through its first child.
-    return readNamesBounded(dir, limit, () => wide, unread).flatMap((name) => {
+    return textNames(dir, limit, () => wide, unread).flatMap((name) => {
       const path = join(dir, name);
       try {
         lstatSync(path);
@@ -222,7 +235,7 @@ export function copyFilteredSourceTree(
   };
   // GitLab #1440: undefined for a directory wider than the bound, which is left out and named, or refuses the copy.
   const listed = (dir: string, path: string): { name: string; path: string }[] | undefined => {
-    const unread: UndecodableEntry[] = [];
+    const unread: Unread[] = [];
     const entries = boundedEntries(dir, maxDirectoryEntries, unread);
     for (const entry of unread) {
       const child = `${path ? `${path}/` : ""}${entry.name}`;
@@ -655,8 +668,8 @@ function sourceProjectionPlan(root: string, include: (path: string) => boolean, 
     } else if (info.isDirectory()) {
       if (selected && path !== "") throw new SourceCopyError(`Tracked directory has no exact regular-file membership: ${path}`);
       nodes.set(path, { path, info, kind: "directory" });
-      const undecodable: UndecodableEntry[] = [];
-      const names = readNamesBounded(join(root, path), limits.maxDirectoryEntries, () => wideDirectory(path), undecodable);
+      const undecodable: Unread[] = [];
+      const names = textNames(join(root, path), limits.maxDirectoryEntries, () => wideDirectory(path), undecodable);
       // GitLab #4294: the receipt binds the complete selected population, so an entry with no text name ends it.
       for (const entry of undecodable) {
         const child = path ? `${path}/${entry.name}` : entry.name;

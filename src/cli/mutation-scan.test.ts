@@ -3706,6 +3706,35 @@ probe().then((out) => {
     expect(open.coverage).toBe(0);
   });
 
+  // GitLab #4289: the listing that says which test files Stryker dropped loads the client's configuration and tests. The
+  // stand-in ends with the probe's result, which the record quotes as why no comparison was made.
+  it("lists the checkout's tests with the client's vitest in the sandbox", async () => {
+    const { base, target } = sandboxFixture();
+    writeFileSync(join(target, "stryker.config.json"), JSON.stringify({ mutate: ["src/add.ts"], testRunner: "vitest" }));
+    writeBin(target, "stryker", `const cfg = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+const location = { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } };
+const report = { schemaVersion: "1", config: { testRunner: "vitest" }, testFiles: { "src/add.test.ts": { tests: [{ id: "t1", name: "adds" }] } }, files: { "src/add.ts": { mutants: [{ id: "1", mutatorName: "ArithmeticOperator", status: "Killed", testsCompleted: 1, location }] } } };
+const file = path.resolve(process.cwd(), cfg.jsonReporter.fileName);
+fs.mkdirSync(path.dirname(file), { recursive: true });
+fs.writeFileSync(file, JSON.stringify(report));
+process.exit(0);
+`);
+    const vitest = join(target, "node_modules", "vitest");
+    mkdirSync(vitest);
+    writeFileSync(join(vitest, "package.json"), JSON.stringify({ name: "vitest", version: "3.2.7" }));
+    writeFileSync(join(vitest, "vitest.mjs"), `import fs from "node:fs";\nimport net from "node:net";\n${probeSource(base, target)}\nprobe().then((out) => { process.stderr.write("Error: PROBE " + JSON.stringify(out) + "\\n"); process.exit(1); });\n`);
+    const probed = async (env: Record<string, string>): Promise<Probe> => {
+      const { status, out } = await runCli(target, [], env);
+      expect(status).toBe(0);
+      const note = (JSON.parse(out) as { moduleRecord: { note: string } }).moduleRecord.note;
+      return JSON.parse(/PROBE (\{[^}]*\})/.exec(note)![1]!) as Probe;
+    };
+    expect(await probed({})).toEqual(DENIED);
+    expect(existsSync(join(base, "written-outside.txt"))).toBe(false);
+    resetPlants(base, target);
+    reached(await probed({ HARVEY_CLIENT_SANDBOX: "unavailable" }));
+  });
+
   // GitLab #2449 (operator ruling 2026-12-03, option B): --install adds Stryker into the copy Harvey stages for Stryker,
   // inside the sandbox with the registry network, never into the checkout. The target's manifest names fake vitest and
   // Stryker packages as local tarballs, so the install runs offline. Stryker's postinstall script tries what an install
