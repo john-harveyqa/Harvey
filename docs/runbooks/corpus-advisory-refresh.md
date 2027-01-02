@@ -36,9 +36,7 @@ Review every target in the generated manifest, including targets with no finding
 For each pin compare the prior and new package/input population and the added, removed
 and changed advisory findings. A changed finding requires a human decision and a reason
 in the PR; a failed or partial refresh remains red and is retried from measured inputs,
-not silently omitted. No Harvey test runs on this Mac (`CLAUDE.md`, "Verification"), so
-`pnpm verify:changed` is not run here: read the PR's hosted checks for the pushed head
-(`gh pr view <number> -R john-harveyqa/Harvey --json headRefOid,statusCheckRollup`). The
+not silently omitted. The test evidence is the PR's hosted checks for the pushed head (`gh pr view <number> -R john-harveyqa/Harvey --json headRefOid,statusCheckRollup`; `CLAUDE.md`, "Verification"); `pnpm verify:changed` may be run here as well where a local run adds value, and is not required. The
 complete freshness preflight and the full corpus producer plus independent replay run against
 third-party corpus repositories, so they stay on the operator's machine and never on GitHub's
 hosted runners (operator ruling 2026-12-08, `.github/workflows/ci.yml`); no job runs them at
