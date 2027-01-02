@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { importClosure } from "./review-scope.js";
+import { gateFixturePolicy } from "./cli/spawn-policy-test-support.js";
 
 // GitLab #2614: the review gate took the MR's base from refs of the checkout under review. Every repository here is
 // built by this file under the temporary directory: a bare "remote", the checkout the tool runs from (a clone of it,
@@ -48,10 +49,10 @@ const cloneOf = (from: string, name: string, runsTool = false): string => {
 
 // Main's first commit: the tool's rule code and the data the tier rule reads, as this checkout has them.
 const seed = join(dir, "seed");
-const seeded = new Set([...closureOf(ENTRY), ...closureOf("src/cli/test-deps.ts"), "CLAUDE.md", "tsconfig.json", "package.json", "src/secret-spawn-policy.json", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)]);
+const seeded = new Set([...closureOf(ENTRY), ...closureOf("src/cli/test-deps.ts"), "CLAUDE.md", "tsconfig.json", "package.json", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)]);
 mkdirSync(seed);
 gitIn(seed, "init", "-q", "-b", "main");
-const main0 = commitIn(seed, { ...Object.fromEntries([...seeded].map((path) => [path, read(path)])), ".gitignore": "node_modules\n" }, "main");
+const main0 = commitIn(seed, { ...Object.fromEntries([...seeded].map((path) => [path, read(path)])), ...gateFixturePolicy(), ".gitignore": "node_modules\n" }, "main");
 const origin = join(dir, "origin.git");
 gitIn(dir, "clone", "-q", "--bare", seed, origin);
 

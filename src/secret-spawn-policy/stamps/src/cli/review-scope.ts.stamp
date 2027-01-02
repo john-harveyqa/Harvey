@@ -17,12 +17,14 @@ import "typescript"
 import "../client-git.js"
 a77aa57ebecb8a3f4201b40373058d69bdb46db100dd69577d2f603afcf3200c
 import "../fs-walk.js"
-1963dfcb0abbd8a2fd79e274c8df060c759dbe80214e204180b6bf8b6c46514f
+01f11d7287739fc4918ff49702e3fe8ea77b2fa5b994b95233148f7006a40049
 import "../review-policy-merge.js"
 ca2d2140516d6d4978d1c515efc600659460dfa092ece30645d840cb50d3aee8
 import "../review-scope-rating.js"
-e3373cdd0883a22af22018cf2c8afc66379ce0128e58f8a2f1158bfcf9e5a0e4
+c1a917f6e7c38f7449c9ca07b419332202aecfb141ddb17bb2da0e43e7556b8b
 import "../review-scope.js"
+bdc7c6ed3dd907a03634e5c787b14e64bd9d02eb0c538c67f902206258ee5579
+import "../spawn-policy-store.js"
 70a998dd61a9e26f5367950755294fc649ce366d7d5af6eedac043ce5bddb315
 import "./args.js"
 680e5c400d46a0d938861ddaedf951e5d7fc6ff1f25a169719ad075686abcf1d
@@ -131,9 +133,9 @@ function checkoutAnswer
 function mainShaArg
 a889871102408ee9b68735c55d42e8289da8eafceb8a14d5194918b513bc0ca7
 function verdictValues
-facfa2705e09c729b9fc0278e5bb84b59ea03879d610d931522de6ff6de3bdf1
+21baaa75214e4a632e278943e09a33c7f89d94fecdf75a58758565ca88945391
 function gate
 c526d3154eba815a8595ad32723bb5bf3ada29bdb2290deeb12eb82febc8c5b9
 function history
-50d4a3a3e4ed0c000bc731431b70cabef227e1460e9a2d266031ff15bae45ea4
+4b1a03c880a93e4c2c61f4e14afd292405f6bf2ce6535c346b454efe7e923415
 TryStatement

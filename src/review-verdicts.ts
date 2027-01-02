@@ -240,7 +240,7 @@ export function gateSummary(gate: unknown): { head: string; summary: Record<stri
     if (typeof pass !== "string" || !WORD_RE.test(pass)) throw new Error(`a review in the gate result has "pass" ${JSON.stringify(pass)}, not a review name`);
     return { [POSTED_PASS]: pass, reviewed_head_sha, binding, verdict, ...(carried === undefined ? {} : { carried }) };
   });
-  const summary = { head_sha: head, closes: g.closes, tier: g.tier, reviews_required: g.reviews_required, operatorSignoff: g.operatorSignoff, missing: g.missing, blocking: g.blocking, ok: g.ok, reviews };
+  const summary = { head_sha: head, closes: g.closes, tier: g.tier, reviews_required: g.reviews_required, operatorSignoff: g.operatorSignoff, missing: g.missing, blocking: g.blocking, ...(Array.isArray(g.mergedSpawnPolicy) ? { merged_spawn_policy_errors: g.mergedSpawnPolicy.length } : {}), ok: g.ok, reviews };
   return { head, summary };
 }
 

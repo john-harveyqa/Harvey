@@ -12,7 +12,7 @@
 //      update a reference (reference-transaction) or check out (post-checkout); none of these does, with optional locks
 //      off. Anything that writes (checkout, apply, the fix commit) runs only in a repository this process cloned from the
 //      client with cloneClientRepository: a clone copies no configuration, hook or include from its source.
-//      The review gate's recomputed merge (automaticMergeDifference, GitLab #3495) writes only in a bare repository made for it.
+//      The review gate's recomputed merge (automaticMerge, GitLab #3495) writes only in a bare repository made for it.
 //   2. Every git child here, read or write:
 //      - has a deadline (deadlineMs, GitLab #4089), and one that passes it is refused with a reason, never read as empty;
 //      - is refused unless the installed git is first shown to honour the overrides below (git 2.31 added the
@@ -1355,27 +1355,29 @@ export function fetchOriginMain(repo: string): string {
   }
 }
 
+type StoredGit = ReturnType<typeof storedObjectsGit>;
+
 /**
- * GitLab #3495: how the commit `result` of `repo` differs from the merge git itself makes of `ours` and `theirs`:
- * `conflicts`, the paths git left unmerged, and `differing`, every path whose content or mode in `result` is not the
- * automatic merge's. A string is why there is no answer.
+ * What `read` makes of the merge git itself makes of `ours` and `theirs`, two commits `repos` hold between them: `conflicts`,
+ * the paths git left unmerged, `tree`, the id of the tree it wrote, and `git`, which reads that tree and both commits. A
+ * string is why there is no answer.
  *
  * `git merge-tree --write-tree` writes the trees it makes, and a repository's configuration and attributes choose merge
- * drivers and rename rules. So it runs in an empty bare repository made here, which borrows the repository's object
- * directory (objects/info/alternates) and has no configuration, attributes, refs or grafts of its own; that repository is
- * removed before this returns, and `repo` is only read. Git also reads what else a borrowed object directory holds, so the
+ * drivers and rename rules. So it runs in an empty bare repository made here, which borrows the repositories' object
+ * directories (objects/info/alternates) and has no configuration, attributes, refs or grafts of its own; that repository is
+ * removed before this returns, and `repos` are only read. Git also reads what else a borrowed object directory holds, so the
  * merge runs under storedObjectsGit's whole environment, GATE_TEXT's settings included. MEASURED 2026-12-24 on git 2.54.0:
  * those settings gave the same answer as git's defaults on the last 400 merges of Harvey's main.
  */
-export function automaticMergeDifference(repo: string, ours: string, theirs: string, result: string): { conflicts: string[]; differing: string[] } | string {
-  if ([ours, theirs, result].some((id) => !/^[0-9a-f]{40}$/.test(id))) return "a commit of the merge is not named by a full sha";
+export function automaticMerge<T>(repos: readonly string[], ours: string, theirs: string, read: (merged: { conflicts: string[]; tree: string; git: StoredGit }) => T): T | string {
+  if ([ours, theirs].some((id) => !/^[0-9a-f]{40}$/.test(id))) return "a commit of the merge is not named by a full sha";
   const operator = operatorGit();
-  const objects = storedObjectsGit(repo)(["rev-parse", "--path-format=absolute", "--git-path", "objects"])?.replace(/\n$/, "");
-  if (!objects || !isAbsolute(objects) || objects.includes("\n")) return "the repository's object store was not found";
+  const stores = repos.map((repo) => storedObjectsGit(repo)(["rev-parse", "--path-format=absolute", "--git-path", "objects"])?.replace(/\n$/, ""));
+  if (stores.some((objects) => !objects || !isAbsolute(objects) || objects.includes("\n"))) return "the repository's object store was not found";
   const scratch = mkdtempSync(join(tmpdir(), "harvey-merge-"));
   try {
     run(["init", "--quiet", "--bare", "--template=", "--object-format=sha1", scratch], gitEnv(operator, [], false));
-    writeFileSync(join(scratch, "objects", "info", "alternates"), `${objects}\n`);
+    writeFileSync(join(scratch, "objects", "info", "alternates"), `${[...new Set(stores)].join("\n")}\n`);
     let merged: string;
     try {
       merged = run(["--no-pager", "-C", scratch, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ours, theirs], storedObjectsEnv(gitEnv(operator, [], false)));
@@ -1388,12 +1390,23 @@ export function automaticMergeDifference(repo: string, ours: string, theirs: str
     }
     const [tree = "", ...conflicts] = merged.split("\0");
     if (!/^[0-9a-f]{40}$/.test(tree) || conflicts.pop() !== "") return "git merge-tree answered in an unexpected shape";
-    const differing = storedObjectsGit(scratch, { maxBuffer: 64 * 1024 * 1024 })(["diff", "--name-only", "-z", "--no-renames", tree, result]);
-    if (differing === undefined) return "the automatic merge was not compared with the merge commit: git diff failed";
-    return { conflicts, differing: differing.split("\0").filter(Boolean) };
+    return read({ conflicts, tree, git: storedObjectsGit(scratch, { maxBuffer: 64 * 1024 * 1024 }) });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+/**
+ * GitLab #3495: how the commit `result` of `repo` differs from git's own merge of `ours` and `theirs` (automaticMerge):
+ * `conflicts`, the paths git left unmerged, and `differing`, every path whose content or mode in `result` is not the
+ * automatic merge's. A string is why there is no answer.
+ */
+export function automaticMergeDifference(repo: string, ours: string, theirs: string, result: string): { conflicts: string[]; differing: string[] } | string {
+  if (!/^[0-9a-f]{40}$/.test(result)) return "a commit of the merge is not named by a full sha";
+  return automaticMerge([repo], ours, theirs, ({ conflicts, tree, git }) => {
+    const differing = git(["diff", "--name-only", "-z", "--no-renames", tree, result]);
+    return differing === undefined ? "the automatic merge was not compared with the merge commit: git diff failed" : { conflicts, differing: differing.split("\0").filter(Boolean) };
+  });
 }
 
 /**
