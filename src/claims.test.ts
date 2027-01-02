@@ -47,7 +47,7 @@ function fake(issues: FakeIssue[], pulls: FakePull[] = [], broken: { send?: (met
     },
     github(path) {
       calls.push(path);
-      if (path.startsWith("repos/o/r/pulls?")) return pulls.map((p) => ({ number: p.number, title: p.title ?? "work", body: p.body ?? null, created_at: ago(p.opened ?? p.pushed ?? 100), author_association: p.association ?? "OWNER", head: { ref: p.ref, repo: { full_name: p.fork ? "stranger/r" : "o/r" } } }));
+      if (path.startsWith("repos/o/r/pulls?")) return pulls.slice((page(path) - 1) * 100, page(path) * 100).map((p) => ({ number: p.number, title: p.title ?? "work", body: p.body ?? null, created_at: ago(p.opened ?? p.pushed ?? 100), author_association: p.association ?? "OWNER", head: { ref: p.ref, repo: { full_name: p.fork ? "stranger/r" : "o/r" } } }));
       const ref = decodeURIComponent(/ref=([^&]+)/.exec(path)![1]!).replace("refs/heads/", "");
       return pulls.filter((p) => p.ref === ref && p.pushed !== undefined).map((p) => ({ timestamp: ago(p.pushed!), activity_type: "push" }));
     },
@@ -118,10 +118,12 @@ describe("judge", () => {
     expect(judge(facts({ prs: [7] }), NOW, never)).toMatchObject({ state: "no claimant", reason: "the label has no claim note" });
   });
 
-  it("neither expires nor holds a claim it could not parse, however old, unless the issue is closed", () => {
-    const unparsed = { createdAt: NOW - 100 * HOUR, unparsed: true };
-    expect(judge(facts({ note: unparsed, prs: [7] }), NOW, never).state).toBe("unparsed");
-    expect(judge(facts({ note: unparsed, closed: true }), NOW, never).state).toBe("expired");
+  it("dates a claim it could not parse by its note, and marks it while held", () => {
+    const unparsed = (hours: number) => ({ createdAt: NOW - hours * HOUR, unparsed: true });
+    expect(judge(facts({ note: unparsed(24) }), NOW, never)).toMatchObject({ state: "held", reason: "claim note not in the command's wording" });
+    expect(judge(facts({ note: unparsed(25), prs: [7] }), NOW, pushed({ 7: 24 }))).toMatchObject({ state: "held", pr: 7, reason: "claim note not in the command's wording" });
+    for (const prs of [[], [7]]) expect(judge(facts({ note: unparsed(25), prs }), NOW, pushed({ 7: 25 }))).toMatchObject({ state: "expired", reason: "a note of 2027-01-01T11:00:00Z mentions a claim in words the command could not read; it is more than 24 hours old and no open pull request holds the issue" });
+    expect(judge(facts({ note: unparsed(1), closed: true }), NOW, never)).toMatchObject({ state: "expired", reason: "the issue is closed" });
   });
 });
 
@@ -254,30 +256,77 @@ const UNREAD_SHAPES: readonly [string, string][] = [
   ["emphasis inside the word", "CL**AIM**ED by Bo"],
   ["the grammar under a HANDOFF", "HANDOFF 2027-01-02 Bo\nCLAIMED 2027-01-02 by Bo: claude/b"],
   ["a claim mid-line after a ruling", "Operator ruling: fix this first. CLAIMED 2027-01-01 Bo: branch claude/b"],
+  ["a claim on line 3", "Plan for today.\n\nCLAIMED by Bo, branch claude/b"],
   ["a later passing mention", "HANDOFF 2027-01-02 Bo\nthe issue stays claimed until review"],
   ["the present tense", "Bo: I am claiming this one."],
   ["a re-claim", "Reclaimed for Bo."],
 ];
+const PAST = "a note of \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z mentions a claim in words the command could not read";
 
-describe("a note the grammar does not read only ever keeps a claim (PR 635 review, R1-1 and R2-1)", () => {
-  const takeover = (body: string): FakeIssue => ({ iid: 1, notes: [claimNote(100, "Ann", "claude/a"), { body, hours: 1 }] });
+describe("a note the grammar does not read is a claim of unknown owner, dated by itself (PR 635 reviews)", () => {
+  const takeover = (body: string, hours: number): FakeIssue => ({ iid: 1, notes: [claimNote(100, "Ann", "claude/a"), { body, hours }] });
   const want = { issue: 1, person: "Cy", session: "s3", branch: "claude/c" };
+  const naming: FakePull = { number: 7, ref: "claude/elsewhere", body: "refs GitLab#1", pushed: 1 };
 
-  it.each(UNREAD_SHAPES)("is not released by expire --act: %s, newer than an expired claim or alone", (_shape, body) => {
-    for (const issue of [takeover(body), { iid: 1, notes: [{ body, hours: 1 }] }]) {
-      const { hosts, store, sent } = fake([issue]);
-      const r = expireClaims(hosts, "Cy", true);
-      expect(r.released).toEqual([]);
-      expect(sent).toEqual([]);
-      expect(store[0]!.labels).toEqual(["claimed"]);
-      expect(r.failed).toEqual([expect.stringMatching(/^GitLab#1 was not released: it has a note about claiming/)]);
+  it.each(UNREAD_SHAPES)("is kept and closed to a claim while 2 to 24 hours old: %s, newer than an expired claim or alone", (_shape, body) => {
+    for (const hours of [2, 24]) {
+      for (const issue of [takeover(body, hours), { iid: 1, notes: [{ body, hours }] }]) {
+        const { hosts, sent } = fake([issue]);
+        expect(expireClaims(hosts, "Cy", true)).toMatchObject({ expired: [], released: [], failed: [] });
+        expect(() => claimIssue(hosts, want)).toThrow(new RegExp(`^refused: GitLab#1 carries an unexpired claim: ${PAST}$`));
+        expect(sent).toEqual([]);
+      }
     }
   });
 
-  it.each(UNREAD_SHAPES)("is not open to a new claim: %s", (_shape, body) => {
-    const { hosts, sent } = fake([takeover(body)]);
-    expect(() => claimIssue(hosts, want)).toThrow(/^refused: GitLab#1 has a note about claiming/);
-    expect(sent).toEqual([]);
+  it.each(UNREAD_SHAPES)("is kept past 24 hours by a pull request naming the issue, and released without one: %s", (_shape, body) => {
+    for (const hours of [25, 27]) {
+      const held = fake([takeover(body, hours)], [naming]);
+      expect(expireClaims(held.hosts, "Cy", true)).toMatchObject({ expired: [], released: [], failed: [] });
+      expect(() => claimIssue(held.hosts, want)).toThrow(/carries an unexpired claim/);
+      expect(held.sent).toEqual([]);
+      for (const pulls of [[], [{ ...naming, pushed: 25 }], [{ ...naming, association: "NONE" }], [{ ...naming, fork: true }]]) {
+        const { hosts, store } = fake([takeover(body, hours)], pulls);
+        expect(expireClaims(hosts, "Cy", true)).toMatchObject({ released: [1], failed: [] });
+        expect(store[0]!.notes.at(-1)!.body).toMatch(new RegExp(`^RELEASED \\S+ by Cy: ${PAST}; it is more than 24 hours old and no open pull request holds the issue; branch claude/a$`));
+        expect(parseClaimNote(store[0]!.notes.at(-1)!.body, ago(0))).toBeUndefined();
+      }
+    }
+  });
+
+  it("is held past 24 hours by a pull request on the branch of the newest grammar claim, or a HANDOFF on it", () => {
+    const state = (pull: Partial<FakePull>) => readClaims(fake([takeover("CLAIMED: Bo", 30)], [{ number: 7, ref: "claude/a", pushed: 1, ...pull }]).hosts)[0]!.state;
+    expect([state({}), state({ pushed: 30, handoffs: [{ hours: 2 }] }), state({ ref: "claude/b" }), state({ pushed: 30 })]).toEqual(["held", "held", "expired", "expired"]);
+  });
+
+  it("takes no branch from a claim that was released before the note", () => {
+    const released = { body: "RELEASED 2027-01-01T00:00:00Z by Ann: done; branch claude/a", hours: 50 };
+    const { hosts, store } = fake([{ iid: 1, notes: [claimNote(100, "Ann", "claude/a"), released, { body: "CLAIMED: Bo", hours: 30 }] }], [{ number: 7, ref: "claude/a", pushed: 1 }]);
+    expect(expireClaims(hosts, "Cy", true).released).toEqual([1]);
+    expect(store[0]!.notes.at(-1)!.body).toMatch(/; branch unknown$/);
+  });
+
+  it("finds the grammar claim on a later page, under a newer note", () => {
+    const filler = Array.from({ length: 100 }, (_, i) => ({ body: "a comment", hours: 40 + i }));
+    const { hosts, calls } = fake([{ iid: 1, notes: [claimNote(300, "Ann", "claude/a"), ...filler, { body: "CLAIMED: Bo", hours: 30 }] }], [{ number: 7, ref: "claude/a", pushed: 1 }]);
+    expect(readClaims(hosts)[0]).toMatchObject({ state: "held", pr: 7, note: { unparsed: true, earlier: { person: "Ann" } } });
+    expect(calls.filter((c) => c.includes("/notes?"))).toHaveLength(2);
+  });
+
+  // GitLab #4397: a note saying the claim stays must not free a session's place.
+  it("still counts toward its session's limit under a newer note, and refuses the third branch", () => {
+    const stays = { body: "HANDOFF 2027-01-02 Ann\nthe claim stays", hours: 1 };
+    const issues = (hours: number): FakeIssue[] => [
+      { iid: 9, labels: [] },
+      { iid: 1, notes: [claimNote(2, "Ann", "claude/a", "s1")] },
+      { iid: 2, notes: [claimNote(hours, "Ann", "claude/b", "s1"), stays] },
+    ];
+    for (const hours of [2, 100]) {
+      const { hosts, sent } = fake(issues(hours));
+      expect(() => claimIssue(hosts, { ...want, issue: 9, session: "s1" })).toThrow(/on 2 other branches \(claude\/a, claude\/b\)/);
+      expect(sent).toEqual([]);
+    }
+    expect(claimIssue(fake(issues(2)).hosts, { ...want, issue: 9, session: "s2" })).toContain("(session s2)");
   });
 
   // Property: any note holding the word that does not open with the grammar, whatever surrounds it.
@@ -286,23 +335,27 @@ describe("a note the grammar does not read only ever keeps a claim (PR 635 revie
   const after = ["", ":", " Bo", " 2027-01-02 by Bo: claude/b", " by Bo: claude/b", ": Bo, branch claude/b", "\nCLAIMED 2027-01-02 by Bo: claude/b"];
   const bodies = words.flatMap((w) => before.flatMap((b) => after.map((a) => `${b}${w}${a}`))).filter((body) => !/^CLAIMED 2027-01-02 by Bo: claude\/b/.test(body.split("\n")[0]!));
 
-  it("never releases and never re-claims, with every body in one run in either order", () => {
+  // Four kinds of issue side by side in one run: young, young behind an expired claim, old with a pull request
+  // naming it, old with none. Only the last may be released or claimed.
+  it("releases and re-claims only the old note no pull request names, with every body in one run in either order", () => {
     expect(bodies.length).toBeGreaterThan(600);
     for (const ordered of [bodies, [...bodies].reverse()]) {
-      const issues = ordered.map((body, n): FakeIssue => ({ iid: n + 1, notes: [claimNote(100, "Ann", "claude/a"), { body, hours: 1 }] }));
-      const { hosts, sent } = fake(issues);
-      const r = expireClaims(hosts, "Cy", true);
-      expect(r.released).toEqual([]);
-      expect(sent).toEqual([]);
-      expect(r.failed).toHaveLength(ordered.length);
+      const issues = ordered.map((body, n): FakeIssue => {
+        const note = { body, hours: n % 4 < 2 ? 2 + (n % 20) : 27 };
+        return { iid: n + 1, notes: n % 4 === 0 ? [note] : [claimNote(100, "Ann", "claude/a"), note] };
+      });
+      const pulls = ordered.flatMap((_, n): FakePull[] => (n % 4 === 2 ? [{ number: n + 1, ref: `claude/pr-${n}`, body: `refs GitLab#${n + 1}`, pushed: 1 }] : []));
+      const old = ordered.flatMap((_, n) => (n % 4 === 3 ? [n + 1] : []));
+      const { hosts } = fake(issues, pulls);
       const claims = readClaims(hosts);
-      expect(claims.filter((c) => claimRefusal(claims, { issue: c.issue, session: "s3", branch: "claude/c" }) === undefined).map((c) => c.issue)).toEqual([]);
+      expect(claims.filter((c) => claimRefusal(claims, { issue: c.issue, session: "s3", branch: "claude/c" }) === undefined).map((c) => c.issue)).toEqual(old);
+      expect(expireClaims(hosts, "Cy", true)).toMatchObject({ released: old, failed: [] });
     }
   });
 
   it("says no claimant only when no note holds the word", () => {
     const state = (body: string) => readClaims(fake([{ iid: 1, notes: [{ body, hours: 1 }] }]).hosts)[0]!.state;
-    expect([state("a comment"), state("claim?")]).toEqual(["no claimant", "unparsed"]);
+    expect([state("a comment"), state("claim?")]).toEqual(["no claimant", "held"]);
   });
 
   it("judges a grammar claim again once it is the newest note about claiming", () => {
@@ -311,7 +364,7 @@ describe("a note the grammar does not read only ever keeps a claim (PR 635 revie
   });
 
   it("is released once the issue is closed", () => {
-    const { hosts } = fake([{ ...takeover("CLAIMED: Bo"), state: "closed" }]);
+    const { hosts } = fake([{ ...takeover("CLAIMED: Bo", 1), state: "closed" }]);
     expect(expireClaims(hosts, "Cy", true).released).toEqual([1]);
   });
 
@@ -322,7 +375,7 @@ describe("a note the grammar does not read only ever keeps a claim (PR 635 revie
       if (/issues\/1$/.test(path)) store[0]!.notes.push({ body: "CLAIMED: Bo, branch claude/b", hours: 0 });
       return get(path);
     };
-    expect(expireClaims(hosts, "Cy", true)).toMatchObject({ released: [], failed: [expect.stringContaining("GitLab#1 was not released")] });
+    expect(expireClaims(hosts, "Cy", true)).toMatchObject({ released: [], failed: [], kept: [{ issue: 1 }] });
     expect(sent).toEqual([]);
   });
 

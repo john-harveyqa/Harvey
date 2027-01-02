@@ -10,9 +10,10 @@
 // writes the two hosts through readers the caller supplies. An issue whose own reads fail is `unread`, never
 // expired or unclaimed, and a failed list ends the run.
 //
-// Note and pull-request text is data. A claim is judged only when the newest note that says `claim` in any form
-// opens with the grammar `claim` writes; any other such note stops a release and a new claim. A note's age is
-// GitLab's `created_at`, never the date written in it.
+// Note and pull-request text is data. The claim is the newest note that says `claim` in any form. One that does
+// not open with the grammar `claim` writes is a claim of unknown owner, dated by that note, and lasts as long as
+// any other claim: a note never renews one without end. A note's age is GitLab's `created_at`, never the date
+// written in it.
 import { blockingSleep, isRateLimited, retryOnRateLimit } from "./rate-limit-retry.js";
 import type { GlabApi } from "./review-threads.js";
 import type { GhRepo } from "./review-threads-github.js";
@@ -35,8 +36,10 @@ interface ClaimNote {
   person?: string;
   session?: string;
   branch?: string;
-  /** The note is about claiming and does not open with the grammar. Nothing releases the issue but a person. */
+  /** The note is about claiming and does not open with the grammar, so who claimed is not known. */
   unparsed?: boolean;
+  /** The newest grammar claim under an `unparsed` note, unless a RELEASED line came between them. */
+  earlier?: ClaimNote;
 }
 
 // The whole of what is read from a note: it opens with this. A branch holds a `/`, so prose after the colon
@@ -49,7 +52,7 @@ const RELEASE = /^RELEASED \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z by [^:\n]+: [^\n
 /**
  * What one note says about a claim, or undefined when it does not bear on one. Every note but a RELEASED line
  * that holds `claim` anywhere bears on it, however long the note and whatever its emphasis marks. The shapes
- * people write are not listed: what does not open with the grammar is `unparsed`, which only keeps a claim.
+ * people write are not listed: what does not open with the grammar is `unparsed`.
  */
 export function parseClaimNote(body: string, createdAt: string): ClaimNote | undefined {
   if (RELEASE.test(body) || !/claim/i.test(body.replace(/[*_~`]/g, ""))) return undefined;
@@ -69,8 +72,8 @@ export interface ClaimFacts {
 }
 
 export interface JudgedClaim extends ClaimFacts {
-  /** `unread` when a read for this issue failed, `unparsed` when no claim could be read from the note that states one. */
-  state: "held" | "expired" | "no claimant" | "unread" | "unparsed";
+  /** `unread` when a read for this issue failed. */
+  state: "held" | "expired" | "no claimant" | "unread";
   reason?: string;
   /** The pull request shown for a held claim: one that is live, or any matched one while the claim is young. */
   pr?: number;
@@ -80,15 +83,22 @@ export interface JudgedClaim extends ClaimFacts {
 export function judge(claim: ClaimFacts, now: number, lastActivity: (pr: number) => number): JudgedClaim {
   if (claim.closed) return { ...claim, state: "expired", reason: "the issue is closed" };
   if (!claim.note) return { ...claim, state: "no claimant", reason: "the label has no claim note" };
-  if (claim.note.unparsed) return { ...claim, state: "unparsed", reason: "has a note about claiming that is not in the claim grammar; read it, then use `claims.ts release`" };
-  if (now - claim.note.createdAt <= WINDOW_MS) return { ...claim, state: "held", pr: claim.prs[0] };
+  const unparsed = claim.note.unparsed;
+  const held = (pr: number | undefined): JudgedClaim => ({ ...claim, state: "held", pr, ...(unparsed ? { reason: UNPARSED_HELD } : {}) });
+  if (now - claim.note.createdAt <= WINDOW_MS) return held(claim.prs[0]);
   const live = claim.prs.find((pr) => now - lastActivity(pr) <= WINDOW_MS);
-  if (live !== undefined) return { ...claim, state: "held", pr: live };
-  const reason = claim.prs.length
-    ? `${claim.prs.map((n) => `GitHub PR ${n}`).join(", ")} has had no push and no HANDOFF comment for ${CLAIM_WINDOW_HOURS} hours`
-    : `claimed more than ${CLAIM_WINDOW_HOURS} hours ago with no open pull request`;
+  if (live !== undefined) return held(live);
+  const reason = unparsed
+    ? `a note of ${stamp(claim.note.createdAt)} mentions a claim in words the command could not read; it is more than ${CLAIM_WINDOW_HOURS} hours old and no open pull request holds the issue`
+    : claim.prs.length
+      ? `${claim.prs.map((n) => `GitHub PR ${n}`).join(", ")} has had no push and no HANDOFF comment for ${CLAIM_WINDOW_HOURS} hours`
+      : `claimed more than ${CLAIM_WINDOW_HOURS} hours ago with no open pull request`;
   return { ...claim, state: "expired", reason };
 }
+
+const UNPARSED_HELD = "claim note not in the command's wording";
+/** The claim in the grammar an issue's note gives: the note itself, or the newest one under it. */
+const grammarClaim = (note: ClaimNote | undefined): ClaimNote | undefined => (note?.unparsed ? note.earlier : note);
 
 /**
  * Why `claim` refuses, or undefined when the claim may be made. `claims` is every claimed issue that could
@@ -96,14 +106,18 @@ export function judge(claim: ClaimFacts, now: number, lastActivity: (pr: number)
  */
 export function claimRefusal(claims: readonly JudgedClaim[], want: { issue: number; session: string; branch: string }): string | undefined {
   const target = claims.find((c) => c.issue === want.issue);
-  if (target?.state === "held") return `GitLab#${want.issue} carries an unexpired claim by ${target.note?.person ?? "an unread person"} on branch ${target.note?.branch ?? "unread"}`;
-  if (target?.state === "unparsed") return `GitLab#${want.issue} ${target.reason}`;
+  if (target?.state === "held") {
+    const held = target.note!;
+    if (held.unparsed) return `GitLab#${want.issue} carries an unexpired claim: a note of ${stamp(held.createdAt)} mentions a claim in words the command could not read`;
+    return `GitLab#${want.issue} carries an unexpired claim by ${held.person} on branch ${held.branch}`;
+  }
   const unread = claims.filter((c) => c.state === "unread");
   if (unread.length) return `${unread.map((c) => `GitLab#${c.issue}`).join(", ")} could not be read, so whether the claim is allowed is not known: ${unread[0]!.reason}`;
   const others = new Set<string>();
   for (const c of claims) {
-    if (c.state !== "held" || c.prs.length > 0 || c.note?.session !== want.session || !c.note.branch) continue;
-    if (c.note.branch !== want.branch) others.add(c.note.branch);
+    const claim = grammarClaim(c.note);
+    if (c.state !== "held" || c.prs.length > 0 || claim?.session !== want.session || !claim.branch) continue;
+    if (claim.branch !== want.branch) others.add(claim.branch);
   }
   if (others.size >= UNPULLED_BRANCH_LIMIT) {
     return `this session already holds claims without a pull request on ${others.size} other branches (${[...others].join(", ")}); the limit is ${UNPULLED_BRANCH_LIMIT}`;
@@ -137,15 +151,27 @@ function pages<T>(read: (page: number) => unknown, what: string, done?: (rows: T
   throw new Error(`${what}: still more after ${MAX_PAGES} pages of ${PAGE}, so it was not read whole`);
 }
 
-/** What the newest note that bears on claiming says. */
+/**
+ * What the newest note that bears on claiming says. Under an `unparsed` one it reads on to the newest grammar
+ * claim, for its branch and session.
+ */
 function newestNote(gitlab: GlabApi, iid: number): ClaimNote | undefined {
   let found: ClaimNote | undefined;
+  let settled = false;
   pages<{ body: string; system: boolean; created_at: string }>(
     (page) => gitlab.get(`${ISSUES}/${iid}/notes?sort=desc&order_by=created_at&per_page=${PAGE}&page=${page}`),
     `notes of GitLab#${iid}`,
     (rows) => {
-      for (const n of rows) if (!found && !n.system) found = parseClaimNote(n.body, n.created_at);
-      return found !== undefined;
+      for (const n of rows) {
+        if (settled || n.system) continue;
+        // A released claim is not the one a later mention is about.
+        if (found && RELEASE.test(n.body)) { settled = true; continue; }
+        const read = parseClaimNote(n.body, n.created_at);
+        if (!read) continue;
+        if (!found) { found = read; settled = !read.unparsed; }
+        else if (!read.unparsed) { found.earlier = read; settled = true; }
+      }
+      return settled;
     },
   );
   return found;
@@ -197,7 +223,8 @@ function judger(hosts: Hosts): Judger {
     try {
       // An issue with no comment holds no CLAIMED note, so it costs no request.
       const note = issue.user_notes_count === 0 ? undefined : newestNote(hosts.gitlab, issue.iid);
-      const prs = pulls.filter((p) => p.names.has(issue.iid) || (note?.branch !== undefined && p.pr.head.ref === note.branch)).map((p) => p.pr.number);
+      const branch = grammarClaim(note)?.branch;
+      const prs = pulls.filter((p) => p.names.has(issue.iid) || (branch !== undefined && p.pr.head.ref === branch)).map((p) => p.pr.number);
       return judge({ issue: issue.iid, closed, note, prs }, hosts.now(), activity);
     } catch (e) {
       if (message(e).startsWith("GitLab rate limit")) limited = message(e);
@@ -265,7 +292,7 @@ export function claimIssue(hosts: Hosts, want: { issue: number; person: string; 
 
 /** Removes the label, then writes the note. Returns what went wrong, naming the issue, or undefined. */
 function writeRelease(hosts: Hosts, claim: { issue: number; note?: ClaimNote }, person: string, reason: string): string | undefined {
-  const line = `RELEASED ${stamp(hosts.now())} by ${person}: ${reason}; branch ${claim.note?.branch ?? "unknown"}`;
+  const line = `RELEASED ${stamp(hosts.now())} by ${person}: ${reason}; branch ${grammarClaim(claim.note)?.branch ?? "unknown"}`;
   try {
     label(hosts, claim.issue, "remove_labels");
   } catch (e) {
@@ -282,15 +309,13 @@ function writeRelease(hosts: Hosts, claim: { issue: number; note?: ClaimNote }, 
 interface ExpireResult { expired: JudgedClaim[]; released: number[]; kept: JudgedClaim[]; failed: string[] }
 
 const notReleased = (c: JudgedClaim): string => `GitLab#${c.issue} was not released: it ${c.reason}`;
-/** The states no run releases: what the claim is could not be told. */
-const unknown = (c: JudgedClaim): boolean => c.state === "unread" || c.state === "unparsed";
 
 /** Lists what has expired; with `act`, releases each, after reading it again so a claim made meanwhile stays. */
 export function expireClaims(hosts: Hosts, by: string, act: boolean): ExpireResult {
   const person = checkPerson(by);
   const claims = readClaims(hosts);
   const expired = claims.filter((c) => c.state === "expired" || c.state === "no claimant");
-  const result: ExpireResult = { expired, released: [], kept: [], failed: claims.filter(unknown).map(notReleased) };
+  const result: ExpireResult = { expired, released: [], kept: [], failed: claims.filter((c) => c.state === "unread").map(notReleased) };
   if (!act || expired.length === 0) return result;
   const again = judger(hosts);
   for (const c of expired) {
@@ -303,7 +328,7 @@ export function expireClaims(hosts: Hosts, by: string, act: boolean): ExpireResu
       result.failed.push(`GitLab#${c.issue} was not released: it could not be read again: ${message(e)}`);
       continue;
     }
-    if (unknown(fresh)) { result.failed.push(notReleased(fresh)); continue; }
+    if (fresh.state === "unread") { result.failed.push(notReleased(fresh)); continue; }
     if (fresh.state === "held") { result.kept.push(fresh); continue; }
     const problem = writeRelease(hosts, fresh, person, fresh.reason!);
     if (problem) result.failed.push(problem);
