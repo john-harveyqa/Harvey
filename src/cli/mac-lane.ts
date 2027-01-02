@@ -115,7 +115,8 @@ const COMMANDS: Readonly<Record<string, { flags: readonly string[]; run: () => v
 const ALL_FLAGS = Object.values(COMMANDS).flatMap((c) => c.flags);
 assertKnownFlags([...new Set(ALL_FLAGS)], undefined, { positionals: 1 });
 const [command = "check"] = positionalArgs(ALL_FLAGS);
-const chosen = COMMANDS[command];
+// Own properties only: `constructor` is no command, and must not exit 1, which means "not on the Mac".
+const chosen = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
 if (!chosen) {
   console.error(`mac-lane: unknown command "${command}" (check | enroll | owe | owed | done)`);
   process.exitCode = 2;

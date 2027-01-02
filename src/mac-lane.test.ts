@@ -115,6 +115,9 @@ describe("mac-lane CLI entry", () => {
     expect((await run(sharedMac({ marker: undefined }), ["enroll"], enroll)).code).toBe(0);
     expect(enroll).toHaveBeenCalledTimes(1);
     expect((await run(sharedMac(), ["chek"])).code).toBe(2);
+    for (const word of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(await run(sharedMac(), [word]), word).toMatchObject({ code: 2, err: expect.stringContaining("unknown command") });
+    }
     expect((await run(sharedMac(), ["owed", "--fail-on-overdeu"])).code).toBe(2);
     expect((await run(sharedMac(), ["check", "--fail-on-overdue"])).code).toBe(2);
   });
