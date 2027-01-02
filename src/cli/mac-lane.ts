@@ -51,7 +51,7 @@ function check(): void {
   }
   console.log("MAC LANE: yes. This session is on the enrolled shared Mac and may run:");
   listFunctions();
-  // The exit status stays the answer about this machine; a queue that cannot be read says so.
+  // The exit status stays the answer about this machine; a failed read is printed as NOT READ.
   try {
     console.log(summariseQueue(readQueue(macOwedGitLab().queue()), new Date()));
   } catch (e) {

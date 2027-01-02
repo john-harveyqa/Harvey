@@ -1,6 +1,6 @@
 // The queue of steps owed from the shared Mac (GitLab #4355). A step is one GitLab note on an issue labelled
-// `mac-owed`, and is finished by a second note; nothing else holds the queue, so a superseded handoff cannot drop a
-// step and closing an issue does not either.
+// `mac-owed`, and is finished by a second note. The issues hold the queue, so a step outlives the handoff that
+// mentioned it and the closing of its issue.
 //
 //   MAC-OWED <UTC timestamp> by <person>: <step>; why: <why>; for: <PR number or "issue">
 //   MAC-DONE <UTC timestamp> by <person>: <result>[; ran elsewhere: <reason>][; step: <id of the MAC-OWED note>]
@@ -8,7 +8,7 @@
 // Note text is data. It is matched against those two lines, printed, and never run.
 
 /** A step older than this is marked, and `owed --fail-on-overdue` exits 1 for it. */
-export const MAC_OWED_OVERDUE_DAYS = 2;
+const MAC_OWED_OVERDUE_DAYS = 2;
 export const MAC_OWED_LABEL = "mac-owed";
 
 export interface IssueNote {
@@ -23,7 +23,7 @@ export interface QueueIssue {
   notes: IssueNote[];
 }
 
-export interface OwedStep {
+interface OwedStep {
   issue: number;
   /** The GitLab id of the MAC-OWED note: what `done --step-id` names. */
   id: number;
@@ -51,7 +51,7 @@ const DONE_START = /^MAC-DONE(?![\w-])/;
 
 const oldestFirst = (a: OwedStep, b: OwedStep): number => Date.parse(a.since) - Date.parse(b.since) || a.id - b.id;
 
-/** The stated time, never later than when GitLab created the note, so a mistyped future stamp cannot hide an age. */
+/** The earlier of the stated time and when GitLab created the note, so a mistyped future stamp still ages. */
 function since(stated: string | undefined, createdAt: string): string {
   const time = stated === undefined ? Number.NaN : Date.parse(stated);
   return time < Date.parse(createdAt) ? stated! : createdAt;
@@ -153,7 +153,7 @@ export interface MacOwedStore {
 
 const RESERVED = ["; why: ", "; for: ", "; step: ", "; ran elsewhere: "];
 
-/** A field as it goes into a one-line note, or an error naming why it cannot. */
+/** A field as it goes into a one-line note; throws naming the rule it breaks. */
 export function noteField(flag: string, value: string | undefined): string {
   const text = value?.trim() ?? "";
   if (text === "") throw new Error(`${flag} is required`);
