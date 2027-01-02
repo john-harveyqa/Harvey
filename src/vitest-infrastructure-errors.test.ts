@@ -222,7 +222,7 @@ describe("recording what a CI run had left when it was killed (GitLab #3296)", (
   });
 });
 
-// GitLab#4354: src/cli/test-deps.ts forgives no run that holds either of these.
+// GitLab#4354: a traced run that holds either of these is not forgiven.
 describe("what a run's results file says beyond its failed files", () => {
   const module = (name: string, state: string, tests: string[] = []) => ({
     moduleId: resolve(process.cwd(), name),

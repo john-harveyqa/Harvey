@@ -554,8 +554,8 @@ async function traceRun(root: string, files: readonly string[], out: string, res
 }
 
 /**
- * GitLab#4354: what a non-zero exit of a run over `files` holds beyond its failed files. Any line here means rerunning
- * those files alone cannot clear the run: an unhandled error names no test, and a file with no result was not judged.
+ * GitLab#4354: what a non-zero exit of a run over `files` holds beyond its failed files. Any line here fails the run,
+ * whatever those files do alone: an unhandled error names no test, and a file with no result was not judged.
  */
 function unexplained(files: readonly string[], run: Awaited<ReturnType<typeof traceRun>>): string[] {
   const reported = new Set(run.ran.map((result) => result.file));

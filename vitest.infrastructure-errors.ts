@@ -138,8 +138,8 @@ function unhandledLine(error: unknown): string {
 }
 
 /**
- * GitLab#4354: what HARVEY_FILE_RESULTS holds. `unhandled` and `unfinished` are what a failed file's clean rerun cannot
- * clear, so src/cli/test-deps.ts reads them before it forgives a failure.
+ * GitLab#4354: what HARVEY_FILE_RESULTS holds. `unhandled` and `unfinished` are read by src/cli/test-deps.ts before it
+ * forgives a failure, because a failed file's clean rerun says nothing about them.
  */
 export function runResults(modules: ReadonlyArray<TestModule>, unhandledErrors: ReadonlyArray<unknown>): { files: ReturnType<typeof fileResult>[]; unhandled: string[]; unfinished: string[] } {
   const done = new Set(["passed", "failed", "skipped"]);
