@@ -1955,7 +1955,8 @@ describe("a prior audit's name list, which the client holds", () => {
       });
 
       it.each([["the same form is decided", [] as string[], [] as string[]], ["a stronger form is decided", [ONE], [TWO]]])("keeps an encoded name encoded where %s", (_which, first, second) => {
-        const name = `${first.length ? BOTH : `password=${VALUE}`}\u001b\u202e`;
+        // The control characters stand in the part of the name every form shows.
+        const name = `a\u001b\u202e-${first.length ? BOTH : `password=${VALUE}`}`;
         const files = { [`svc/${name}/a.ts`]: "" };
         const unread = () => checkUnreadablePaths([`svc/${name}/a.ts`]);
         const one = held(first, files, unread);
