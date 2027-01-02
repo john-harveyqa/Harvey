@@ -23,7 +23,7 @@ const defaults: BoundedProcessOptions = { timeoutMs: 5_000, killGraceMs: 100, cl
 afterEach(async () => {
   for (const root of roots) {
     for (const name of ["descendant.pid", "escaped.pid"]) {
-      try { pids.add(Number(await readFile(join(root, name), "utf8"))); } catch { /* A fixture can fail before its child starts. */ }
+      try { const pid = Number(await readFile(join(root, name), "utf8")); if (pid > 1) pids.add(pid); } catch { /* A fixture can fail before its child starts. */ }
     }
   }
   for (const pid of pids) {

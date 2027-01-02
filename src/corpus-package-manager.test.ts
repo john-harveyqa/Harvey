@@ -279,7 +279,7 @@ setInterval(() => process.stdout.write('still-running\\n'), 50);
     } finally {
       // External cleanup for the failing direction (no escalation leaves the child alive).
       const leaked = pid ?? (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined);
-      if (leaked) { try { process.kill(leaked, "SIGKILL"); } catch { /* already reaped */ } }
+      if (leaked !== undefined && leaked > 1) { try { process.kill(leaked, "SIGKILL"); } catch { /* already reaped */ } }
     }
   });
 
